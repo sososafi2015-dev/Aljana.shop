@@ -30,6 +30,9 @@ import {
   getActivationFeeForCountry,
 } from '../paymentStorage';
 import { PaymentMethodModal } from './PaymentMethodModal';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
+import { formatLocalizedDate, getLocalizedAssociationName } from '../utils/languageEngine';
 
 interface SubscriptionRenewalSectionProps {
   tenant: AssociationTenant;
@@ -40,10 +43,14 @@ interface SubscriptionRenewalSectionProps {
 
 export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProps> = ({
   tenant,
-  lang = 'ar',
+  lang: propLang,
   onRefresh,
   addToast,
 }) => {
+  const { lang: ctxLang } = useLanguage();
+  const lang = propLang || ctxLang;
+  const isRtl = lang === 'ar';
+  const assocName = getLocalizedAssociationName(tenant, lang) || tenant.name;
   const [isRenewalModalOpen, setIsRenewalModalOpen] = useState(false);
   const [selectedProofUrl, setSelectedProofUrl] = useState<string | null>(null);
   const [viewReceiptPayment, setViewReceiptPayment] = useState<TenantPaymentRecord | null>(null);
@@ -69,109 +76,101 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
 
   const feeInfo = getActivationFeeForCountry(tenant.country, settings);
 
-  // Helper date formatter in Arabic
-  const formatDateArabic = (isoString?: string) => {
+  // Helper date formatter
+  const formatDateLong = (isoString?: string) => {
     if (!isoString) return '—';
-    try {
-      const d = new Date(isoString);
-      if (isNaN(d.getTime())) return '—';
-      return new Intl.DateTimeFormat('ar-MA', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-      }).format(d);
-    } catch {
-      return isoString.split('T')[0] || '—';
-    }
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return '—';
+    return formatLocalizedDate(d, lang, {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
   };
 
   const formatShortDate = (isoString?: string) => {
     if (!isoString) return '—';
-    try {
-      const d = new Date(isoString);
-      if (isNaN(d.getTime())) return '—';
-      return d.toLocaleDateString('ar-MA', {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      });
-    } catch {
-      return isoString.split('T')[0] || '—';
-    }
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return '—';
+    return formatLocalizedDate(d, lang, {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
   };
 
   const handleCancelPending = (paymentId: string) => {
-    if (!window.confirm('هل أنت متأكد من رغبتك في إلغاء طلب الدفع المعلق؟')) {
+    if (!window.confirm(tr('هل أنت متأكد من رغبتك في إلغاء طلب الدفع المعلق؟', lang))) {
       return;
     }
     setIsCancelling(true);
     const res = cancelTenantPayment(paymentId);
     setIsCancelling(false);
     if (res.success) {
-      if (addToast) addToast('info', 'تم إلغاء طلب الدفع بنجاح.');
+      if (addToast) addToast('info', tr('تم إلغاء طلب الدفع بنجاح.', lang));
       setLocalVersion((v) => v + 1);
       if (onRefresh) onRefresh();
     } else {
-      if (addToast) addToast('error', res.error || 'تعذر إلغاء الطلب.');
+      if (addToast) addToast('error', res.error ? tr(res.error, lang) : tr('تعذر إلغاء الطلب.', lang));
     }
   };
 
   const getMethodLabel = (method: string) => {
     switch (method) {
       case 'bank_transfer':
-        return 'تحويل بنكي (RIB)';
+        return tr('تحويل بنكي (RIB)', lang);
       case 'cash_plus':
-        return 'كاش بليس (Cash Plus)';
+        return tr('كاش بليس (Cash Plus)', lang);
       case 'credit_card':
-        return 'بطاقة بنكية (CMI / Visa / MasterCard)';
+        return tr('بطاقة بنكية (CMI / Visa / MasterCard)', lang);
       case 'paypal':
-        return 'بايبال (PayPal)';
+        return tr('بايبال (PayPal)', lang);
       default:
-        return method || 'تحويل مباشر';
+        return method || tr('تحويل مباشر', lang);
     }
   };
 
   return (
-    <div className="space-y-8 animate-fade-in text-slate-800" dir="rtl" id="subscription-renewal-container">
+    <div className="space-y-8 animate-fade-in text-slate-800" dir={isRtl ? 'rtl' : 'ltr'} id="subscription-renewal-container">
       {/* Top Hero Banner */}
       <div className="bg-gradient-to-l from-slate-900 via-indigo-950 to-slate-900 rounded-3xl p-6 md:p-8 text-white shadow-xl relative overflow-hidden border border-slate-800">
-        <div className="absolute top-0 left-0 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none -translate-x-1/2 -translate-y-1/2" />
-        <div className="absolute bottom-0 right-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none translate-x-1/3 translate-y-1/3" />
+        <div className="absolute top-0 start-0 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none -translate-x-1/2 -translate-y-1/2" />
+        <div className="absolute bottom-0 end-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none translate-x-1/3 translate-y-1/3" />
 
         <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">
                 <Building2 className="w-3.5 h-3.5" />
-                {tenant.name}
+                {assocName}
               </span>
               
               {subInfo.status === 'active' && (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  اشتراك نشط ({subInfo.remainingDays} يوم متبقي)
+                  {tr('اشتراك نشط', lang)} ({subInfo.remainingDays} {tr('يوم متبقي', lang)})
                 </span>
               )}
               {subInfo.status === 'expiring_soon' && (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-400/30">
                   <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-                  قريب من الانتهاء ({subInfo.remainingDays} يوم متبقي)
+                  {tr('قريب من الانتهاء', lang)} ({subInfo.remainingDays} {tr('يوم متبقي', lang)})
                 </span>
               )}
               {subInfo.status === 'expired' && (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-500/20 text-red-300 border border-red-400/30">
                   <span className="w-2 h-2 rounded-full bg-red-400" />
-                  اشتراك منتهي الصلاحية
+                  {tr('اشتراك منتهي الصلاحية', lang)}
                 </span>
               )}
             </div>
 
             <h1 className="text-2xl md:text-3xl font-black tracking-tight text-white flex items-center gap-3">
               <RefreshCw className="w-7 h-7 text-indigo-400" />
-              تجديد الاشتراك ومعلومات المنظومة
+              {tr('تجديد الاشتراك ومعلومات المنظومة', lang)}
             </h1>
             <p className="text-slate-300 text-sm md:text-base max-w-2xl leading-relaxed">
-              إدارة الاشتراك السنوي لمنصة الجمعية، تتبع مدة الصلاحية، أداء واجب التجديد، والاطلاع على سجل المعاملات المالية المعتمدة.
+              {tr('إدارة الاشتراك السنوي لمنصة الجمعية، تتبع مدة الصلاحية، أداء واجب التجديد، والاطلاع على سجل المعاملات المالية المعتمدة.', lang)}
             </p>
           </div>
 
@@ -182,7 +181,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
               className="px-6 py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-2xl shadow-lg shadow-emerald-950/40 hover:shadow-emerald-900/60 transition-all flex items-center justify-center gap-2 group cursor-pointer"
             >
               <CreditCard className="w-5 h-5 text-emerald-200 group-hover:scale-110 transition-transform" />
-              <span>أداء واجب التجديد السنوي</span>
+              <span>{tr('أداء واجب التجديد السنوي', lang)}</span>
             </button>
           </div>
         </div>
@@ -193,7 +192,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
         {/* Card 1: Activation Fee Paid */}
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-500">مبلغ التفعيل الأساسي</span>
+            <span className="text-xs font-bold text-slate-500">{tr('مبلغ التفعيل الأساسي', lang)}</span>
             <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
               <CreditCard className="w-5 h-5" />
             </div>
@@ -203,46 +202,46 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
           </div>
           <p className="text-xs text-slate-500 flex items-center gap-1.5">
             <Clock className="w-3.5 h-3.5 text-slate-400" />
-            <span>تاريخ الدفع: {formatShortDate(subInfo.activationFeeDate)}</span>
+            <span>{tr('تاريخ الدفع:', lang)} {formatShortDate(subInfo.activationFeeDate)}</span>
           </p>
         </div>
 
         {/* Card 2: Subscription Start Date */}
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-500">تاريخ بداية الاشتراك</span>
+            <span className="text-xs font-bold text-slate-500">{tr('تاريخ بداية الاشتراك', lang)}</span>
             <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center">
               <Calendar className="w-5 h-5" />
             </div>
           </div>
           <div className="text-lg font-black text-slate-900 mb-1">
-            {formatDateArabic(subInfo.subscriptionStartDate)}
+            {formatDateLong(subInfo.subscriptionStartDate)}
           </div>
           <p className="text-xs text-slate-500">
-            انطلاق دورة الاشتراك الحالية
+            {tr('انطلاق دورة الاشتراك الحالية', lang)}
           </p>
         </div>
 
         {/* Card 3: Subscription Expiry Date */}
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-500">تاريخ انتهاء الاشتراك</span>
+            <span className="text-xs font-bold text-slate-500">{tr('تاريخ انتهاء الاشتراك', lang)}</span>
             <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center">
               <Calendar className="w-5 h-5" />
             </div>
           </div>
           <div className="text-lg font-black text-slate-900 mb-1">
-            {formatDateArabic(subInfo.subscriptionEndDate)}
+            {formatDateLong(subInfo.subscriptionEndDate)}
           </div>
           <p className="text-xs text-slate-500">
-            نهاية الصلاحية (دورة سنوية 12 شهراً)
+            {tr('نهاية الصلاحية (دورة سنوية 12 شهراً)', lang)}
           </p>
         </div>
 
         {/* Card 4: Status Indicator */}
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-500">حالة الاشتراك الحالية</span>
+            <span className="text-xs font-bold text-slate-500">{tr('حالة الاشتراك الحالية', lang)}</span>
             <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
               subInfo.status === 'active'
                 ? 'bg-emerald-50 text-emerald-600'
@@ -270,31 +269,31 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                 ? 'text-amber-700'
                 : 'text-red-700'
             }`}>
-              {subInfo.statusLabel}
+              {tr(subInfo.statusLabel, lang)}
             </span>
           </div>
           <p className="text-xs text-slate-500">
-            {subInfo.status === 'active' && 'المنصة مفعلة وتعمل بكامل المميزات'}
-            {subInfo.status === 'expiring_soon' && 'يرجى التجديد قبل انتهاء المدة'}
-            {subInfo.status === 'expired' && 'انتهت مدة الصلاحية، يرجى التجديد الآن'}
+            {subInfo.status === 'active' && tr('المنصة مفعلة وتعمل بكامل المميزات', lang)}
+            {subInfo.status === 'expiring_soon' && tr('يرجى التجديد قبل انتهاء المدة', lang)}
+            {subInfo.status === 'expired' && tr('انتهت مدة الصلاحية، يرجى التجديد الآن', lang)}
           </p>
         </div>
 
         {/* Card 5: Remaining Days & Progress */}
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-slate-500">الأيام المتبقية</span>
+            <span className="text-xs font-bold text-slate-500">{tr('الأيام المتبقية', lang)}</span>
             <span className="text-xs font-semibold text-slate-400">
-              {subInfo.consumedPercent}% مستهلك
+              {subInfo.consumedPercent}% {tr('مستهلك', lang)}
             </span>
           </div>
           <div className="text-2xl font-black text-slate-900 mb-2">
             {subInfo.remainingDays > 0 ? (
               <>
-                {subInfo.remainingDays} <span className="text-sm font-bold text-slate-500">يوماً</span>
+                {subInfo.remainingDays} <span className="text-sm font-bold text-slate-500">{tr('يوماً', lang)}</span>
               </>
             ) : (
-              <span className="text-red-600 text-lg">منتهي (0 يوم)</span>
+              <span className="text-red-600 text-lg">{tr('منتهي (0 يوم)', lang)}</span>
             )}
           </div>
           {/* Progress Bar */}
@@ -315,7 +314,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
         {/* Card 6: Renewal Fee Required */}
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-500">واجب التجديد السنوي</span>
+            <span className="text-xs font-bold text-slate-500">{tr('واجب التجديد السنوي', lang)}</span>
             <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
               <Sparkles className="w-5 h-5" />
             </div>
@@ -324,7 +323,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
             {subInfo.annualFee} <span className="text-sm font-bold text-slate-500">{subInfo.currency}</span>
           </div>
           <p className="text-xs text-slate-500">
-            تغطية سنة إضافية (12 شهراً)
+            {tr('تغطية سنة إضافية (12 شهراً)', lang)}
           </p>
         </div>
       </div>
@@ -337,10 +336,10 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
           </div>
           <div className="space-y-1">
             <h3 className="text-base font-bold text-slate-900">
-              قواعد وآلية التجديد السنوي الذكية (ضمان عدم ضياع الأيام)
+              {tr('قواعد وآلية التجديد السنوي الذكية (ضمان عدم ضياع الأيام)', lang)}
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              تعتمد المنصة دورة اشتراك سنوية مقدارها <strong>سنة كاملة (12 شهراً)</strong> من تاريخ البداية.
+              {tr('تعتمد المنصة دورة اشتراك سنوية مقدارها سنة كاملة (12 شهراً) من تاريخ البداية.', lang)}
             </p>
           </div>
         </div>
@@ -351,9 +350,9 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
               ✓
             </div>
             <div>
-              <h4 className="text-xs font-bold text-emerald-900 mb-0.5">التجديد قبل انتهاء الاشتراك:</h4>
+              <h4 className="text-xs font-bold text-emerald-900 mb-0.5">{tr('التجديد قبل انتهاء الاشتراك:', lang)}</h4>
               <p className="text-xs text-emerald-800 leading-relaxed">
-                يبدأ الاشتراك الجديد تلقائيًا من <strong>تاريخ انتهاء الاشتراك الحالي</strong>، مما يضمن احتفاظكم بكامل الأيام المتبقية دون أي انتقاص.
+                {tr('يبدأ الاشتراك الجديد تلقائيًا من تاريخ انتهاء الاشتراك الحالي، مما يضمن احتفاظكم بكامل الأيام المتبقية دون أي انتقاص.', lang)}
               </p>
             </div>
           </div>
@@ -363,9 +362,9 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
               ✓
             </div>
             <div>
-              <h4 className="text-xs font-bold text-blue-900 mb-0.5">التجديد بعد انتهاء الاشتراك:</h4>
+              <h4 className="text-xs font-bold text-blue-900 mb-0.5">{tr('التجديد بعد انتهاء الاشتراك:', lang)}</h4>
               <p className="text-xs text-blue-800 leading-relaxed">
-                يبدأ الاشتراك الجديد من <strong>تاريخ تأكيد عملية الدفع</strong> لمدة 12 شهرًا كاملة.
+                {tr('يبدأ الاشتراك الجديد من تاريخ تأكيد عملية الدفع لمدة 12 شهرًا كاملة.', lang)}
               </p>
             </div>
           </div>
@@ -383,17 +382,17 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
               <div>
                 <div className="flex items-center gap-2 mb-1">
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-200 text-amber-900">
-                    طلب قيد المراجعة والتدقيق
+                    {tr('طلب قيد المراجعة والتدقيق', lang)}
                   </span>
                   <span className="text-xs text-slate-500">
-                    المرجع: <strong>{subInfo.pendingPayment.transactionReference}</strong>
+                    {tr('المرجع:', lang)} <strong>{subInfo.pendingPayment.transactionReference}</strong>
                   </span>
                 </div>
                 <h3 className="text-base font-bold text-slate-900">
-                  تم إرسال طلب {subInfo.pendingPayment.type === 'renewal' ? 'تجديد الاشتراك' : 'تفعيل المنصة'} بمبلغ {subInfo.pendingPayment.amount} {subInfo.pendingPayment.currency}
+                  {tr('تم إرسال طلب', lang)} {subInfo.pendingPayment.type === 'renewal' ? tr('تجديد الاشتراك', lang) : tr('تفعيل المنصة', lang)} {tr('بمبلغ', lang)} {subInfo.pendingPayment.amount} {subInfo.pendingPayment.currency}
                 </h3>
                 <p className="text-xs text-slate-600 mt-1">
-                  طريقة الدفع: <strong>{getMethodLabel(subInfo.pendingPayment.paymentMethod)}</strong> • تاريخ التقديم: {formatDateArabic(subInfo.pendingPayment.submittedAt)}
+                  {tr('طريقة الدفع:', lang)} <strong>{getMethodLabel(subInfo.pendingPayment.paymentMethod)}</strong> • {tr('تاريخ التقديم:', lang)} {formatDateLong(subInfo.pendingPayment.submittedAt)}
                 </p>
               </div>
             </div>
@@ -405,7 +404,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                   className="px-3.5 py-2 rounded-xl bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Eye className="w-4 h-4" />
-                  <span>معاينة الوصل</span>
+                  <span>{tr('معاينة الوصل', lang)}</span>
                 </button>
               )}
               <button
@@ -414,7 +413,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                 className="px-3.5 py-2 rounded-xl bg-red-100 text-red-700 hover:bg-red-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
-                <span>إلغاء الطلب</span>
+                <span>{tr('إلغاء الطلب', lang)}</span>
               </button>
             </div>
           </div>
@@ -429,9 +428,9 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
               <Receipt className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-lg font-bold text-slate-900">سجل عمليات التفعيل والتجديد</h3>
+              <h3 className="text-lg font-bold text-slate-900">{tr('سجل عمليات التفعيل والتجديد', lang)}</h3>
               <p className="text-xs text-slate-500">
-                قائمة المعاملات المالية الموثقة والوصلات المعتمدة لهذه الجمعية
+                {tr('قائمة المعاملات المالية الموثقة والوصلات المعتمدة لهذه الجمعية', lang)}
               </p>
             </div>
           </div>
@@ -441,37 +440,37 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
             className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>طلب تجديد جديد</span>
+            <span>{tr('طلب تجديد جديد', lang)}</span>
           </button>
         </div>
 
         {subInfo.paymentsHistory.length === 0 ? (
           <div className="p-12 text-center text-slate-400">
             <Receipt className="w-12 h-12 mx-auto mb-3 text-slate-300 stroke-1" />
-            <p className="text-base font-bold text-slate-700 mb-1">لا توجد عمليات مسجلة حتى الآن</p>
+            <p className="text-base font-bold text-slate-700 mb-1">{tr('لا توجد عمليات مسجلة حتى الآن', lang)}</p>
             <p className="text-xs text-slate-500 max-w-sm mx-auto mb-4">
-              يمكنكم تقديم طلب تجديد الاشتراك السنوي في أي وقت بالضغط على الزر أدناه.
+              {tr('يمكنكم تقديم طلب تجديد الاشتراك السنوي في أي وقت بالضغط على الزر أدناه.', lang)}
             </p>
             <button
               onClick={() => setIsRenewalModalOpen(true)}
               className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition-colors"
             >
-              أداء واجب التجديد الآن
+              {tr('أداء واجب التجديد الآن', lang)}
             </button>
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-right border-collapse text-sm">
+            <table className="w-full text-start border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50/75 border-b border-slate-100 text-xs font-bold text-slate-500">
-                  <th className="py-3.5 px-4">نوع المعاملة</th>
-                  <th className="py-3.5 px-4">المبلغ والعملة</th>
-                  <th className="py-3.5 px-4">طريقة الدفع</th>
-                  <th className="py-3.5 px-4">الرقم المرجعي</th>
-                  <th className="py-3.5 px-4">تاريخ العملية</th>
-                  <th className="py-3.5 px-4">الفترة المغطاة</th>
-                  <th className="py-3.5 px-4">الحالة</th>
-                  <th className="py-3.5 px-4 text-center">الإجراءات</th>
+                  <th className="py-3.5 px-4">{tr('نوع المعاملة', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('المبلغ والعملة', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('طريقة الدفع', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('الرقم المرجعي', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('تاريخ العملية', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('الفترة المغطاة', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('الحالة', lang)}</th>
+                  <th className="py-3.5 px-4 text-center">{tr('الإجراءات', lang)}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -482,7 +481,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                       <td className="py-4 px-4 font-semibold text-slate-900">
                         <div className="flex items-center gap-2">
                           <span className={`w-2 h-2 rounded-full ${isRenewalType ? 'bg-purple-500' : 'bg-indigo-500'}`} />
-                          <span>{isRenewalType ? 'تجديد سنوي (12 شهر)' : 'تفعيل المنصة الأولي'}</span>
+                          <span>{isRenewalType ? tr('تجديد سنوي (12 شهر)', lang) : tr('تفعيل المنصة الأولي', lang)}</span>
                         </div>
                       </td>
                       <td className="py-4 px-4 font-bold text-slate-900">
@@ -491,38 +490,38 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                       <td className="py-4 px-4 text-xs text-slate-600">
                         {getMethodLabel(p.paymentMethod)}
                       </td>
-                      <td className="py-4 px-4 font-mono text-xs text-slate-700">
+                      <td className="py-4 px-4 font-mono text-xs text-slate-700" dir="ltr">
                         {p.transactionReference || '—'}
                       </td>
                       <td className="py-4 px-4 text-xs text-slate-600">
                         {formatShortDate(p.submittedAt || p.createdAt)}
                       </td>
-                      <td className="py-4 px-4 text-xs text-slate-600 font-mono">
+                      <td className="py-4 px-4 text-xs text-slate-600 font-mono" dir="ltr">
                         {p.periodStart && p.periodEnd ? (
                           <span>
-                            {formatShortDate(p.periodStart)} ← {formatShortDate(p.periodEnd)}
+                            {formatShortDate(p.periodStart)} → {formatShortDate(p.periodEnd)}
                           </span>
                         ) : (
-                          'سنة كاملة'
+                          tr('سنة كاملة', lang)
                         )}
                       </td>
                       <td className="py-4 px-4">
                         {p.status === 'confirmed' && (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            مؤكد ومعتمد
+                            {tr('مؤكد ومعتمد', lang)}
                           </span>
                         )}
                         {p.status === 'pending' && (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800">
                             <Clock className="w-3.5 h-3.5" />
-                            قيد المراجعة
+                            {tr('قيد المراجعة', lang)}
                           </span>
                         )}
                         {p.status === 'rejected' && (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-red-100 text-red-800">
                             <X className="w-3.5 h-3.5" />
-                            مرفوض
+                            {tr('مرفوض', lang)}
                           </span>
                         )}
                       </td>
@@ -531,7 +530,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                           {p.proofDocumentUrl && (
                             <button
                               onClick={() => setSelectedProofUrl(p.proofDocumentUrl || null)}
-                              title="معاينة إشعار الدفع"
+                              title={tr('معاينة إشعار الدفع', lang)}
                               className="p-1.5 rounded-lg text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 transition-colors cursor-pointer"
                             >
                               <Eye className="w-4 h-4" />
@@ -540,7 +539,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                           {p.status === 'confirmed' && (
                             <button
                               onClick={() => setViewReceiptPayment(p)}
-                              title="عرض وصل الأداء والاشتراك"
+                              title={tr('عرض وصل الأداء والاشتراك', lang)}
                               className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 transition-colors cursor-pointer"
                             >
                               <Receipt className="w-4 h-4" />
@@ -565,28 +564,28 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
           </div>
           <div>
             <h4 className="text-lg font-bold text-white mb-1">
-              ضمان الحفاظ الكامل على البيانات والملفات
+              {tr('ضمان الحفاظ الكامل على البيانات والملفات', lang)}
             </h4>
             <p className="text-slate-300 text-sm leading-relaxed max-w-2xl">
-              تلتزم إدارة SYOMAX منصة العمل الجمعوي بالحفاظ الأبدي والشامل على جميع بيانات الجمعية وسجلاتها وأعضائها ووثائقها المحفوظة في قاعدة البيانات دون أي حذف، حتى في حال انقضاء فترة الاشتراك السنوي.
+              {tr('تلتزم إدارة SYOMAX منصة العمل الجمعوي بالحفاظ الأبدي والشامل على جميع بيانات الجمعية وسجلاتها وأعضائها ووثائقها المحفوظة في قاعدة البيانات دون أي حذف، حتى في حال انقضاء فترة الاشتراك السنوي.', lang)}
             </p>
           </div>
         </div>
 
         <div className="shrink-0 flex items-center gap-2 text-xs font-semibold px-4 py-2 rounded-xl bg-slate-800 text-slate-300 border border-slate-700">
           <Check className="w-4 h-4 text-emerald-400" />
-          <span>تخزين سحابي مؤمن 100%</span>
+          <span>{tr('تخزين سحابي مؤمن 100%', lang)}</span>
         </div>
       </div>
 
       {/* Proof Document Preview Modal */}
       {selectedProofUrl && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in" dir="rtl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in" dir={isRtl ? 'rtl' : 'ltr'}>
           <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl overflow-hidden p-6 border border-slate-200">
             <div className="flex items-center justify-between mb-4 border-b border-slate-100 pb-3">
               <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                 <FileText className="w-5 h-5 text-indigo-600" />
-                معاينة وصل / إشعار الدفع
+                {tr('معاينة وصل / إشعار الدفع', lang)}
               </h3>
               <button
                 onClick={() => setSelectedProofUrl(null)}
@@ -600,13 +599,13 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
               {selectedProofUrl.startsWith('data:image') || selectedProofUrl.includes('.png') || selectedProofUrl.includes('.jpg') || selectedProofUrl.includes('.jpeg') ? (
                 <img
                   src={selectedProofUrl}
-                  alt="إشعار الدفع"
+                  alt={tr('إشعار الدفع', lang)}
                   className="max-w-full max-h-[60vh] object-contain rounded-xl shadow"
                 />
               ) : (
                 <div className="text-center p-8">
                   <FileText className="w-16 h-16 text-indigo-500 mx-auto mb-3" />
-                  <p className="text-sm font-bold text-slate-700 mb-2">مستند إشعار الدفع (PDF أو ملف مستند)</p>
+                  <p className="text-sm font-bold text-slate-700 mb-2">{tr('مستند إشعار الدفع (PDF أو ملف مستند)', lang)}</p>
                   <a
                     href={selectedProofUrl}
                     target="_blank"
@@ -614,7 +613,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                     className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700"
                   >
                     <ExternalLink className="w-4 h-4" />
-                    فتح المستند في نافذة مستقلة
+                    {tr('فتح المستند في نافذة مستقلة', lang)}
                   </a>
                 </div>
               )}
@@ -625,7 +624,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                 onClick={() => setSelectedProofUrl(null)}
                 className="px-5 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 transition-colors"
               >
-                إغلاق المعاينة
+                {tr('إغلاق المعاينة', lang)}
               </button>
             </div>
           </div>
@@ -634,7 +633,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
 
       {/* Receipt / Invoice Modal for Confirmed Payments */}
       {viewReceiptPayment && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in" dir="rtl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in" dir={isRtl ? 'rtl' : 'ltr'}>
           <div className="relative w-full max-w-lg bg-white rounded-3xl shadow-2xl overflow-hidden p-6 md:p-8 border border-slate-200 text-slate-800">
             {/* Header */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-4">
@@ -643,8 +642,8 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                   <Receipt className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">وصل أداء اشتراك معتمد</h3>
-                  <p className="text-xs text-slate-500">SYOMAX منصة العمل الجمعوي</p>
+                  <h3 className="text-base font-bold text-slate-900">{tr('وصل أداء اشتراك معتمد', lang)}</h3>
+                  <p className="text-xs text-slate-500">{tr('SYOMAX منصة العمل الجمعوي', lang)}</p>
                 </div>
               </div>
               <button
@@ -658,40 +657,40 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
             {/* Receipt Content */}
             <div className="space-y-4 bg-slate-50/75 p-5 rounded-2xl border border-slate-100 text-xs">
               <div className="flex justify-between py-1.5 border-b border-slate-200/60">
-                <span className="text-slate-500">اسم الجمعية:</span>
-                <span className="font-bold text-slate-900">{tenant.name}</span>
+                <span className="text-slate-500">{tr('اسم الجمعية:', lang)}</span>
+                <span className="font-bold text-slate-900">{assocName}</span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-200/60">
-                <span className="text-slate-500">نوع المعاملة:</span>
+                <span className="text-slate-500">{tr('نوع المعاملة:', lang)}</span>
                 <span className="font-bold text-slate-900">
-                  {viewReceiptPayment.type === 'renewal' ? 'تجديد سنوي (12 شهر)' : 'تفعيل أولي للمنصة'}
+                  {viewReceiptPayment.type === 'renewal' ? tr('تجديد سنوي (12 شهر)', lang) : tr('تفعيل أولي للمنصة', lang)}
                 </span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-200/60">
-                <span className="text-slate-500">المبلغ المؤدى:</span>
+                <span className="text-slate-500">{tr('المبلغ المؤدى:', lang)}</span>
                 <span className="font-bold text-emerald-700 text-sm">
                   {viewReceiptPayment.amount} {viewReceiptPayment.currency}
                 </span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-200/60">
-                <span className="text-slate-500">طريقة الأداء:</span>
+                <span className="text-slate-500">{tr('طريقة الأداء:', lang)}</span>
                 <span className="font-bold text-slate-900">{getMethodLabel(viewReceiptPayment.paymentMethod)}</span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-200/60">
-                <span className="text-slate-500">الرقم المرجعي:</span>
-                <span className="font-mono font-bold text-slate-900">{viewReceiptPayment.transactionReference}</span>
+                <span className="text-slate-500">{tr('الرقم المرجعي:', lang)}</span>
+                <span className="font-mono font-bold text-slate-900" dir="ltr">{viewReceiptPayment.transactionReference}</span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-200/60">
-                <span className="text-slate-500">تاريخ المعاملة:</span>
-                <span className="font-bold text-slate-900">{formatDateArabic(viewReceiptPayment.submittedAt)}</span>
+                <span className="text-slate-500">{tr('تاريخ المعاملة:', lang)}</span>
+                <span className="font-bold text-slate-900">{formatDateLong(viewReceiptPayment.submittedAt)}</span>
               </div>
               <div className="flex justify-between py-1.5">
-                <span className="text-slate-500">الفترة المغطاة:</span>
+                <span className="text-slate-500">{tr('الفترة المغطاة:', lang)}</span>
                 <span className="font-bold text-slate-900">
                   {viewReceiptPayment.periodStart && viewReceiptPayment.periodEnd ? (
-                    `${formatShortDate(viewReceiptPayment.periodStart)} إلى ${formatShortDate(viewReceiptPayment.periodEnd)}`
+                    `${formatShortDate(viewReceiptPayment.periodStart)} — ${formatShortDate(viewReceiptPayment.periodEnd)}`
                   ) : (
-                    'سنة كاملة (12 شهر)'
+                    tr('سنة كاملة (12 شهراً)', lang)
                   )}
                 </span>
               </div>
@@ -701,7 +700,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
             <div className="mt-4 p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center gap-3">
               <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
               <p className="text-xs text-emerald-900 font-medium">
-                تم اعتماد هذه المعاملة وتوثيق التجديد رسميًا بواسطة: <strong>{viewReceiptPayment.reviewedBy || 'الإدارة المركزية'}</strong>
+                {tr('تم اعتماد هذه المعاملة وتوثيق التجديد رسميًا بواسطة:', lang)} <strong>{viewReceiptPayment.reviewedBy || tr('الإدارة المركزية', lang)}</strong>
               </p>
             </div>
 
@@ -712,13 +711,13 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
                 className="px-4 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors flex items-center gap-2"
               >
                 <Printer className="w-4 h-4" />
-                <span>طباعة الوصل</span>
+                <span>{tr('طباعة الوصل', lang)}</span>
               </button>
               <button
                 onClick={() => setViewReceiptPayment(null)}
                 className="px-5 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 transition-colors"
               >
-                إغلاق
+                {tr('إغلاق', lang)}
               </button>
             </div>
           </div>
@@ -735,7 +734,7 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
           onPaymentSubmitted={() => {
             setLocalVersion((v) => v + 1);
             if (addToast) {
-              addToast('success', 'تم إرسال طلب تجديد الاشتراك السنوي بنجاح للمراجعة.');
+              addToast('success', tr('تم إرسال طلب تجديد الاشتراك السنوي بنجاح للمراجعة.', lang));
             }
             if (onRefresh) onRefresh();
           }}

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ShieldCheck, AlertCircle, Loader2, Lock } from 'lucide-react';
 import { SupportDonationRecord } from '../types';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
 
 export interface PayPalCheckoutButtonProps {
   amount: number;
@@ -43,6 +45,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
   onError,
   onCancel,
 }) => {
+  const { lang } = useLanguage();
   const effectiveName = (supporterName || donorName || '').trim();
   const effectivePhone = (supporterPhone || donorPhone || '').trim();
   const effectiveNote = (supporterMessage || donorNote || '').trim();
@@ -356,7 +359,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
     return (
       <div className="p-5 text-center flex flex-col items-center justify-center gap-2 bg-white rounded-2xl border border-slate-200">
         <Loader2 className="w-6 h-6 animate-spin text-orange-600" />
-        <span className="text-xs text-slate-600 font-medium">جاري فحص اتصال بوابة PayPal الآمنة...</span>
+        <span className="text-xs text-slate-600 font-medium">{tr('جاري فحص اتصال بوابة PayPal الآمنة...', lang)}</span>
       </div>
     );
   }
@@ -366,10 +369,10 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
       <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 text-amber-900 space-y-2">
         <div className="flex items-center gap-2 font-bold text-xs">
           <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-          <span>بوابة PayPal تتطلب التهيئة من الإدارة العامة</span>
+          <span>{tr('بوابة PayPal تتطلب التهيئة من الإدارة العامة', lang)}</span>
         </div>
         <p className="text-[11px] text-amber-800 leading-relaxed">
-          يرجى من المشرف التوجه إلى: <strong>الإدارة العامة ← دعم المنصة ← بوابة بايبال (PayPal API Integration)</strong> للتحقق من إعدادات الاتصال.
+          {tr('يرجى من المشرف التوجه إلى: الإدارة العامة ← دعم المنصة ← بوابة بايبال (PayPal API Integration) للتحقق من إعدادات الاتصال.', lang)}
         </p>
       </div>
     );
@@ -381,7 +384,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white px-3.5 py-2 rounded-xl border border-slate-200">
         <div className="flex items-center gap-1.5 text-slate-700">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-          <span>تحقق آمن عبر الخادم (Backend) — لا تُعتمد العملية إلا بعد تأكيد PayPal</span>
+          <span>{tr('تحقق آمن عبر الخادم (Backend) — لا تُعتمد العملية إلا بعد تأكيد PayPal', lang)}</span>
         </div>
         <span
           className={`px-2.5 py-0.5 rounded-md font-bold text-[10px] ${
@@ -390,14 +393,14 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
               : 'bg-amber-100 text-amber-900 border border-amber-200'
           }`}
         >
-          {config.mode === 'live' ? 'وضع حقيقي (Live)' : 'وضع تجريبي (Sandbox)'}
+          {config.mode === 'live' ? tr('وضع حقيقي (Live)', lang) : tr('وضع تجريبي (Sandbox)', lang)}
         </span>
       </div>
 
       {currency === 'MAD' && (
         <div className="p-2.5 bg-sky-50 rounded-xl border border-sky-200 text-[11px] text-sky-900 flex items-center justify-between">
           <span>
-            المبلغ المطلوب: <strong>{amount} درهم مغربي</strong>
+            {tr('المبلغ المطلوب:', lang)} <strong>{amount} {tr('درهم مغربي', lang)}</strong>
           </span>
           <span className="text-sky-700 font-bold" dir="ltr">
             ≈ {targetAmount.toFixed(2)} USD
@@ -409,7 +412,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
         <div className="p-4 text-center flex flex-col items-center justify-center gap-2 bg-white rounded-2xl border border-slate-200">
           <Loader2 className="w-5 h-5 animate-spin text-orange-600" />
           <span className="text-xs text-slate-600">
-            جاري تحميل واجهة الدفع الآمنة (PayPal & البطاقات البنكية المدعومة)...
+            {tr('جاري تحميل واجهة الدفع الآمنة (PayPal & البطاقات البنكية المدعومة)...', lang)}
           </span>
         </div>
       )}
@@ -425,10 +428,10 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
         <div className="p-4 bg-orange-50 border border-orange-200 rounded-2xl text-center space-y-2 animate-pulse">
           <div className="flex items-center justify-center gap-2 text-orange-800 font-bold text-xs">
             <Loader2 className="w-4 h-4 animate-spin text-orange-600" />
-            <span>جاري تأكيد عملية الدفع والتحقق منها في خادم PayPal...</span>
+            <span>{tr('جاري تأكيد عملية الدفع والتحقق منها في خادم PayPal...', lang)}</span>
           </div>
           <p className="text-[10px] text-orange-700">
-            لا يتم اعتبار العملية ناجحة إلا بعد استلام تأكيد COMPLETED ومطابقة المبلغ والعملة على الخادم.
+            {tr('لا يتم اعتبار العملية ناجحة إلا بعد استلام تأكيد COMPLETED ومطابقة المبلغ والعملة على الخادم.', lang)}
           </p>
         </div>
       )}
@@ -443,7 +446,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
 
       <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-400 pt-1">
         <Lock className="w-3 h-3 text-slate-400" />
-        <span>تتم معالجة الدفع عبر PayPal والبطاقات البنكية المدعومة دون كشف مفاتيح الاعتماد السرية</span>
+        <span>{tr('تتم معالجة الدفع عبر PayPal والبطاقات البنكية المدعومة دون كشف مفاتيح الاعتماد السرية', lang)}</span>
       </div>
     </div>
   );

@@ -1,5 +1,7 @@
 import { FinancialOperation, OperationRevision, CurrentAdminSession, SubAdmin } from '../types';
 import { checkAdminPermission } from '../security';
+import { getStoredSettings } from '../storage';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 
 export interface ApiResponse<T = any> {
   success: boolean;
@@ -210,8 +212,12 @@ export async function apiUpdateOperationInPlace(
   // 3. Compute Differences for Detailed Revision History
   const changeSummary: string[] = [];
 
+  const resolvedTenantId = originalOp.tenantId || originalOp.associationId || session?.tenantId;
+  const opSettings = getStoredSettings(resolvedTenantId);
+  const currLabel = getCurrencyLabel(resolveAssociationCurrency(opSettings), 'ar');
+
   if (updatedFields.amount !== undefined && Number(updatedFields.amount) !== Number(originalOp.amount)) {
-    changeSummary.push(`تغيير المبلغ من ${Number(originalOp.amount).toLocaleString()} د.م إلى ${Number(updatedFields.amount).toLocaleString()} د.م`);
+    changeSummary.push(`تغيير المبلغ من ${Number(originalOp.amount).toLocaleString()} ${currLabel} إلى ${Number(updatedFields.amount).toLocaleString()} ${currLabel}`);
   }
 
   if (updatedFields.title && updatedFields.title !== originalOp.title) {

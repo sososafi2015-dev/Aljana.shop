@@ -26,6 +26,9 @@ import { BackToHomeButton } from './BackToHomeButton';
 import { isCurrentBalanceVisibleForUser } from '../utils/visibilityRules';
 import { calculateFinancials } from '../storage';
 import { calculateApprovedExpenses, UnifiedAssociationFinancials } from '../utils/transparencyUtils';
+import { SmartAmount } from './SmartAmount';
+import { getCurrencyLabel, resolveAssociationCurrency } from '../utils/currencyEngine';
+import { tr } from '../i18n/tr';
 
 interface FinancialDashboardProps {
   operations: FinancialOperation[];
@@ -61,6 +64,8 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
   unifiedFinancials,
 }) => {
   const t = translations[lang];
+  const assocCurrency = resolveAssociationCurrency(settings);
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
 
   const isBalanceVisible = isCurrentBalanceVisibleForUser({
     isAdmin: role === 'admin',
@@ -125,7 +130,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
         <BackToHomeButton
           onBack={onBackToHome}
           lang={lang}
-          currentPageTitle={t.financialTransparencyTitle || 'حساب الرصيد المالي'}
+          currentPageTitle={t.financialTransparencyTitle || tr('حساب الرصيد المالي', lang)}
           id="back-to-home-from-financials"
         />
       )}
@@ -190,13 +195,19 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
           </div>
           <div className="flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-black text-slate-900 font-mono tracking-tight">
-              +{totalIncomes.toLocaleString()}
+              <SmartAmount
+                amount={totalIncomes}
+                baseCurrencyCode={assocCurrency.code}
+                lang={lang}
+                sign="+"
+                layout="stacked"
+                equivalentClassName="text-xs font-bold text-emerald-700 mt-1"
+              />
             </span>
-            <span className="text-sm font-semibold text-emerald-700">{t.currencyShort}</span>
           </div>
           <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-            <span>مجموع الاشتراكات والمساهمات</span>
-            <span className="text-emerald-700 font-bold font-mono">{membersCount} منخرط</span>
+            <span>{tr('مجموع الاشتراكات والمساهمات', lang)}</span>
+            <span className="text-emerald-700 font-bold font-mono">{membersCount} {tr('منخرط', lang)}</span>
           </div>
         </motion.div>
 
@@ -215,14 +226,20 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
           </div>
           <div className="flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-black text-slate-900 font-mono tracking-tight">
-              -{totalExpenses.toLocaleString()}
+              <SmartAmount
+                amount={totalExpenses}
+                baseCurrencyCode={assocCurrency.code}
+                lang={lang}
+                sign="-"
+                layout="stacked"
+                equivalentClassName="text-xs font-bold text-rose-700 mt-1"
+              />
             </span>
-            <span className="text-sm font-semibold text-rose-700">{t.currencyShort}</span>
           </div>
           <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-            <span>مصاريف مشاريع العمل الخيري</span>
+            <span>{tr('مصاريف مشاريع العمل الخيري', lang)}</span>
             <span className="text-rose-700 font-bold font-mono">
-              {approvedExpensesInfo.approvedCompletedExpenses.length} عمليات
+              {approvedExpensesInfo.approvedCompletedExpenses.length} {tr('عمليات', lang)}
             </span>
           </div>
         </motion.div>
@@ -243,16 +260,21 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-3xl sm:text-4xl font-black text-white font-mono tracking-tight">
-                {currentBalance.toLocaleString()}
+                <SmartAmount
+                  amount={currentBalance}
+                  baseCurrencyCode={assocCurrency.code}
+                  lang={lang}
+                  layout="stacked"
+                  equivalentClassName="text-xs font-bold text-emerald-200 mt-1"
+                />
               </span>
-              <span className="text-sm font-bold text-emerald-300">{t.currencyShort}</span>
             </div>
             <div className="mt-3 pt-3 border-t border-white/15 flex items-center justify-between text-xs text-emerald-100">
               <span className="flex items-center gap-1">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
-                الرصيد الصافي بالخزينة
+                {tr('الرصيد الصافي بالخزينة', lang)}
               </span>
-              <span className="font-semibold text-emerald-200">محدث لحظيًا</span>
+              <span className="font-semibold text-emerald-200">{tr('محدث لحظيًا', lang)}</span>
             </div>
           </motion.div>
         )}
@@ -263,34 +285,34 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
         <div className="flex items-center gap-2 mb-3">
           <Sparkles className="w-4 h-4 text-emerald-400" />
           <h3 className="text-sm font-bold text-emerald-300">
-            مثال توضيحي مباشر لشفافية الحسابات (معادلة الرصيد):
+            {tr('مثال توضيحي مباشر لشفافية الحسابات (معادلة الرصيد):', lang)}
           </h3>
         </div>
         
         <div className={`grid grid-cols-1 sm:grid-cols-2 ${isBalanceVisible ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3 text-xs`}>
           <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700">
-            <span className="text-slate-400 block mb-1">1. مجموع الاشتراكات:</span>
+            <span className="text-slate-400 block mb-1">{tr('1. مجموع الاشتراكات:', lang)}</span>
             <span className="text-base font-bold text-emerald-400 font-mono">
-              +{totalIncomes.toLocaleString()} د.م
+              <SmartAmount amount={totalIncomes} baseCurrencyCode={assocCurrency.code} lang={lang} sign="+" />
             </span>
           </div>
           <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700">
-            <span className="text-slate-400 block mb-1">2. عملية تشجير:</span>
-            <span className="text-base font-bold text-rose-400 font-mono">-2,500 د.م</span>
+            <span className="text-slate-400 block mb-1">{tr('2. عملية تشجير:', lang)}</span>
+            <span className="text-base font-bold text-rose-400 font-mono">-2,500 {currLabel}</span>
           </div>
           <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700">
-            <span className="text-slate-400 block mb-1">3. شراء معدات:</span>
-            <span className="text-base font-bold text-rose-400 font-mono">-1,000 د.م</span>
+            <span className="text-slate-400 block mb-1">{tr('3. شراء معدات:', lang)}</span>
+            <span className="text-base font-bold text-rose-400 font-mono">-1,000 {currLabel}</span>
           </div>
           <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700">
-            <span className="text-slate-400 block mb-1">4. مساعدة اجتماعية:</span>
-            <span className="text-base font-bold text-rose-400 font-mono">-1,500 د.م</span>
+            <span className="text-slate-400 block mb-1">{tr('4. مساعدة اجتماعية:', lang)}</span>
+            <span className="text-base font-bold text-rose-400 font-mono">-1,500 {currLabel}</span>
           </div>
           {isBalanceVisible && (
             <div className="p-3 bg-emerald-950/80 rounded-xl border border-emerald-600/50">
-              <span className="text-emerald-300 block mb-1 font-bold">الرصيد الحالي المتبقي:</span>
+              <span className="text-emerald-300 block mb-1 font-bold">{tr('الرصيد الحالي المتبقي:', lang)}</span>
               <span className="text-base font-black text-emerald-200 font-mono">
-                = {currentBalance.toLocaleString()} د.م
+                = <SmartAmount amount={currentBalance} baseCurrencyCode={assocCurrency.code} lang={lang} />
               </span>
             </div>
           )}
@@ -299,7 +321,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
         <p className="text-[11px] text-slate-400 mt-3 flex items-center gap-1.5">
           <Info className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
           <span>
-            يتم خصم أي عملية خيرية فور تسجيلها مع رفع الوصل والفاتورة لضمان إطلاع جميع المنخرطين.
+            {tr('يتم خصم أي عملية خيرية فور تسجيلها مع رفع الوصل والفاتورة لضمان إطلاع جميع المنخرطين.', lang)}
           </span>
         </p>
       </div>
@@ -310,11 +332,11 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
           <div className="flex items-center gap-2">
             <PieChart className="w-5 h-5 text-emerald-700" />
             <h3 className="font-bold text-base text-slate-900">
-              توزيع المصاريف حسب مجالات العمل الخيري
+              {tr('توزيع المصاريف حسب مجالات العمل الخيري', lang)}
             </h3>
           </div>
           <span className="text-xs text-slate-500 font-mono">
-            المجموع: {totalExpenses.toLocaleString()} {t.currencyShort}
+            {tr('المجموع:', lang)} <SmartAmount amount={totalExpenses} baseCurrencyCode={assocCurrency.code} lang={lang} />
           </span>
         </div>
 
@@ -329,7 +351,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
                     key={cat}
                     style={{ width: `${pct}%` }}
                     className={`${getCategoryColor(cat)} transition-all`}
-                    title={`${getCategoryName(cat)}: ${amount} د.م (${pct.toFixed(1)}%)`}
+                    title={`${getCategoryName(cat)}: ${amount} ${currLabel} (${pct.toFixed(1)}%)`}
                   />
                 );
               })}
@@ -349,7 +371,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
                       <span className="text-[11px] font-mono text-slate-500 font-semibold">{pct.toFixed(0)}%</span>
                     </div>
                     <span className="text-sm font-black text-slate-900 font-mono">
-                      {amount.toLocaleString()} {t.currencyShort}
+                      <SmartAmount amount={amount} baseCurrencyCode={assocCurrency.code} lang={lang} layout="stacked" />
                     </span>
                   </div>
                 );
@@ -357,7 +379,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
             </div>
           </div>
         ) : (
-          <p className="text-xs text-slate-500 text-center py-4">لم يتم تسجيل أي مصاريف بعد</p>
+          <p className="text-xs text-slate-500 text-center py-4">{tr('لم يتم تسجيل أي مصاريف بعد', lang)}</p>
         )}
       </div>
     </div>

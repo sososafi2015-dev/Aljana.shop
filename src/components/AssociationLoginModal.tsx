@@ -28,6 +28,9 @@ import {
   resetPlatformOwnerPassword,
   getAllTenants 
 } from '../tenantStorage';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
+import { getLocalizedAssociationName, getLocalizedCityName } from '../utils/languageEngine';
 
 interface AssociationLoginModalProps {
   isOpen: boolean;
@@ -44,6 +47,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
   onOpenCreateWizard,
   onShowToast,
 }) => {
+  const { lang, dir } = useLanguage();
   // Mode: 'login' | 'forgot_password'
   const [mode, setMode] = useState<'login' | 'forgot_password'>('login');
 
@@ -95,12 +99,12 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
     const cleanPass = password.trim();
 
     if (!cleanId) {
-      setErrorMessage('يرجى إدخال اسم المستخدم الخاص بحسابك.');
+      setErrorMessage(tr('يرجى إدخال اسم المستخدم الخاص بحسابك.', lang));
       return;
     }
 
     if (!cleanPass) {
-      setErrorMessage('يرجى إدخال كلمة المرور.');
+      setErrorMessage(tr('يرجى إدخال كلمة المرور.', lang));
       return;
     }
 
@@ -116,16 +120,17 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
           return;
         }
         if (result.session) {
-          onShowToast(`تم تسجيل الدخول بنجاح! جاري تحويلك لمنصة «${result.tenant.name}»`, 'success');
+          const localizedTenantName = getLocalizedAssociationName(result.tenant, lang);
+          onShowToast(tr(`تم تسجيل الدخول بنجاح! جاري تحويلك لمنصة «${localizedTenantName}»`, lang), 'success');
           onLoginSuccess(result.tenant, result.session, result.role || 'admin');
           onClose();
           return;
         }
       }
-      setErrorMessage(result.error || 'فشل تسجيل الدخول. يرجى التحقق من صحة البيانات.');
+      setErrorMessage(tr(result.error || 'فشل تسجيل الدخول. يرجى التحقق من صحة البيانات.', lang));
     } catch (err) {
       console.error('[AssociationLoginModal] login error:', err);
-      setErrorMessage('حدث خطأ أثناء الاتصال بالخادم. يرجى إعادة المحاولة.');
+      setErrorMessage(tr('حدث خطأ أثناء الاتصال بالخادم. يرجى إعادة المحاولة.', lang));
     } finally {
       setIsLoading(false);
     }
@@ -138,7 +143,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
 
     const cleanId = resetIdentifier.trim();
     if (!cleanId) {
-      setResetErrorMessage('يرجى إدخال رقم الهاتف أو الاسم للبحث.');
+      setResetErrorMessage(tr('يرجى إدخال رقم الهاتف أو الاسم للبحث.', lang));
       return;
     }
 
@@ -153,10 +158,10 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
           city: res.city,
         });
       } else {
-        setResetErrorMessage(res.error || 'لم يتم العثور على أي جمعية مسجلة بهذه البيانات.');
+        setResetErrorMessage(tr(res.error || 'لم يتم العثور على أي جمعية مسجلة بهذه البيانات.', lang));
       }
     } catch (err) {
-      setResetErrorMessage('حدث خطأ أثناء البحث. يرجى المحاولة لاحقاً.');
+      setResetErrorMessage(tr('حدث خطأ أثناء البحث. يرجى المحاولة لاحقاً.', lang));
     } finally {
       setIsSearchingAccount(false);
     }
@@ -167,12 +172,12 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
     setResetErrorMessage(null);
 
     if (!newPassword || newPassword.length < 4) {
-      setResetErrorMessage('يجب أن تتكون كلمة المرور الجديدة من 4 خانات على الأقل.');
+      setResetErrorMessage(tr('يجب أن تتكون كلمة المرور الجديدة من 4 خانات على الأقل.', lang));
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      setResetErrorMessage('كلمتا المرور غير متطابقتين.');
+      setResetErrorMessage(tr('كلمتا المرور غير متطابقتين.', lang));
       return;
     }
 
@@ -180,16 +185,16 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
     try {
       const res = await resetPlatformOwnerPassword(resetIdentifier, newPassword);
       if (res.success) {
-        onShowToast('تم تحديث كلمة المرور بنجاح! يمكنك الآن تسجيل الدخول.', 'success');
+        onShowToast(tr('تم تحديث كلمة المرور بنجاح! يمكنك الآن تسجيل الدخول.', lang), 'success');
         // Pre-fill login with updated credentials
         setIdentifier(resetIdentifier);
         setPassword(newPassword);
         setMode('login');
       } else {
-        setResetErrorMessage(res.error || 'تعذر تحديث كلمة المرور.');
+        setResetErrorMessage(tr(res.error || 'تعذر تحديث كلمة المرور.', lang));
       }
     } catch (err) {
-      setResetErrorMessage('حدث خطأ أثناء تحديث كلمة المرور.');
+      setResetErrorMessage(tr('حدث خطأ أثناء تحديث كلمة المرور.', lang));
     } finally {
       setIsResetting(false);
     }
@@ -203,7 +208,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
         exit={{ opacity: 0, scale: 0.95, y: 15 }}
         transition={{ duration: 0.2 }}
         className="relative w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden my-8"
-        dir="rtl"
+        dir={dir}
       >
         {/* Modal Top Header with Brand Decoration */}
         <div className="relative bg-gradient-to-r from-emerald-800 via-emerald-700 to-teal-800 p-6 sm:p-7 text-white overflow-hidden">
@@ -223,7 +228,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
               <div>
                 <div className="flex items-center gap-2">
                   <span className="text-[11px] font-bold tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/30 text-emerald-200 border border-emerald-400/30 uppercase">
-                    SYOMAX منصة العمل الجمعوي
+                    {tr('SYOMAX منصة العمل الجمعوي', lang)}
                   </span>
                   <span className="flex h-2 w-2 relative">
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
@@ -231,7 +236,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                   </span>
                 </div>
                 <h3 className="text-xl sm:text-2xl font-black text-white mt-1">
-                  {mode === 'login' ? 'تسجيل الدخول إلى منصتك' : 'استعادة كلمة المرور'}
+                  {mode === 'login' ? tr('تسجيل الدخول إلى منصتك', lang) : tr('استعادة كلمة المرور', lang)}
                 </h3>
               </div>
             </div>
@@ -239,7 +244,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
             <button
               onClick={onClose}
               className="p-2 text-white/80 hover:text-white hover:bg-white/10 rounded-xl transition-all cursor-pointer"
-              aria-label="إغلاق"
+              aria-label={tr('إغلاق', lang)}
             >
               <X className="w-5 h-5" />
             </button>
@@ -247,8 +252,8 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
 
           <p className="text-xs sm:text-sm text-emerald-100/90 mt-3 leading-relaxed relative z-10">
             {mode === 'login'
-              ? 'أدخل اسم المستخدم وكلمة المرور اللذين حددتهما أثناء إنشاء المنصة للدخول مباشرة إلى حساب مدير الجمعية الخاص بك (أو بيانات المنخرط).'
-              : 'أدخل اسم المستخدم أو رقم الهاتف أو الاسم المسجل لجمعيتك لاسترجاع الحساب وتعيين كلمة مرور جديدة.'}
+              ? tr('أدخل اسم المستخدم وكلمة المرور اللذين حددتهما أثناء إنشاء المنصة للدخول مباشرة إلى حساب مدير الجمعية الخاص بك (أو بيانات المنخرط).', lang)
+              : tr('أدخل اسم المستخدم أو رقم الهاتف أو الاسم المسجل لجمعيتك لاسترجاع الحساب وتعيين كلمة مرور جديدة.', lang)}
           </p>
         </div>
 
@@ -273,10 +278,10 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                 <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <User className="w-3.5 h-3.5 text-emerald-600" />
-                    إدخال اسم المستخدم
+                    {tr('إدخال اسم المستخدم', lang)}
                   </span>
                   <span className="text-[10px] text-slate-500 font-normal">
-                    (مدير الجمعية أو المنخرط)
+                    {tr('(مدير الجمعية أو المنخرط)', lang)}
                   </span>
                 </label>
                 <div className="relative">
@@ -287,12 +292,12 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                       setIdentifier(e.target.value);
                       if (errorMessage) setErrorMessage(null);
                     }}
-                    placeholder="أدخل اسم المستخدم الخاص بحسابك"
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all placeholder:text-slate-500 pr-10"
+                    placeholder={tr('أدخل اسم المستخدم الخاص بحسابك', lang)}
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all placeholder:text-slate-500 ps-10"
                     disabled={isLoading}
                     autoFocus
                   />
-                  <div className="absolute top-3.5 right-3 text-slate-500 pointer-events-none">
+                  <div className="absolute top-3.5 start-3 text-slate-500 pointer-events-none">
                     <User className="w-4 h-4" />
                   </div>
                 </div>
@@ -303,7 +308,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                     <Lock className="w-3.5 h-3.5 text-emerald-600" />
-                    كلمة المرور
+                    {tr('كلمة المرور', lang)}
                   </label>
                   <button
                     type="button"
@@ -314,7 +319,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                     }}
                     className="text-xs font-semibold text-emerald-600 hover:text-emerald-800 hover:underline cursor-pointer transition-colors"
                   >
-                    نسيت كلمة المرور؟
+                    {tr('نسيت كلمة المرور؟', lang)}
                   </button>
                 </div>
                 <div className="relative">
@@ -326,16 +331,16 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                       if (errorMessage) setErrorMessage(null);
                     }}
                     placeholder="••••••••"
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all placeholder:text-slate-500 pr-10 pl-11"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all placeholder:text-slate-500 ps-10 pe-11"
                     disabled={isLoading}
                   />
-                  <div className="absolute top-3.5 right-3 text-slate-500 pointer-events-none">
+                  <div className="absolute top-3.5 start-3 text-slate-500 pointer-events-none">
                     <Lock className="w-4 h-4" />
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute top-3 left-3 text-slate-500 hover:text-slate-600 p-0.5 rounded cursor-pointer"
+                    className="absolute top-3 end-3 text-slate-500 hover:text-slate-600 p-0.5 rounded cursor-pointer"
                     tabIndex={-1}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -352,13 +357,13 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                 {isLoading ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                    <span>جاري التحقق والتعرف على منصتك...</span>
+                    <span>{tr('جاري التحقق والتعرف على منصتك...', lang)}</span>
                   </>
                 ) : (
                   <>
                     <LogIn className="w-4 h-4 text-white" />
-                    <span>دخول إلى منصتي</span>
-                    <ArrowLeft className="w-4 h-4 text-emerald-200" />
+                    <span>{tr('دخول إلى منصتي', lang)}</span>
+                    <ArrowLeft className={`w-4 h-4 text-emerald-200 ${lang === 'ar' ? '' : 'rotate-180'}`} />
                   </>
                 )}
               </button>
@@ -366,7 +371,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
               {/* Data Isolation Guarantee Badge */}
               <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center gap-2 text-[11px] text-slate-600 font-medium">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>نظام عزل مشدد: دخولك ينقلك حصرياً إلى قاعدة بيانات جمعيتك المستقلة</span>
+                <span>{tr('نظام عزل مشدد: دخولك ينقلك حصرياً إلى قاعدة بيانات جمعيتك المستقلة', lang)}</span>
               </div>
 
               {/* Divider & Option to Create New Association */}
@@ -375,7 +380,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                   <div className="w-full border-t border-slate-200" />
                 </div>
                 <div className="relative flex justify-center text-xs uppercase">
-                  <span className="bg-white px-3 text-slate-500 font-semibold">أو</span>
+                  <span className="bg-white px-3 text-slate-500 font-semibold">{tr('أو', lang)}</span>
                 </div>
               </div>
 
@@ -387,10 +392,10 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                   </div>
                   <div>
                     <h4 className="text-xs sm:text-sm font-bold text-slate-900">
-                      لا تملك منصة لجمعيتك بعد؟
+                      {tr('لا تملك منصة لجمعيتك بعد؟', lang)}
                     </h4>
                     <p className="text-[11px] text-slate-600">
-                      احصل على منصة إلكترونية مستقلة لجمعيتك في دقيقة واحدة
+                      {tr('احصل على منصة إلكترونية مستقلة لجمعيتك في دقيقة واحدة', lang)}
                     </p>
                   </div>
                 </div>
@@ -404,7 +409,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                   className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs rounded-xl shadow-xs hover:shadow-md transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
                   <PlusCircle className="w-3.5 h-3.5" />
-                  <span>إنشاء منصة</span>
+                  <span>{tr('إنشاء منصة', lang)}</span>
                 </button>
               </div>
             </form>
@@ -424,13 +429,13 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
                       <Phone className="w-3.5 h-3.5 text-emerald-600" />
-                      رقم الهاتف أو الإسم المسجل للجمعية
+                      {tr('رقم الهاتف أو الإسم المسجل للجمعية', lang)}
                     </label>
                     <input
                       type="text"
                       value={resetIdentifier}
                       onChange={(e) => setResetIdentifier(e.target.value)}
-                      placeholder="مثال: 0612458765 أو أحمد المنصوري"
+                      placeholder={tr('مثال: 0612458765 أو أحمد المنصوري', lang)}
                       className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-emerald-500 transition-all placeholder:text-slate-500"
                       disabled={isSearchingAccount}
                       autoFocus
@@ -445,12 +450,12 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                     {isSearchingAccount ? (
                       <>
                         <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                        <span>جاري البحث عن الجمعية...</span>
+                        <span>{tr('جاري البحث عن الجمعية...', lang)}</span>
                       </>
                     ) : (
                       <>
-                        <span>التحقق والبحث عن المنصة</span>
-                        <ArrowLeft className="w-4 h-4" />
+                        <span>{tr('التحقق والبحث عن المنصة', lang)}</span>
+                        <ArrowLeft className={`w-4 h-4 ${lang === 'ar' ? '' : 'rotate-180'}`} />
                       </>
                     )}
                   </button>
@@ -463,12 +468,12 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                     <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
                     <div className="text-xs text-slate-800">
                       <div className="font-bold text-emerald-900 text-sm">
-                        تم العثور على منصة جمعيتك بنجاح!
+                        {tr('تم العثور على منصة جمعيتك بنجاح!', lang)}
                       </div>
                       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-slate-600">
-                        <span>الجمعية: <strong>{accountFoundInfo.associationName}</strong></span>
-                        <span>المسؤول: <strong>{accountFoundInfo.ownerName}</strong></span>
-                        {accountFoundInfo.city && <span>المدينة: <strong>{accountFoundInfo.city}</strong></span>}
+                        <span>{tr('الجمعية:', lang)} <strong>{accountFoundInfo.associationName}</strong></span>
+                        <span>{tr('المسؤول:', lang)} <strong>{accountFoundInfo.ownerName}</strong></span>
+                        {accountFoundInfo.city && <span>{tr('المدينة:', lang)} <strong>{getLocalizedCityName(accountFoundInfo.city, '', lang)}</strong></span>}
                       </div>
                     </div>
                   </div>
@@ -476,7 +481,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
                       <Lock className="w-3.5 h-3.5 text-emerald-600" />
-                      كلمة المرور الجديدة
+                      {tr('كلمة المرور الجديدة', lang)}
                     </label>
                     <div className="relative">
                       <input
@@ -491,7 +496,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setShowNewPassword(!showNewPassword)}
-                        className="absolute top-3 left-3 text-slate-500 hover:text-slate-600 p-0.5 rounded cursor-pointer"
+                        className="absolute top-3 end-3 text-slate-500 hover:text-slate-600 p-0.5 rounded cursor-pointer"
                         tabIndex={-1}
                       >
                         {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -502,7 +507,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
                       <Lock className="w-3.5 h-3.5 text-emerald-600" />
-                      تأكيد كلمة المرور الجديدة
+                      {tr('تأكيد كلمة المرور الجديدة', lang)}
                     </label>
                     <input
                       type={showNewPassword ? 'text' : 'password'}
@@ -522,12 +527,12 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                     {isResetting ? (
                       <>
                         <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                        <span>جاري حفظ كلمة المرور...</span>
+                        <span>{tr('جاري حفظ كلمة المرور...', lang)}</span>
                       </>
                     ) : (
                       <>
                         <CheckCircle2 className="w-4 h-4 text-white" />
-                        <span>حفظ كلمة المرور والعودة للدخول</span>
+                        <span>{tr('حفظ كلمة المرور والعودة للدخول', lang)}</span>
                       </>
                     )}
                   </button>
@@ -543,8 +548,8 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                 }}
                 className="w-full py-2.5 text-slate-600 hover:text-slate-900 text-xs font-semibold rounded-xl hover:bg-slate-100 transition-all flex items-center justify-center gap-1.5 cursor-pointer mt-2"
               >
-                <ArrowRight className="w-4 h-4" />
-                <span>العودة إلى تسجيل الدخول</span>
+                <ArrowRight className={`w-4 h-4 ${lang === 'ar' ? '' : 'rotate-180'}`} />
+                <span>{tr('العودة إلى تسجيل الدخول', lang)}</span>
               </button>
             </div>
           )}

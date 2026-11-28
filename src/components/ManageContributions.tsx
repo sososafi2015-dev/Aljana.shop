@@ -39,6 +39,7 @@ import {
   ContributionStatus,
   ContributionCategory,
   PaymentMethodType,
+  AssociationSettings,
 } from '../types';
 import { translations } from '../translations';
 import { isUnpaidContributionStatus } from '../storage';
@@ -46,6 +47,8 @@ import {
   calculateUnifiedAssociationFinancials,
   UnifiedAssociationFinancials,
 } from '../utils/transparencyUtils';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 
 interface ManageContributionsProps {
   contributions: MemberContribution[];
@@ -56,6 +59,7 @@ interface ManageContributionsProps {
   operations: FinancialOperation[];
   tenantId?: string;
   unifiedFinancials?: UnifiedAssociationFinancials;
+  settings?: AssociationSettings;
   lang: Language;
   onAddContribution: (contribution: Omit<MemberContribution, 'id' | 'createdAt'>) => void;
   onUpdateContributionStatus: (id: string, status: ContributionStatus) => void;
@@ -75,6 +79,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
   operations,
   tenantId,
   unifiedFinancials: propUnifiedFinancials,
+  settings,
   lang,
   onAddContribution,
   onUpdateContributionStatus,
@@ -85,6 +90,8 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
   canDelete = false,
 }) => {
   const t = translations[lang] as any;
+  const assocCurrency = useMemo(() => resolveAssociationCurrency(settings), [settings]);
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
 
   // Filters & State
   const [searchTerm, setSearchTerm] = useState('');
@@ -285,7 +292,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
 
   // Export CSV
   const handleExportCSV = () => {
-    const headers = ['رقم المساهمة', 'رقم العضوية', 'اسم المنخرط', 'المبلغ (د.م)', 'نوع المساهمة', 'طريقة الدفع', 'الحالة', 'التاريخ', 'الوقت', 'ملاحظات'];
+    const headers = ['رقم المساهمة', 'رقم العضوية', 'اسم المنخرط', `المبلغ (${currLabel})`, 'نوع المساهمة', 'طريقة الدفع', 'الحالة', 'التاريخ', 'الوقت', 'ملاحظات'];
     const rows = filteredContributions.map(c => [
       `"${c.id}"`,
       `"${c.memberCode}"`,
@@ -447,8 +454,14 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
             <span className="text-xs text-emerald-800 font-semibold block">
               {t.currentBalance || 'الرصيد المالي الحالي للجمعية'}
             </span>
-            <div className="text-xl sm:text-2xl font-black text-emerald-950 mt-1 font-mono">
-              {currentAssociationBalance.toLocaleString()} <span className="text-xs font-normal text-emerald-700">{t.currencyShort || 'د.م'}</span>
+            <div className="mt-1">
+              <SmartAmount
+                amount={currentAssociationBalance}
+                baseCurrencyCode={assocCurrency.code}
+                layout="stacked"
+                primaryClassName="text-xl sm:text-2xl font-black text-emerald-950 font-mono"
+                secondaryClassName="text-[11px] text-emerald-700 font-semibold mt-0.5 block"
+              />
             </div>
           </div>
 
@@ -456,8 +469,14 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
             <span className="text-xs text-teal-800 font-semibold block">
               {t.totalContributionsCollected || 'إجمالي المساهمات المستخلصة'}
             </span>
-            <div className="text-xl sm:text-2xl font-black text-teal-950 mt-1 font-mono">
-              {totalAmount.toLocaleString()} <span className="text-xs font-normal text-teal-700">{t.currencyShort || 'د.م'}</span>
+            <div className="mt-1">
+              <SmartAmount
+                amount={totalAmount}
+                baseCurrencyCode={assocCurrency.code}
+                layout="stacked"
+                primaryClassName="text-xl sm:text-2xl font-black text-teal-950 font-mono"
+                secondaryClassName="text-[11px] text-teal-700 font-semibold mt-0.5 block"
+              />
             </div>
           </div>
 
@@ -597,8 +616,14 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                       </td>
 
                       {/* Amount */}
-                      <td className="py-3 px-4 font-mono font-bold text-emerald-700 text-sm whitespace-nowrap">
-                        {item.amount.toLocaleString()} {t.currencyShort || 'د.م'}
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <SmartAmount
+                          amount={item.amount}
+                          baseCurrencyCode={assocCurrency.code}
+                          layout="stacked"
+                          primaryClassName="font-mono font-bold text-emerald-700 text-sm"
+                          secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                        />
                       </td>
 
                       {/* Category */}
@@ -741,7 +766,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                 {/* Amount */}
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-slate-700">
-                    المبلغ (بالدرهم المغربي) <span className="text-rose-500">*</span>
+                    المبلغ ({assocCurrency.nameAr}) <span className="text-rose-500">*</span>
                   </label>
                   <div className="relative">
                     <input
@@ -751,13 +776,18 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                       step="any"
                       value={formAmount}
                       onChange={(e) => setFormAmount(e.target.value === '' ? '' : Number(e.target.value))}
-                      className="w-full pl-12 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500 font-mono font-bold bg-slate-50 focus:bg-white text-slate-900"
+                      className="w-full pl-14 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500 font-mono font-bold bg-slate-50 focus:bg-white text-slate-900"
                       placeholder="1000"
                     />
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
-                      {t.currencyShort || 'د.م'}
+                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500">
+                      {currLabel}
                     </span>
                   </div>
+                  {Number(formAmount) > 0 && (
+                    <div className="text-[11px] text-slate-500">
+                      <SmartAmount amount={Number(formAmount)} baseCurrencyCode={assocCurrency.code} layout="inline" />
+                    </div>
+                  )}
                 </div>
 
                 {/* Grid: Category & Payment Method */}
@@ -890,7 +920,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
               </div>
 
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                هل أنت متأكد من حذف مساهمة المنخرط <strong className="text-slate-900">{contributionToDelete.memberName}</strong> بقيمة <strong className="text-emerald-700 font-mono">{contributionToDelete.amount} د.م</strong> المسجلة بتاريخ {contributionToDelete.date}؟
+                هل أنت متأكد من حذف مساهمة المنخرط <strong className="text-slate-900">{contributionToDelete.memberName}</strong> بقيمة <strong className="text-emerald-700 font-mono">{contributionToDelete.amount.toLocaleString()} {currLabel}</strong> المسجلة بتاريخ {contributionToDelete.date}؟
               </p>
 
               <div className="flex items-center justify-end gap-3 pt-2">
@@ -940,7 +970,14 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                       مراجعة صورة إثبات الدفع (التحويل البنكي)
                     </h4>
                     <p className="text-xs text-emerald-100 mt-0.5">
-                      المتبرع: {previewProofContrib.memberName} — المبلغ: {previewProofContrib.amount.toLocaleString()} {t.currencyShort || 'د.م'}
+                      المتبرع: {previewProofContrib.memberName} — المبلغ:{' '}
+                      <SmartAmount
+                        amount={previewProofContrib.amount}
+                        baseCurrencyCode={assocCurrency.code}
+                        layout="inline"
+                        primaryClassName="font-bold text-white"
+                        secondaryClassName="text-emerald-200"
+                      />
                     </p>
                   </div>
                 </div>

@@ -27,6 +27,13 @@ import {
 } from '../paymentStorage';
 import { getTenantById, syncTenantsFromBackend } from '../tenantStorage';
 import { PaymentMethodModal } from './PaymentMethodModal';
+import { useLanguage } from '../context/LanguageContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import {
+  getLocalizedAssociationName,
+  getLocalizedCityName,
+  getLocalizedCountryName,
+} from '../utils/languageEngine';
 
 interface PlatformActivationScreenProps {
   tenant: AssociationTenant;
@@ -43,6 +50,7 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
   onLogout,
   onActivated,
 }) => {
+  const { lang, dir, tr, formatDate } = useLanguage();
   const [settings, setSettings] = useState<PlatformPaymentSettings>(() => getPlatformPaymentSettings());
   const feeInfo = getActivationFeeForCountry(tenant.country, settings);
   
@@ -113,40 +121,49 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
   const isPending = latestPayment?.status === 'pending';
   const isVerified = latestPayment?.status === 'verified' || Boolean(currentTenant.paymentVerified && currentTenant.status !== 'active');
   const isRejected = latestPayment?.status === 'rejected';
-  const isConfirmed = latestPayment?.status === 'confirmed' || currentTenant.status === 'active';
   const isWaitingActivation = isPending || isVerified || (currentTenant.status === 'pending_activation' && Boolean(latestPayment) && !isRejected);
 
+  const defaultNoticeLocalized =
+    lang === 'fr'
+      ? 'Une fois créée, votre plateforme reste « En attente de paiement ». Après envoi du justificatif, elle passe « En cours de vérification » jusqu’à validation finale par l’administration générale.'
+      : lang === 'en'
+      ? 'After creation, your platform remains "Pending Payment". Once you submit the payment receipt, it moves to "Under Review" until final approval unlocks your dashboard.'
+      : (settings.activationNoticeText || DEFAULT_ACTIVATION_NOTICE_TEXT);
+
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-900 via-indigo-950 to-slate-950 text-slate-100 flex flex-col justify-between py-8 px-4 font-sans" dir="rtl">
+    <div className="min-h-screen bg-gradient-to-b from-slate-900 via-indigo-950 to-slate-950 text-slate-100 flex flex-col justify-between py-8 px-4 font-sans" dir={dir}>
       
       {/* Top Bar */}
-      <header className="w-full max-w-5xl mx-auto flex items-center justify-between pb-6 border-b border-white/10">
+      <header className="w-full max-w-5xl mx-auto flex items-center justify-between flex-wrap gap-3 pb-6 border-b border-white/10">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300">
             <Globe className="w-5 h-5" />
           </div>
           <div>
-            <span className="text-xs font-bold text-indigo-300 block">SYOMAX منصة العمل الجمعوي</span>
-            <span className="text-sm font-semibold text-white truncate max-w-xs">{tenant.name}</span>
+            <span className="text-xs font-bold text-indigo-300 block">{tr('SYOMAX منصة العمل الجمعوي')}</span>
+            <span className="text-sm font-semibold text-white truncate max-w-xs">
+              {getLocalizedAssociationName(currentTenant, lang)}
+            </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <LanguageSwitcher variant="indigo" compact id="btn-activation-language-switcher" />
           {onLogout && (
             <button
               onClick={onLogout}
               className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-white/80 hover:text-white text-xs font-semibold border border-white/10 transition-colors flex items-center gap-1.5"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>تسجيل الخروج</span>
+              <span>{tr('تسجيل الخروج')}</span>
             </button>
           )}
           <button
             onClick={onBackToPortal}
             className="px-4 py-2 rounded-xl bg-indigo-600/80 hover:bg-indigo-600 text-white text-xs font-semibold border border-indigo-400/30 transition-all flex items-center gap-1.5 shadow-sm"
           >
-            <ArrowRight className="w-3.5 h-3.5" />
-            <span>البوابة الرئيسية</span>
+            <ArrowRight className="w-3.5 h-3.5 ltr:rotate-180" />
+            <span>{tr('البوابة الرئيسية')}</span>
           </button>
         </div>
       </header>
@@ -173,45 +190,39 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
             </div>
 
             <div className="flex items-center justify-center gap-2 flex-wrap">
-              <span className={`inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-black border ${
-                isWaitingActivation
-                  ? 'bg-amber-100 text-amber-900 border-amber-300'
-                  : 'bg-amber-100 text-amber-900 border-amber-300'
-              }`}>
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-black border bg-amber-100 text-amber-900 border-amber-300">
                 <span className="w-2 h-2 rounded-full animate-ping bg-amber-600" />
-                {isWaitingActivation ? 'حالة المنصة: قيد مراجعة الدفع ⏳' : 'حالة المنصة: في انتظار الدفع'}
+                {isWaitingActivation ? tr('حالة المنصة: قيد مراجعة الدفع ⏳') : tr('حالة المنصة: في انتظار الدفع')}
               </span>
               {isVerified && (
                 <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  تم التحقق من الدفع • بانتظار موافقة الإدارة العامة للتفعيل
+                  {tr('تم التحقق من الدفع ✓')}
                 </span>
               )}
             </div>
 
             <h1 className="text-2xl md:text-3xl font-extrabold text-slate-900">
               {isWaitingActivation
-                ? 'تم إرسال وصل الدفع — منصتك الآن في حالة «قيد مراجعة الدفع»'
+                ? tr('تم إرسال وصل الدفع — منصتك الآن في حالة «قيد مراجعة الدفع»')
                 : isNewlyCreated
-                ? 'تم إنشاء منصتك بنجاح — الحالة الحالية: «في انتظار الدفع»'
-                : 'منصتك في حالة «في انتظار الدفع» لتسديد الاشتراك'}
+                ? tr('تم إنشاء منصتك بنجاح — الحالة الحالية: «في انتظار الدفع»')
+                : tr('منصتك في حالة «في انتظار الدفع» لتسديد الاشتراك')}
             </h1>
 
             <p className="text-sm md:text-base text-slate-700 max-w-2xl mx-auto leading-relaxed font-medium">
               {isWaitingActivation
-                ? 'انتقلت حالة منصتك إلى «قيد مراجعة الدفع» بعد تأكيد إرسال وصل الدفع. لا يتم تفعيل المنصة إلا بعد التحقق من صحة الوصل والحصول على موافقة الإدارة العامة للمنصة الرئيسية.'
-                : (settings.activationNoticeText || DEFAULT_ACTIVATION_NOTICE_TEXT)}
+                ? tr('شكراً لك. تم حفظ وصل الدفع بنجاح، والطلب الآن «قيد مراجعة الدفع». ستقوم الإدارة العامة بالتحقق من صحة الوصل واعتماد الدفع للموافقة على تفعيل المنصة.')
+                : defaultNoticeLocalized}
             </p>
           </div>
 
-          {/* Access Restriction Security Notice (Requirement 1 & 3) */}
+          {/* Access Restriction Security Notice */}
           <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-4 mb-6 flex items-start gap-3">
             <Lock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
             <div className="text-xs text-amber-950 leading-relaxed space-y-1">
-              <div className="font-black text-amber-900">نظام الدفع والتفعيل الإلزامي:</div>
-              <p>
-                {settings.activationNoticeText || DEFAULT_ACTIVATION_NOTICE_TEXT}
-              </p>
+              <div className="font-black text-amber-900">{tr('نظام الدفع والتفعيل الإلزامي:')}</div>
+              <p>{defaultNoticeLocalized}</p>
             </div>
           </div>
 
@@ -227,11 +238,17 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                   <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] text-white ${!isWaitingActivation ? 'bg-amber-600' : 'bg-emerald-600'}`}>
                     {isWaitingActivation ? '✓' : '1'}
                   </span>
-                  <span>في انتظار الدفع</span>
+                  <span>{tr('في انتظار الدفع')}</span>
                 </span>
-                {!isWaitingActivation && <span className="text-[10px] font-bold bg-amber-200 px-2 py-0.5 rounded-full">الحالة الحالية</span>}
+                {!isWaitingActivation && <span className="text-[10px] font-bold bg-amber-200 px-2 py-0.5 rounded-full">{tr('الحالة الحالية')}</span>}
               </div>
-              <p className="text-[11px] opacity-90">بعد تأكيد إنشاء المنصة تبقى في انتظار تسديد الاشتراك ({feeInfo.amount} {feeInfo.currency}).</p>
+              <p className="text-[11px] opacity-90">
+                {lang === 'fr'
+                  ? `En attente du paiement d’activation (${feeInfo.amount} ${feeInfo.currency}).`
+                  : lang === 'en'
+                  ? `Awaiting subscription payment (${feeInfo.amount} ${feeInfo.currency}).`
+                  : `بعد تأكيد إنشاء المنصة تبقى في انتظار تسديد الاشتراك (${feeInfo.amount} ${feeInfo.currency}).`}
+              </p>
             </div>
 
             <div className={`p-3.5 rounded-2xl border-2 transition-all ${
@@ -244,11 +261,17 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                   <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] ${isWaitingActivation ? 'bg-amber-600 text-white' : 'bg-slate-200 text-slate-700'}`}>
                     2
                   </span>
-                  <span>قيد مراجعة الدفع</span>
+                  <span>{tr('قيد المراجعة')}</span>
                 </span>
-                {isWaitingActivation && <span className="text-[10px] font-bold bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full">الحالة الحالية</span>}
+                {isWaitingActivation && <span className="text-[10px] font-bold bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full">{tr('الحالة الحالية')}</span>}
               </div>
-              <p className="text-[11px] opacity-90">بعد إرسال وصل الدفع تنتقل إلى مراجعة الوصل والتحقق من صحة الدفع وموافقة الإدارة العامة.</p>
+              <p className="text-[11px] opacity-90">
+                {lang === 'fr'
+                  ? 'Après l’envoi du justificatif, votre paiement est vérifié par l’administration.'
+                  : lang === 'en'
+                  ? 'After submitting the receipt, our team verifies your payment for approval.'
+                  : 'بعد إرسال وصل الدفع تنتقل إلى مراجعة الوصل والتحقق من صحة الدفع وموافقة الإدارة العامة.'}
+              </p>
             </div>
 
             <div className="p-3.5 rounded-2xl border-2 bg-slate-50 border-slate-200 text-slate-500">
@@ -257,10 +280,12 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                   <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center text-[11px]">
                     3
                   </span>
-                  <span>مفعّلة</span>
+                  <span>{tr('مفعّلة')}</span>
                 </span>
               </div>
-              <p className="text-[11px] opacity-90">بعد موافقة الإدارة العامة تتغير الحالة إلى «مفعّلة» ويُسمح بالدخول للوحة الإدارة.</p>
+              <p className="text-[11px] opacity-90">
+                {tr('بعد موافقة الإدارة العامة تتغير الحالة إلى «مفعّلة» ويُسمح بالدخول للوحة الإدارة.')}
+              </p>
             </div>
           </div>
 
@@ -269,26 +294,24 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-lg font-bold text-slate-900">{currentTenant.name}</h3>
+                  <h3 className="text-lg font-bold text-slate-900">
+                    {getLocalizedAssociationName(currentTenant, lang)}
+                  </h3>
                   <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 font-medium">
-                    {currentTenant.country}
+                    {getLocalizedCountryName(currentTenant.country, lang)}
                   </span>
                 </div>
-                {currentTenant.nameFr && (
+                {currentTenant.nameFr && lang === 'ar' && (
                   <p className="text-xs text-slate-500 mt-0.5" dir="ltr">{currentTenant.nameFr}</p>
                 )}
               </div>
 
               {/* Status Badge */}
-              <div className="text-right sm:text-left shrink-0">
-                <span className="text-[11px] text-slate-400 block mb-0.5">حالة المنصة الحالية</span>
-                <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
-                  isWaitingActivation
-                    ? 'bg-amber-100 text-amber-900 border-amber-300'
-                    : 'bg-amber-100 text-amber-800 border-amber-300'
-                }`}>
+              <div className="text-start sm:text-end shrink-0">
+                <span className="text-[11px] text-slate-400 block mb-0.5">{tr('حالة المنصة الحالية')}</span>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border bg-amber-100 text-amber-900 border-amber-300">
                   <span className={`w-2 h-2 rounded-full animate-ping ${isWaitingActivation ? 'bg-amber-600' : 'bg-amber-500'}`} />
-                  {isWaitingActivation ? 'قيد مراجعة الدفع ⏳' : 'في انتظار الدفع'}
+                  {isWaitingActivation ? tr('قيد مراجعة الدفع ⏳') : tr('في انتظار الدفع')}
                 </span>
               </div>
             </div>
@@ -297,11 +320,11 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 text-xs text-slate-600">
               <div className="flex items-center gap-2">
                 <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
-                <span>المدينة: <strong>{currentTenant.city}</strong></span>
+                <span>{tr('المدينة:')} <strong>{getLocalizedCityName(currentTenant.city, currentTenant.country, lang)}</strong></span>
               </div>
               <div className="flex items-center gap-2">
                 <User className="w-4 h-4 text-slate-400 shrink-0" />
-                <span>المسؤول: <strong>{currentTenant.ownerName}</strong></span>
+                <span>{tr('المسؤول:')} <strong>{currentTenant.ownerName}</strong></span>
               </div>
               <div className="flex items-center gap-2">
                 <Phone className="w-4 h-4 text-slate-400 shrink-0" />
@@ -318,7 +341,7 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                   <FileText className="w-5 h-5 text-indigo-600" />
                 </div>
                 <div>
-                  <span className="font-bold text-slate-800 block">وثيقة إثبات ترخيص الجمعية:</span>
+                  <span className="font-bold text-slate-800 block">{tr('وثيقة إثبات ترخيص الجمعية:')}</span>
                   <span className="text-slate-500 text-[11px] font-mono">{tenant.legalDocument.fileName} ({tenant.legalDocument.fileSizeFormatted})</span>
                 </div>
               </div>
@@ -331,10 +354,10 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                     : 'bg-amber-100 text-amber-900 border-amber-300'
                 }`}>
                   {tenant.legalDocument.status === 'approved'
-                    ? '✓ وثيقة معتمدة ومقبولة'
+                    ? tr('✓ وثيقة معتمدة ومقبولة')
                     : tenant.legalDocument.status === 'rejected'
-                    ? '✗ وثيقة مرفوضة'
-                    : '⏳ وثيقة الترخيص قيد مراجعة الإدارة العامة'}
+                    ? tr('✗ وثيقة مرفوضة')
+                    : tr('⏳ وثيقة الترخيص قيد مراجعة الإدارة العامة')}
                 </span>
               </div>
             </div>
@@ -346,18 +369,22 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
               
               <div>
                 <span className="text-xs font-bold text-indigo-700 block mb-1">
-                  رسوم تفعيل المنصة الرسمية
+                  {lang === 'fr' ? 'Frais d’activation officiels' : lang === 'en' ? 'Official Activation Fee' : 'رسوم تفعيل المنصة الرسمية'}
                 </span>
                 <div className="flex items-baseline gap-2">
                   <span className="text-3xl font-black text-indigo-900 tracking-tight font-mono">
                     {feeInfo.amount.toLocaleString()}
                   </span>
                   <span className="text-base font-bold text-indigo-700">
-                    {feeInfo.currencyNameAr} ({feeInfo.currency})
+                    {lang === 'ar' ? `${feeInfo.currencyNameAr} (${feeInfo.currency})` : feeInfo.currency}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
-                  دفعة تفعيل موحدة تمنحكم الاستفادة الكاملة من كافة خصائص ومميزات المنصة الذكية.
+                  {lang === 'fr'
+                    ? 'Frais d’activation uniques donnant accès à toutes les fonctionnalités intelligentes.'
+                    : lang === 'en'
+                    ? 'One-time activation payment unlocking all smart association features.'
+                    : 'دفعة تفعيل موحدة تمنحكم الاستفادة الكاملة من كافة خصائص ومميزات المنصة الذكية.'}
                 </p>
               </div>
 
@@ -370,7 +397,11 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                 >
                   <CreditCard className="w-5 h-5" />
                   <span>
-                    {isRejected ? 'إعادة تسديد الاشتراك وتأكيد الدفع' : isWaitingActivation ? 'عرض تفاصيل طلب الاشتراك والدفع' : 'تسديد مبلغ الاشتراك وتفعيل المنصة'}
+                    {isRejected
+                      ? tr('إعادة تسديد الاشتراك وتأكيد الدفع')
+                      : isWaitingActivation
+                        ? tr('عرض تفاصيل طلب الاشتراك والدفع')
+                        : tr('تسديد مبلغ الاشتراك وتفعيل المنصة')}
                   </span>
                 </button>
               </div>
@@ -396,8 +427,8 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                       )}
                       <h4 className="font-bold text-sm">
                         {isVerified
-                          ? 'تم التحقق من صحة الدفع إدارياً — بانتظار التفعيل النهائي للمنصة'
-                          : 'تم إرسال وصل الدفع بنجاح — حالة الطلب الآن «قيد مراجعة الدفع»'}
+                          ? tr('تم التحقق من صحة الدفع إدارياً — بانتظار التفعيل النهائي للمنصة')
+                          : tr('تم إرسال وصل الدفع بنجاح — حالة الطلب الآن «قيد مراجعة الدفع»')}
                       </h4>
                     </div>
                     <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
@@ -405,17 +436,21 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                         ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
                         : 'bg-amber-200 text-amber-900 border-amber-300'
                     }`}>
-                      {isVerified ? 'تم التحقق من الدفع ✓' : 'قيد مراجعة الدفع ⏳'}
+                      {isVerified ? tr('تم التحقق من الدفع ✓') : tr('قيد مراجعة الدفع ⏳')}
                     </span>
                   </div>
                   <p className="text-xs leading-relaxed opacity-90">
                     {isVerified
-                      ? 'تمت مراجعة طلب الاشتراك والتحقق من صحة الوصل من طرف الإدارة العامة بنجاح. سيتم فتح لوحة إدارة المنصة فور صدور قرار التفعيل الإداري لتصبح الحالة «مفعّلة».'
-                      : 'شكراً لك. تم حفظ وصل الدفع بنجاح، والطلب الآن «قيد مراجعة الدفع». ستقوم الإدارة العامة بالتحقق من صحة الوصل واعتماد الدفع للموافقة على تفعيل المنصة.'}
+                      ? tr('تمت مراجعة طلب الاشتراك والتحقق من صحة الوصل من طرف الإدارة العامة بنجاح. سيتم فتح لوحة إدارة المنصة فور صدور قرار التفعيل الإداري لتصبح الحالة «مفعّلة».')
+                      : tr('شكراً لك. تم حفظ وصل الدفع بنجاح، والطلب الآن «قيد مراجعة الدفع». ستقوم الإدارة العامة بالتحقق من صحة الوصل واعتماد الدفع للموافقة على تفعيل المنصة.')}
                   </p>
                   <div className="pt-2 flex items-center justify-between text-[11px] opacity-80 border-t border-current/15 font-mono">
-                    <span>رقم المعاملة: {latestPayment.transactionReference}</span>
-                    <span>تاريخ الإرسال: {new Date(latestPayment.submittedAt).toLocaleDateString('ar-MA')}</span>
+                    <span>
+                      {lang === 'fr' ? 'Réf :' : lang === 'en' ? 'Ref:' : 'رقم المعاملة:'} {latestPayment.transactionReference}
+                    </span>
+                    <span>
+                      {lang === 'fr' ? 'Date :' : lang === 'en' ? 'Submitted:' : 'تاريخ الإرسال:'} {formatDate(latestPayment.submittedAt)}
+                    </span>
                   </div>
                 </div>
               )}
@@ -425,18 +460,22 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
-                      <h4 className="font-bold text-sm">تم رفض طلب الاشتراك / الدفع — المنصة بحالة «في انتظار الدفع»</h4>
+                      <h4 className="font-bold text-sm">{tr('تم رفض طلب الاشتراك / الدفع — المنصة بحالة «في انتظار الدفع»')}</h4>
                     </div>
                     <span className="px-3 py-1 rounded-full text-xs font-bold bg-rose-200 text-rose-900 border border-rose-300">
-                      مرفوض ❌
+                      {tr('مرفوض')} ❌
                     </span>
                   </div>
                   <p className="text-xs leading-relaxed text-rose-800">
-                    تعذر التحقق من عملية الدفع المرسلة. يرجى مراجعة معلومات الدفع وإعادة تسديد الاشتراك لتفعيل المنصة.
+                    {lang === 'fr'
+                      ? 'Impossible de vérifier le paiement soumis. Veuillez vérifier vos informations et soumettre à nouveau.'
+                      : lang === 'en'
+                      ? 'Could not verify the submitted payment. Please check your payment details and resubmit.'
+                      : 'تعذر التحقق من عملية الدفع المرسلة. يرجى مراجعة معلومات الدفع وإعادة تسديد الاشتراك لتفعيل المنصة.'}
                   </p>
                   {latestPayment.rejectionReason && (
                     <p className="text-xs font-semibold text-rose-900 bg-rose-100/60 p-2.5 rounded-xl border border-rose-200">
-                      سبب الرفض من الإدارة: {latestPayment.rejectionReason}
+                      {lang === 'fr' ? 'Motif :' : lang === 'en' ? 'Reason:' : 'سبب الرفض من الإدارة:'} {latestPayment.rejectionReason}
                     </p>
                   )}
                 </div>
@@ -448,7 +487,7 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
           <div className="flex items-center justify-between pt-4 border-t border-slate-100 text-xs text-slate-500">
             <span className="flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              <span>نظام حماية وتفعيل الجمعيات الآمن</span>
+              <span>{tr('نظام حماية وتفعيل الجمعيات الآمن')}</span>
             </span>
 
             <button
@@ -458,7 +497,7 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
               className="flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-bold transition-colors disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isCheckingStatus ? 'animate-spin' : ''}`} />
-              <span>تحديث الحالة</span>
+              <span>{tr('تحديث الحالة')}</span>
             </button>
           </div>
 
@@ -468,7 +507,7 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
 
       {/* Footer Notice */}
       <footer className="w-full max-w-5xl mx-auto text-center text-xs text-white/50 pt-6">
-        SYOMAX منصة العمل الجمعوي بالمملكة المغربية • نظام تفعيل المنصات المستقلة الموحد © {new Date().getFullYear()}
+        {tr('SYOMAX منصة العمل الجمعوي')} • © {new Date().getFullYear()}
       </footer>
 
       {/* Payment Method Modal */}

@@ -35,6 +35,10 @@ import {
 import { Member, MemberStatus, Language, UserRole, UIElementConfig, MemberContribution, BoardMember, AssociationSettings } from '../types';
 import { translations } from '../translations';
 import { BackToHomeButton } from './BackToHomeButton';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency } from '../utils/currencyEngine';
+import { tr } from '../i18n/tr';
+import { formatLocalizedDate } from '../utils/languageEngine';
 
 interface MembersSectionProps {
   members: Member[];
@@ -120,7 +124,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
       case 'initiative_idea':
         return { label: t.catInitiativeIdea || 'اقتراح مبادرة', badgeClass: 'bg-amber-50 text-amber-700 border-amber-200' };
       default:
-        return { label: cat || 'مساهمة أخرى', badgeClass: 'bg-slate-50 text-slate-700 border-slate-200' };
+        return { label: cat || tr('مساهمة أخرى', lang), badgeClass: 'bg-slate-50 text-slate-700 border-slate-200' };
     }
   };
 
@@ -191,10 +195,10 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
               ? 'bg-emerald-600 text-white border-emerald-600 opacity-95 cursor-default'
               : 'bg-white hover:bg-emerald-600 text-emerald-700 hover:text-white border-emerald-300 hover:border-emerald-600 cursor-pointer'
           }`}
-          title="تفعيل حالة المنخرط"
+          title={tr('تفعيل حالة المنخرط', lang)}
         >
           <UserCheck className="w-3 h-3" />
-          <span>{t.activateMemberBtn || 'تفعيل المنخرط'}</span>
+          <span>{t.activateMemberBtn || tr('تفعيل المنخرط', lang)}</span>
         </button>
 
         <button
@@ -206,17 +210,19 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
               ? 'bg-rose-600 text-white border-rose-600 opacity-95 cursor-default'
               : 'bg-white hover:bg-rose-600 text-rose-700 hover:text-white border-rose-300 hover:border-rose-600 cursor-pointer'
           }`}
-          title="إلغاء التفعيل دون حذف البيانات"
+          title={tr('إلغاء التفعيل دون حذف البيانات', lang)}
         >
           <UserX className="w-3 h-3" />
-          <span>{t.deactivateMemberBtn || 'إلغاء التفعيل'}</span>
+          <span>{t.deactivateMemberBtn || tr('إلغاء التفعيل', lang)}</span>
         </button>
       </div>
     );
   };
 
+  const isRtl = lang === 'ar';
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Return to Home Button */}
       {onBackToHome && (
         <BackToHomeButton
@@ -239,11 +245,16 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="text-end rtl:text-left bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
-            <span className="text-[10px] text-emerald-700 block font-semibold">مجموع واجبات الانخراط:</span>
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="text-end bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
+            <span className="text-[10px] text-emerald-700 block font-semibold">{tr('مجموع واجبات الانخراط:', lang)}</span>
             <span className="text-sm font-black text-emerald-950 font-mono">
-              {totalCollectedFees.toLocaleString()} {t.currencyShort}
+              <SmartAmount
+                amount={totalCollectedFees}
+                baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                lang={lang}
+                layout="stacked"
+              />
             </span>
           </div>
 
@@ -253,20 +264,20 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                 <button
                   onClick={onRequestRegisterMember}
                   className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm transition-colors shadow-xs cursor-pointer"
-                  title="تسجيل منخرط جديد"
+                  title={tr('تسجيل منخرط جديد', lang)}
                 >
                   <UserPlus className="w-4 h-4 text-emerald-100" />
-                  <span>{t.registerNewMember || 'تسجيل منخرط جديد'}</span>
+                  <span>{t.registerNewMember || tr('تسجيل منخرط جديد', lang)}</span>
                 </button>
               )}
               {onRequestMemberLogin && (
                 <button
                   onClick={onRequestMemberLogin}
                   className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-300 font-bold text-xs sm:text-sm transition-colors shadow-xs cursor-pointer"
-                  title="تسجيل دخول المنخرطين"
+                  title={tr('تسجيل دخول المنخرطين', lang)}
                 >
                   <UserCheck className="w-4 h-4 text-emerald-400" />
-                  <span>{t.memberLogin || 'تسجيل دخول المنخرطين'}</span>
+                  <span>{t.memberLogin || tr('تسجيل دخول المنخرطين', lang)}</span>
                 </button>
               )}
             </div>
@@ -289,13 +300,13 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
         <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3">
           {/* Search Box */}
           <div className="flex-1 relative">
-            <Search className="w-4 h-4 text-slate-400 absolute top-3.5 left-3 rtl:left-auto rtl:right-3 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute top-3.5 start-3 pointer-events-none" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={t.searchMembers}
-              className="w-full bg-slate-50 border border-slate-300 rounded-xl py-2.5 px-9 text-xs sm:text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
+              className="w-full bg-slate-50 border border-slate-300 rounded-xl py-2.5 ps-9 pe-3 text-xs sm:text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
             />
           </div>
 
@@ -307,7 +318,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
               onChange={(e) => setSelectedStatus(e.target.value)}
               className="bg-slate-50 border border-slate-300 rounded-xl py-2.5 px-3 text-xs sm:text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
             >
-              <option value="all">جميع الحالات ({members.length})</option>
+              <option value="all">{tr('جميع الحالات', lang)} ({members.length})</option>
               <option value="active">{t.statusActive}</option>
               <option value="pending">{t.statusPending}</option>
               <option value="inactive">{t.statusInactive}</option>
@@ -323,9 +334,9 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
               onChange={(e) => setSortBy(e.target.value as any)}
               className="bg-slate-50 border border-slate-300 rounded-xl py-2.5 px-3 text-xs sm:text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
             >
-              <option value="date">الأحدث انخراطًا</option>
-              <option value="fee">الأعلى مساهمة</option>
-              <option value="name">أبجديًا بالاسم</option>
+              <option value="date">{tr('الأحدث انخراطًا', lang)}</option>
+              <option value="fee">{tr('الأعلى مساهمة', lang)}</option>
+              <option value="name">{tr('أبجديًا بالاسم', lang)}</option>
             </select>
           </div>
 
@@ -336,7 +347,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
               className={`p-1.5 rounded-lg transition-colors ${
                 viewMode === 'table' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-500'
               }`}
-              title="عرض جدول شفاف"
+              title={tr('عرض جدول شفاف', lang)}
             >
               <List className="w-4 h-4" />
             </button>
@@ -345,7 +356,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
               className={`p-1.5 rounded-lg transition-colors ${
                 viewMode === 'grid' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-500'
               }`}
-              title="عرض بطاقات"
+              title={tr('عرض بطاقات', lang)}
             >
               <LayoutGrid className="w-4 h-4" />
             </button>
@@ -359,16 +370,16 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
           /* Transparent Table View */
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-start rtl:text-right text-xs sm:text-sm">
+              <table className="w-full text-start text-xs sm:text-sm">
                 <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                   <tr>
                     {role === 'admin' && <th className="py-3.5 px-4">{t.memberCode}</th>}
                     <th className="py-3.5 px-4">{t.fullName}</th>
                     <th className="py-3.5 px-4">{t.annualFee}</th>
-                    <th className="py-3.5 px-4">إجمالي المساهمات المسجلة</th>
+                    <th className="py-3.5 px-4">{tr('إجمالي المساهمات المسجلة', lang)}</th>
                     <th className="py-3.5 px-4">{t.joinDate}</th>
                     <th className="py-3.5 px-4">{t.status}</th>
-                    <th className="py-3.5 px-4 text-center">الإجراءات</th>
+                    <th className="py-3.5 px-4 text-center">{tr('الإجراءات', lang)}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -399,7 +410,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                               {member.isAnonymousInPublic && role !== 'admin' ? (
                                 <span className="flex items-center gap-1 text-slate-600 font-medium">
                                   <EyeOff className="w-3.5 h-3.5 text-slate-400" />
-                                  فاعل خير (اسم محمي)
+                                  {tr('فاعل خير (اسم محمي)', lang)}
                                 </span>
                               ) : (
                                 member.fullName
@@ -414,8 +425,12 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
 
                       {/* Annual Fee */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span className="font-bold text-emerald-800 font-mono text-xs bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60">
-                          {member.annualFee.toLocaleString()} {t.currencyShort}
+                        <span className="font-bold text-emerald-800 font-mono text-xs bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60 inline-block">
+                          <SmartAmount
+                            amount={member.annualFee}
+                            baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                            lang={lang}
+                          />
                         </span>
                       </td>
 
@@ -424,17 +439,23 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                         <button
                           onClick={() => setSelectedMemberForLedger(member)}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold transition group"
-                          title="عرض سجل جميع المساهمات"
+                          title={tr('عرض سجل جميع المساهمات', lang)}
                         >
                           <FolderOpen className="w-3.5 h-3.5 text-teal-600 group-hover:scale-110 transition-transform" />
-                          <span className="font-mono font-black">{totalContribAmount.toLocaleString()} {t.currencyShort}</span>
+                          <span className="font-mono font-black">
+                            <SmartAmount
+                              amount={totalContribAmount}
+                              baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                              lang={lang}
+                            />
+                          </span>
                           <span className="text-[10px] text-teal-600 font-normal">({memberContribs.length})</span>
                         </button>
                       </td>
 
                       {/* Join Date */}
                       <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap font-mono">
-                        {member.joinDate}
+                        {formatLocalizedDate(member.joinDate, lang)}
                       </td>
 
                       {/* Status */}
@@ -451,7 +472,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                           <button
                             onClick={() => setSelectedMemberForLedger(member)}
                             className="p-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-700 transition-colors"
-                            title="سجل مساهمات المنخرط"
+                            title={tr('سجل مساهمات المنخرط', lang)}
                           >
                             <FolderOpen className="w-4 h-4" />
                           </button>
@@ -526,7 +547,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                       )}
                       <h3 className="font-bold text-slate-900 text-base">
                         {member.isAnonymousInPublic && role !== 'admin'
-                          ? 'فاعل خير (اسم محمي)'
+                          ? tr('فاعل خير (اسم محمي)', lang)
                           : member.fullName}
                       </h3>
                     </div>
@@ -541,27 +562,36 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="text-slate-500">{t.annualFee}:</span>
                     <span className="font-black text-emerald-800 font-mono text-sm">
-                      {member.annualFee.toLocaleString()} {t.currencyShort}
+                      <SmartAmount
+                        amount={member.annualFee}
+                        baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                        lang={lang}
+                      />
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500">إجمالي المساهمات:</span>
+                    <span className="text-slate-500">{tr('إجمالي المساهمات:', lang)}</span>
                     <button
                       onClick={() => setSelectedMemberForLedger(member)}
                       className="font-mono font-black text-teal-700 hover:underline flex items-center gap-1"
                     >
                       <FolderOpen className="w-3 h-3 text-teal-600" />
-                      <span>{totalContribAmount.toLocaleString()} {t.currencyShort} ({memberContribs.length})</span>
+                      <SmartAmount
+                        amount={totalContribAmount}
+                        baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                        lang={lang}
+                      />
+                      <span>({memberContribs.length})</span>
                     </button>
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span>تاريخ الانخراط:</span>
-                    <span className="font-mono">{member.joinDate}</span>
+                    <span>{tr('تاريخ الانخراط:', lang)}</span>
+                    <span className="font-mono">{formatLocalizedDate(member.joinDate, lang)}</span>
                   </div>
                   {role === 'admin' && member.phone && (
                     <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span>الهاتف:</span>
-                      <span className="font-mono">{member.phone}</span>
+                      <span>{tr('الهاتف:', lang)}</span>
+                      <span className="font-mono" dir="ltr">{member.phone}</span>
                     </div>
                   )}
                 </div>
@@ -585,7 +615,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                       className="flex items-center gap-1 text-xs font-bold text-teal-700 hover:text-teal-900"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
-                      <span>سجل المساهمات</span>
+                      <span>{tr('سجل المساهمات', lang)}</span>
                     </button>
                   </div>
 
@@ -622,7 +652,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
           <Users className="w-12 h-12 text-slate-300 mx-auto" />
           <h4 className="font-bold text-slate-800">{t.noMembersFound}</h4>
           <p className="text-xs text-slate-500">
-            تأكد من كتابة الاسم بشكل صحيح أو مسح معايير الفلترة.
+            {tr('تأكد من كتابة الاسم بشكل صحيح أو مسح معايير الفلترة.', lang)}
           </p>
         </div>
       )}
@@ -630,16 +660,16 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
       {/* Executive Body & Board Members Gateway Button */}
       {onNavigateToBoardMembers && (
         <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 text-white border border-emerald-500/30 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-sm">
-          <div className="flex items-center gap-3.5 text-start rtl:text-right">
+          <div className="flex items-center gap-3.5 text-start">
             <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center flex-shrink-0 border border-emerald-400/30">
               <Award className="w-6 h-6" />
             </div>
             <div>
               <h3 className="font-bold text-white text-base">
-                الهيئة التنفيذية والتدبيرية – أعضاء مكتب الجمعية
+                {tr('الهيئة التنفيذية والتدبيرية – أعضاء مكتب الجمعية', lang)}
               </h3>
               <p className="text-xs text-slate-300 mt-0.5">
-                الاطلاع على تشكيلة المكتب المسير وتوزيع المهام والمسؤوليات الإدارية المنوطة بكل عضو.
+                {tr('الاطلاع على تشكيلة المكتب المسير وتوزيع المهام والمسؤوليات الإدارية المنوطة بكل عضو.', lang)}
               </p>
             </div>
           </div>
@@ -649,23 +679,23 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
             className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors flex-shrink-0 cursor-pointer shadow-xs"
           >
             <Award className="w-4 h-4 text-emerald-200" />
-            <span>عرض أعضاء مكتب الجمعية</span>
-            <ChevronRight className="w-4 h-4 rtl:rotate-180" />
+            <span>{tr('عرض أعضاء مكتب الجمعية', lang)}</span>
+            <ChevronRight className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
         </div>
       )}
 
       {/* ======================================================================= */}
-      {/* MEMBER CONTRIBUTIONS LEDGER MODAL (نافذة سجل مساهمات المنخرط الكاملة) */}
+      {/* MEMBER CONTRIBUTIONS LEDGER MODAL */}
       {/* ======================================================================= */}
       <AnimatePresence>
         {selectedMemberForLedger && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs" dir={isRtl ? 'rtl' : 'ltr'}>
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              className="bg-white w-full max-w-3xl max-h-[90vh] rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-right"
+              className="bg-white w-full max-w-3xl max-h-[90vh] rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-start"
             >
               {/* Modal Header */}
               <div className="p-5 sm:p-6 bg-gradient-to-r from-slate-900 via-emerald-950 to-slate-900 text-white flex items-center justify-between border-b border-emerald-900/50">
@@ -676,7 +706,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                   <div>
                     <div className="flex items-center gap-2">
                       <h3 className="font-black text-lg text-white">
-                        سجل مساهمات المنخرط
+                        {tr('سجل مساهمات المنخرط', lang)}
                       </h3>
                       {role === 'admin' && (
                         <span className="px-2 py-0.5 rounded-full bg-emerald-500/30 text-emerald-300 text-xs font-mono font-bold">
@@ -685,7 +715,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                       )}
                     </div>
                     <p className="text-xs text-emerald-200/80 mt-0.5">
-                      {selectedMemberForLedger.fullName} • انضم بتاريخ: {selectedMemberForLedger.joinDate}
+                      {selectedMemberForLedger.fullName} • {tr('انضم بتاريخ:', lang)} {formatLocalizedDate(selectedMemberForLedger.joinDate, lang)}
                     </p>
                   </div>
                 </div>
@@ -722,21 +752,26 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                     <>
                       <div className="grid grid-cols-3 gap-3">
                         <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
-                          <span className="text-[11px] text-emerald-700 font-bold block">إجمالي المساهمات</span>
+                          <span className="text-[11px] text-emerald-700 font-bold block">{tr('إجمالي المساهمات', lang)}</span>
                           <span className="text-lg sm:text-xl font-black font-mono text-emerald-900 block mt-1">
-                            {mTotal.toLocaleString()} {t.currencyShort}
+                            <SmartAmount
+                              amount={mTotal}
+                              baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                              lang={lang}
+                              layout="stacked"
+                            />
                           </span>
                         </div>
                         <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-                          <span className="text-[11px] text-slate-600 font-bold block">عدد العمليات</span>
+                          <span className="text-[11px] text-slate-600 font-bold block">{tr('عدد العمليات', lang)}</span>
                           <span className="text-lg sm:text-xl font-black font-mono text-slate-800 block mt-1">
-                            {mContribs.length} مساهمات
+                            {mContribs.length} {tr('مساهمات', lang)}
                           </span>
                         </div>
                         <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200">
-                          <span className="text-[11px] text-blue-700 font-bold block">آخر مساهمة</span>
+                          <span className="text-[11px] text-blue-700 font-bold block">{tr('آخر مساهمة', lang)}</span>
                           <span className="text-xs sm:text-sm font-black font-mono text-blue-900 block mt-1">
-                            {sorted[0]?.date || '—'}
+                            {sorted[0]?.date ? formatLocalizedDate(sorted[0].date, lang) : '—'}
                           </span>
                         </div>
                       </div>
@@ -747,28 +782,28 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                           type="text"
                           value={modalSearchQuery}
                           onChange={(e) => setModalSearchQuery(e.target.value)}
-                          placeholder="تصفية السجل (تاريخ، مبلغ، ملاحظات)..."
-                          className="w-full pl-3 pr-9 py-2 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-xs bg-slate-50 outline-none"
+                          placeholder={tr('تصفية السجل (تاريخ، مبلغ، ملاحظات)...', lang)}
+                          className="w-full ps-9 pe-3 py-2 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-xs bg-slate-50 outline-none"
                         />
-                        <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                        <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
                       </div>
 
                       {/* Table of Contributions */}
                       {filtered.length === 0 ? (
                         <div className="py-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200">
-                          <p className="text-xs text-slate-500">لا توجد مساهمات مسجلة تطابق البحث.</p>
+                          <p className="text-xs text-slate-500">{tr('لا توجد مساهمات مسجلة تطابق البحث.', lang)}</p>
                         </div>
                       ) : (
                         <div className="overflow-x-auto rounded-2xl border border-slate-200">
-                          <table className="w-full text-right text-xs">
+                          <table className="w-full text-start text-xs">
                             <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                               <tr>
-                                <th className="py-2.5 px-3">نوع المساهمة</th>
-                                <th className="py-2.5 px-3">المبلغ</th>
-                                <th className="py-2.5 px-3">التاريخ والوقت</th>
-                                <th className="py-2.5 px-3">معرف العملية</th>
-                                <th className="py-2.5 px-3">الحالة</th>
-                                <th className="py-2.5 px-3">البيان</th>
+                                <th className="py-2.5 px-3">{tr('نوع المساهمة', lang)}</th>
+                                <th className="py-2.5 px-3">{tr('المبلغ', lang)}</th>
+                                <th className="py-2.5 px-3">{tr('التاريخ والوقت', lang)}</th>
+                                <th className="py-2.5 px-3">{tr('معرف العملية', lang)}</th>
+                                <th className="py-2.5 px-3">{tr('الحالة', lang)}</th>
+                                <th className="py-2.5 px-3">{tr('البيان', lang)}</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
@@ -783,10 +818,18 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                                       </span>
                                     </td>
                                     <td className="py-2.5 px-3 whitespace-nowrap font-mono font-black text-emerald-800">
-                                      {Number(c.amount) > 0 ? `${c.amount.toLocaleString()} ${t.currencyShort}` : 'مبادرة معنوية'}
+                                      {Number(c.amount) > 0 ? (
+                                        <SmartAmount
+                                          amount={Number(c.amount)}
+                                          baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                                          lang={lang}
+                                        />
+                                      ) : (
+                                        tr('مبادرة معنوية', lang)
+                                      )}
                                     </td>
                                     <td className="py-2.5 px-3 whitespace-nowrap font-mono text-slate-600">
-                                      {c.date} {c.time && <span className="text-[10px] text-slate-400">({c.time})</span>}
+                                      {formatLocalizedDate(c.date, lang)} {c.time && <span className="text-[10px] text-slate-400">({c.time})</span>}
                                     </td>
                                     <td className="py-2.5 px-3 whitespace-nowrap font-mono text-[11px] text-slate-500">
                                       {c.financialOperationId || c.id}
@@ -795,7 +838,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                         isComp ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                                       }`}>
-                                        {isComp ? '🟢 موثقة' : '⏳ قيد المعالجة'}
+                                        {isComp ? `🟢 ${tr('موثقة', lang)}` : `⏳ ${tr('قيد المعالجة', lang)}`}
                                       </span>
                                     </td>
                                     <td className="py-2.5 px-3 text-slate-600 max-w-xs truncate">
@@ -826,7 +869,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                     className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition"
                   >
                     <Printer className="w-4 h-4" />
-                    <span>طباعة بطاقة الانخراط والوصل</span>
+                    <span>{tr('طباعة بطاقة الانخراط والوصل', lang)}</span>
                   </button>
                 ) : (
                   <div />
@@ -837,7 +880,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                   onClick={() => setSelectedMemberForLedger(null)}
                   className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs transition"
                 >
-                  إغلاق
+                  {tr('إغلاق', lang)}
                 </button>
               </div>
             </motion.div>

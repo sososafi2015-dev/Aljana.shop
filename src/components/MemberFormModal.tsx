@@ -48,6 +48,10 @@ import {
 } from '../security';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import { initialRegistrationFields } from '../initialData';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { tr } from '../i18n/tr';
+import { getLocalizedAssociationName } from '../utils/languageEngine';
 
 export interface MemberFormModalProps {
   isOpen: boolean;
@@ -143,6 +147,10 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
   onOpenLoginModal,
 }) => {
   const t = translations[lang];
+  const isRtl = lang === 'ar';
+  const resolvedSettings = propSettings || getStoredSettings();
+  const assocCurrency = resolveAssociationCurrency(resolvedSettings);
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
 
   const defaultCode = `ACH-${String(existingMembersCount + 1).padStart(3, '0')}`;
 
@@ -221,7 +229,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
       setCustomFieldValues(editingMember.customFields ? { ...editingMember.customFields } : {});
       setMembershipProofImageUrl(editingMember.proofImageUrl || editingMember.receiptUrl || '');
       setMembershipProofImagePreview(editingMember.proofImageUrl || editingMember.receiptUrl || '');
-      setMembershipProofFileName(editingMember.proofImageUrl || editingMember.receiptUrl ? 'إثبات الدفع المرفق' : '');
+      setMembershipProofFileName(editingMember.proofImageUrl || editingMember.receiptUrl ? tr('إثبات الدفع المرفق', lang) : '');
     } else {
       setFullName('');
       setUsername('');
@@ -284,7 +292,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
       setTimeout(() => setAvatarUploadSuccess(false), 4000);
     } catch (err: any) {
       console.error('Error processing member avatar:', err);
-      setAvatarUploadError(err.message || t.memberPhotoError || 'حدث خطأ أثناء معالجة صورة المنخرط');
+      setAvatarUploadError(tr(err.message || t.memberPhotoError || 'حدث خطأ أثناء معالجة صورة المنخرط', lang));
     } finally {
       setIsProcessingAvatar(false);
       // Reset input value to allow selecting the same file again if desired
@@ -400,13 +408,13 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
     const hasValidMime = validMimeTypes.includes((file.type || '').toLowerCase());
 
     if (!hasValidMime && !hasValidExt) {
-      setValidationError('يرجى اختيار صورة بصيغة مدعومة فقط: JPG أو JPEG أو PNG أو WEBP.');
+      setValidationError(tr('يرجى اختيار صورة بصيغة مدعومة فقط: JPG أو JPEG أو PNG أو WEBP.', lang));
       if (e.target) e.target.value = '';
       return;
     }
 
     if (file.size > 20 * 1024 * 1024) {
-      setValidationError('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميجابايت.');
+      setValidationError(tr('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميجابايت.', lang));
       if (e.target) e.target.value = '';
       return;
     }
@@ -459,104 +467,105 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
 
       if (field.id === 'fullName') {
         if (!fullName.trim()) {
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'username') {
         if (!username.trim()) {
-          setUsernameError('يرجى إدخال اسم المستخدم (يتكون من حروف وأرقام فقط)');
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setUsernameError(tr('يرجى إدخال اسم المستخدم (يتكون من حروف وأرقام فقط)', lang));
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'memberCode') {
         if (!memberCode.trim()) {
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'phone') {
         if (!phone.trim()) {
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'email') {
         if (!email.trim()) {
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'cin') {
         if (!cin.trim()) {
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'annualFee') {
         if (annualFee === '' || annualFee === undefined || isNaN(Number(annualFee))) {
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'status') {
         if (!status) {
-          setValidationError(`يرجى اختيار: ${label}`);
+          setValidationError(`${tr('يرجى اختيار:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'joinDate') {
         if (!joinDate) {
-          setValidationError(`يرجى تحديد: ${label}`);
+          setValidationError(`${tr('يرجى تحديد:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'renewalDate') {
         if (!renewalDate) {
-          setValidationError(`يرجى تحديد: ${label}`);
+          setValidationError(`${tr('يرجى تحديد:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'avatarUrl') {
         if (!avatarUrl) {
-          setValidationError(`يرجى رفع أو اختيار صورة لـ: ${label}`);
+          setValidationError(`${tr('يرجى رفع أو اختيار صورة لـ:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'password') {
         if (!editingMember && !password.trim()) {
-          setPasswordMatchError('يرجى إدخال كلمة المرور الخاصة بحساب المنخرط');
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setPasswordMatchError(tr('يرجى إدخال كلمة المرور الخاصة بحساب المنخرط', lang));
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'confirmPassword') {
         if (!editingMember && !confirmPassword.trim()) {
-          setPasswordMatchError('يرجى إعادة إدخال كلمة المرور لتأكيدها');
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setPasswordMatchError(tr('يرجى إعادة إدخال كلمة المرور لتأكيدها', lang));
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (field.id === 'notes') {
         if (!notes.trim()) {
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       } else if (!field.isSystem) {
         const val = customFieldValues[field.id];
         if (val === undefined || val === null || val === '' || (field.type === 'checkbox' && !val)) {
-          setValidationError(`يرجى ملء الحقل الإجباري: ${label}`);
+          setValidationError(`${tr('يرجى ملء الحقل الإجباري:', lang)} ${label}`);
           return;
         }
       }
     }
 
-    // Validate username if the username field is enabled in activeFields (or fallback if hidden/optional)
+    // Validate username if the username field is enabled in activeFields
     const activeUsernameField = activeFields.find((f) => f.id === 'username' || f.name === 'username');
     let cleanUsername = username.trim();
     if (activeUsernameField) {
       if (!cleanUsername && activeUsernameField.required) {
-        setUsernameError('حقل «اسم المستخدم» إلزامي لإتمام التسجيل.');
-        setValidationError('حقل «اسم المستخدم» إلزامي لإتمام التسجيل. يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.');
+        setUsernameError(tr('حقل «اسم المستخدم» إلزامي لإتمام التسجيل.', lang));
+        setValidationError(tr('حقل «اسم المستخدم» إلزامي لإتمام التسجيل. يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.', lang));
         return;
       }
       if (cleanUsername) {
         const usernameFormatCheck = validateMemberUsernameFormat(cleanUsername);
         if (!usernameFormatCheck.valid) {
-          setUsernameError(usernameFormatCheck.error || 'يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.');
-          setValidationError(usernameFormatCheck.error || 'يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.');
+          const fmtErr = tr(usernameFormatCheck.error || 'يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.', lang);
+          setUsernameError(fmtErr);
+          setValidationError(fmtErr);
           return;
         }
         if (isMemberUsernameTaken(cleanUsername, members || [], editingMember?.id)) {
-          const takenMsg = `اسم المستخدم (${cleanUsername}) مستخدم بالفعل من طرف منخرط آخر ضمن النظام المعتمد. يرجى اختيار اسم مستخدم فريد.`;
+          const takenMsg = `${tr('اسم المستخدم', lang)} (${cleanUsername}) ${tr('مستخدم بالفعل من طرف منخرط آخر ضمن النظام المعتمد. يرجى اختيار اسم مستخدم فريد.', lang)}`;
           setUsernameError(takenMsg);
           setValidationError(takenMsg);
           return;
@@ -577,32 +586,32 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
       ((!editingMember && activePasswordField.required) || password.trim().length > 0 || confirmPassword.trim().length > 0);
     if (isSettingNewPassword) {
       if (!password.trim()) {
-        setPasswordMatchError('يرجى إدخال كلمة المرور الخاصة بحساب المنخرط');
-        setValidationError('حقل «كلمة المرور» إلزامي لإنشاء حساب المنخرط.');
+        setPasswordMatchError(tr('يرجى إدخال كلمة المرور الخاصة بحساب المنخرط', lang));
+        setValidationError(tr('حقل «كلمة المرور» إلزامي لإنشاء حساب المنخرط.', lang));
         return;
       }
       if (activeConfirmPasswordField) {
         if (!confirmPassword.trim()) {
-          setPasswordMatchError('يرجى إعادة إدخال كلمة المرور لتأكيدها');
-          setValidationError('حقل «تأكيد كلمة المرور» إلزامي للتحقق من تطابق كلمة المرور.');
+          setPasswordMatchError(tr('يرجى إعادة إدخال كلمة المرور لتأكيدها', lang));
+          setValidationError(tr('حقل «تأكيد كلمة المرور» إلزامي للتحقق من تطابق كلمة المرور.', lang));
           return;
         }
         if (password !== confirmPassword) {
-          setPasswordMatchError('كلمتا المرور غير متطابقتين. يرجى التأكد من إدخال نفس كلمة المرور في الحقلين.');
-          setValidationError('كلمتا المرور غير متطابقتين! يرجى التأكد من تطابق «كلمة المرور» و«تأكيد كلمة المرور» قبل إتمام التسجيل.');
+          setPasswordMatchError(tr('كلمتا المرور غير متطابقتين. يرجى التأكد من إدخال نفس كلمة المرور في الحقلين.', lang));
+          setValidationError(tr('كلمتا المرور غير متطابقتين! يرجى التأكد من تطابق «كلمة المرور» و«تأكيد كلمة المرور» قبل إتمام التسجيل.', lang));
           return;
         }
       }
       if (password.trim().length < 4) {
-        setPasswordMatchError('يجب أن تتكون كلمة المرور من 4 أحرف أو أرقام على الأقل');
-        setValidationError('يجب أن تتكون كلمة المرور من 4 أحرف أو أرقام على الأقل.');
+        setPasswordMatchError(tr('يجب أن تتكون كلمة المرور من 4 أحرف أو أرقام على الأقل', lang));
+        setValidationError(tr('يجب أن تتكون كلمة المرور من 4 أحرف أو أرقام على الأقل.', lang));
         return;
       }
     }
 
     // Validate mandatory payment method if fee is greater than 0
     if (Number(annualFee) > 0 && !membershipPaymentMethod) {
-      setValidationError('يرجى اختيار طريقة دفع الانخراط (الحساب البنكي، نقدًا، أو شيك بنكي).');
+      setValidationError(tr('يرجى اختيار طريقة دفع الانخراط (الحساب البنكي، نقدًا، أو شيك بنكي).', lang));
       return;
     }
 
@@ -614,7 +623,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
           (m) => m.id !== editingMember?.id && (m.phone || '').replace(/\D/g, '').slice(-9) === cleanDigits
         );
         if (duplicatePhone) {
-          setValidationError(`رقم الهاتف (${phone}) مسجل بالفعل لمنخرط آخر في الجمعية (${duplicatePhone.fullName}). يرجى استخدام رقم هاتف مختلف.`);
+          setValidationError(`${tr('رقم الهاتف', lang)} (${phone}) ${tr('مسجل بالفعل لمنخرط آخر في الجمعية', lang)} (${duplicatePhone.fullName}). ${tr('يرجى استخدام رقم هاتف مختلف.', lang)}`);
           return;
         }
       }
@@ -625,7 +634,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
         (m) => m.memberCode.trim().toLowerCase() === memberCode.trim().toLowerCase()
       );
       if (duplicateCode) {
-        setValidationError(`رقم العضوية (${memberCode}) مستخدم بالفعل للمنخرط (${duplicateCode.fullName}). تم تحديث الرقم تلقائيًا.`);
+        setValidationError(`${tr('رقم العضوية', lang)} (${memberCode}) ${tr('مستخدم بالفعل للمنخرط', lang)} (${duplicateCode.fullName}). ${tr('تم تحديث الرقم تلقائيًا.', lang)}`);
         setMemberCode(`ACH-${String(existingMembersCount + 2).padStart(3, '0')}`);
         return;
       }
@@ -647,7 +656,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
         if (checkRes.ok) {
           const checkData = await checkRes.json();
           if (checkData && checkData.available === false) {
-            const errMsg = checkData.error || `اسم المستخدم (${cleanUsername}) مستخدم بالفعل من طرف منخرط آخر ضمن النظام المعتمد.`;
+            const errMsg = checkData.error || `${tr('اسم المستخدم', lang)} (${cleanUsername}) ${tr('مستخدم بالفعل من طرف منخرط آخر ضمن النظام المعتمد.', lang)}`;
             setUsernameError(errMsg);
             setValidationError(errMsg);
             setIsSubmitting(false);
@@ -702,7 +711,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
 
       onClose();
     } catch (err: any) {
-      setValidationError(err?.message || 'حدث خطأ أثناء حفظ البيانات.');
+      setValidationError(err?.message || tr('حدث خطأ أثناء حفظ البيانات.', lang));
     } finally {
       setIsSubmitting(false);
     }
@@ -713,7 +722,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
     const isFeeSpecified = Number(annualFee) > 0;
     const currentAssociationSettings: AssociationSettings = propSettings || getStoredSettings();
     const resolvedBank = resolveEffectiveBankSettings(currentAssociationSettings);
-    const effectiveAssociationName = associationName || currentAssociationSettings.name || 'الجمعية';
+    const effectiveAssociationName = associationName || getLocalizedAssociationName(currentAssociationSettings, lang) || tr('الجمعية', lang);
     const effectiveRib = resolvedBank.ribBank;
     const effectiveBankName = resolvedBank.bankName;
     const effectiveLocation = currentAssociationSettings.city || currentAssociationSettings.address || '';
@@ -734,28 +743,28 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
             </div>
             <div>
               <h4 className="text-xs sm:text-sm font-black text-slate-900 flex items-center gap-1.5">
-                <span>طريقة دفع واجب الانخراط</span>
+                <span>{tr('طريقة دفع واجب الانخراط', lang)}</span>
                 {isFeeSpecified && (
-                  <span className="text-rose-500 font-bold text-xs" title="حقل إلزامي عند تحديد وجود مبلغ واجب للانخراط">*</span>
+                  <span className="text-rose-500 font-bold text-xs" title={tr('حقل إلزامي عند تحديد وجود مبلغ واجب للانخراط', lang)}>*</span>
                 )}
               </h4>
               <p className="text-[11px] text-slate-500">
-                اختر الطريقة التي ترغب في استخدامها لأداء مبلغ واجب الانخراط
+                {tr('اختر الطريقة التي ترغب في استخدامها لأداء مبلغ واجب الانخراط', lang)}
               </p>
             </div>
           </div>
           <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100/90 text-emerald-800 border border-emerald-200">
-            خيار واحد فقط
+            {tr('خيار واحد فقط', lang)}
           </span>
         </div>
 
-        {/* 3 Payment Options (الحساب البنكي / نقدًا / شيك بنكي) */}
+        {/* 3 Payment Options */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {/* 1. الحساب البنكي: الدفع عن طريق التحويل البنكي (Default Option) */}
+          {/* 1. Bank transfer */}
           <button
             type="button"
             onClick={() => setMembershipPaymentMethod('bank_transfer')}
-            className={`relative p-3.5 rounded-xl text-right rtl:text-right transition-all cursor-pointer flex flex-col justify-between gap-2.5 border-2 ${
+            className={`relative p-3.5 rounded-xl text-start transition-all cursor-pointer flex flex-col justify-between gap-2.5 border-2 ${
               membershipPaymentMethod === 'bank_transfer'
                 ? 'border-emerald-600 bg-emerald-50/70 shadow-sm ring-2 ring-emerald-500/20'
                 : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60'
@@ -771,7 +780,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
               </div>
               <div className="flex flex-col items-end gap-1">
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                  الافتراضي
+                  {tr('الافتراضي', lang)}
                 </span>
                 <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
                   membershipPaymentMethod === 'bank_transfer'
@@ -787,19 +796,19 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
 
             <div>
               <div className="text-xs sm:text-sm font-bold text-slate-900">
-                الحساب البنكي
+                {tr('الحساب البنكي', lang)}
               </div>
               <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
-                الدفع عن طريق التحويل البنكي
+                {tr('الدفع عن طريق التحويل البنكي', lang)}
               </p>
             </div>
           </button>
 
-          {/* 2. نقدًا: الدفع مباشرة لدى الجمعية */}
+          {/* 2. Cash */}
           <button
             type="button"
             onClick={() => setMembershipPaymentMethod('cash')}
-            className={`relative p-3.5 rounded-xl text-right rtl:text-right transition-all cursor-pointer flex flex-col justify-between gap-2.5 border-2 ${
+            className={`relative p-3.5 rounded-xl text-start transition-all cursor-pointer flex flex-col justify-between gap-2.5 border-2 ${
               membershipPaymentMethod === 'cash'
                 ? 'border-emerald-600 bg-emerald-50/70 shadow-sm ring-2 ring-emerald-500/20'
                 : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60'
@@ -826,19 +835,19 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
 
             <div>
               <div className="text-xs sm:text-sm font-bold text-slate-900">
-                نقدًا
+                {tr('نقدًا', lang)}
               </div>
               <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
-                الدفع مباشرة لدى الجمعية
+                {tr('الدفع مباشرة لدى الجمعية', lang)}
               </p>
             </div>
           </button>
 
-          {/* 3. شيك بنكي: الدفع بواسطة شيك بنكي */}
+          {/* 3. Check */}
           <button
             type="button"
             onClick={() => setMembershipPaymentMethod('check')}
-            className={`relative p-3.5 rounded-xl text-right rtl:text-right transition-all cursor-pointer flex flex-col justify-between gap-2.5 border-2 ${
+            className={`relative p-3.5 rounded-xl text-start transition-all cursor-pointer flex flex-col justify-between gap-2.5 border-2 ${
               membershipPaymentMethod === 'check'
                 ? 'border-emerald-600 bg-emerald-50/70 shadow-sm ring-2 ring-emerald-500/20'
                 : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60'
@@ -865,22 +874,22 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
 
             <div>
               <div className="text-xs sm:text-sm font-bold text-slate-900">
-                شيك بنكي
+                {tr('شيك بنكي', lang)}
               </div>
               <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
-                الدفع بواسطة شيك بنكي
+                {tr('الدفع بواسطة شيك بنكي', lang)}
               </p>
             </div>
           </button>
         </div>
 
-        {/* Bank Account Details Display (Active when Bank Transfer is selected) */}
+        {/* Bank Account Details Display */}
         {membershipPaymentMethod === 'bank_transfer' && (
           <div className="p-3.5 sm:p-4 bg-emerald-50/70 border border-emerald-300 rounded-xl space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="font-bold text-xs sm:text-sm text-slate-800 flex items-center gap-1.5">
                 <Building2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>الحساب البنكي الرسمي للجمعية ({effectiveBankName}):</span>
+                <span>{tr('الحساب البنكي الرسمي للجمعية', lang)} ({effectiveBankName}):</span>
               </span>
               {effectiveRib && (
                 <button
@@ -889,44 +898,42 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                   className="flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 text-xs font-bold px-2.5 py-1 bg-white border border-emerald-300 rounded-lg shadow-xs hover:bg-emerald-50 transition-colors cursor-pointer"
                 >
                   {copiedRib ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedRib ? 'تم النسخ!' : 'نسخ رقم الحساب (RIB)'}</span>
+                  <span>{copiedRib ? tr('تم النسخ!', lang) : tr('نسخ رقم الحساب (RIB)', lang)}</span>
                 </button>
               )}
             </div>
 
-            {/* Official Monospace RIB Box */}
-            <div className="font-mono font-bold text-slate-900 text-sm sm:text-base bg-white p-2.5 sm:p-3 rounded-lg border border-emerald-300 tracking-wider text-center select-all shadow-xs">
-              {effectiveRib || 'رقم الحساب البنكي (RIB) غير مسجل حاليًا في إعدادات الجمعية'}
+            <div className="font-mono font-bold text-slate-900 text-sm sm:text-base bg-white p-2.5 sm:p-3 rounded-lg border border-emerald-300 tracking-wider text-center select-all shadow-xs" dir="ltr">
+              {effectiveRib || tr('رقم الحساب البنكي (RIB) غير مسجل حاليًا في إعدادات الجمعية', lang)}
             </div>
 
-            {/* Bank details grid: Account Holder Name, Bank Name, City/Office */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] pt-1 border-t border-emerald-200/80 text-slate-700">
               <div>
-                <span className="font-bold text-slate-900">صاحب الحساب: </span>
+                <span className="font-bold text-slate-900">{tr('صاحب الحساب:', lang)} </span>
                 <span>{effectiveAssociationName}</span>
               </div>
               <div>
-                <span className="font-bold text-slate-900">اسم البنك: </span>
+                <span className="font-bold text-slate-900">{tr('اسم البنك:', lang)} </span>
                 <span>{effectiveBankName}</span>
               </div>
               {effectiveLocation && (
                 <div className="sm:col-span-2">
-                  <span className="font-bold text-slate-900">المقر / المدينة: </span>
+                  <span className="font-bold text-slate-900">{tr('المقر / المدينة:', lang)} </span>
                   <span>{effectiveLocation}</span>
                 </div>
               )}
             </div>
 
             <p className="text-[11px] text-emerald-800/90 leading-relaxed font-medium">
-              يرجى تحويل مبلغ الانخراط إلى رقم الحساب البنكي أعلاه مع ذكر اسم المنخرط في بيان التحويل أو إرسال إشعار التحويل لإدارة الجمعية.
+              {tr('يرجى تحويل مبلغ الانخراط إلى رقم الحساب البنكي أعلاه مع ذكر اسم المنخرط في بيان التحويل أو إرسال إشعار التحويل لإدارة الجمعية.', lang)}
             </p>
 
-            {/* إرفاق صورة إثبات الدفع (اختياري) - Optional Bank Transfer Proof Field */}
+            {/* Optional Bank Transfer Proof Field */}
             <div className="pt-2 mt-2 border-t border-emerald-200/90 space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <label className="text-xs sm:text-sm font-bold text-slate-800 flex items-center gap-1.5">
                   <ImageIcon className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-                  <span>إرفاق صورة إثبات الدفع (اختياري)</span>
+                  <span>{tr('إرفاق صورة إثبات الدفع (اختياري)', lang)}</span>
                 </label>
                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white text-slate-600 border border-slate-200">
                   JPG, JPEG, PNG, WEBP
@@ -934,10 +941,9 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
               </div>
 
               <p className="text-[11px] text-slate-600 leading-relaxed">
-                يمكنك إرفاق صورة وصل التحويل البنكي من معرض الصور أو ملفات جهازك لتوثيق أداء واجب الانخراط، أو إتمام التسجيل مباشرة دون إرفاق صورة.
+                {tr('يمكنك إرفاق صورة وصل التحويل البنكي من معرض الصور أو ملفات جهازك لتوثيق أداء واجب الانخراط، أو إتمام التسجيل مباشرة دون إرفاق صورة.', lang)}
               </p>
 
-              {/* Hidden File Picker Input - Strictly NO capture attribute so it opens File Manager / Gallery directly */}
               <input
                 ref={membershipProofFileInputRef}
                 type="file"
@@ -954,19 +960,19 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                   className="w-full py-2.5 px-4 rounded-xl border-2 border-dashed border-emerald-400 hover:border-emerald-600 bg-white hover:bg-emerald-50/70 text-emerald-700 font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
                 >
                   <Upload className="w-4 h-4 text-emerald-600" />
-                  <span>رفع صورة</span>
+                  <span>{tr('رفع صورة', lang)}</span>
                 </button>
               ) : (
                 <div className="space-y-2.5 bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
                   <div className="relative rounded-lg overflow-hidden border border-slate-200 bg-slate-50 max-h-48 flex items-center justify-center">
                     <img
                       src={membershipProofImagePreview}
-                      alt="معاينة إثبات الدفع"
+                      alt={tr('معاينة إثبات الدفع', lang)}
                       className="max-h-48 w-auto object-contain mx-auto"
                     />
                     {isUploadingMembershipProof && (
                       <div className="absolute inset-0 bg-black/50 backdrop-blur-2xs flex flex-col items-center justify-center text-white text-xs font-bold gap-1.5">
-                        <span>جاري حفظ الصورة... {membershipProofUploadProgress ? `${membershipProofUploadProgress}%` : ''}</span>
+                        <span>{tr('جاري حفظ الصورة...', lang)} {membershipProofUploadProgress ? `${membershipProofUploadProgress}%` : ''}</span>
                       </div>
                     )}
                   </div>
@@ -974,7 +980,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                   <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
                     <span className="text-[11px] text-emerald-700 font-semibold truncate flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span className="truncate">{membershipProofFileName || 'تم إرفاق صورة إثبات الدفع'}</span>
+                      <span className="truncate">{membershipProofFileName || tr('تم إرفاق صورة إثبات الدفع', lang)}</span>
                     </span>
 
                     <div className="flex items-center gap-2 flex-shrink-0">
@@ -985,7 +991,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                         className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 transition cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
-                        <span>تغيير الصورة</span>
+                        <span>{tr('تغيير الصورة', lang)}</span>
                       </button>
                       <button
                         type="button"
@@ -994,7 +1000,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                         className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold flex items-center gap-1 transition cursor-pointer border border-rose-200"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>حذف الصورة</span>
+                        <span>{tr('حذف الصورة', lang)}</span>
                       </button>
                     </div>
                   </div>
@@ -1009,10 +1015,10 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
           <div className="p-3.5 bg-emerald-50/70 border border-emerald-300 rounded-xl space-y-1.5 text-xs text-slate-800">
             <div className="font-bold text-slate-900 flex items-center gap-1.5">
               <Banknote className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>الدفع نقدًا مباشرة لدى الجمعية:</span>
+              <span>{tr('الدفع نقدًا مباشرة لدى الجمعية:', lang)}</span>
             </div>
             <p className="text-[11px] text-slate-700 leading-relaxed">
-              يمكنك أداء مبلغ واجب الانخراط نقدًا لدى إدارة الجمعية أو أمين المال بمقر {effectiveAssociationName} {effectiveLocation ? `(${effectiveLocation})` : ''} واستلام وصل رسمي فوري يثبت الأداء.
+              {tr('يمكنك أداء مبلغ واجب الانخراط نقدًا لدى إدارة الجمعية أو أمين المال بمقر', lang)} {effectiveAssociationName} {effectiveLocation ? `(${effectiveLocation})` : ''} {tr('واستلام وصل رسمي فوري يثبت الأداء.', lang)}
             </p>
           </div>
         )}
@@ -1022,10 +1028,10 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
           <div className="p-3.5 bg-emerald-50/70 border border-emerald-300 rounded-xl space-y-1.5 text-xs text-slate-800">
             <div className="font-bold text-slate-900 flex items-center gap-1.5">
               <Receipt className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>الدفع بواسطة شيك بنكي:</span>
+              <span>{tr('الدفع بواسطة شيك بنكي:', lang)}</span>
             </div>
             <p className="text-[11px] text-slate-700 leading-relaxed">
-              يُحرر الشيك البنكي لأمر <strong className="text-slate-900 font-bold">«{effectiveAssociationName}»</strong> ويُسلم مباشرة للإدارة أو أمين المال بمقر الجمعية، ويتم تسليم وصل إيداع الشيك فورًا.
+              {tr('يُحرر الشيك البنكي لأمر', lang)} <strong className="text-slate-900 font-bold">«{effectiveAssociationName}»</strong> {tr('ويُسلم مباشرة للإدارة أو أمين المال بمقر الجمعية، ويتم تسليم وصل إيداع الشيك فورًا.', lang)}
             </p>
           </div>
         )}
@@ -1034,9 +1040,9 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
         <div className="p-2.5 rounded-xl bg-slate-100/90 border border-slate-200/90 text-[11px] text-slate-700 flex items-center gap-2">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
           <span>
-            {membershipPaymentMethod === 'bank_transfer' && 'طريقة الدفع المعتمدة: الحساب البنكي (تحويل بنكي مباشر لحساب الجمعية).'}
-            {membershipPaymentMethod === 'cash' && 'طريقة الدفع المعتمدة: نقدًا (تسليم مباشر لدى الإدارة أو أمين المال مع وصل استلام).'}
-            {membershipPaymentMethod === 'check' && 'طريقة الدفع المعتمدة: شيك بنكي (تحرير شيك باسم الجمعية وتسليمه للإدارة).'}
+            {membershipPaymentMethod === 'bank_transfer' && tr('طريقة الدفع المعتمدة: الحساب البنكي (تحويل بنكي مباشر لحساب الجمعية).', lang)}
+            {membershipPaymentMethod === 'cash' && tr('طريقة الدفع المعتمدة: نقدًا (تسليم مباشر لدى الإدارة أو أمين المال مع وصل استلام).', lang)}
+            {membershipPaymentMethod === 'check' && tr('طريقة الدفع المعتمدة: شيك بنكي (تحرير شيك باسم الجمعية وتسليمه للإدارة).', lang)}
           </span>
         </div>
       </div>
@@ -1061,7 +1067,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
             required={field.required}
             value={fullName}
             onChange={(e) => setFullName(e.target.value)}
-            placeholder={placeholder || 'مثال: عبد الرحيم المرابط'}
+            placeholder={placeholder || tr('مثال: عبد الرحيم المرابط', lang)}
             className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
           />
           {helpText && <p className="text-[11px] text-slate-400">{helpText}</p>}
@@ -1069,21 +1075,21 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
       );
     }
 
-    // 1b. Username (اسم المستخدم)
+    // 1b. Username
     if (field.id === 'username') {
       const cleanVal = username.trim();
       const formatCheck = cleanVal ? validateMemberUsernameFormat(cleanVal) : null;
       const isDuplicate = cleanVal && formatCheck?.valid ? isMemberUsernameTaken(cleanVal, members || [], editingMember?.id) : false;
       const activeErr =
         usernameError ||
-        (cleanVal && formatCheck && !formatCheck.valid ? formatCheck.error : null) ||
-        (isDuplicate ? 'اسم المستخدم هذا مستخدم بالفعل من طرف منخرط آخر ضمن النظام المعتمد.' : null);
+        (cleanVal && formatCheck && !formatCheck.valid ? tr(formatCheck.error || '', lang) : null) ||
+        (isDuplicate ? tr('اسم المستخدم هذا مستخدم بالفعل من طرف منخرط آخر ضمن النظام المعتمد.', lang) : null);
       const isValidUsername = Boolean(cleanVal && formatCheck?.valid && !isDuplicate && !usernameError);
 
       return (
         <div key={field.id} className="space-y-1">
           <label className="block text-xs sm:text-sm font-bold text-slate-700">
-            {label || 'اسم المستخدم'} {field.required && <span className="text-rose-500">*</span>}
+            {label || tr('اسم المستخدم', lang)} {field.required && <span className="text-rose-500">*</span>}
           </label>
           <div className="relative">
             <input
@@ -1096,7 +1102,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                 setUsernameError(null);
                 if (validationError) setValidationError(null);
               }}
-              placeholder={placeholder || 'مثال: ahmed24'}
+              placeholder={placeholder || tr('مثال: ahmed24', lang)}
               autoComplete="username"
               className={`w-full bg-slate-50 border ${
                 activeErr
@@ -1104,12 +1110,12 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                   : isValidUsername
                   ? 'border-emerald-500 focus:border-emerald-600'
                   : 'border-slate-300 focus:border-emerald-600'
-              } rounded-xl p-3 pl-9 rtl:pl-4 rtl:pr-9 text-sm focus:bg-white outline-hidden transition-all`}
+              } rounded-xl p-3 ps-9 pe-4 text-sm focus:bg-white outline-hidden transition-all`}
             />
-            <User className="w-4 h-4 text-slate-400 absolute top-3.5 right-3 ltr:right-auto ltr:left-3 pointer-events-none" />
+            <User className="w-4 h-4 text-slate-400 absolute top-3.5 start-3 pointer-events-none" />
           </div>
           <p className="text-[11px] font-medium text-slate-500">
-            يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.
+            {tr('يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.', lang)}
           </p>
           {activeErr && (
             <p className="text-[11px] font-bold text-rose-600 flex items-center gap-1 mt-0.5">
@@ -1120,7 +1126,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
           {isValidUsername && (
             <p className="text-[11px] font-bold text-emerald-600 flex items-center gap-1 mt-0.5">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>اسم المستخدم صالح ومتاح للاستخدام</span>
+              <span>{tr('اسم المستخدم صالح ومتاح للاستخدام', lang)}</span>
             </p>
           )}
         </div>
@@ -1150,12 +1156,12 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
               placeholder={placeholder || 'ACH-009'}
               className={
                 isMemberCodeReadOnly
-                  ? 'w-full bg-slate-100 text-slate-900 border border-slate-300 rounded-xl p-3 pl-9 rtl:pl-9 rtl:pr-3 ltr:pr-9 ltr:pl-3 text-sm font-mono font-bold cursor-not-allowed outline-hidden select-all'
+                  ? 'w-full bg-slate-100 text-slate-900 border border-slate-300 rounded-xl p-3 pe-9 text-sm font-mono font-bold cursor-not-allowed outline-hidden select-all'
                   : 'w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm font-mono font-bold focus:border-emerald-600 focus:bg-white outline-hidden transition-all'
               }
             />
             {isMemberCodeReadOnly && (
-              <Lock className="w-4 h-4 text-slate-400 absolute top-3.5 left-3 rtl:left-3 rtl:right-auto ltr:right-3 ltr:left-auto pointer-events-none" />
+              <Lock className="w-4 h-4 text-slate-400 absolute top-3.5 end-3 pointer-events-none" />
             )}
           </div>
           {helpText && <p className="text-[11px] text-slate-400">{helpText}</p>}
@@ -1178,12 +1184,17 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
               value={annualFee}
               onChange={(e) => setAnnualFee(e.target.value === '' ? '' : Number(e.target.value))}
               placeholder={placeholder || '1000'}
-              className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm font-mono font-bold focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
+              className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 pe-14 text-sm font-mono font-bold focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
             />
-            <span className="absolute top-3 left-3 rtl:left-auto rtl:right-3 text-xs font-semibold text-slate-400 pointer-events-none">
-              {t.currencyShort}
+            <span className="absolute top-3.5 end-3 text-xs font-semibold text-slate-500 pointer-events-none">
+              {currLabel}
             </span>
           </div>
+          {Number(annualFee) > 0 && (
+            <div className="text-[11px] text-slate-500 mt-1">
+              <SmartAmount amount={Number(annualFee)} baseCurrencyCode={assocCurrency.code} lang={lang} layout="inline" />
+            </div>
+          )}
           {helpText && <p className="text-[11px] text-slate-400">{helpText}</p>}
         </div>
       );
@@ -1225,16 +1236,17 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder={placeholder || '0661234567'}
-              className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm font-mono focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
+              dir="ltr"
+              className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 ps-9 text-sm font-mono focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
             />
-            <Phone className="w-4 h-4 text-slate-400 absolute top-3.5 left-3 rtl:left-auto rtl:right-3 pointer-events-none" />
+            <Phone className="w-4 h-4 text-slate-400 absolute top-3.5 start-3 pointer-events-none" />
           </div>
           {helpText && <p className="text-[11px] text-slate-400">{helpText}</p>}
         </div>
       );
     }
 
-    // 5b. Password (كلمة المرور)
+    // 5b. Password
     if (field.id === 'password') {
       const isReq = !editingMember ? Boolean(field.required) : false;
       return (
@@ -1242,8 +1254,8 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
           <label className="block text-xs sm:text-sm font-bold text-slate-700">
             {label} {isReq && <span className="text-rose-500">*</span>}
             {editingMember && (
-              <span className="text-[11px] font-normal text-slate-400 mr-1.5">
-                (اتركه فارغًا للإبقاء على كلمة المرور الحالية)
+              <span className="text-[11px] font-normal text-slate-400 ms-1.5">
+                ({tr('اتركه فارغًا للإبقاء على كلمة المرور الحالية', lang)})
               </span>
             )}
           </label>
@@ -1256,23 +1268,23 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                 const nextVal = e.target.value;
                 setPassword(nextVal);
                 if (confirmPassword && nextVal !== confirmPassword) {
-                  setPasswordMatchError('كلمتا المرور غير متطابقتين');
+                  setPasswordMatchError(tr('كلمتا المرور غير متطابقتين', lang));
                 } else {
                   setPasswordMatchError(null);
                 }
               }}
-              placeholder={placeholder || 'أدخل كلمة المرور الخاصة بحساب المنخرط'}
+              placeholder={placeholder || tr('أدخل كلمة المرور الخاصة بحساب المنخرط', lang)}
               autoComplete="new-password"
               className={`w-full bg-slate-50 border ${
                 passwordMatchError ? 'border-rose-400 focus:border-rose-600' : 'border-slate-300 focus:border-emerald-600'
-              } rounded-xl p-3 pl-10 rtl:pl-10 rtl:pr-9 text-sm focus:bg-white outline-hidden transition-all`}
+              } rounded-xl p-3 ps-9 pe-10 text-sm focus:bg-white outline-hidden transition-all`}
             />
-            <Lock className="w-4 h-4 text-slate-400 absolute top-3.5 right-3 ltr:right-auto ltr:left-3 pointer-events-none" />
+            <Lock className="w-4 h-4 text-slate-400 absolute top-3.5 start-3 pointer-events-none" />
             <button
               type="button"
               onClick={() => setShowPassword((prev) => !prev)}
-              className="absolute top-3 left-3 rtl:left-3 rtl:right-auto ltr:right-3 ltr:left-auto text-slate-400 hover:text-emerald-600 transition-colors cursor-pointer p-0.5"
-              title={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+              className="absolute top-3 end-3 text-slate-400 hover:text-emerald-600 transition-colors cursor-pointer p-0.5"
+              title={showPassword ? tr('إخفاء كلمة المرور', lang) : tr('إظهار كلمة المرور', lang)}
             >
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
@@ -1282,7 +1294,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
       );
     }
 
-    // 5c. Confirm Password (تأكيد كلمة المرور)
+    // 5c. Confirm Password
     if (field.id === 'confirmPassword') {
       const isReq = !editingMember ? Boolean(field.required) : password.trim().length > 0;
       const isMatched = password.length > 0 && confirmPassword.length > 0 && password === confirmPassword;
@@ -1301,12 +1313,12 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                 const nextVal = e.target.value;
                 setConfirmPassword(nextVal);
                 if (nextVal && password !== nextVal) {
-                  setPasswordMatchError('كلمتا المرور غير متطابقتين');
+                  setPasswordMatchError(tr('كلمتا المرور غير متطابقتين', lang));
                 } else {
                   setPasswordMatchError(null);
                 }
               }}
-              placeholder={placeholder || 'أعد إدخال كلمة المرور للتأكيد'}
+              placeholder={placeholder || tr('أعد إدخال كلمة المرور للتأكيد', lang)}
               autoComplete="new-password"
               className={`w-full bg-slate-50 border ${
                 isMismatched || passwordMatchError
@@ -1314,14 +1326,14 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                   : isMatched
                   ? 'border-emerald-500 focus:border-emerald-600'
                   : 'border-slate-300 focus:border-emerald-600'
-              } rounded-xl p-3 pl-10 rtl:pl-10 rtl:pr-9 text-sm focus:bg-white outline-hidden transition-all`}
+              } rounded-xl p-3 ps-9 pe-10 text-sm focus:bg-white outline-hidden transition-all`}
             />
-            <Lock className="w-4 h-4 text-slate-400 absolute top-3.5 right-3 ltr:right-auto ltr:left-3 pointer-events-none" />
+            <Lock className="w-4 h-4 text-slate-400 absolute top-3.5 start-3 pointer-events-none" />
             <button
               type="button"
               onClick={() => setShowConfirmPassword((prev) => !prev)}
-              className="absolute top-3 left-3 rtl:left-3 rtl:right-auto ltr:right-3 ltr:left-auto text-slate-400 hover:text-emerald-600 transition-colors cursor-pointer p-0.5"
-              title={showConfirmPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+              className="absolute top-3 end-3 text-slate-400 hover:text-emerald-600 transition-colors cursor-pointer p-0.5"
+              title={showConfirmPassword ? tr('إخفاء كلمة المرور', lang) : tr('إظهار كلمة المرور', lang)}
             >
               {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
@@ -1329,13 +1341,13 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
           {(isMismatched || passwordMatchError) && (
             <p className="text-[11px] font-bold text-rose-600 flex items-center gap-1 mt-1">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>{passwordMatchError || 'كلمتا المرور غير متطابقتين'}</span>
+              <span>{passwordMatchError || tr('كلمتا المرور غير متطابقتين', lang)}</span>
             </p>
           )}
           {isMatched && !passwordMatchError && (
             <p className="text-[11px] font-bold text-emerald-600 flex items-center gap-1 mt-1">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>كلمتا المرور متطابقتان</span>
+              <span>{tr('كلمتا المرور متطابقتان', lang)}</span>
             </p>
           )}
           {helpText && !isMismatched && !passwordMatchError && !isMatched && (

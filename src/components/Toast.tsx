@@ -1,6 +1,8 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { translateDynamicPattern } from '../i18n/tr';
 
 export interface ToastMessage {
   id: string;
@@ -14,8 +16,10 @@ interface ToastProps {
 }
 
 export const Toast: React.FC<ToastProps> = ({ toasts, onDismiss }) => {
+  const { lang, dir } = useLanguage();
+
   return (
-    <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 pointer-events-none w-[90%] max-w-md">
+    <div dir={dir} className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[150] flex flex-col gap-2 pointer-events-none w-[90%] max-w-md">
       <AnimatePresence>
         {toasts.map((toast) => (
           <motion.div
@@ -35,11 +39,11 @@ export const Toast: React.FC<ToastProps> = ({ toasts, onDismiss }) => {
               {toast.type === 'success' && <CheckCircle2 className="w-5 h-5 flex-shrink-0 text-emerald-100" />}
               {toast.type === 'error' && <AlertCircle className="w-5 h-5 flex-shrink-0 text-rose-100" />}
               {toast.type === 'info' && <Info className="w-5 h-5 flex-shrink-0 text-sky-100" />}
-              <span>{toast.text}</span>
+              <span>{translateDynamicPattern(toast.text, lang)}</span>
             </div>
             <button
               onClick={() => onDismiss(toast.id)}
-              className="p-1 hover:bg-white/20 rounded-lg transition-colors ml-2"
+              className="p-1 hover:bg-white/20 rounded-lg transition-colors ms-2 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>

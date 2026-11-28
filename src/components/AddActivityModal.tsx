@@ -39,7 +39,7 @@ import {
   Zap,
   Settings
 } from 'lucide-react';
-import { ActivityItem, ActivityProofAttachment, ActivityVideoMetadata, ExpenseCategory, Language } from '../types';
+import { ActivityItem, ActivityProofAttachment, ActivityVideoMetadata, ExpenseCategory, Language, AssociationSettings } from '../types';
 import { translations } from '../translations';
 import { parseVideoUrl, validateVideoUrl, VideoPlayer, getActivityVideoUrls } from '../utils/videoUtils';
 import {
@@ -53,6 +53,8 @@ import {
 import { CurrentAdminSession } from '../types';
 import { apiAddGalleryPhotos, apiDeleteSingleGalleryPhoto, apiDeleteAllGalleryPhotos } from '../api/activitiesApi';
 import { ensurePermanentImageUrl, uploadBase64ImageToServer } from '../api/imageApi';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 
 interface AddActivityModalProps {
   isOpen: boolean;
@@ -60,6 +62,7 @@ interface AddActivityModalProps {
   onSave: (activity: Omit<ActivityItem, 'id'>) => Promise<boolean | void> | void;
   editingActivity?: ActivityItem | null;
   lang: Language;
+  settings?: AssociationSettings;
   canEdit?: boolean;
   currentAdminSession?: CurrentAdminSession | null;
   activeTenantId?: string;
@@ -211,6 +214,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
   onSave,
   editingActivity,
   lang,
+  settings,
   canEdit = true,
   currentAdminSession,
   activeTenantId,
@@ -218,6 +222,8 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
   onDeleteGalleryImage,
   onDeleteAllGalleryImages,
 }) => {
+  const assocCurrency = resolveAssociationCurrency(settings);
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
   const t = translations[lang];
 
   const [title, setTitle] = useState('');
@@ -900,7 +906,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
 
               <div>
                 <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1.5">
-                  {t.cost} (د.م)
+                  {t.cost} ({currLabel})
                 </label>
                 <input
                   type="number"
@@ -910,6 +916,11 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
                   placeholder="2500"
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm font-mono font-bold text-emerald-800 focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
                 />
+                {Number(spentAmount) > 0 && (
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    <SmartAmount amount={Number(spentAmount)} baseCurrencyCode={assocCurrency.code} layout="inline" />
+                  </div>
+                )}
               </div>
 
               <div>

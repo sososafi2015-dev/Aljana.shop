@@ -22,6 +22,7 @@ import {
   saveRegistrationFields,
   getStoredUIElements,
   saveUIElements,
+  normalizeUIElementsGatewayMembers,
   getStoredPolls,
   savePolls,
   getStoredMemberCardSettings,
@@ -202,13 +203,21 @@ import { syncPaymentsFromBackend } from './paymentStorage';
 import { AssociationTenant } from './types';
 import { useAssociationSectionsConfig } from './associationSectionsStorage';
 import { normalizeAssociationDomains } from './utils/associationDomains';
+import { resolveAssociationCurrency, getCurrencyLabel } from './utils/currencyEngine';
+import { useLanguage } from './context/LanguageContext';
+import {
+  getLocalizedAssociationName,
+  getLocalizedAssociationTagline,
+  getLocalizedCityName,
+  getLocalizedCountryName,
+} from './utils/languageEngine';
 
 export default function App() {
   // Subscribe to central association sections config for live reactive updates across the app
   useAssociationSectionsConfig();
 
-  // Global States
-  const [lang, setLang] = useState<Language>('ar');
+  // Global Unified Language Context
+  const { lang, setLang, dir, tr, applyAssociationDefaultLanguageIfAuto } = useLanguage();
   const [role, setRole] = useState<UserRole>(() => {
     const activeMemberId = getStoredLoggedInMemberId();
     if (activeMemberId) {
@@ -359,6 +368,7 @@ export default function App() {
   const [activities, setActivities] = useState<ActivityItem[]>(getStoredActivities);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(getStoredAuditLogs);
   const [settings, setSettings] = useState<AssociationSettings>(getStoredSettings);
+  const assocCurrLabel = getCurrencyLabel(resolveAssociationCurrency(settings), lang);
   const [registrationFields, setRegistrationFields] = useState<MemberRegistrationField[]>(getStoredRegistrationFields);
   const [memberCardSettings, setMemberCardSettings] = useState<MemberCardSettings>(getStoredMemberCardSettings);
   const [uiElements, setUIElements] = useState<UIElementConfig[]>(getStoredUIElements);
@@ -641,8 +651,9 @@ export default function App() {
         const localElements = getStoredUIElements(currentActive);
         const backendElements = await fetchUIElementsApi(currentActive);
         if (backendElements && Array.isArray(backendElements) && backendElements.length > 0) {
-          setUIElements(backendElements);
-          saveUIElements(backendElements, currentActive, false);
+          const normalized = normalizeUIElementsGatewayMembers(backendElements);
+          setUIElements(normalized);
+          saveUIElements(normalized, currentActive, false);
         } else if (localElements.length > 0) {
           saveUIElementsListApi(localElements, currentActive, 'الأدمن (تهيئة سحابية)').catch(console.warn);
         }
@@ -1217,10 +1228,11 @@ export default function App() {
 
     // 6. Audit log for beneficiary association
     const targetSettings = getStoredSettings(targetTenantId);
+    const targetCurrLabel = getCurrencyLabel(resolveAssociationCurrency(targetSettings), lang);
     const updatedLogs = addAuditLog(
       'create',
       'campaign_contribution',
-      `تسجيل مساهمة تبرع جديدة لحملة "${taggedContrib.campaignTitle}" من المتبرع (${taggedContrib.donorName}) بمبلغ ${taggedContrib.amount} ${targetSettings.currency || 'د.م'}`,
+      `تسجيل مساهمة تبرع جديدة لحملة "${taggedContrib.campaignTitle}" من المتبرع (${taggedContrib.donorName}) بمبلغ ${taggedContrib.amount} ${targetCurrLabel}`,
       taggedContrib.donorName,
       undefined,
       undefined,
@@ -1230,7 +1242,7 @@ export default function App() {
       setAuditLogs(updatedLogs);
     }
 
-    addToast('success', `تقبل الله تبرعك بمبلغ ${taggedContrib.amount} ${targetSettings.currency || 'د.م'} بنجاح! جزاكم الله خيراً.`);
+    addToast('success', `تقبل الله تبرعك بمبلغ ${taggedContrib.amount} ${targetCurrLabel} بنجاح! جزاكم الله خيراً.`);
   };
 
   // Sub-Admins Handlers
@@ -1418,8 +1430,9 @@ export default function App() {
     setUIElements(getStoredUIElements(newTenantId));
     fetchUIElementsApi(newTenantId).then((backendElements) => {
       if (backendElements && Array.isArray(backendElements) && backendElements.length > 0) {
-        setUIElements(backendElements);
-        saveUIElements(backendElements, newTenantId, false);
+        const normalized = normalizeUIElementsGatewayMembers(backendElements);
+        setUIElements(normalized);
+        saveUIElements(normalized, newTenantId, false);
       }
     }).catch(console.error);
     setPolls(getStoredPolls(newTenantId));
@@ -1481,12 +1494,22 @@ export default function App() {
       setActiveTab('admin');
       setLoggedInMember(null);
 
-      const assocName = assoc?.name || 'الجمعية';
+      const assocName = getLocalizedAssociationName(assoc, lang) || tr('الجمعية');
+      applyAssociationDefaultLanguageIfAuto(
+        assoc?.defaultLanguage || newSettings.defaultLanguage,
+        assoc?.country || newSettings.country
+      );
       addToast('success', `تم الدخول إلى لوحة تحكم «${assocName}» بصلاحيات الأدمن الرئيسي بنجاح.`);
     } else {
       const all = getAllTenants();
       const assoc = all.find((t) => t.id === newTenantId) || targetTenant;
       const isTenantRestricted = Boolean(assoc && assoc.status !== 'active');
+      if (assoc && (assoc.status === 'pending_subscription' || assoc.status === 'pending_activation')) {
+        applyAssociationDefaultLanguageIfAuto(
+          assoc.defaultLanguage || newSettings.defaultLanguage,
+          assoc.country || newSettings.country
+        );
+      }
       const storedMemberId = !isTenantRestricted ? getStoredLoggedInMemberId(newTenantId) : null;
       let resolvedMember: Member | null = null;
       if (storedMemberId) {
@@ -1735,6 +1758,7 @@ export default function App() {
       setCurrentAdminSession(null);
       setRole('member');
       setActiveTab('home');
+      applyAssociationDefaultLanguageIfAuto(freshTenant.defaultLanguage, freshTenant.country);
       switchTenant(freshTenant.id, false, freshTenant);
       addToast('info', `منصة «${freshTenant.name}» في حالة «في انتظار الدفع». يرجى تسديد مبلغ الاشتراك المطلوب لتفعيل المنصة.`);
       return;
@@ -1744,12 +1768,14 @@ export default function App() {
       setCurrentAdminSession(null);
       setRole('member');
       setActiveTab('home');
+      applyAssociationDefaultLanguageIfAuto(freshTenant.defaultLanguage, freshTenant.country);
       switchTenant(freshTenant.id, false, freshTenant);
       addToast('info', `منصة «${freshTenant.name}» في حالة «في انتظار التفعيل». سيتم السماح بالدخول إلى لوحة الإدارة فور التحقق من الدفع وموافقة الإدارة العامة.`);
       return;
     }
 
     saveData(KEYS.ROLE, 'admin');
+    applyAssociationDefaultLanguageIfAuto(freshTenant.defaultLanguage, freshTenant.country);
     switchTenant(freshTenant.id, false, freshTenant);
     if (scopedSession.type === 'sub_admin' && scopedSession.subAdmin) {
       const currentSubs = getStoredSubAdmins(freshTenant.id);
@@ -2046,8 +2072,9 @@ export default function App() {
         setPolls(livePolls);
       },
       onUIElements: (liveElements) => {
-        saveData(getScopedKey(KEYS.UI_ELEMENTS, cleanTenant), liveElements);
-        setUIElements(liveElements);
+        const normalized = normalizeUIElementsGatewayMembers(liveElements);
+        saveData(getScopedKey(KEYS.UI_ELEMENTS, cleanTenant), normalized);
+        setUIElements(normalized);
       },
       onMemberCardSettings: (liveCardSettings) => {
         setMemberCardSettings((prev) => {
@@ -2170,16 +2197,7 @@ export default function App() {
     setMediaModalData(media);
   };
 
-  // Sync RTL / LTR document direction with Language
-  useEffect(() => {
-    if (lang === 'ar') {
-      document.documentElement.dir = 'rtl';
-      document.documentElement.lang = 'ar';
-    } else {
-      document.documentElement.dir = 'ltr';
-      document.documentElement.lang = lang;
-    }
-  }, [lang]);
+  // Document direction & font syncing is handled centrally by LanguageProvider
 
   // Recalculate Unified Financials (Single Source of Truth for ManageContributions & ExpensesLedger)
   const unifiedFinancials = useMemo(
@@ -2408,8 +2426,8 @@ export default function App() {
 
       const logDesc =
         newOperation.type === 'income'
-          ? `تسجيل مدخول/مساهمة مالية جديدة بقيمة +${newOperation.amount} د.م (${newOperation.title})`
-          : `تسجيل مصروف عمل خيري بقيمة -${newOperation.amount} د.م (${newOperation.title})`;
+          ? `تسجيل مدخول/مساهمة مالية جديدة بقيمة +${newOperation.amount} ${assocCurrLabel} (${newOperation.title})`
+          : `تسجيل مصروف عمل خيري بقيمة -${newOperation.amount} ${assocCurrLabel} (${newOperation.title})`;
 
       const updatedLogs = addAuditLog(
         'create',
@@ -2518,7 +2536,7 @@ export default function App() {
     const updatedLogs = addAuditLog(
       'delete',
       'operation',
-      `حذف عملية مالية: ${opToDelete?.title || id} بقيمة ${opToDelete?.amount} د.م`,
+      `حذف عملية مالية: ${opToDelete?.title || id} بقيمة ${opToDelete?.amount} ${assocCurrLabel}`,
       currentAdminSession?.fullName || settings.name || 'إدارة الجمعية',
       currentAdminSession?.type,
       currentAdminSession?.phone,
@@ -2658,7 +2676,7 @@ export default function App() {
       const updatedLogs = addAuditLog(
         'update',
         'member',
-        `تعديل بيانات المنخرط: ${memberData.fullName} (${memberData.memberCode}) وتحديث السجل المالي (+${newFee} د.م)`,
+        `تعديل بيانات المنخرط: ${memberData.fullName} (${memberData.memberCode}) وتحديث السجل المالي (+${newFee} ${assocCurrLabel})`,
         currentAdminSession?.fullName || 'إدارة الجمعية'
       );
       setAuditLogs(updatedLogs);
@@ -2740,7 +2758,7 @@ export default function App() {
       const updatedLogs = addAuditLog(
         'create',
         'member',
-        `تسجيل منخرط جديد: ${newMember.fullName} (${newMember.memberCode}) وتقييد واجب الانخراط السنوي بمبلغ +${newFee} د.م`,
+        `تسجيل منخرط جديد: ${newMember.fullName} (${newMember.memberCode}) وتقييد واجب الانخراط السنوي بمبلغ +${newFee} ${assocCurrLabel}`,
         currentAdminSession?.fullName || 'إدارة الجمعية'
       );
       setAuditLogs(updatedLogs);
@@ -2755,7 +2773,7 @@ export default function App() {
         } catch (e) {}
       }
 
-      addToast('success', `تم تسجيل المنخرط الجديد بنجاح وتقييد مبلغ الانخراط (+${newFee.toLocaleString()} د.م) في السجل المالي والرصيد!`);
+      addToast('success', `تم تسجيل المنخرط الجديد بنجاح وتقييد مبلغ الانخراط (+${newFee.toLocaleString()} ${assocCurrLabel}) في السجل المالي والرصيد!`);
     }
   };
 
@@ -2912,7 +2930,7 @@ export default function App() {
       const updatedLogs = addAuditLog(
         'create',
         'activity',
-        `إضافة نشاط خيري جديد: ${newAct.title} بتكلفة ${newAct.spentAmount} د.م`,
+        `إضافة نشاط خيري جديد: ${newAct.title} بتكلفة ${newAct.spentAmount} ${assocCurrLabel}`,
         currentAdminSession?.fullName || settings.name || 'إدارة الجمعية'
       );
       setAuditLogs(updatedLogs);
@@ -3832,7 +3850,7 @@ export default function App() {
     const updatedLogs = addAuditLog(
       'create',
       'member',
-      `تسجيل مساهمة/انخراط جديد للمنخرط ${contributionData.memberName} (${contributionData.memberCode}) بمبلغ ${contributionData.amount} د.م`,
+      `تسجيل مساهمة/انخراط جديد للمنخرط ${contributionData.memberName} (${contributionData.memberCode}) بمبلغ ${contributionData.amount} ${assocCurrLabel}`,
       contributionData.memberName,
       undefined,
       undefined,
@@ -3840,7 +3858,7 @@ export default function App() {
     );
     setAuditLogs(updatedLogs);
 
-    addToast('success', `تم تسجيل وتوثيق مساهمتك بمبلغ ${contributionData.amount} د.م بنجاح!`);
+    addToast('success', `تم تسجيل وتوثيق مساهمتك بمبلغ ${contributionData.amount} ${assocCurrLabel} بنجاح!`);
     return { success: true, message: 'تم تسجيل وتوثيق المساهمة بنجاح!', contribution: newContribution };
   };
 
@@ -4091,7 +4109,7 @@ export default function App() {
       const updatedLogs = addAuditLog(
         'update',
         'operation',
-        `تغيير حالة مساهمة المنخرط ${targetContrib.memberName} (${targetContrib.memberCode}) إلى «لم يتم الدفع» وخصم مبلغ ${amountNum.toLocaleString()} د.م من الرصيد المالي للجمعية (الرصيد الجديد: ${newFinancials.currentBalance.toLocaleString()} د.م)`,
+        `تغيير حالة مساهمة المنخرط ${targetContrib.memberName} (${targetContrib.memberCode}) إلى «لم يتم الدفع» وخصم مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} من الرصيد المالي للجمعية (الرصيد الجديد: ${newFinancials.currentBalance.toLocaleString()} ${assocCurrLabel})`,
         adminActorName,
         currentAdminSession?.type,
         currentAdminSession?.phone,
@@ -4100,7 +4118,7 @@ export default function App() {
       setAuditLogs(updatedLogs);
       addToast(
         'info',
-        `تم تغيير الحالة إلى «لم يتم الدفع» وخصم مبلغ ${amountNum.toLocaleString()} د.م من الرصيد المالي للجمعية وتوثيقه في السجل المالي.`
+        `تم تغيير الحالة إلى «لم يتم الدفع» وخصم مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} من الرصيد المالي للجمعية وتوثيقه في السجل المالي.`
       );
     } else if (wasUnpaid && !isNowUnpaid) {
       const statusLabel =
@@ -4112,7 +4130,7 @@ export default function App() {
       const updatedLogs = addAuditLog(
         'update',
         'operation',
-        `تغيير حالة مساهمة المنخرط ${targetContrib.memberName} (${targetContrib.memberCode}) من «لم يتم الدفع» إلى «${statusLabel}» وإلغاء خصم مبلغ ${amountNum.toLocaleString()} د.م (الرصيد الجديد: ${newFinancials.currentBalance.toLocaleString()} د.م)`,
+        `تغيير حالة مساهمة المنخرط ${targetContrib.memberName} (${targetContrib.memberCode}) من «لم يتم الدفع» إلى «${statusLabel}» وإلغاء خصم مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} (الرصيد الجديد: ${newFinancials.currentBalance.toLocaleString()} ${assocCurrLabel})`,
         adminActorName,
         currentAdminSession?.type,
         currentAdminSession?.phone,
@@ -4121,7 +4139,7 @@ export default function App() {
       setAuditLogs(updatedLogs);
       addToast(
         'success',
-        `تم تحديث حالة المساهمة إلى «${statusLabel}» واسترجاع مبلغ ${amountNum.toLocaleString()} د.م إلى الرصيد المالي للجمعية.`
+        `تم تحديث حالة المساهمة إلى «${statusLabel}» واسترجاع مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} إلى الرصيد المالي للجمعية.`
       );
     } else {
       addToast('success', 'تم تحديث وحفظ حالة المساهمة بنجاح');
@@ -4361,7 +4379,7 @@ export default function App() {
   if (activeTenantId === 'portal') {
     if (isMasterAdminOpen && getMasterAdminSession()?.isMaster) {
       return (
-        <div className="min-h-screen bg-slate-900 text-white" dir="rtl">
+        <div className="min-h-screen bg-slate-900 text-white" dir={dir}>
           <MasterPlatformAdmin
             onBackToPortal={handleBackToPortal}
             onSwitchToTenant={handleSwitchToTenantFromMasterAdmin}
@@ -4384,7 +4402,7 @@ export default function App() {
     }
 
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-800" dir="rtl">
+      <div className="min-h-screen bg-slate-50 text-slate-800" dir={dir}>
         <MainPlatformPortal
           onSelectTenant={switchTenant}
           onOpenCreateWizard={() => setIsCreateWizardOpen(true)}
@@ -4407,6 +4425,7 @@ export default function App() {
           onClose={() => setIsCreateWizardOpen(false)}
           onAssociationCreated={(newTenant) => {
             setIsCreateWizardOpen(false);
+            applyAssociationDefaultLanguageIfAuto(newTenant.defaultLanguage, newTenant.country);
             switchTenant(newTenant.id, false, newTenant);
             if (newTenant.status === 'active') {
               const ownerSession = getStoredCurrentAdminSession(newTenant.id);
@@ -4477,7 +4496,7 @@ export default function App() {
   // 2. Individual Association Platform View (Scoped Tenant)
   if (isMasterAdminOpen && getMasterAdminSession()?.isMaster) {
     return (
-      <div className="min-h-screen bg-slate-900 text-white" dir="rtl">
+      <div className="min-h-screen bg-slate-900 text-white" dir={dir}>
         <MasterPlatformAdmin
           onBackToPortal={handleBackToPortal}
           onSwitchToTenant={handleSwitchToTenantFromMasterAdmin}
@@ -4530,7 +4549,7 @@ export default function App() {
     !isMasterAdminEnteringDashboard
   ) {
     return (
-      <div className="min-h-screen bg-slate-900 text-white" dir="rtl">
+      <div className="min-h-screen bg-slate-900 text-white" dir={dir}>
         <PlatformActivationScreen
           tenant={currentTenant}
           isNewlyCreated={true}
@@ -4556,6 +4575,7 @@ export default function App() {
           onClose={() => setIsCreateWizardOpen(false)}
           onAssociationCreated={(newTenant) => {
             setIsCreateWizardOpen(false);
+            applyAssociationDefaultLanguageIfAuto(newTenant.defaultLanguage, newTenant.country);
             switchTenant(newTenant.id, false, newTenant);
             addToast('info', `تم إنشاء منصة «${newTenant.name}» بحالة «في انتظار الدفع». يرجى تسديد مبلغ الاشتراك المطلوب لتفعيل المنصة.`);
           }}
@@ -4569,7 +4589,7 @@ export default function App() {
   // (Unless the Super Admin is accessing the dashboard)
   if (currentTenant.status === 'inactive' && !isMasterAdminEnteringDashboard) {
     return (
-      <div className="min-h-screen bg-slate-900 text-white" dir="rtl">
+      <div className="min-h-screen bg-slate-900 text-white" dir={dir}>
         <SuspendedAssociationScreen
           tenant={currentTenant}
           onBackToPortal={returnToDonations ? handleBackToDonations : handleBackToPortal}
@@ -4580,6 +4600,7 @@ export default function App() {
           onClose={() => setIsCreateWizardOpen(false)}
           onAssociationCreated={(newTenant) => {
             setIsCreateWizardOpen(false);
+            applyAssociationDefaultLanguageIfAuto(newTenant.defaultLanguage, newTenant.country);
             switchTenant(newTenant.id, false, newTenant);
             addToast('info', `تم إنشاء منصة جمعيتك بحالة «في انتظار الدفع». يرجى تسديد مبلغ الاشتراك المطلوب لتفعيل منصتك، علماً أن تفعيلها سيتم بعد تأكيد الدفع وموافقة الإدارة العامة.`);
           }}
@@ -4633,7 +4654,7 @@ export default function App() {
         <div 
           id="bar-return-to-donations"
           className="bg-emerald-800 text-white border-b border-emerald-700/80 px-4 sm:px-6 py-2 transition-all shadow-xs"
-          dir="rtl"
+          dir={dir}
         >
           <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -4642,10 +4663,10 @@ export default function App() {
               </span>
               <div className="min-w-0">
                 <p className="text-xs sm:text-sm font-black text-white truncate">
-                  تتصفح الآن منصة: {currentTenant.name}
+                  {tr(`تتصفح الآن منصة: ${getLocalizedAssociationName(currentTenant, lang)}`)}
                 </p>
                 <p className="text-[10px] sm:text-[11px] text-emerald-200 hidden sm:block">
-                  تم الانتقال من قسم «تبرع وشارك في مشاريع التنمية»
+                  {tr('مشاريع التنمية والتبرع')}
                 </p>
               </div>
             </div>
@@ -4653,12 +4674,12 @@ export default function App() {
               id="btn-back-to-donations"
               onClick={handleBackToDonations}
               className="inline-flex items-center gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-950 font-black text-xs sm:text-sm shadow-sm hover:shadow transition-all cursor-pointer active:scale-95 flex-shrink-0"
-              title="الرجوع إلى صفحة تبرع وشارك في مشاريع التنمية"
+              title={tr('الرجوع إلى صفحة تبرع وشارك في مشاريع التنمية')}
             >
-              <ArrowRight className="w-4 h-4 stroke-[2.5] text-emerald-800" />
-              <span>رجوع</span>
+              <ArrowRight className="w-4 h-4 stroke-[2.5] text-emerald-800 ltr:rotate-180" />
+              <span>{tr('رجوع')}</span>
               <span className="hidden md:inline text-xs font-bold text-emerald-700">
-                (مشاريع التنمية والتبرع)
+                {tr('(مشاريع التنمية والتبرع)')}
               </span>
             </button>
           </div>
@@ -4686,19 +4707,19 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <main className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 ${activeTab !== 'admin' ? 'storefront-area' : ''}`}>
+      <main className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 ${activeTab !== 'admin' ? 'storefront-area' : ''}`} dir={dir}>
         {/* Clear Return to Main Platform Home Button in Certified Model (النموذج المعتمد) */}
         {(currentTenant.isTemplate || activeTenantId === MASTER_TEMPLATE_TENANT_ID) && activeTab !== 'admin' && (
           <div
             className="mb-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white p-3.5 sm:px-5 sm:py-3.5 rounded-2xl border border-amber-300/80 shadow-sm"
-            dir="rtl"
+            dir={dir}
           >
             <div className="flex items-center gap-2.5">
               <span className="px-2.5 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-300 flex items-center gap-1.5 shrink-0">
-                <span>النموذج المعتمد</span>
+                <span>{tr('النموذج المعتمد')}</span>
               </span>
               <span className="text-xs sm:text-sm font-black text-slate-800 truncate">
-                {currentTenant.name}
+                {getLocalizedAssociationName(currentTenant, lang)}
               </span>
             </div>
             <button
@@ -4706,10 +4727,10 @@ export default function App() {
               id="btn-return-to-main-platform-home"
               onClick={handleBackToPortal}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs sm:text-sm shadow-sm hover:shadow-md transition-all cursor-pointer active:scale-95"
-              title="الرجوع إلى الصفحة الرئيسية للمنصة"
+              title={tr('الرجوع إلى الصفحة الرئيسية للمنصة')}
             >
-              <ArrowRight className="w-4 h-4 shrink-0" />
-              <span>الرجوع إلى الصفحة الرئيسية للمنصة</span>
+              <ArrowRight className="w-4 h-4 shrink-0 ltr:rotate-180" />
+              <span>{tr('الرجوع إلى الصفحة الرئيسية للمنصة')}</span>
             </button>
           </div>
         )}
@@ -4751,15 +4772,15 @@ export default function App() {
 
         {activeTab === 'activities' && (
           !isUIElementVisible('featured_activities') ? (
-            <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-4" dir="rtl">
+            <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-4" dir={dir}>
               <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto shadow-sm">
                 <ShieldCheck className="w-8 h-8" />
               </div>
               <h3 className="text-xl font-bold text-slate-800">
-                قسم «الأنشطة والأعمال الخيرية» متاح حصرياً للمنخرطين
+                {tr('قسم «الأنشطة والأعمال الخيرية» متاح حصرياً للمنخرطين')}
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                تم تخصيص هذا القسم ليكون مرئياً ومتاحاً فقط للمنخرطين المسجلين في الجمعية. إذا كنت منخرطاً، يرجى تسجيل الدخول إلى حسابك لعرض هذا القسم فوراً.
+                {tr('تم تخصيص هذا القسم ليكون مرئياً ومتاحاً فقط للمنخرطين المسجلين في الجمعية. إذا كنت منخرطاً، يرجى تسجيل الدخول إلى حسابك لعرض هذا القسم فوراً.')}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
                 <button
@@ -4767,7 +4788,7 @@ export default function App() {
                   className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-all shadow-sm flex items-center gap-2 cursor-pointer"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>تسجيل دخول المنخرطين</span>
+                  <span>{tr('تسجيل دخول المنخرطين')}</span>
                 </button>
                 <button
                   onClick={() => {
@@ -4776,7 +4797,7 @@ export default function App() {
                   }}
                   className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition-all cursor-pointer"
                 >
-                  العودة للواجهة الرئيسية
+                  {tr('العودة للواجهة الرئيسية')}
                 </button>
               </div>
             </div>
@@ -4785,6 +4806,7 @@ export default function App() {
               activities={activities.filter((a) => a.isActive !== false && (a as any).isActive !== 'false')}
               role={role}
               lang={lang}
+              settings={settings}
               uiElements={uiElements}
               loggedInMember={loggedInMember}
               initialSelectedActivityId={selectedActivityIdForView}
@@ -4817,15 +4839,15 @@ export default function App() {
               const membersGatewayEl = uiElements.find((e) => e.id === 'gateway_members');
               const isGloballyHidden = !membersGatewayEl || membersGatewayEl.enabled === false;
               return isGloballyHidden ? (
-                <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-4" dir="rtl">
+                <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-4" dir={dir}>
                   <div className="w-16 h-16 rounded-2xl bg-slate-100 text-slate-500 border border-slate-200 flex items-center justify-center mx-auto shadow-sm">
                     <ShieldCheck className="w-8 h-8" />
                   </div>
                   <h3 className="text-xl font-bold text-slate-800">
-                    قسم «بوابة سجل المنخرطين والمشتركين» مخفي حالياً
+                    {tr('قسم «بوابة سجل المنخرطين والمشتركين» مخفي حالياً')}
                   </h3>
                   <p className="text-sm text-slate-600 leading-relaxed">
-                    تم إخفاء هذا القسم بصرياً من واجهة المنصة مع الحفاظ الكامل على جميع البيانات والسجلات وإمكانيات الإدارة.
+                    {tr('تم إخفاء هذا القسم بصرياً من واجهة المنصة مع الحفاظ الكامل على جميع البيانات والسجلات وإمكانيات الإدارة.')}
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
                     <button
@@ -4835,20 +4857,20 @@ export default function App() {
                       }}
                       className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-all shadow-sm cursor-pointer"
                     >
-                      العودة للواجهة الرئيسية
+                      {tr('العودة للواجهة الرئيسية')}
                     </button>
                   </div>
                 </div>
               ) : (
-                <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-4" dir="rtl">
+                <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-4" dir={dir}>
                   <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto shadow-sm">
                     <ShieldCheck className="w-8 h-8" />
                   </div>
                   <h3 className="text-xl font-bold text-slate-800">
-                    قسم «سجل المنخرطين والمشتركين» متاح حصرياً للمنخرطين
+                    {tr('قسم «سجل المنخرطين والمشتركين» متاح حصرياً للمنخرطين')}
                   </h3>
                   <p className="text-sm text-slate-600 leading-relaxed">
-                    تم تخصيص هذا القسم ليكون مرئياً ومتاحاً فقط للمنخرطين المسجلين في الجمعية. إذا كنت منخرطاً، يرجى تسجيل الدخول إلى حسابك لعرض هذا القسم فوراً.
+                    {tr('تم تخصيص هذا القسم ليكون مرئياً ومتاحاً فقط للمنخرطين المسجلين في الجمعية. إذا كنت منخرطاً، يرجى تسجيل الدخول إلى حسابك لعرض هذا القسم فوراً.')}
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
                     <button
@@ -4856,7 +4878,7 @@ export default function App() {
                       className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-all shadow-sm flex items-center gap-2 cursor-pointer"
                     >
                       <UserCheck className="w-4 h-4" />
-                      <span>تسجيل دخول المنخرطين</span>
+                      <span>{tr('تسجيل دخول المنخرطين')}</span>
                     </button>
                     <button
                       onClick={() => {
@@ -4865,7 +4887,7 @@ export default function App() {
                       }}
                       className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition-all cursor-pointer"
                     >
-                      العودة للواجهة الرئيسية
+                      {tr('العودة للواجهة الرئيسية')}
                     </button>
                   </div>
                 </div>
@@ -4907,15 +4929,15 @@ export default function App() {
 
         {activeTab === 'board-members' && (
           !canAccessBoardMembers ? (
-            <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-5" dir="rtl">
+            <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-5" dir={dir}>
               <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto shadow-sm">
                 <ShieldCheck className="w-8 h-8" />
               </div>
               <h3 className="text-xl font-bold text-slate-800">
-                قسم «أعضاء مكتب الجمعية» متاح حصرياً للمنخرطين
+                {tr('قسم «أعضاء مكتب الجمعية» متاح حصرياً للمنخرطين')}
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                هذا القسم متاح فقط للمنخرطين في الجمعية. يرجى الانخراط في الجمعية لكي تتمكن من الاطلاع على أعضاء مكتب الجمعية.
+                {tr('هذا القسم متاح فقط للمنخرطين في الجمعية. يرجى الانخراط في الجمعية لكي تتمكن من الاطلاع على أعضاء مكتب الجمعية.')}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                 <button
@@ -4924,14 +4946,14 @@ export default function App() {
                   style={{ backgroundColor: settings.themeColors?.buttonColor || settings.themeColors?.primaryColor || '#059669' }}
                 >
                   <UserPlus className="w-4 h-4" />
-                  <span>انخرط الآن</span>
+                  <span>{tr('انخرط الآن')}</span>
                 </button>
                 <button
                   onClick={() => setIsMemberAuthOpen(true)}
                   className="px-5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-sm transition-all flex items-center gap-2 cursor-pointer"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>تسجيل دخول المنخرطين</span>
+                  <span>{tr('تسجيل دخول المنخرطين')}</span>
                 </button>
                 <button
                   onClick={() => {
@@ -4940,7 +4962,7 @@ export default function App() {
                   }}
                   className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition-all cursor-pointer"
                 >
-                  العودة للواجهة الرئيسية
+                  {tr('العودة للواجهة الرئيسية')}
                 </button>
               </div>
             </div>
@@ -4961,15 +4983,15 @@ export default function App() {
 
         {activeTab === 'ledger' && (
           !isUIElementVisible('gateway_ledger') ? (
-            <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-4" dir="rtl">
+            <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-4" dir={dir}>
               <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto shadow-sm">
                 <ShieldCheck className="w-8 h-8" />
               </div>
               <h3 className="text-xl font-bold text-slate-800">
-                قسم «سجل الشفافية المباشر» متاح حصرياً للمنخرطين
+                {tr('قسم «سجل الشفافية المباشر» متاح حصرياً للمنخرطين')}
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                تم تخصيص هذا القسم ليكون مرئياً ومتاحاً فقط للمنخرطين المسجلين في الجمعية. إذا كنت منخرطاً، يرجى تسجيل الدخول إلى حسابك لعرض هذا القسم فوراً.
+                {tr('تم تخصيص هذا القسم ليكون مرئياً ومتاحاً فقط للمنخرطين المسجلين في الجمعية. إذا كنت منخرطاً، يرجى تسجيل الدخول إلى حسابك لعرض هذا القسم فوراً.')}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
                 <button
@@ -4977,7 +4999,7 @@ export default function App() {
                   className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-all shadow-sm flex items-center gap-2 cursor-pointer"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>تسجيل دخول المنخرطين</span>
+                  <span>{tr('تسجيل دخول المنخرطين')}</span>
                 </button>
                 <button
                   onClick={() => {
@@ -4986,7 +5008,7 @@ export default function App() {
                   }}
                   className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition-all cursor-pointer"
                 >
-                  العودة للواجهة الرئيسية
+                  {tr('العودة للواجهة الرئيسية')}
                 </button>
               </div>
             </div>
@@ -5002,7 +5024,8 @@ export default function App() {
               lang={lang}
               tenantId={activeTenantId}
               tenantName={currentTenant.name}
-              currency={settings.currency || 'د.م'}
+              currency={assocCurrLabel}
+              settings={settings}
               loggedInMember={loggedInMember}
               canAdd={role === 'admin' ? checkAdminPermission(currentAdminSession, subAdmins, 'operations', 'canAdd').allowed : false}
               canEdit={role === 'admin' ? checkAdminPermission(currentAdminSession, subAdmins, 'operations', 'canEdit').allowed : false}
@@ -5036,7 +5059,7 @@ export default function App() {
                 setReceiptModalData({ type: 'operation_receipt', operation: syntheticOp });
               }}
               onOpenMediaModal={handleOpenMediaModal}
-              onExportCSV={() => exportOperationsCSV(operations)}
+              onExportCSV={() => exportOperationsCSV(operations, assocCurrLabel)}
               onPrintReport={handleOpenOfficialFinancialReport}
               onDeleteOperation={role === 'admin' ? handleDeleteOperation : undefined}
               onBackToHome={() => setActiveTab('home')}
@@ -5175,28 +5198,28 @@ export default function App() {
             <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 flex items-center justify-center mx-auto mb-4">
               <Users className="w-8 h-8" />
             </div>
-            <h2 className="text-xl font-black text-slate-900 mb-2">فضاء المنخرطين</h2>
+            <h2 className="text-xl font-black text-slate-900 mb-2">{tr('فضاء المنخرطين')}</h2>
             <p className="text-sm text-slate-600 mb-6 leading-relaxed">
-              هذا الفضاء مخصص لمنخرطي الجمعية. يرجى تسجيل الدخول أو تقديم طلب انخراط جديد للوصول إلى حسابك.
+              {tr('هذا الفضاء مخصص لمنخرطي الجمعية. يرجى تسجيل الدخول أو تقديم طلب انخراط جديد للوصول إلى حسابك.')}
             </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <button
                 onClick={() => setIsMemberAuthOpen(true)}
                 className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-all cursor-pointer"
               >
-                تسجيل دخول المنخرط
+                {tr('تسجيل دخول المنخرط')}
               </button>
               <button
                 onClick={() => setIsMemberRegistrationOpen(true)}
                 className="px-5 py-2.5 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-emerald-800 font-bold text-sm transition-all cursor-pointer"
               >
-                طلب انخراط جديد
+                {tr('طلب انخراط جديد')}
               </button>
               <button
                 onClick={() => setActiveTab('home')}
                 className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm transition-all cursor-pointer"
               >
-                الرئيسية
+                {tr('الرئيسية')}
               </button>
             </div>
           </div>
@@ -5207,22 +5230,22 @@ export default function App() {
             <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 flex items-center justify-center mx-auto mb-4">
               <ShieldCheck className="w-8 h-8" />
             </div>
-            <h2 className="text-xl font-black text-slate-900 mb-2">لوحة التحكم الإدارية</h2>
+            <h2 className="text-xl font-black text-slate-900 mb-2">{tr('لوحة التحكم الإدارية')}</h2>
             <p className="text-sm text-slate-600 mb-6 leading-relaxed">
-              هذا القسم مخصص لإدارة الجمعية ومجلس الإدارة. يرجى تسجيل الدخول للوصول إلى لوحة التحكم.
+              {tr('هذا القسم مخصص لإدارة الجمعية ومجلس الإدارة. يرجى تسجيل الدخول للوصول إلى لوحة التحكم.')}
             </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <button
                 onClick={() => setIsAdminAuthOpen(true)}
                 className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-all cursor-pointer"
               >
-                تسجيل الدخول كمسؤول
+                {tr('تسجيل الدخول كمسؤول')}
               </button>
               <button
                 onClick={() => setActiveTab('home')}
                 className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm transition-all cursor-pointer"
               >
-                العودة للرئيسية
+                {tr('العودة للرئيسية')}
               </button>
             </div>
           </div>
@@ -5267,6 +5290,7 @@ export default function App() {
       {/* Global Footer & Bottom Access Section */}
       <footer 
         className="text-slate-300 border-t border-slate-800/80 pt-10 pb-20 lg:pb-10 mt-12 transition-colors duration-300"
+        dir={dir}
         style={{
           backgroundColor: settings.themeColors?.secondaryColor || '#0f172a',
         }}
@@ -5278,30 +5302,30 @@ export default function App() {
               <div className="flex items-center gap-3">
                 {settings.logoUrl ? (
                   <div className="w-10 h-10 rounded-xl bg-white p-1 flex items-center justify-center shadow-md overflow-hidden flex-shrink-0">
-                    <img src={settings.logoUrl} alt={settings.name} className="w-full h-full object-contain" />
+                    <img src={settings.logoUrl} alt={getLocalizedAssociationName(settings, lang)} className="w-full h-full object-contain" />
                   </div>
                 ) : (
                   <div className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center text-white font-black text-lg shadow-md flex-shrink-0">
-                    ش
+                    {(getLocalizedAssociationName(settings, lang) || 'S').charAt(0)}
                   </div>
                 )}
                 <div>
                   <h3 className="font-bold text-white text-base">
-                    {lang === 'ar' ? settings.name : lang === 'fr' ? settings.nameFr : settings.nameEn}
+                    {getLocalizedAssociationName(settings, lang)}
                   </h3>
-                  <p className="text-xs text-emerald-400 font-medium">منصة الحكامة والشفافية الرقمية</p>
+                  <p className="text-xs text-emerald-400 font-medium">{tr('منصة الحكامة والشفافية الرقمية')}</p>
                 </div>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed max-w-md">
-                {lang === 'ar' ? settings.tagline : lang === 'fr' ? settings.taglineFr : settings.taglineEn}. 
-                نلتزم بنشر كافة التفاصيل المالية وسجلات المنخرطين والأعمال الخيرية لضمان الشفافية المطلقة.
+                {getLocalizedAssociationTagline(settings, lang)}.{' '}
+                {tr('نلتزم بنشر كافة التفاصيل المالية وسجلات المنخرطين والأعمال الخيرية لضمان الشفافية المطلقة.')}
               </p>
             </div>
 
             {/* Col 2: Direct Gateways to Ledgers (القسم السفلي للسجلات) */}
             {isUIElementVisible('footer_quick_links') && (
               <div className="space-y-3">
-                <h4 className="font-bold text-white text-sm">السجلات والحسابات (القسم السفلي)</h4>
+                <h4 className="font-bold text-white text-sm">{tr('السجلات والحسابات (القسم السفلي)')}</h4>
                 <ul className="space-y-2 text-xs">
                   <li>
                     <button
@@ -5312,7 +5336,7 @@ export default function App() {
                       className="text-slate-400 hover:text-emerald-400 transition-colors flex items-center gap-1.5"
                     >
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                      <span>سجل الشفافية المباشر</span>
+                      <span>{tr('سجل الشفافية المباشر')}</span>
                     </button>
                   </li>
                   {isUIElementVisible('gateway_members') && (
@@ -5325,7 +5349,7 @@ export default function App() {
                         className="text-slate-400 hover:text-emerald-400 transition-colors flex items-center gap-1.5"
                       >
                         <span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-                        <span>سجل المنخرطين والمشتركين</span>
+                        <span>{tr('سجل المنخرطين والمشتركين')}</span>
                       </button>
                     </li>
                   )}
@@ -5338,7 +5362,7 @@ export default function App() {
                       className="text-slate-400 hover:text-emerald-400 transition-colors flex items-center gap-1.5"
                     >
                       <span className="w-1.5 h-1.5 rounded-full bg-slate-500"></span>
-                      <span>الأعمال والأنشطة الميدانية</span>
+                      <span>{tr('الأعمال والأنشطة الميدانية')}</span>
                     </button>
                   </li>
                 </ul>
@@ -5348,12 +5372,12 @@ export default function App() {
             {/* Col 3: Bank & Contact */}
             {isUIElementVisible('footer_contact_info') && (
               <div className="space-y-3 text-xs">
-                <h4 className="font-bold text-white text-sm">بيانات التواصل والبنك</h4>
+                <h4 className="font-bold text-white text-sm">{tr('بيانات التواصل والبنك')}</h4>
                 {isUIElementVisible('bank_rib_card') && (() => {
                   const effectiveFooterBank = resolveEffectiveBankSettings(settings);
                   return (
                     <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/60 space-y-1.5">
-                      <span className="text-slate-400 block text-[11px]">رقم الحساب البنكي (RIB):</span>
+                      <span className="text-slate-400 block text-[11px]">{tr('رقم الحساب البنكي (RIB):')}</span>
                       <span className="font-mono text-emerald-400 font-bold block text-xs break-all">
                         {effectiveFooterBank.ribBank}
                       </span>
@@ -5362,16 +5386,22 @@ export default function App() {
                   );
                 })()}
                 <p className="text-slate-400 text-[11px] leading-relaxed">
-                  الهاتف: {settings.phone} {settings.whatsapp && settings.whatsapp !== settings.phone ? `| واتساب: ${settings.whatsapp} ` : ''}| المقر: {settings.city || settings.address || 'المغرب'}
+                  {lang === 'fr' ? 'Tél :' : lang === 'en' ? 'Phone:' : 'الهاتف:'} {settings.phone}{' '}
+                  {settings.whatsapp && settings.whatsapp !== settings.phone ? `| ${tr('واتساب')}: ${settings.whatsapp} ` : ''}
+                  | {lang === 'fr' ? 'Siège :' : lang === 'en' ? 'HQ:' : 'المقر:'}{' '}
+                  {getLocalizedCityName(settings.city || settings.address, settings.country, lang) || getLocalizedCountryName(settings.country, lang)}
                 </p>
               </div>
             )}
           </div>
 
           <div className="pt-6 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-            <p>© {new Date().getFullYear()} {settings.name || 'الجمعية'}. جميع الحقوق محفوظة.</p>
+            <p>
+              © {new Date().getFullYear()} {getLocalizedAssociationName(settings, lang) || tr('الجمعية')}.{' '}
+              {lang === 'fr' ? 'Tous droits réservés.' : lang === 'en' ? 'All rights reserved.' : 'جميع الحقوق محفوظة.'}
+            </p>
             <div className="flex items-center gap-4 text-[11px]">
-              <span className="text-emerald-400 font-medium">نظام شفافية ومسؤولية معتمد</span>
+              <span className="text-emerald-400 font-medium">{tr('نظام شفافية ومسؤولية معتمد')}</span>
               {!loggedInMember && (settings.showAdminLoginButton ?? false) && (
                 <>
                   <span>•</span>
@@ -5379,7 +5409,7 @@ export default function App() {
                     onClick={() => setIsAdminAuthOpen(true)}
                     className="text-slate-400 hover:text-white transition-colors"
                   >
-                    دخول الإدارة
+                    {tr('دخول الإدارة')}
                   </button>
                 </>
               )}
@@ -5568,6 +5598,7 @@ export default function App() {
         onSave={handleSaveOperation}
         members={members}
         lang={lang}
+        settings={settings}
       />
 
       {/* Add / Edit Activity Modal */}
@@ -5580,6 +5611,7 @@ export default function App() {
         onSave={handleSaveActivity}
         editingActivity={editingActivity}
         lang={lang}
+        settings={settings}
         canEdit={role === 'admin' ? checkAdminPermission(currentAdminSession, subAdmins, 'activities', 'canEdit').allowed : false}
         currentAdminSession={currentAdminSession}
         activeTenantId={(!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId}
@@ -5673,6 +5705,7 @@ export default function App() {
         onClose={() => setIsCreateWizardOpen(false)}
         onAssociationCreated={(newTenant) => {
           setIsCreateWizardOpen(false);
+          applyAssociationDefaultLanguageIfAuto(newTenant.defaultLanguage, newTenant.country);
           switchTenant(newTenant.id, false, newTenant);
           addToast('info', `تم إنشاء منصة «${newTenant.name}» بحالة «في انتظار الدفع». يرجى تسديد مبلغ الاشتراك المطلوب لتفعيل المنصة بعد التحقق وموافقة الإدارة العامة.`);
         }}

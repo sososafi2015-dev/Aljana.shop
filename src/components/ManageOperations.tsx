@@ -6,6 +6,7 @@ import {
   SubAdmin,
   ExpenseCategory,
   PaymentMethodType,
+  AssociationSettings,
 } from '../types';
 import {
   TrendingUp,
@@ -37,6 +38,10 @@ import {
 } from 'lucide-react';
 import { EditOperationModal } from './EditOperationModal';
 import { OperationRevisionsModal } from './OperationRevisionsModal';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
 
 interface ManageOperationsProps {
   operations: FinancialOperation[];
@@ -55,6 +60,7 @@ interface ManageOperationsProps {
   currentBalance: number;
   approvedIncomesCount?: number;
   approvedExpensesCount?: number;
+  settings?: AssociationSettings;
   lang?: 'ar' | 'fr' | 'en';
 }
 
@@ -75,7 +81,14 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
   currentBalance,
   approvedIncomesCount,
   approvedExpensesCount,
+  settings,
+  lang: propLang,
 }) => {
+  const { language: ctxLang } = useLanguage();
+  const lang = propLang || ctxLang;
+  const isRtl = lang === 'ar';
+  const assocCurrency = useMemo(() => resolveAssociationCurrency(settings), [settings]);
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'income' | 'expense'>('all');
@@ -104,44 +117,44 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
   const getCategoryLabel = (cat?: string, type?: 'income' | 'expense') => {
     switch (cat) {
       case 'tree_planting':
-        return 'تشجير ومساحات خضراء';
+        return tr('تشجير ومساحات خضراء', lang);
       case 'social_aid':
-        return 'مساعدات اجتماعية';
+        return tr('مساعدات اجتماعية', lang);
       case 'equipment':
-        return 'معدات وتجهيزات';
+        return tr('معدات وتجهيزات', lang);
       case 'education':
-        return 'دعم تعليمي ومدرسي';
+        return tr('دعم تعليمي ومدرسي', lang);
       case 'health_caravan':
-        return 'قوافل صحية';
+        return tr('قوافل صحية', lang);
       case 'maintenance':
-        return 'صيانة وبنية تحتية';
+        return tr('صيانة وبنية تحتية', lang);
       case 'ramadan_aid':
-        return 'قفة رمضان';
+        return tr('قفة رمضان', lang);
       case 'membership_fee':
-        return 'واجبات انخراط';
+        return tr('واجبات انخراط', lang);
       case 'donation':
-        return 'تبرعات ومحسنون';
+        return tr('تبرعات ومحسنون', lang);
       case 'sponsor':
-        return 'رعاية مشاريع';
+        return tr('رعاية مشاريع', lang);
       default:
-        return cat || (type === 'income' ? 'مدخول' : 'مصروف');
+        return cat || (type === 'income' ? tr('مدخول', lang) : tr('مصروف', lang));
     }
   };
 
   const getMethodLabel = (method?: PaymentMethodType | string) => {
     switch (method) {
       case 'cash':
-        return 'نقداً';
+        return tr('نقداً', lang);
       case 'bank_transfer':
-        return 'تحويل بنكي';
+        return tr('تحويل بنكي', lang);
       case 'check':
-        return 'شيك بنكي';
+        return tr('شيك بنكي', lang);
       case 'online':
-        return 'دفع إلكتروني';
+        return tr('دفع إلكتروني', lang);
       case 'other':
-        return 'أخرى';
+        return tr('أخرى', lang);
       default:
-        return method || 'نقداً';
+        return method || tr('نقداً', lang);
     }
   };
 
@@ -250,21 +263,21 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
   // Export CSV Handler
   const handleExportCSV = () => {
     const headers = [
-      'رقم العملية',
-      'النوع',
-      'البيان',
-      'المبلغ (د.م)',
-      'التاريخ',
-      'التصنيف',
-      'طريقة الدفع',
-      'الرصيد بعدها',
-      'المسؤول',
-      'الوصف',
+      tr('رقم العملية', lang),
+      tr('النوع', lang),
+      tr('البيان', lang),
+      `${tr('المبلغ', lang)} (${currLabel})`,
+      tr('التاريخ', lang),
+      tr('التصنيف', lang),
+      tr('طريقة الدفع', lang),
+      tr('الرصيد بعدها', lang),
+      tr('المسؤول', lang),
+      tr('الوصف', lang),
     ];
 
     const rows = filteredOperations.map((op) => [
       op.code,
-      op.type === 'income' ? 'مدخول' : 'مصروف',
+      op.type === 'income' ? tr('مدخول', lang) : tr('مصروف', lang),
       `"${op.title.replace(/"/g, '""')}"`,
       op.amount,
       op.date,
@@ -290,25 +303,25 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
   // Permission Gate: if user cannot view operations section
   if (!canView) {
     return (
-      <div className="p-8 text-center bg-white rounded-2xl border border-slate-200 shadow-xs" dir="rtl">
+      <div className="p-8 text-center bg-white rounded-2xl border border-slate-200 shadow-xs" dir={isRtl ? 'rtl' : 'ltr'}>
         <ShieldAlert className="w-12 h-12 text-rose-500 mx-auto mb-3" />
-        <h3 className="text-base font-bold text-slate-900">غير مصرح لك بعرض العمليات المالية</h3>
+        <h3 className="text-base font-bold text-slate-900">{tr('غير مصرح لك بعرض العمليات المالية', lang)}</h3>
         <p className="text-xs text-slate-500 mt-1">
-          حسابك الإداري لا يملك صلاحية الاطلاع على سجل العمليات المالية والمداخيل والمصاريف.
+          {tr('حسابك الإداري لا يملك صلاحية الاطلاع على سجل العمليات المالية والمداخيل والمصاريف.', lang)}
         </p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6" dir="rtl">
+    <div className="space-y-6" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Top Banner & Metrics */}
       <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-lg sm:text-xl font-black text-slate-900">
-                جميع العمليات المالية (المداخيل والمصاريف)
+                {tr('جميع العمليات المالية (المداخيل والمصاريف)', lang)}
               </h2>
               {/* Permission Badge */}
               <span
@@ -321,18 +334,18 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                 {canEdit ? (
                   <>
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>صلاحية عرض وتعديل</span>
+                    <span>{tr('صلاحية عرض وتعديل', lang)}</span>
                   </>
                 ) : (
                   <>
                     <Lock className="w-3.5 h-3.5" />
-                    <span>صلاحية عرض فقط</span>
+                    <span>{tr('صلاحية عرض فقط', lang)}</span>
                   </>
                 )}
               </span>
             </div>
             <p className="text-xs sm:text-sm text-slate-500 mt-1">
-              جدول مالي منظم ومباشر لجميع المداخيل ومصاريف الأنشطة، مع إمكانية البحث والتصفية والتعديل في نفس السجل الأصلي.
+              {tr('جدول مالي منظم ومباشر لجميع المداخيل ومصاريف الأنشطة، مع إمكانية البحث والتصفية والتعديل في نفس السجل الأصلي.', lang)}
             </p>
           </div>
 
@@ -341,10 +354,10 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
             <button
               onClick={handleExportCSV}
               className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all shadow-2xs"
-              title="تصدير السجل إلى ملف Excel/CSV"
+              title={tr('تصدير السجل إلى ملف Excel/CSV', lang)}
             >
               <Download className="w-4 h-4 text-slate-600" />
-              <span>تصدير CSV</span>
+              <span>{tr('تصدير CSV', lang)}</span>
             </button>
 
             {canAdd && (
@@ -354,7 +367,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                 className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-bold transition-all shadow-xs"
               >
                 <Plus className="w-4 h-4" />
-                <span>تسجيل عملية جديدة</span>
+                <span>{tr('تسجيل عملية جديدة', lang)}</span>
               </button>
             )}
           </div>
@@ -365,68 +378,88 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
           {/* Total Incomes */}
           <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-100">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-emerald-800">إجمالي المداخيل</span>
+              <span className="text-xs font-semibold text-emerald-800">{tr('إجمالي المداخيل', lang)}</span>
               <span className="p-1 rounded-lg bg-emerald-200/60 text-emerald-800">
                 <TrendingUp className="w-4 h-4" />
               </span>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-emerald-800 font-mono mt-2">
-              +{totalIncomes.toLocaleString()}
-              <span className="text-xs font-normal text-emerald-700 mr-1">د.م</span>
+            <div className="mt-2">
+              <SmartAmount
+                amount={totalIncomes}
+                baseCurrencyCode={assocCurrency.code}
+                lang={lang}
+                sign="+"
+                layout="stacked"
+                primaryClassName="text-xl sm:text-2xl font-black text-emerald-800 font-mono"
+                secondaryClassName="text-[11px] text-emerald-700/80 font-semibold mt-0.5 block"
+              />
             </div>
             <span className="text-[10px] text-emerald-600 font-medium block mt-1">
-              {approvedIncomesCount ?? operations.filter((o) => o.type === 'income').length} عملية معتمدة ومستخلصة
+              {approvedIncomesCount ?? operations.filter((o) => o.type === 'income').length} {tr('عملية معتمدة ومستخلصة', lang)}
             </span>
           </div>
 
           {/* Total Expenses */}
           <div className="p-4 rounded-xl bg-rose-50/70 border border-rose-100">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-rose-800">إجمالي المصاريف</span>
+              <span className="text-xs font-semibold text-rose-800">{tr('إجمالي المصاريف', lang)}</span>
               <span className="p-1 rounded-lg bg-rose-200/60 text-rose-800">
                 <TrendingDown className="w-4 h-4" />
               </span>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-rose-800 font-mono mt-2">
-              -{totalExpenses.toLocaleString()}
-              <span className="text-xs font-normal text-rose-700 mr-1">د.م</span>
+            <div className="mt-2">
+              <SmartAmount
+                amount={totalExpenses}
+                baseCurrencyCode={assocCurrency.code}
+                lang={lang}
+                sign="-"
+                layout="stacked"
+                primaryClassName="text-xl sm:text-2xl font-black text-rose-800 font-mono"
+                secondaryClassName="text-[11px] text-rose-700/80 font-semibold mt-0.5 block"
+              />
             </div>
             <span className="text-[10px] text-rose-600 font-medium block mt-1">
-              {approvedExpensesCount ?? operations.filter((o) => o.type === 'expense' && !o.isUnpaidContributionDeduction && !String(o.id || '').startsWith('op-unpaid-deduction-')).length} عمليات مصروف خيري معتمدة
+              {approvedExpensesCount ?? operations.filter((o) => o.type === 'expense' && !o.isUnpaidContributionDeduction && !String(o.id || '').startsWith('op-unpaid-deduction-')).length} {tr('عمليات مصروف خيري معتمدة', lang)}
             </span>
           </div>
 
           {/* Real-time Balance */}
           <div className="p-4 rounded-xl bg-slate-900 text-white">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-300">الرصيد الفعلي الحي</span>
+              <span className="text-xs font-semibold text-slate-300">{tr('الرصيد الفعلي الحي', lang)}</span>
               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400">
-                مباشر
+                {tr('مباشر', lang)}
               </span>
             </div>
-            <div className="text-xl sm:text-2xl font-black font-mono mt-2 text-emerald-400">
-              {currentBalance.toLocaleString()}
-              <span className="text-xs font-normal text-slate-300 mr-1">د.م</span>
+            <div className="mt-2">
+              <SmartAmount
+                amount={currentBalance}
+                baseCurrencyCode={assocCurrency.code}
+                lang={lang}
+                layout="stacked"
+                primaryClassName="text-xl sm:text-2xl font-black font-mono text-emerald-400"
+                secondaryClassName="text-[11px] text-slate-400 font-semibold mt-0.5 block"
+              />
             </div>
             <span className="text-[10px] text-slate-400 block mt-1">
-              يُعاد احتسابه آليًا بعد أي تعديل
+              {tr('يُعاد احتسابه آليًا بعد أي تعديل', lang)}
             </span>
           </div>
 
           {/* Total Operations Count */}
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-600">إجمالي السجلات</span>
+              <span className="text-xs font-semibold text-slate-600">{tr('إجمالي السجلات', lang)}</span>
               <span className="p-1 rounded-lg bg-slate-200 text-slate-700">
                 <FileText className="w-4 h-4" />
               </span>
             </div>
             <div className="text-xl sm:text-2xl font-black text-slate-900 font-mono mt-2">
               {operations.length}
-              <span className="text-xs font-normal text-slate-500 mr-1">عملية</span>
+              <span className="text-xs font-normal text-slate-500 ms-1">{tr('عملية', lang)}</span>
             </div>
             <span className="text-[10px] text-slate-500 block mt-1">
-              {operations.filter((o) => (o.revisions?.length || 0) > 0).length} خضعت للمراجعة والتعديل
+              {operations.filter((o) => (o.revisions?.length || 0) > 0).length} {tr('خضعت للمراجعة والتعديل', lang)}
             </span>
           </div>
         </div>
@@ -576,14 +609,14 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                 type="number"
                 value={minAmount}
                 onChange={(e) => setMinAmount(e.target.value)}
-                placeholder="أدنى د.م"
+                placeholder={`أدنى ${currLabel}`}
                 className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
               />
               <input
                 type="number"
                 value={maxAmount}
                 onChange={(e) => setMaxAmount(e.target.value)}
-                placeholder="أقصى د.م"
+                placeholder={`أقصى ${currLabel}`}
                 className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
               />
             </div>
@@ -598,15 +631,24 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                 نتائج التصفية: {filteredOperations.length} من أصل {operations.length} عملية
               </span>
               <span className="text-slate-400">|</span>
-              <span>المداخيل المفلترة: <strong>+{filteredStats.incomes.toLocaleString()} د.م</strong></span>
+              <span>
+                المداخيل المفلترة:{' '}
+                <SmartAmount amount={filteredStats.incomes} baseCurrencyCode={assocCurrency.code} sign="+" layout="inline" primaryClassName="font-bold" />
+              </span>
               <span className="text-slate-400">|</span>
-              <span>المصاريف المفلترة: <strong>-{filteredStats.expenses.toLocaleString()} د.م</strong></span>
+              <span>
+                المصاريف المفلترة:{' '}
+                <SmartAmount amount={filteredStats.expenses} baseCurrencyCode={assocCurrency.code} sign="-" layout="inline" primaryClassName="font-bold" />
+              </span>
               <span className="text-slate-400">|</span>
               <span>
                 الصافي المفلتر:{' '}
-                <strong className={filteredStats.balance >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
-                  {filteredStats.balance.toLocaleString()} د.م
-                </strong>
+                <SmartAmount
+                  amount={filteredStats.balance}
+                  baseCurrencyCode={assocCurrency.code}
+                  layout="inline"
+                  primaryClassName={`font-bold ${filteredStats.balance >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}
+                />
               </span>
             </div>
 
@@ -715,12 +757,15 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                         </td>
 
                         {/* 3. Amount */}
-                        <td className="py-3 px-4 whitespace-nowrap font-mono font-bold text-sm">
-                          <span className={isIncome ? 'text-emerald-700' : 'text-rose-700'}>
-                            {isIncome ? '+' : '-'}
-                            {Number(op.amount).toLocaleString()}
-                          </span>
-                          <span className="text-[10px] text-slate-400 font-normal mr-1">د.م</span>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <SmartAmount
+                            amount={Number(op.amount)}
+                            baseCurrencyCode={assocCurrency.code}
+                            sign={isIncome ? '+' : '-'}
+                            layout="stacked"
+                            primaryClassName={`font-mono font-bold text-sm ${isIncome ? 'text-emerald-700' : 'text-rose-700'}`}
+                            secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                          />
                         </td>
 
                         {/* 4. Date */}
@@ -776,7 +821,13 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                         {/* 8. Running Balance */}
                         <td className="py-3 px-4 whitespace-nowrap font-mono font-bold text-slate-900">
                           {op.balanceAfter !== undefined ? (
-                            <span>{Number(op.balanceAfter).toLocaleString()} د.م</span>
+                            <SmartAmount
+                              amount={Number(op.balanceAfter)}
+                              baseCurrencyCode={assocCurrency.code}
+                              layout="stacked"
+                              primaryClassName="font-mono font-bold text-slate-900"
+                              secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                            />
                           ) : (
                             <span className="text-slate-400">-</span>
                           )}
@@ -884,14 +935,16 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                       </div>
 
                       <div className="text-left font-mono shrink-0">
-                        <div
-                          className={`text-base font-black ${
+                        <SmartAmount
+                          amount={Number(op.amount)}
+                          baseCurrencyCode={assocCurrency.code}
+                          sign={isIncome ? '+' : '-'}
+                          layout="stacked"
+                          primaryClassName={`text-base font-black ${
                             isIncome ? 'text-emerald-700' : 'text-rose-700'
                           }`}
-                        >
-                          {isIncome ? '+' : '-'}
-                          {Number(op.amount).toLocaleString()} د.م
-                        </div>
+                          secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                        />
                         <div className="text-[10px] text-slate-400 font-mono mt-0.5">{op.date}</div>
                       </div>
                     </div>
@@ -906,8 +959,14 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                         <span>{getMethodLabel(op.paymentMethod)}</span>
                       </span>
                       {op.balanceAfter !== undefined && (
-                        <span className="px-2 py-0.5 bg-emerald-50 text-emerald-800 rounded font-mono font-bold">
-                          الرصيد: {Number(op.balanceAfter).toLocaleString()} د.م
+                        <span className="px-2 py-0.5 bg-emerald-50 text-emerald-800 rounded font-mono font-bold inline-flex items-center gap-1">
+                          <span>الرصيد:</span>
+                          <SmartAmount
+                            amount={Number(op.balanceAfter)}
+                            baseCurrencyCode={assocCurrency.code}
+                            layout="inline"
+                            primaryClassName="font-mono font-bold text-emerald-800"
+                          />
                         </span>
                       )}
                     </div>
@@ -998,6 +1057,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
       <EditOperationModal
         operation={editingOperation}
         members={members}
+        settings={settings}
         isOpen={!!editingOperation}
         onClose={() => setEditingOperation(null)}
         onSave={async (updatedFields) => {
@@ -1011,6 +1071,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
       {revisingOperation && (
         <OperationRevisionsModal
           operation={revisingOperation}
+          settings={settings}
           isOpen={!!revisingOperation}
           onClose={() => setRevisingOperation(null)}
         />

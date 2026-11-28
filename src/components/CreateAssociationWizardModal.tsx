@@ -47,6 +47,15 @@ import {
 } from '../api/geoApi';
 import { uploadImageToServer } from '../api/imageApi';
 import { optimizeInvoiceImage } from '../utils/documentOptimizer';
+import { getCurrencyForCountry, getCurrencyFullName, getCurrencyLabel } from '../utils/currencyEngine';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
+import {
+  getDefaultLanguageForCountry,
+  getLocalizedCityName,
+  getLocalizedCountryName,
+  SUPPORTED_LANGUAGES,
+} from '../utils/languageEngine';
 
 export interface CountryDialCode {
   id: string;
@@ -354,6 +363,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
   onClose,
   onAssociationCreated,
 }) => {
+  const { lang, dir } = useLanguage();
   // Stage tracking: 1 | 2 | 3
   const [stage, setStage] = useState<1 | 2 | 3>(1);
 
@@ -452,7 +462,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
         setCitiesList(res.cities || []);
         setIsLoadingCities(false);
         if ((!res.cities || res.cities.length === 0) && !res.success) {
-          setCitiesError(res.error || 'تعذر تحميل قائمة المدن لهذه الدولة.');
+          setCitiesError(res.error || tr('تعذر تحميل قائمة المدن لهذه الدولة.', lang));
         }
       })
       .catch((err) => {
@@ -462,7 +472,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
         setCitiesList(fallback);
         setIsLoadingCities(false);
         if (fallback.length === 0) {
-          setCitiesError('تعذر تحميل قائمة المدن لهذه الدولة حالياً.');
+          setCitiesError(tr('تعذر تحميل قائمة المدن لهذه الدولة حالياً.', lang));
         }
       });
 
@@ -549,8 +559,12 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
   const filteredCountries = COUNTRIES_LIST.filter(c => {
     const q = countrySearchQuery.trim().toLowerCase();
     if (!q) return true;
+    const frName = getLocalizedCountryName(c.name, 'fr').toLowerCase();
+    const enName = getLocalizedCountryName(c.name, 'en').toLowerCase();
     return (
       c.name.toLowerCase().includes(q) ||
+      frName.includes(q) ||
+      enName.includes(q) ||
       c.code.includes(q) ||
       c.id.toLowerCase().includes(q)
     );
@@ -559,8 +573,12 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
   const filteredStep2Countries = COUNTRIES_LIST.filter(c => {
     const q = step2CountrySearchQuery.trim().toLowerCase();
     if (!q) return true;
+    const frName = getLocalizedCountryName(c.name, 'fr').toLowerCase();
+    const enName = getLocalizedCountryName(c.name, 'en').toLowerCase();
     return (
       c.name.toLowerCase().includes(q) ||
+      frName.includes(q) ||
+      enName.includes(q) ||
       c.id.toLowerCase().includes(q)
     );
   });
@@ -584,50 +602,67 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
     setError(null);
 
     if (!ownerFullName.trim()) {
-      setError('يرجى إدخال الاسم الكامل لصاحب ومسؤول الجمعية.');
+      setError(tr('يرجى إدخال الاسم الكامل لصاحب ومسؤول الجمعية.', lang));
       return;
     }
 
     const usernameValidation = validateOwnerUsernameFormat(ownerUsername);
     if (!usernameValidation.valid) {
-      setError(usernameValidation.error || 'يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.');
+      setError(
+        usernameValidation.error
+          ? tr(usernameValidation.error, lang)
+          : tr('يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.', lang)
+      );
       return;
     }
 
     if (isOwnerUsernameTaken(ownerUsername)) {
-      setError('اسم المستخدم هذا مستخدم بالفعل لجمعية أخرى. يرجى اختيار اسم مستخدم فريد.');
+      setError(tr('اسم المستخدم هذا مستخدم بالفعل لجمعية أخرى. يرجى اختيار اسم مستخدم فريد.', lang));
       return;
     }
 
     const cleanDigits = rawPhoneNumber.replace(/\D/g, '');
     if (!cleanDigits) {
-      setError('يرجى إدخال رقم الهاتف.');
+      setError(tr('يرجى إدخال رقم الهاتف.', lang));
       return;
     }
 
+    const countryDisplay = getLocalizedCountryName(selectedCountry.name, lang);
     if (selectedCountry.id === 'MA') {
       if (cleanDigits.length !== 9 || !/^[567]/.test(cleanDigits)) {
-        setError('يرجى إدخال رقم هاتف مغربي صالح مكون من 9 أرقام يبدأ بـ 6 أو 7 أو 5 (مثال: 612345678).');
+        setError(tr('يرجى إدخال رقم هاتف مغربي صالح مكون من 9 أرقام يبدأ بـ 6 أو 7 أو 5 (مثال: 612345678).', lang));
         return;
       }
     } else if (selectedCountry.validator) {
       if (!selectedCountry.validator(cleanDigits)) {
-        setError(`يرجى إدخال رقم هاتف صالح لدولة ${selectedCountry.name}.`);
+        setError(
+          lang === 'fr'
+            ? `Veuillez saisir un numéro de téléphone valide pour ${countryDisplay}.`
+            : lang === 'en'
+              ? `Please enter a valid phone number for ${countryDisplay}.`
+              : `يرجى إدخال رقم هاتف صالح لدولة ${selectedCountry.name}.`
+        );
         return;
       }
     } else {
       if (cleanDigits.length < selectedCountry.minDigits || cleanDigits.length > selectedCountry.maxDigits) {
-        setError(`يرجى إدخال رقم هاتف صالح لدولة ${selectedCountry.name} (بين ${selectedCountry.minDigits} و ${selectedCountry.maxDigits} أرقام).`);
+        setError(
+          lang === 'fr'
+            ? `Veuillez saisir un numéro valide pour ${countryDisplay} (${selectedCountry.minDigits} à ${selectedCountry.maxDigits} chiffres).`
+            : lang === 'en'
+              ? `Please enter a valid phone number for ${countryDisplay} (${selectedCountry.minDigits}–${selectedCountry.maxDigits} digits).`
+              : `يرجى إدخال رقم هاتف صالح لدولة ${selectedCountry.name} (بين ${selectedCountry.minDigits} و ${selectedCountry.maxDigits} أرقام).`
+        );
         return;
       }
     }
 
     if (password.length < 6) {
-      setError('كلمة المرور يجب أن تتكون من 6 أحرف أو أرقام على الأقل.');
+      setError(tr('كلمة المرور يجب أن تتكون من 6 أحرف أو أرقام على الأقل.', lang));
       return;
     }
     if (password !== confirmPassword) {
-      setError('كلمة المرور وتأكيد كلمة المرور غير متطابقين.');
+      setError(tr('كلمة المرور وتأكيد كلمة المرور غير متطابقين.', lang));
       return;
     }
 
@@ -635,7 +670,11 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
     try {
       const availability = await checkOwnerUsernameAvailability(ownerUsername);
       if (!availability.available) {
-        setError(availability.error || 'اسم المستخدم هذا مستخدم بالفعل لجمعية أخرى. يرجى اختيار اسم مستخدم فريد.');
+        setError(
+          availability.error
+            ? tr(availability.error, lang)
+            : tr('اسم المستخدم هذا مستخدم بالفعل لجمعية أخرى. يرجى اختيار اسم مستخدم فريد.', lang)
+        );
         setIsCheckingUsername(false);
         return;
       }
@@ -660,14 +699,14 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
       /\.(jpg|jpeg|png|webp)$/i.test(fileNameLower);
 
     if (!isSupportedImage) {
-      setLegalDocUploadError('صيغة غير مدعومة. يرجى اختيار صورة وثيقة الترخيص من معرض الصور بصيغة JPG أو PNG أو WEBP.');
+      setLegalDocUploadError(tr('صيغة غير مدعومة. يرجى اختيار صورة وثيقة الترخيص من معرض الصور بصيغة JPG أو PNG أو WEBP.', lang));
       return;
     }
 
     // Validate file size: max 15MB
     const maxSizeBytes = 15 * 1024 * 1024;
     if (file.size > maxSizeBytes) {
-      setLegalDocUploadError('حجم الصورة يتجاوز الحد الأقصى المسموح به (15 ميجابايت). يرجى اختيار صورة أصغر.');
+      setLegalDocUploadError(tr('حجم الصورة يتجاوز الحد الأقصى المسموح به (15 ميجابايت). يرجى اختيار صورة أصغر.', lang));
       return;
     }
 
@@ -692,9 +731,11 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
           }
         }
 
+        const mbLabel = lang === 'fr' ? 'Mo' : lang === 'en' ? 'MB' : 'ميجابايت';
+        const kbLabel = lang === 'fr' ? 'Ko' : lang === 'en' ? 'KB' : 'كيلوبايت';
         const formattedSize = file.size >= 1024 * 1024 
-          ? `${(file.size / (1024 * 1024)).toFixed(1)} ميجابايت`
-          : `${Math.max(1, Math.round(file.size / 1024))} كيلوبايت`;
+          ? `${(file.size / (1024 * 1024)).toFixed(1)} ${mbLabel}`
+          : `${Math.max(1, Math.round(file.size / 1024))} ${kbLabel}`;
 
         const doc: AssociationLegalDocument = {
           fileUrl: finalUrl,
@@ -708,10 +749,16 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
 
         setLegalDocument(doc);
         setIsUploadingLegalDoc(false);
-        setLegalDocUploadSuccess(`تم اختيار وحفظ صورة الوثيقة «${file.name}» بنجاح.`);
+        setLegalDocUploadSuccess(
+          lang === 'fr'
+            ? `Document « ${file.name} » sélectionné avec succès.`
+            : lang === 'en'
+              ? `Document "${file.name}" selected and attached successfully.`
+              : `تم اختيار وحفظ صورة الوثيقة «${file.name}» بنجاح.`
+        );
       } catch {
         setIsUploadingLegalDoc(false);
-        setLegalDocUploadError('حدث خطأ أثناء قراءة صورة الوثيقة. يرجى المحاولة مجددًا.');
+        setLegalDocUploadError(tr('حدث خطأ أثناء قراءة صورة الوثيقة. يرجى المحاولة مجددًا.', lang));
       }
     })();
   };
@@ -762,23 +809,31 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
     setError(null);
 
     if (!associationName.trim()) {
-      setError('يرجى إدخال اسم الجمعية باللغة العربية (حقل إلزامي).');
+      setError(tr('يرجى إدخال اسم الجمعية باللغة العربية (حقل إلزامي).', lang));
       return;
     }
     if (!associationNameFr.trim()) {
-      setError('يرجى إدخال اسم الجمعية باللغة الفرنسية (حقل إلزامي).');
+      setError(tr('يرجى إدخال اسم الجمعية باللغة الفرنسية (حقل إلزامي).', lang));
       return;
     }
     if (!country.trim()) {
-      setError('يرجى تحديد دولة المقر الرئيسي للجمعية.');
+      setError(tr('يرجى تحديد دولة المقر الرئيسي للجمعية.', lang));
       return;
     }
     if (!city.trim()) {
-      setError('يرجى اختيار مدينة مقر الجمعية من قائمة المدن المعتمدة (حقل إلزامي).');
+      setError(tr('يرجى اختيار مدينة مقر الجمعية من قائمة المدن المعتمدة (حقل إلزامي).', lang));
       return;
     }
     if (!isCityValidForCountry(city, country)) {
-      setError(`المدينة المحددة «${city}» لا تتبع لدولة «${country}». يرجى اختيار إحدى المدن المعتمدة التابعة للدولة من القائمة.`);
+      const cName = getLocalizedCountryName(country, lang);
+      const cityDisplay = getLocalizedCityName(city, country, lang);
+      setError(
+        lang === 'fr'
+          ? `La ville « ${cityDisplay} » n’appartient pas à « ${cName} ». Veuillez choisir une ville dans la liste officielle.`
+          : lang === 'en'
+            ? `City "${cityDisplay}" does not belong to "${cName}". Please choose a certified city from the list.`
+            : `المدينة المحددة «${city}» لا تتبع لدولة «${country}». يرجى اختيار إحدى المدن المعتمدة التابعة للدولة من القائمة.`
+      );
       return;
     }
 
@@ -791,7 +846,15 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
     setIsSubmitting(true);
 
     if (!isCityValidForCountry(city, country)) {
-      setError(`المدينة المحددة «${city}» غير صالحة لدولة «${country}». يرجى العودة للخطوة 2 واختيار مدينة معتمدة.`);
+      const cName = getLocalizedCountryName(country, lang);
+      const cityDisplay = getLocalizedCityName(city, country, lang);
+      setError(
+        lang === 'fr'
+          ? `Ville « ${cityDisplay} » invalide pour « ${cName} ». Revenez à l’étape 2 pour choisir une ville valide.`
+          : lang === 'en'
+            ? `City "${cityDisplay}" is invalid for "${cName}". Please return to step 2 and choose an approved city.`
+            : `المدينة المحددة «${city}» غير صالحة لدولة «${country}». يرجى العودة للخطوة 2 واختيار مدينة معتمدة.`
+      );
       setIsSubmitting(false);
       return;
     }
@@ -833,20 +896,20 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
       onClose();
     } catch (err: any) {
       console.error('Failed to create association platform:', err);
-      setError(err?.message || 'حدث خطأ غير متوقع أثناء إنشاء منصة الجمعية. يرجى المحاولة مرة أخرى.');
+      setError(err?.message ? tr(err.message, lang) : tr('حدث خطأ غير متوقع أثناء إنشاء منصة الجمعية. يرجى المحاولة مرة أخرى.', lang));
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto animate-fade-in" dir="rtl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto animate-fade-in" dir={dir}>
       <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden my-8">
         {/* Header with gradient bar */}
         <div className="bg-gradient-to-l from-emerald-600 to-teal-700 p-6 text-white relative">
           <button
             onClick={onClose}
-            className="absolute top-5 left-5 text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
-            title="إغلاق"
+            className="absolute top-5 end-5 text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
+            title={tr('إغلاق', lang)}
           >
             <X className="w-5 h-5" />
           </button>
@@ -856,9 +919,9 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
               <Sparkles className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-xl font-black">إنشاء منصة إلكترونية مستقلة لجمعيتك</h2>
+              <h2 className="text-xl font-black">{tr('إنشاء منصة إلكترونية مستقلة لجمعيتك', lang)}</h2>
               <p className="text-emerald-100 text-xs mt-0.5">
-                نسخة مخصصة مبنية على قالب جمعية النور النموذجي مع عزل تام للبيانات
+                {tr('نسخة مخصصة مبنية على قالب جمعية النور النموذجي مع عزل تام للبيانات', lang)}
               </p>
             </div>
           </div>
@@ -877,7 +940,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 1
               </div>
               <span className={`text-xs font-medium hidden sm:inline ${stage >= 1 ? 'text-white font-bold' : 'text-emerald-200'}`}>
-                حساب صاحب الجمعية
+                {tr('حساب صاحب الجمعية', lang)}
               </span>
             </div>
 
@@ -895,7 +958,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 2
               </div>
               <span className={`text-xs font-medium hidden sm:inline ${stage >= 2 ? 'text-white font-bold' : 'text-emerald-200'}`}>
-                معلومات الجمعية
+                {tr('معلومات الجمعية', lang)}
               </span>
             </div>
 
@@ -913,7 +976,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 3
               </div>
               <span className={`text-xs font-medium hidden sm:inline ${stage === 3 ? 'text-white font-bold' : 'text-emerald-200'}`}>
-                مراجعة وتأكيد
+                {tr('مراجعة وتأكيد', lang)}
               </span>
             </div>
           </div>
@@ -935,20 +998,20 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
               <div>
                 <h3 className="text-base font-bold text-slate-800 mb-1 flex items-center gap-2">
                   <User className="w-5 h-5 text-emerald-600" />
-                  بيانات صاحب ومسؤول الجمعية (Super Admin)
+                  {tr('بيانات صاحب ومسؤول الجمعية (Super Admin)', lang)}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  سيكون هذا الحساب هو المسؤول الأول عن المنصة مع كامل الصلاحيات لإدارة الجمعية وإضافة الأدمن.
+                  {tr('سيكون هذا الحساب هو المسؤول الأول عن المنصة مع كامل الصلاحيات لإدارة الجمعية وإضافة الأدمن.', lang)}
                 </p>
               </div>
 
               {/* Full Name */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  الاسم الكامل <span className="text-rose-500">*</span>
+                  {tr('الاسم الكامل', lang)} <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                  <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
                     <User className="w-5 h-5" />
                   </div>
                   <input
@@ -956,8 +1019,8 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                     required
                     value={ownerFullName}
                     onChange={(e) => setOwnerFullName(e.target.value)}
-                    placeholder="مثال: يوسف الإدريسي"
-                    className="w-full pl-4 pr-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
+                    placeholder={tr('مثال: يوسف الإدريسي', lang)}
+                    className="w-full pe-4 ps-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
                   />
                 </div>
               </div>
@@ -966,14 +1029,14 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
                   <label className="block text-xs font-bold text-slate-700">
-                    اسم المستخدم <span className="text-rose-500">*</span>
+                    {tr('اسم المستخدم', lang)} <span className="text-rose-500">*</span>
                   </label>
                   <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200">
-                    إلزامي: 4 حروف ورقمين على الأقل
+                    {tr('إلزامي: 4 حروف ورقمين على الأقل', lang)}
                   </span>
                 </div>
                 <div className="relative">
-                  <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                  <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
                     <ShieldCheck className="w-5 h-5 text-emerald-600" />
                   </div>
                   <input
@@ -984,30 +1047,30 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                       setOwnerUsername(e.target.value);
                       if (error) setError(null);
                     }}
-                    placeholder="مثال: nour2024 أو ahmed24"
-                    className="w-full pl-4 pr-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
+                    placeholder={tr('مثال: nour2024 أو ahmed24', lang)}
+                    className="w-full pe-4 ps-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
                   />
                 </div>
                 <div className="mt-1.5 flex flex-col gap-1">
                   <p className="text-[11px] font-medium text-slate-500 leading-relaxed">
-                    يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.
+                    {tr('يجب أن يتكون اسم المستخدم من 4 حروف على الأقل ورقمين على الأقل، ويجب الجمع بين الحروف والأرقام.', lang)}
                   </p>
                   {ownerUsername.trim().length > 0 && (
                     <div className="text-[11px] font-bold flex items-center gap-1.5">
                       {!validateOwnerUsernameFormat(ownerUsername).valid ? (
                         <span className="text-amber-700 flex items-center gap-1">
                           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                          {validateOwnerUsernameFormat(ownerUsername).error}
+                          {tr(validateOwnerUsernameFormat(ownerUsername).error || '', lang)}
                         </span>
                       ) : isOwnerUsernameTaken(ownerUsername) ? (
                         <span className="text-rose-600 flex items-center gap-1">
                           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                          اسم المستخدم هذا مستخدم بالفعل لجمعية أخرى، يرجى اختيار اسم مستخدم آخر.
+                          {tr('اسم المستخدم هذا مستخدم بالفعل لجمعية أخرى، يرجى اختيار اسم مستخدم آخر.', lang)}
                         </span>
                       ) : (
                         <span className="text-emerald-700 flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          اسم المستخدم صالح ومتاح للتسجيل.
+                          {tr('اسم المستخدم صالح ومتاح للتسجيل.', lang)}
                         </span>
                       )}
                     </div>
@@ -1018,7 +1081,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
               {/* Phone Field */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  رقم الهاتف <span className="text-rose-500">*</span>
+                  {tr('رقم الهاتف', lang)} <span className="text-rose-500">*</span>
                 </label>
 
                 <div className="relative" ref={countryDropdownRef}>
@@ -1027,11 +1090,11 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                     <button
                       type="button"
                       onClick={() => setIsCountryDropdownOpen(!isCountryDropdownOpen)}
-                      className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-3 bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs font-bold border-l border-slate-200 rounded-r-xl transition-colors shrink-0 focus:outline-none select-none"
+                      className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-3 bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs font-bold border-e border-slate-200 rounded-s-xl transition-colors shrink-0 focus:outline-none select-none"
                       dir="ltr"
-                      title="اختيار رمز الدولة الدولي"
+                      title={tr('اختيار رمز الدولة الدولي', lang)}
                     >
-                      <span className="text-base sm:text-lg leading-none" role="img" aria-label={selectedCountry.name}>
+                      <span className="text-base sm:text-lg leading-none" role="img" aria-label={getLocalizedCountryName(selectedCountry.name, lang)}>
                         {selectedCountry.flag}
                       </span>
                       <span className="font-mono text-xs font-bold text-slate-800">
@@ -1068,8 +1131,8 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                         <button
                           type="button"
                           onClick={() => setRawPhoneNumber('')}
-                          className="p-1.5 text-slate-400 hover:text-slate-600 transition-colors mr-2 shrink-0"
-                          title="مسح"
+                          className="p-1.5 text-slate-400 hover:text-slate-600 transition-colors me-2 shrink-0"
+                          title={tr('مسح', lang)}
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -1079,16 +1142,16 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
 
                   {/* Dropdown Menu */}
                   {isCountryDropdownOpen && (
-                    <div className="absolute top-full right-0 mt-1.5 w-72 max-w-[calc(100vw-3rem)] bg-white rounded-2xl shadow-xl border border-slate-200 p-2 z-50">
+                    <div className="absolute top-full start-0 mt-1.5 w-72 max-w-[calc(100vw-3rem)] bg-white rounded-2xl shadow-xl border border-slate-200 p-2 z-50">
                       {/* Search in Dropdown */}
                       <div className="relative mb-2">
-                        <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                           type="text"
                           value={countrySearchQuery}
                           onChange={(e) => setCountrySearchQuery(e.target.value)}
-                          placeholder="ابحث عن دولة أو رمز (+212)..."
-                          className="w-full pl-3 pr-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-emerald-500 focus:bg-white transition-all text-right"
+                          placeholder={tr('ابحث عن دولة أو رمز (+212)...', lang)}
+                          className="w-full pe-3 ps-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-emerald-500 focus:bg-white transition-all text-start"
                           autoFocus
                         />
                       </div>
@@ -1103,7 +1166,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                                 key={c.id}
                                 type="button"
                                 onClick={() => handleSelectCountry(c)}
-                                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg transition-colors text-right ${
+                                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg transition-colors text-start ${
                                   isSelected
                                     ? 'bg-emerald-50 text-emerald-800 font-bold'
                                     : 'hover:bg-slate-50 text-slate-700'
@@ -1111,7 +1174,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                               >
                                 <div className="flex items-center gap-2 truncate">
                                   <span className="text-base shrink-0">{c.flag}</span>
-                                  <span className="truncate">{c.name}</span>
+                                  <span className="truncate">{getLocalizedCountryName(c.name, lang)}</span>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <span className="font-mono text-[11px] font-semibold text-slate-500" dir="ltr">
@@ -1124,7 +1187,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                           })
                         ) : (
                           <div className="py-4 text-center text-xs text-slate-400">
-                            لا توجد نتائج مطابقة
+                            {tr('لا توجد نتائج مطابقة', lang)}
                           </div>
                         )}
                       </div>
@@ -1136,7 +1199,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 <div className="mt-1.5 flex items-center justify-between text-[11px]">
                   {rawPhoneNumber ? (
                     <div className="text-emerald-700 font-medium flex items-center gap-1">
-                      <span className="text-slate-400">الصيغة الدولية:</span>
+                      <span className="text-slate-400">{tr('الصيغة الدولية:', lang)}</span>
                       <span className="font-mono font-bold" dir="ltr">
                         {formatFullPhone(selectedCountry, rawPhoneNumber)}
                       </span>
@@ -1144,8 +1207,12 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                   ) : (
                     <span className="text-slate-400">
                       {selectedCountry.id === 'MA' 
-                        ? 'مثال: +212 6 XX XX XX XX (أدخل أرقام الهاتف بدون الصفر الأول)' 
-                        : `أدخل رقم الهاتف وفق رمز الدولة ${selectedCountry.code}`}
+                        ? tr('مثال: +212 6 XX XX XX XX (أدخل أرقام الهاتف بدون الصفر الأول)', lang)
+                        : lang === 'fr'
+                          ? `Saisissez le numéro selon l’indicatif ${selectedCountry.code}`
+                          : lang === 'en'
+                            ? `Enter the phone number with country code ${selectedCountry.code}`
+                            : `أدخل رقم الهاتف وفق رمز الدولة ${selectedCountry.code}`}
                     </span>
                   )}
                 </div>
@@ -1155,10 +1222,10 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    كلمة المرور <span className="text-rose-500">*</span>
+                    {tr('كلمة المرور', lang)} <span className="text-rose-500">*</span>
                   </label>
                   <div className="relative">
-                    <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                    <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
                       <Lock className="w-5 h-5" />
                     </div>
                     <input
@@ -1166,13 +1233,13 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                       required
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="6 أحرف على الأقل"
-                      className="w-full pl-10 pr-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
+                      placeholder={tr('6 أحرف على الأقل', lang)}
+                      className="w-full pe-10 ps-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 hover:text-slate-600"
+                      className="absolute inset-y-0 end-0 pe-3 flex items-center text-slate-400 hover:text-slate-600"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -1181,10 +1248,10 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    تأكيد كلمة المرور <span className="text-rose-500">*</span>
+                    {tr('تأكيد كلمة المرور', lang)} <span className="text-rose-500">*</span>
                   </label>
                   <div className="relative">
-                    <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                    <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
                       <Lock className="w-5 h-5" />
                     </div>
                     <input
@@ -1192,8 +1259,8 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                       required
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="أعد كتابة كلمة المرور"
-                      className="w-full pl-4 pr-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
+                      placeholder={tr('أعد كتابة كلمة المرور', lang)}
+                      className="w-full pe-4 ps-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
                     />
                   </div>
                 </div>
@@ -1206,8 +1273,8 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                   disabled={isCheckingUsername}
                   className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold rounded-xl shadow-lg shadow-emerald-600/20 hover:shadow-emerald-600/30 transition-all flex items-center gap-2 group"
                 >
-                  <span>{isCheckingUsername ? 'جارٍ التحقق من اسم المستخدم...' : 'متابعة'}</span>
-                  <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
+                  <span>{isCheckingUsername ? tr('جارٍ التحقق من اسم المستخدم...', lang) : tr('متابعة', lang)}</span>
+                  <ArrowLeft className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'group-hover:-translate-x-1' : 'rotate-180 group-hover:translate-x-1'}`} />
                 </button>
               </div>
             </form>
@@ -1219,20 +1286,20 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
               <div>
                 <h3 className="text-base font-bold text-slate-800 mb-1 flex items-center gap-2">
                   <Building2 className="w-5 h-5 text-emerald-600" />
-                  المعلومات الأساسية للجمعية
+                  {tr('المعلومات الأساسية للجمعية', lang)}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  أدخل اسم الجمعية ومقرها. سيتم تخصيص الواجهة والشعار والوثائق بناءً على هذه البيانات.
+                  {tr('أدخل اسم الجمعية ومقرها. سيتم تخصيص الواجهة والشعار والوثائق بناءً على هذه البيانات.', lang)}
                 </p>
               </div>
 
-              {/* Association Name (Arabic) */}
+              {/* Association Name (Official Language) */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  اسم الجمعية بالعربية <span className="text-rose-500">*</span>
+                  {tr('إسم الجمعية باللغة الرسمية', lang)} <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                  <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
                     <Building2 className="w-5 h-5" />
                   </div>
                   <input
@@ -1240,20 +1307,20 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                     required
                     value={associationName}
                     onChange={(e) => setAssociationName(e.target.value)}
-                    placeholder="مثال: جمعية الأفق للتنمية والتضامن"
-                    className="w-full pl-4 pr-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
-                    dir="rtl"
+                    placeholder={tr('مثال: جمعية الأفق للتنمية والتضامن', lang)}
+                    className="w-full pe-4 ps-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none"
+                    dir="auto"
                   />
                 </div>
               </div>
 
-              {/* Association Name (French) */}
+              {/* Association Name (Foreign Language) */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  اسم الجمعية بالفرنسية او بالانجليزية <span className="text-rose-500">*</span>
+                  {tr('إسم الجمعية باللغة الأجنبية', lang)} <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                  <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
                     <Building2 className="w-5 h-5" />
                   </div>
                   <input
@@ -1262,12 +1329,12 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                     value={associationNameFr}
                     onChange={(e) => setAssociationNameFr(e.target.value)}
                     placeholder="Ex: Association Al Oufouk pour le Développement et la Solidarité"
-                    className="w-full pl-4 pr-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none text-left font-sans"
+                    className="w-full pe-4 ps-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none text-left font-sans"
                     dir="ltr"
                   />
                 </div>
                 <span className="text-[11px] text-slate-400 mt-1 block">
-                  يُعتمد هذا الاسم تلقائيًا في الواجهات باللغة الفرنسية والإنجليزية، وفي الوثائق والبطاقات الرسمية.
+                  {tr('يُعتمد هذا الاسم تلقائيًا في الواجهات باللغة الفرنسية والإنجليزية، وفي الوثائق والبطاقات الرسمية.', lang)}
                 </span>
               </div>
 
@@ -1276,20 +1343,20 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 {/* Country */}
                 <div className="relative" ref={step2CountryDropdownRef}>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    الدولة <span className="text-rose-500">*</span>
+                    {tr('الدولة', lang)} <span className="text-rose-500">*</span>
                   </label>
                   <button
                     type="button"
                     onClick={() => setIsStep2CountryDropdownOpen(!isStep2CountryDropdownOpen)}
-                    className="w-full flex items-center justify-between px-3.5 py-3 bg-slate-50 border border-slate-200 rounded-xl hover:bg-white focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all text-right group select-none"
-                    title="تحديد أو تغيير الدولة"
+                    className="w-full flex items-center justify-between px-3.5 py-3 bg-slate-50 border border-slate-200 rounded-xl hover:bg-white focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all text-start group select-none"
+                    title={tr('تحديد أو تغيير الدولة', lang)}
                   >
                     <div className="flex items-center gap-2.5 truncate">
-                      <span className="text-xl leading-none shrink-0" role="img" aria-label={country}>
+                      <span className="text-xl leading-none shrink-0" role="img" aria-label={getLocalizedCountryName(country, lang)}>
                         {getCountryFlag(country)}
                       </span>
                       <span className="text-sm font-bold text-slate-800 truncate">
-                        {country || 'المغرب'}
+                        {getLocalizedCountryName(country || 'المغرب', lang)}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 text-slate-400 group-hover:text-slate-600 shrink-0">
@@ -1299,16 +1366,16 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
 
                   {/* Step 2 Country Dropdown Menu */}
                   {isStep2CountryDropdownOpen && (
-                    <div className="absolute top-full right-0 mt-1.5 w-full min-w-[280px] bg-white rounded-2xl shadow-xl border border-slate-200 p-2 z-50">
+                    <div className="absolute top-full start-0 mt-1.5 w-full min-w-[280px] bg-white rounded-2xl shadow-xl border border-slate-200 p-2 z-50">
                       {/* Search in Dropdown */}
                       <div className="relative mb-2">
-                        <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                           type="text"
                           value={step2CountrySearchQuery}
                           onChange={(e) => setStep2CountrySearchQuery(e.target.value)}
-                          placeholder="ابحث عن دولة..."
-                          className="w-full pl-3 pr-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-emerald-500 focus:bg-white transition-all text-right"
+                          placeholder={tr('ابحث عن دولة...', lang)}
+                          className="w-full pe-3 ps-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-emerald-500 focus:bg-white transition-all text-start"
                           autoFocus
                         />
                       </div>
@@ -1323,7 +1390,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                                 key={c.id}
                                 type="button"
                                 onClick={() => handleSelectStep2Country(c.name)}
-                                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg transition-colors text-right ${
+                                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg transition-colors text-start ${
                                   isSelected
                                     ? 'bg-emerald-50 text-emerald-800 font-bold'
                                     : 'hover:bg-slate-50 text-slate-700'
@@ -1331,7 +1398,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                               >
                                 <div className="flex items-center gap-2 truncate">
                                   <span className="text-base shrink-0">{c.flag}</span>
-                                  <span className="truncate">{c.name}</span>
+                                  <span className="truncate">{getLocalizedCountryName(c.name, lang)}</span>
                                 </div>
                                 {isSelected && <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
                               </button>
@@ -1339,14 +1406,14 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                           })
                         ) : (
                           <div className="p-3 text-center text-xs text-slate-500">
-                            <p className="mb-2">لم يتم العثور على هذه الدولة في القائمة</p>
+                            <p className="mb-2">{tr('لم يتم العثور على هذه الدولة في القائمة', lang)}</p>
                             {step2CountrySearchQuery.trim() && (
                               <button
                                 type="button"
                                 onClick={() => handleSelectStep2Country(step2CountrySearchQuery.trim())}
                                 className="w-full px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5"
                               >
-                                <span>استخدام:</span>
+                                <span>{tr('استخدام:', lang)}</span>
                                 <span className="font-bold">"{step2CountrySearchQuery.trim()}"</span>
                               </button>
                             )}
@@ -1361,16 +1428,20 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 <div className="relative" ref={cityDropdownRef}>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-xs font-bold text-slate-700">
-                      المدينة <span className="text-rose-500">*</span>
+                      {tr('المدينة', lang)} <span className="text-rose-500">*</span>
                     </label>
                     {isLoadingCities ? (
                       <span className="text-[11px] text-emerald-600 font-medium flex items-center gap-1 animate-pulse">
                         <RefreshCw className="w-3 h-3 animate-spin" />
-                        <span>جاري تحميل المدن...</span>
+                        <span>{tr('جاري تحميل المدن...', lang)}</span>
                       </span>
                     ) : citiesList.length > 0 ? (
                       <span className="text-[11px] text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                        {citiesList.length} مدينة متاحة
+                        {lang === 'fr'
+                          ? `${citiesList.length} villes`
+                          : lang === 'en'
+                            ? `${citiesList.length} cities`
+                            : `${citiesList.length} مدينة متاحة`}
                       </span>
                     ) : null}
                   </div>
@@ -1383,31 +1454,43 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                         setIsCityDropdownOpen(!isCityDropdownOpen);
                         setCitySearchQuery('');
                       }}
-                      className={`w-full flex items-center justify-between pl-3 pr-10 py-3 bg-slate-50 border rounded-xl hover:bg-white focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all text-right select-none disabled:opacity-60 cursor-pointer ${
+                      className={`w-full flex items-center justify-between pe-3 ps-10 py-3 bg-slate-50 border rounded-xl hover:bg-white focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all text-start select-none disabled:opacity-60 cursor-pointer ${
                         !city 
                           ? 'border-slate-200 text-slate-400' 
                           : 'border-emerald-400 bg-emerald-50/20 text-slate-800 ring-2 ring-emerald-500/10'
                       }`}
-                      title={`اختيار المدينة التابعة لدولة ${country}`}
+                      title={
+                        lang === 'fr'
+                          ? `Choisir la ville (${getLocalizedCountryName(country, lang)})`
+                          : lang === 'en'
+                            ? `Select city in ${getLocalizedCountryName(country, lang)}`
+                            : `اختيار المدينة التابعة لدولة ${country}`
+                      }
                     >
-                      <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                      <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
                         <MapPin className={`w-5 h-5 ${city ? 'text-emerald-600' : 'text-slate-400'}`} />
                       </div>
 
-                      <div className="flex-1 truncate pr-2">
+                      <div className="flex-1 truncate ps-2">
                         {city ? (
                           <div className="flex items-center gap-2 truncate">
-                            <span className="font-bold text-sm text-slate-900">{city}</span>
+                            <span className="font-bold text-sm text-slate-900">{getLocalizedCityName(city, country, lang)}</span>
                             {(() => {
                               const found = citiesList.find(c => c.name === city);
-                              return found?.region ? (
+                              return found?.region && lang === 'ar' ? (
                                 <span className="text-[11px] text-slate-500 truncate">({found.region})</span>
                               ) : null;
                             })()}
                           </div>
                         ) : (
                           <span className="text-sm text-slate-400">
-                            {isLoadingCities ? 'جاري جلب المدن...' : `اختر المدينة من قائمة مدن ${country}...`}
+                            {isLoadingCities
+                              ? tr('جاري جلب المدن...', lang)
+                              : lang === 'fr'
+                                ? `Choisir une ville (${getLocalizedCountryName(country, lang)})...`
+                                : lang === 'en'
+                                  ? `Select a city in ${getLocalizedCountryName(country, lang)}...`
+                                  : `اختر المدينة من قائمة مدن ${country}...`}
                           </span>
                         )}
                       </div>
@@ -1430,8 +1513,8 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                                 setIsCityDropdownOpen(true);
                               }
                             }}
-                            className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors mr-1 cursor-pointer"
-                            title="مسح واختيار مدينة أخرى"
+                            className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors me-1 cursor-pointer"
+                            title={tr('مسح واختيار مدينة أخرى', lang)}
                           >
                             <X className="w-3.5 h-3.5" />
                           </span>
@@ -1443,24 +1526,30 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
 
                   {/* City Dropdown Menu */}
                   {isCityDropdownOpen && (
-                    <div className="absolute top-full right-0 mt-1.5 w-full min-w-[280px] bg-white rounded-2xl shadow-xl border border-slate-200 p-2.5 z-50 animate-scale-in">
+                    <div className="absolute top-full start-0 mt-1.5 w-full min-w-[280px] bg-white rounded-2xl shadow-xl border border-slate-200 p-2.5 z-50 animate-scale-in">
                       {/* Search Box */}
                       <div className="relative mb-2">
-                        <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                           type="text"
                           value={citySearchQuery}
                           onChange={(e) => setCitySearchQuery(e.target.value)}
-                          placeholder={`ابحث في مدن ${country} (عربي / فرنسي / اللاتينية)...`}
-                          className="w-full pl-7 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-emerald-500 focus:bg-white transition-all text-right"
+                          placeholder={
+                            lang === 'fr'
+                              ? `Rechercher une ville (${getLocalizedCountryName(country, lang)})...`
+                              : lang === 'en'
+                                ? `Search cities in ${getLocalizedCountryName(country, lang)}...`
+                                : `ابحث في مدن ${country} (عربي / فرنسي / اللاتينية)...`
+                          }
+                          className="w-full pe-7 ps-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-emerald-500 focus:bg-white transition-all text-start"
                           autoFocus
                         />
                         {citySearchQuery && (
                           <button
                             type="button"
                             onClick={() => setCitySearchQuery('')}
-                            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                            title="مسح البحث"
+                            className="absolute end-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                            title={tr('مسح البحث', lang)}
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -1469,7 +1558,13 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
 
                       {/* Header bar */}
                       <div className="px-2 py-1 text-[11px] font-semibold text-slate-500 flex items-center justify-between border-b border-slate-100 mb-1">
-                        <span>مدن دولة {country} المعتمدة</span>
+                        <span>
+                          {lang === 'fr'
+                            ? `Villes officielles (${getLocalizedCountryName(country, lang)})`
+                            : lang === 'en'
+                              ? `Official cities in ${getLocalizedCountryName(country, lang)}`
+                              : `مدن دولة ${country} المعتمدة`}
+                        </span>
                         <span className="font-mono text-emerald-700 font-bold">
                           {searchCitiesInCountry(country, citySearchQuery).length} / {citiesList.length}
                         </span>
@@ -1479,7 +1574,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                       {isLoadingCities && (
                         <div className="py-6 text-center text-xs text-slate-500 flex flex-col items-center justify-center gap-2">
                           <RefreshCw className="w-5 h-5 text-emerald-600 animate-spin" />
-                          <span>جاري تحميل المدن المعتمدة لدولة {country}...</span>
+                          <span>{tr('جاري تحميل المدن...', lang)}</span>
                         </div>
                       )}
 
@@ -1501,30 +1596,31 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                             }}
                             className="w-full py-1.5 bg-amber-200/70 hover:bg-amber-200 text-amber-900 font-bold rounded-lg transition-colors text-center"
                           >
-                            إعادة المحاولة
+                            {tr('إعادة المحاولة', lang)}
                           </button>
                         </div>
                       )}
 
                       {/* Scrollable list of cities */}
                       {!isLoadingCities && (
-                        <div className="max-h-60 overflow-y-auto space-y-1 text-xs pr-0.5">
+                        <div className="max-h-60 overflow-y-auto space-y-1 text-xs pe-0.5">
                           {(() => {
                             const filtered = searchCitiesInCountry(country, citySearchQuery);
                             if (filtered.length === 0) {
                               return (
                                 <div className="p-4 text-center text-xs text-slate-500 space-y-1">
                                   <p className="font-bold text-slate-700">
-                                    لم يتم العثور على مدينة مطابقة باسم «{citySearchQuery}»
+                                    {tr('لا توجد نتائج مطابقة', lang)}
                                   </p>
                                   <p className="text-[11px] text-slate-400">
-                                    يُشترط اختيار مدينة تابعة لدولة {country} من القائمة المعتمدة
+                                    {tr('يرجى اختيار مدينة من القائمة.', lang)}
                                   </p>
                                 </div>
                               );
                             }
                             return filtered.map((c) => {
                               const isSelected = c.name === city;
+                              const primaryCityLabel = lang === 'ar' ? c.name : (c.nameFr || c.name);
                               return (
                                 <button
                                   key={c.name}
@@ -1535,28 +1631,28 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                                     setCitySearchQuery('');
                                     setError(null);
                                   }}
-                                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl transition-all text-right group cursor-pointer ${
+                                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl transition-all text-start group cursor-pointer ${
                                     isSelected
                                       ? 'bg-emerald-50 text-emerald-900 font-bold border border-emerald-300 shadow-sm'
                                       : 'hover:bg-slate-100 text-slate-800'
                                   }`}
                                 >
-                                  <div className="flex flex-col min-w-0 pr-1">
+                                  <div className="flex flex-col min-w-0 ps-1">
                                     <div className="flex items-center gap-2">
-                                      <span className="font-bold text-slate-900 text-xs">{c.name}</span>
-                                      {c.nameFr && (
+                                      <span className="font-bold text-slate-900 text-xs">{primaryCityLabel}</span>
+                                      {lang === 'ar' && c.nameFr && (
                                         <span className="text-[11px] text-slate-400 font-sans" dir="ltr">
                                           {c.nameFr}
                                         </span>
                                       )}
                                     </div>
-                                    {c.region && (
+                                    {c.region && lang === 'ar' && (
                                       <span className="text-[10px] text-slate-500 truncate mt-0.5">
                                         {c.region}
                                       </span>
                                     )}
                                   </div>
-                                  <div className="flex items-center gap-1 shrink-0 mr-2">
+                                  <div className="flex items-center gap-1 shrink-0 ms-2">
                                     {isSelected ? (
                                       <Check className="w-4 h-4 text-emerald-600 shrink-0" />
                                     ) : (
@@ -1574,21 +1670,70 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 </div>
               </div>
 
+              {/* Automatic Official Currency & Platform Language Badges based on Selected Country */}
+              {(() => {
+                const autoCurr = getCurrencyForCountry(country);
+                const autoLang = getDefaultLanguageForCountry(country);
+                const autoLangMeta = SUPPORTED_LANGUAGES[autoLang];
+                const autoLangLabel = lang === 'fr' ? autoLangMeta.labelFr : lang === 'en' ? autoLangMeta.labelEn : autoLangMeta.labelAr;
+                return (
+                  <div className="space-y-2.5">
+                    <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-black text-sm shrink-0">
+                          {getCurrencyLabel(autoCurr, lang)}
+                        </div>
+                        <div>
+                          <div className="font-bold text-slate-800">
+                            {tr('العملة المحاسبية المعتمدة تلقائياً:', lang)} {getCurrencyFullName(autoCurr, lang)} ({autoCurr.code})
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {tr('تُحدد العملة الرسمية للجمعية تلقائياً بناءً على الدولة المختارة وتُعتمد في كافة السجلات والتقارير.', lang)}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-bold text-xs shrink-0">
+                        {autoCurr.code}
+                      </span>
+                    </div>
+
+                    <div className="p-3.5 bg-indigo-50/60 border border-indigo-200/80 rounded-2xl flex items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center text-base shrink-0">
+                          {autoLangMeta.flag}
+                        </div>
+                        <div>
+                          <div className="font-bold text-slate-800">
+                            {tr('اللغة الافتراضية للمنصة ولوحة التحكم:', lang)} {autoLangLabel} ({autoLangMeta.nativeName})
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {tr('تُحدد لغة واجهة الجمعية ولوحة التحكم تلقائياً بناءً على الدولة المختارة دون حاجة لتدخل يدوي.', lang)}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-800 font-mono font-bold text-xs shrink-0 uppercase">
+                        {autoLangMeta.code}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* New Field: رفع وثيقة تثبت ترخيص الجمعية */}
               <div className="space-y-2.5 pt-1">
                 <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1">
                   <div>
                     <label className="block text-xs font-bold text-slate-800">
-                      رفع وثيقة تثبت ترخيص الجمعية
+                      {tr('رفع وثيقة تثبت ترخيص الجمعية', lang)}
                     </label>
                     <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-                      وصل نهائي/مؤقت، إيصال التصريح
+                      {tr('وصل نهائي/مؤقت، إيصال التصريح', lang)}
                     </p>
                   </div>
                   {legalDocument && (
                     <span className="self-start sm:self-auto inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>تم إرفاق الوثيقة</span>
+                      <span>{tr('تم إرفاق الوثيقة', lang)}</span>
                     </span>
                   )}
                 </div>
@@ -1632,16 +1777,16 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                         </div>
                         <div>
                           <span className="block text-sm font-bold text-slate-800 group-hover:text-emerald-700 transition-colors">
-                            اختيار صورة الوثيقة من معرض الصور
+                            {tr('اختيار صورة الوثيقة من معرض الصور', lang)}
                           </span>
                           <span className="block text-xs text-slate-500 mt-1">
-                            ألبوم وصور الجهاز (JPG, PNG, WEBP)
+                            {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP)', lang)}
                           </span>
                         </div>
                       </button>
 
                       <p className="text-[11px] text-slate-400">
-                        انقر لاختيار الصورة من ألبوم الهاتف أو الكمبيوتر • الحد الأقصى: 15 ميجابايت
+                        {tr('انقر لاختيار الصورة من ألبوم الهاتف أو الكمبيوتر • الحد الأقصى: 15 ميجابايت', lang)}
                       </p>
                     </div>
                   </div>
@@ -1653,7 +1798,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                         <div 
                           onClick={() => setPreviewingLegalDoc(legalDocument)}
                           className="relative w-12 h-12 rounded-xl overflow-hidden border border-emerald-300 flex-shrink-0 bg-white shadow-xs cursor-pointer group"
-                          title="انقر للمعاينة والتكبير"
+                          title={tr('معاينة', lang)}
                         >
                           <img
                             src={legalDocument.fileUrl}
@@ -1671,7 +1816,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                             <span className="font-semibold text-slate-700">{legalDocument.fileSizeFormatted}</span>
                             <span>•</span>
                             <span className="text-emerald-700 font-semibold">
-                              صورة من معرض الصور
+                              {tr('صورة من معرض الصور', lang)}
                             </span>
                           </div>
                         </div>
@@ -1684,7 +1829,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                           className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all flex items-center gap-1 shadow-xs cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>معاينة</span>
+                          <span>{tr('معاينة', lang)}</span>
                         </button>
 
                         <button
@@ -1693,14 +1838,14 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                           className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all flex items-center gap-1 shadow-xs cursor-pointer"
                         >
                           <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
-                          <span>استبدال الصورة</span>
+                          <span>{tr('استبدال الصورة', lang)}</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={handleRemoveLegalDocument}
                           className="p-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 rounded-xl transition-all cursor-pointer"
-                          title="حذف الوثيقة"
+                          title={tr('حذف الوثيقة', lang)}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1730,7 +1875,8 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
               <div className="p-4 bg-emerald-50/60 border border-emerald-100 rounded-2xl flex items-start gap-3 text-xs text-emerald-900">
                 <ShieldCheck className="w-5 h-5 text-emerald-600 flex-shrink-0 mt-0.5" />
                 <div className="leading-relaxed">
-                  <strong>هيكل متكامل جاهز:</strong> ستتلقى منصتك فوراً هيكلاً مطابقاً لقالب «جمعية النور» (لوحة تحكم مالية، سجلات منخرطين، بطاقات العضوية الرقمية، وتوثيق الأنشطة) بمساحة بيانات جديدة وفارغة خاصة بجمعيتك وحدها.
+                  <strong>{tr('هيكل متكامل جاهز:', lang)}</strong>{' '}
+                  {tr('ستتلقى منصتك فوراً هيكلاً مطابقاً لقالب «جمعية النور» (لوحة تحكم مالية، سجلات منخرطين، بطاقات العضوية الرقمية، وتوثيق الأنشطة) بمساحة بيانات جديدة وفارغة خاصة بجمعيتك وحدها.', lang)}
                 </div>
               </div>
 
@@ -1741,16 +1887,16 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                   onClick={() => setStage(1)}
                   className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-xl transition-colors flex items-center gap-1.5"
                 >
-                  <ArrowRight className="w-4 h-4" />
-                  <span>السابق</span>
+                  <ArrowRight className={`w-4 h-4 ${lang === 'ar' ? '' : 'rotate-180'}`} />
+                  <span>{tr('السابق', lang)}</span>
                 </button>
 
                 <button
                   type="submit"
                   className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-lg shadow-emerald-600/20 hover:shadow-emerald-600/30 transition-all flex items-center gap-2 group"
                 >
-                  <span>متابعة</span>
-                  <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
+                  <span>{tr('متابعة', lang)}</span>
+                  <ArrowLeft className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'group-hover:-translate-x-1' : 'rotate-180 group-hover:translate-x-1'}`} />
                 </button>
               </div>
             </form>
@@ -1762,17 +1908,17 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
               <div>
                 <h3 className="text-base font-bold text-slate-800 mb-1 flex items-center gap-2">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                  مراجعة المعلومات وتأكيد إنشاء المنصة
+                  {tr('مراجعة المعلومات وتأكيد إنشاء المنصة', lang)}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  يرجى التأكد من صحة البيانات أدناه قبل إطلاق منصة جمعيتك رسمياً.
+                  {tr('يرجى التأكد من صحة البيانات أدناه قبل إطلاق منصة جمعيتك رسمياً.', lang)}
                 </p>
               </div>
 
               {/* Summary Card */}
               <div className="bg-slate-50 rounded-2xl border border-slate-200 p-5 space-y-4">
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                  <span className="text-xs font-bold text-slate-500">اسم صاحب ومسؤول الجمعية:</span>
+                  <span className="text-xs font-bold text-slate-500">{tr('اسم صاحب ومسؤول الجمعية:', lang)}</span>
                   <span className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
                     <User className="w-4 h-4 text-emerald-600" />
                     {ownerFullName}
@@ -1780,7 +1926,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 </div>
 
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                  <span className="text-xs font-bold text-slate-500">اسم المستخدم لمدير الجمعية:</span>
+                  <span className="text-xs font-bold text-slate-500">{tr('اسم المستخدم لمدير الجمعية:', lang)}</span>
                   <span className="text-sm font-bold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-emerald-600" />
                     {ownerUsername}
@@ -1788,7 +1934,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 </div>
 
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                  <span className="text-xs font-bold text-slate-500">رقم الهاتف:</span>
+                  <span className="text-xs font-bold text-slate-500">{tr('رقم الهاتف:', lang)}</span>
                   <span className="text-sm font-mono font-bold text-slate-800 flex items-center gap-1.5" dir="ltr">
                     <Phone className="w-4 h-4 text-emerald-600" />
                     {formatFullPhone(selectedCountry, rawPhoneNumber)}
@@ -1796,7 +1942,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 </div>
 
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                  <span className="text-xs font-bold text-slate-500">اسم الجمعية بالعربية:</span>
+                  <span className="text-xs font-bold text-slate-500">{tr('إسم الجمعية باللغة الرسمية', lang)}:</span>
                   <span className="text-sm font-bold text-emerald-700 flex items-center gap-1.5">
                     <Building2 className="w-4 h-4 text-emerald-600" />
                     {associationName}
@@ -1804,7 +1950,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 </div>
 
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                  <span className="text-xs font-bold text-slate-500">اسم الجمعية بالفرنسية:</span>
+                  <span className="text-xs font-bold text-slate-500">{tr('إسم الجمعية باللغة الأجنبية', lang)}:</span>
                   <span className="text-sm font-bold text-teal-700 flex items-center gap-1.5 font-sans" dir="ltr">
                     <Building2 className="w-4 h-4 text-teal-600" />
                     {associationNameFr}
@@ -1812,23 +1958,50 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 </div>
 
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                  <span className="text-xs font-bold text-slate-500">الدولة:</span>
+                  <span className="text-xs font-bold text-slate-500">{tr('الدولة:', lang)}</span>
                   <span className="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
                     <span className="text-base">{getCountryFlag(country)}</span>
-                    {country}
+                    {getLocalizedCountryName(country, lang)}
                   </span>
                 </div>
 
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                  <span className="text-xs font-bold text-slate-500">المدينة والمقر:</span>
+                  <span className="text-xs font-bold text-slate-500">{tr('المدينة والمقر:', lang)}</span>
                   <span className="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
                     <MapPin className="w-4 h-4 text-emerald-600" />
-                    {city}
+                    {getLocalizedCityName(city, country, lang)}
                   </span>
                 </div>
 
+                {(() => {
+                  const autoCurr = getCurrencyForCountry(country);
+                  const autoLang = getDefaultLanguageForCountry(country);
+                  const autoLangMeta = SUPPORTED_LANGUAGES[autoLang];
+                  const autoLangLabel = lang === 'fr' ? autoLangMeta.labelFr : lang === 'en' ? autoLangMeta.labelEn : autoLangMeta.labelAr;
+                  return (
+                    <>
+                      <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+                        <span className="text-xs font-bold text-slate-500">{tr('العملة الرسمية للجمعية:', lang)}</span>
+                        <span className="text-sm font-bold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200 flex items-center gap-1.5">
+                          <span>{getCurrencyFullName(autoCurr, lang)}</span>
+                          <span className="font-mono text-xs">({lang === 'ar' ? `${autoCurr.shortAr} / ` : ''}{autoCurr.code})</span>
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+                        <span className="text-xs font-bold text-slate-500">{tr('اللغة الافتراضية للمنصة ولوحة التحكم:', lang)}</span>
+                        <span className="text-sm font-bold text-indigo-800 bg-indigo-50 px-2.5 py-0.5 rounded-lg border border-indigo-200 flex items-center gap-1.5">
+                          <span>{autoLangMeta.flag}</span>
+                          <span>{autoLangLabel}</span>
+                          <span className="font-mono text-xs uppercase">({autoLangMeta.code})</span>
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
+
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-500">وثيقة إثبات الترخيص:</span>
+                  <span className="text-xs font-bold text-slate-500">{tr('وثيقة إثبات الترخيص:', lang)}</span>
                   {legalDocument ? (
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-bold text-emerald-700 flex items-center gap-1.5 truncate max-w-[200px]">
@@ -1844,12 +2017,12 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                         onClick={() => setPreviewingLegalDoc(legalDocument)}
                         className="text-[11px] font-bold text-emerald-600 hover:text-emerald-800 underline cursor-pointer"
                       >
-                        (معاينة)
+                        ({tr('معاينة', lang)})
                       </button>
                     </div>
                   ) : (
                     <span className="text-xs text-amber-700 font-medium bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                      لم يتم إرفاق وثيقة
+                      {tr('لم يتم إرفاق وثيقة', lang)}
                     </span>
                   )}
                 </div>
@@ -1859,10 +2032,14 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
               <div className="bg-amber-50 rounded-2xl border border-amber-200 p-4 text-xs text-amber-950 leading-relaxed space-y-1.5">
                 <div className="font-bold flex items-center gap-1.5 text-amber-900">
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                  نظام الدفع والتفعيل الإلزامي للمنصة:
+                  {tr('نظام الدفع والتفعيل الإلزامي للمنصة:', lang)}
                 </div>
                 <p>
-                  عند الضغط على «تأكيد وإنشاء المنصة»، ستُنشأ منصة جمعيتك <strong>«{associationName}»</strong> بحالة <strong>«في انتظار الدفع»</strong>، ولا يُسمح بالدخول إلى لوحة التحكم أو عرض المنصة للعموم قبل تسديد مبلغ الاشتراك المطلوب. بعد تأكيد الدفع تنتقل المنصة إلى حالة <strong>«في انتظار التفعيل»</strong>، وبعد التحقق من صحة الدفع وموافقة الإدارة العامة تتغير حالتها إلى <strong>«مفعّلة»</strong> ويُسمح بالدخول إلى لوحة إدارتها واستخدام جميع الأقسام المصرح بها.
+                  {lang === 'fr'
+                    ? `En cliquant sur « Confirmer et créer la plateforme », l’espace de « ${associationNameFr || associationName} » sera créé en statut « En attente de paiement ». L’accès complet au tableau de bord et la mise en ligne publique seront activés dès validation du paiement par l’administration.`
+                    : lang === 'en'
+                      ? `By clicking "Confirm & Create Platform", "${associationNameFr || associationName}" will be created in "Pending Payment" status. Full dashboard access and public visibility unlock immediately once your subscription payment is verified.`
+                      : `عند الضغط على «تأكيد وإنشاء المنصة»، ستُنشأ منصة جمعيتك «${associationName}» بحالة «في انتظار الدفع»، ولا يُسمح بالدخول إلى لوحة التحكم أو عرض المنصة للعموم قبل تسديد مبلغ الاشتراك المطلوب. بعد تأكيد الدفع تنتقل المنصة إلى حالة «في انتظار التفعيل»، وبعد التحقق من صحة الدفع وموافقة الإدارة العامة تتغير حالتها إلى «مفعّلة» ويُسمح بالدخول إلى لوحة إدارتها واستخدام جميع الأقسام المصرح بها.`}
                 </p>
               </div>
 
@@ -1875,8 +2052,8 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                   disabled={isSubmitting}
                   className="w-full sm:w-auto px-5 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold rounded-xl transition-all flex items-center justify-center gap-2"
                 >
-                  <ArrowRight className="w-4 h-4" />
-                  <span>تعديل المعلومات</span>
+                  <ArrowRight className={`w-4 h-4 ${lang === 'ar' ? '' : 'rotate-180'}`} />
+                  <span>{tr('تعديل المعلومات', lang)}</span>
                 </button>
 
                 {/* Button 2: Confirm and Create Platform */}
@@ -1887,11 +2064,11 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                   className="w-full sm:w-auto px-8 py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-sm font-black rounded-xl shadow-xl shadow-emerald-600/30 hover:shadow-emerald-600/40 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   {isSubmitting ? (
-                    <span>جارٍ إنشاء المنصة...</span>
+                    <span>{tr('جارٍ إنشاء المنصة...', lang)}</span>
                   ) : (
                     <>
                       <Sparkles className="w-4 h-4" />
-                      <span>تأكيد وإنشاء المنصة</span>
+                      <span>{tr('تأكيد وإنشاء المنصة', lang)}</span>
                     </>
                   )}
                 </button>
@@ -1903,7 +2080,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
 
       {/* Document Preview Modal */}
       {previewingLegalDoc && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm" dir="rtl">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm" dir={dir}>
           <div className="bg-white rounded-3xl max-w-2xl w-full p-5 shadow-2xl border border-slate-100 flex flex-col max-h-[90vh]">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
@@ -1915,7 +2092,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                     {previewingLegalDoc.fileName}
                   </h4>
                   <span className="text-[11px] text-slate-400">
-                    {previewingLegalDoc.fileSizeFormatted} • صورة وثيقة الترخيص
+                    {previewingLegalDoc.fileSizeFormatted} • {tr('صورة وثيقة الترخيص', lang)}
                   </span>
                 </div>
               </div>
@@ -1951,14 +2128,14 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-xs"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>تحميل الملف</span>
+                <span>{tr('تحميل الملف', lang)}</span>
               </a>
               <button
                 type="button"
                 onClick={() => setPreviewingLegalDoc(null)}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
               >
-                إغلاق
+                {tr('إغلاق', lang)}
               </button>
             </div>
           </div>

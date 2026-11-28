@@ -21,6 +21,8 @@ import { translations } from '../translations';
 import { authenticateMember, authenticateSubAdmin, AuthResult } from '../security';
 import { authenticatePlatformAccount } from '../tenantStorage';
 import { getStoredSubAdmins } from '../storage';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
 
 interface MemberAuthModalProps {
   isOpen: boolean;
@@ -45,7 +47,9 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
   activeTenantId,
   onOpenRegisterModal,
 }) => {
-  const t = translations[lang] as any;
+  const { dir } = useLanguage();
+  const activeLang = lang;
+  const t = translations[activeLang] as any;
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -77,12 +81,12 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
     const cleanPass = password.trim();
 
     if (!cleanIdentifier) {
-      setErrorMessage('يرجى إدخال اسم المستخدم الخاص بحسابك.');
+      setErrorMessage(tr('يرجى إدخال اسم المستخدم الخاص بحسابك.', activeLang));
       return;
     }
 
     if (!cleanPass) {
-      setErrorMessage(t.enterPassword || 'يرجى إدخال كلمة المرور.');
+      setErrorMessage(t.enterPassword || tr('يرجى إدخال كلمة المرور.', activeLang));
       return;
     }
 
@@ -112,7 +116,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
       }
 
       if (platformRes.errorCode === 'INACTIVE' || platformRes.errorCode === 'WRONG_PASSWORD') {
-        setErrorMessage(platformRes.error || 'فشل تسجيل الدخول.');
+        setErrorMessage(tr(platformRes.error || 'فشل تسجيل الدخول.', activeLang));
         setErrorCode(platformRes.errorCode);
         return;
       }
@@ -133,7 +137,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
           }
         }
         if (crossTenantRes.errorCode === 'INACTIVE' || crossTenantRes.errorCode === 'WRONG_PASSWORD') {
-          setErrorMessage(crossTenantRes.error || 'فشل تسجيل الدخول.');
+          setErrorMessage(tr(crossTenantRes.error || 'فشل تسجيل الدخول.', activeLang));
           setErrorCode(crossTenantRes.errorCode);
           return;
         }
@@ -167,7 +171,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
       }
 
       if (subRes.errorCode === 'INACTIVE' || subRes.errorCode === 'WRONG_PASSWORD') {
-        setErrorMessage(subRes.error || 'فشل تسجيل الدخول.');
+        setErrorMessage(tr(subRes.error || 'فشل تسجيل الدخول.', activeLang));
         setErrorCode(subRes.errorCode);
         return;
       }
@@ -181,13 +185,16 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
       }
 
       setErrorMessage(
-        result.error ||
-          platformRes.error ||
-          'فشل تسجيل الدخول. يرجى التحقق من صحة اسم المستخدم وكلمة المرور.'
+        tr(
+          result.error ||
+            platformRes.error ||
+            'فشل تسجيل الدخول. يرجى التحقق من صحة اسم المستخدم وكلمة المرور.',
+          activeLang
+        )
       );
       setErrorCode(result.errorCode || platformRes.errorCode || 'UNKNOWN');
     } catch (err) {
-      setErrorMessage('حدث خطأ غير متوقع أثناء التحقق. يرجى المحاولة لاحقًا.');
+      setErrorMessage(tr('حدث خطأ غير متوقع أثناء التحقق. يرجى المحاولة لاحقًا.', activeLang));
     } finally {
       setIsLoading(false);
     }
@@ -203,7 +210,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto">
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto" dir={dir}>
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -216,22 +223,22 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
           <div className="bg-gradient-to-r from-emerald-700 via-emerald-600 to-teal-700 p-6 text-white relative">
             <button
               onClick={onClose}
-              className="absolute top-4 left-4 sm:left-4 rtl:left-auto rtl:right-4 w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-colors"
-              aria-label="Close modal"
+              className="absolute top-4 end-4 w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-colors"
+              aria-label={tr('إغلاق', activeLang)}
             >
               <X className="w-5 h-5" />
             </button>
 
-            <div className="flex items-center gap-3 pr-2">
+            <div className="flex items-center gap-3 pe-2">
               <div className="w-12 h-12 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center text-white shadow-inner flex-shrink-0">
                 <UserCheck className="w-6 h-6" />
               </div>
               <div>
                 <h3 className="text-xl font-bold text-white tracking-tight">
-                  {t.memberLoginTitle || 'تسجيل دخول المنخرطين'}
+                  {t.memberLoginTitle || tr('تسجيل دخول المنخرطين', activeLang)}
                 </h3>
                 <p className="text-xs text-emerald-100 mt-0.5">
-                  {t.memberLoginDesc || 'فضاء المنخرط لإدارة الحساب ومتابعة الانخراط'}
+                  {t.memberLoginDesc || tr('فضاء المنخرط لإدارة الحساب ومتابعة الانخراط', activeLang)}
                 </p>
               </div>
             </div>
@@ -253,7 +260,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
                 <ShieldAlert className={`w-5 h-5 flex-shrink-0 mt-0.5 ${errorCode === 'INACTIVE' ? 'text-rose-600' : 'text-amber-600'}`} />
                 <div className="space-y-1">
                   <p className="font-bold">
-                    {errorCode === 'INACTIVE' ? 'الحساب غير مفعّل' : 'تنبيه تسجيل الدخول'}
+                    {errorCode === 'INACTIVE' ? tr('الحساب غير مفعّل', activeLang) : tr('تنبيه تسجيل الدخول', activeLang)}
                   </p>
                   <p className="leading-relaxed">{errorMessage}</p>
                 </div>
@@ -265,11 +272,11 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
               <label className="block text-xs font-bold text-slate-700 flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
                   <User className="w-4 h-4 text-emerald-600" />
-                  <span>إدخال اسم المستخدم</span>
+                  <span>{tr('إدخال اسم المستخدم', activeLang)}</span>
                   <span className="text-rose-500">*</span>
                 </span>
                 <span className="text-[11px] text-slate-400 font-normal">
-                  (الخاص بحساب المنخرط)
+                  {tr('(الخاص بحساب المنخرط)', activeLang)}
                 </span>
               </label>
 
@@ -282,12 +289,12 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
                     setFullName(e.target.value);
                     if (errorMessage) setErrorMessage(null);
                   }}
-                  placeholder="أدخل اسم المستخدم الخاص بحسابك"
-                  className="w-full pl-4 pr-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/60 focus:bg-white text-slate-900"
+                  placeholder={tr('أدخل اسم المستخدم الخاص بحسابك', activeLang)}
+                  className="w-full pe-4 ps-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/60 focus:bg-white text-slate-900"
                   autoComplete="username"
                   autoFocus
                 />
-                <div className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
+                <div className="absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
                   <User className="w-4 h-4" />
                 </div>
               </div>
@@ -295,18 +302,18 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
               {/* Instant Name Suggestions Helper */}
               {filteredSuggestions.length > 0 && fullName !== filteredSuggestions[0].fullName && fullName !== filteredSuggestions[0].username && (
                 <div className="mt-1 bg-white border border-slate-200 rounded-lg shadow-sm p-1.5 space-y-1">
-                  <p className="text-[10px] text-slate-400 px-2 font-medium">اختر حسابك من المسجلين:</p>
+                  <p className="text-[10px] text-slate-400 px-2 font-medium">{tr('اختر حسابك من المسجلين:', activeLang)}</p>
                   {filteredSuggestions.map((m) => (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => setFullName(m.username || m.fullName)}
-                      className="w-full text-right px-2.5 py-1.5 text-xs rounded hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 flex items-center justify-between transition-colors"
+                      className="w-full text-start px-2.5 py-1.5 text-xs rounded hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 flex items-center justify-between transition-colors"
                     >
                       <span className="font-semibold">
                         {m.fullName}
                         {m.username && (
-                          <span className="text-[10px] text-emerald-700 font-mono mr-1.5" dir="ltr">
+                          <span className="text-[10px] text-emerald-700 font-mono ms-1.5" dir="ltr">
                             (@{m.username})
                           </span>
                         )}
@@ -325,7 +332,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
               <div className="flex items-center justify-between">
                 <label className="block text-xs font-bold text-slate-700 flex items-center gap-1.5">
                   <Lock className="w-4 h-4 text-emerald-600" />
-                  <span>{t.enterPassword || 'كلمة المرور'}</span>
+                  <span>{t.enterPassword || tr('كلمة المرور', activeLang)}</span>
                   <span className="text-rose-500">*</span>
                 </label>
               </div>
@@ -340,17 +347,17 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
                     if (errorMessage) setErrorMessage(null);
                   }}
                   placeholder="••••••••"
-                  className="w-full pl-11 pr-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/60 focus:bg-white text-slate-900"
+                  className="w-full pe-11 ps-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/60 focus:bg-white text-slate-900"
                   autoComplete="current-password"
                 />
-                <div className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
+                <div className="absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
                   <Lock className="w-4 h-4" />
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute end-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition"
+                  aria-label={showPassword ? tr('إخفاء كلمة المرور', activeLang) : tr('إظهار كلمة المرور', activeLang)}
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -361,10 +368,10 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
             <div className="p-3 bg-emerald-50/70 border border-emerald-100 rounded-xl text-[11px] text-emerald-900 space-y-1">
               <div className="flex items-center gap-1.5 font-bold text-emerald-800">
                 <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>دخول آمن للمنخرطين (الاسم + كلمة المرور فقط)</span>
+                <span>{tr('دخول آمن للمنخرطين (الاسم + كلمة المرور فقط)', activeLang)}</span>
               </div>
               <p className="text-slate-600 leading-relaxed">
-                {t.defaultPasswordHint || 'للمنخرطين الحاليين: كلمة المرور الافتراضية الأولية هي 123456 أو رقم الهاتف، ويمكنك تغييرها فور الدخول.'}
+                {t.defaultPasswordHint || tr('للمنخرطين الحاليين: كلمة المرور الافتراضية الأولية هي 123456 أو رقم الهاتف، ويمكنك تغييرها فور الدخول.', activeLang)}
               </p>
             </div>
 
@@ -380,7 +387,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
                 ) : (
                   <>
                     <LogIn className="w-4 h-4" />
-                    <span>{t.loginButton || 'تسجيل الدخول'}</span>
+                    <span>{t.loginButton || tr('تسجيل الدخول', activeLang)}</span>
                   </>
                 )}
               </button>
@@ -389,7 +396,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
                 onClick={onClose}
                 className="w-full sm:w-auto py-3 px-5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-sm transition cursor-pointer"
               >
-                إلغاء
+                {tr('إلغاء', activeLang)}
               </button>
             </div>
 
@@ -397,7 +404,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
             {onOpenRegisterModal && (
               <div className="pt-2 border-t border-slate-100 text-center">
                 <p className="text-xs text-slate-600">
-                  لست منخرطاً بعد؟{' '}
+                  {tr('لست منخرطاً بعد؟', activeLang)}{' '}
                   <button
                     type="button"
                     onClick={() => {
@@ -407,7 +414,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
                     className="font-bold text-emerald-700 hover:text-emerald-800 underline transition-colors cursor-pointer inline-flex items-center gap-1"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
-                    <span>تسجيل منخرط جديد الآن</span>
+                    <span>{tr('تسجيل منخرط جديد الآن', activeLang)}</span>
                   </button>
                 </p>
               </div>

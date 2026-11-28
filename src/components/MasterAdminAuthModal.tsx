@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { apiUnifiedMasterAdminLogin, usePlatformIdentity } from '../api/platformIdentityApi';
 import { setMasterAdminSession } from '../tenantStorage';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
 
 interface MasterAdminAuthModalProps {
   isOpen: boolean;
@@ -25,6 +27,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
   onSuccess,
   onShowToast,
 }) => {
+  const { lang, dir } = useLanguage();
   const { identity: platformIdentity } = usePlatformIdentity();
 
   const [password, setPassword] = useState('');
@@ -68,7 +71,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
     const trimmed = password.trim();
 
     if (!trimmed) {
-      setError('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.');
+      setError(tr('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.', lang));
       return;
     }
 
@@ -79,16 +82,16 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
       if (res.success && res.session) {
         setMasterAdminSession(res.session);
         const welcomeMsg = res.role === 'secondary_admin'
-          ? (res.message || `مرحباً بك يا ${res.session.fullName || 'أدمن مساعد'}، تم تسجيل الدخول بنجاح`)
-          : 'تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح';
+          ? (res.message || tr(`مرحباً بك يا ${res.session.fullName || 'أدمن مساعد'}، تم تسجيل الدخول بنجاح`, lang))
+          : tr('تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح', lang);
         onShowToast?.(welcomeMsg, 'success');
         onSuccess();
       } else {
-        setError(res.error || 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.');
+        setError(tr(res.error || 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.', lang));
         passwordInputRef.current?.select();
       }
     } catch {
-      setError('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.');
+      setError(tr('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.', lang));
       passwordInputRef.current?.select();
     } finally {
       setIsLoading(false);
@@ -98,7 +101,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
   return (
     <div 
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in"
-      dir="rtl"
+      dir={dir}
       onClick={(e) => {
         if (e.target === e.currentTarget && !isLoading) {
           onClose();
@@ -119,8 +122,8 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
           type="button"
           onClick={onClose}
           disabled={isLoading}
-          className="absolute top-5 left-5 p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full transition-colors cursor-pointer"
-          title="إغلاق النافذة"
+          className="absolute top-5 end-5 p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full transition-colors cursor-pointer"
+          title={tr('إغلاق', lang)}
         >
           <X className="w-5 h-5" />
         </button>
@@ -143,13 +146,13 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
           )}
           <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-[11px] font-black text-emerald-800 mb-2">
             <Lock className="w-3 h-3 text-emerald-600" />
-            <span>منطقة آمنة ومحمية</span>
+            <span>{tr('منطقة آمنة ومحمية', lang)}</span>
           </div>
           <h2 className="text-xl sm:text-2xl font-black text-slate-900">
-            دخول إلى الإدارة العامة للمنصة
+            {tr('دخول إلى الإدارة العامة للمنصة', lang)}
           </h2>
           <p className="text-xs text-slate-500 mt-1 font-medium leading-relaxed">
-            يرجى إدخال كلمة المرور المعتمدة للتحقق من الصلاحيات والمتابعة
+            {tr('يرجى إدخال كلمة المرور المعتمدة للتحقق من الصلاحيات والمتابعة', lang)}
           </p>
         </div>
 
@@ -173,14 +176,14 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
                 htmlFor="master-admin-password-input" 
                 className="block text-xs font-bold text-slate-700"
               >
-                كلمة المرور
+                {tr('كلمة المرور', lang)}
               </label>
-              <span className="text-[11px] text-slate-400 font-medium">مطلوبة للدخول</span>
+              <span className="text-[11px] text-slate-400 font-medium">{tr('مطلوبة للدخول', lang)}</span>
             </div>
 
             <div className="relative">
-              {/* Right Icon (Lock) */}
-              <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+              {/* Start Icon (Lock) */}
+              <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
                 <Lock className="w-5 h-5" />
               </div>
 
@@ -197,7 +200,8 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
                   setPassword(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="أدخل كلمة المرور الخاصة بحسابك"
+                placeholder={tr('أدخل كلمة المرور الخاصة بحسابك', lang)}
+                dir="ltr"
                 className={`w-full pr-11 pl-11 py-3 text-sm bg-slate-50 border rounded-xl focus:bg-white transition-all outline-none text-left font-mono ${
                   error
                     ? 'border-rose-400 focus:border-rose-500 focus:ring-4 focus:ring-rose-500/10'
@@ -205,14 +209,14 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
                 }`}
               />
 
-              {/* Left Toggle Button (Show/Hide Password) */}
+              {/* End Toggle Button (Show/Hide Password) */}
               <button
                 id="btn-toggle-master-password-visibility"
                 type="button"
                 onClick={() => setShowPassword((prev) => !prev)}
                 disabled={isLoading}
-                className="absolute inset-y-0 left-0 pl-3.5 pr-2 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
-                title={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                className="absolute inset-y-0 end-0 pe-3.5 ps-2 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                title={showPassword ? tr('إخفاء كلمة المرور', lang) : tr('إظهار كلمة المرور', lang)}
               >
                 {showPassword ? (
                   <EyeOff className="w-5 h-5 text-emerald-600" />
@@ -223,7 +227,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
             </div>
             <div className="text-[11px] text-slate-400 mt-2 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>تسجيل دخول موحد • يتعرف النظام تلقائياً على نوع الحساب والصلاحيات المخصصة</span>
+              <span>{tr('تسجيل دخول موحد • يتعرف النظام تلقائياً على نوع الحساب والصلاحيات المخصصة', lang)}</span>
             </div>
           </div>
 
@@ -237,13 +241,13 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
             {isLoading ? (
               <>
                 <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>جارٍ التحقق من كلمة المرور والصلاحيات...</span>
+                <span>{tr('جارٍ التحقق من كلمة المرور والصلاحيات...', lang)}</span>
               </>
             ) : (
               <>
                 <Lock className="w-4 h-4" />
-                <span>دخول إلى الإدارة العامة للمنصة</span>
-                <ArrowRight className="w-4 h-4 rotate-180" />
+                <span>{tr('دخول إلى الإدارة العامة للمنصة', lang)}</span>
+                <ArrowRight className={`w-4 h-4 ${lang === 'ar' ? 'rotate-180' : ''}`} />
               </>
             )}
           </button>
@@ -257,7 +261,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
             disabled={isLoading}
             className="text-xs text-slate-400 hover:text-slate-600 transition-colors font-bold cursor-pointer"
           >
-            إلغاء والعودة للمنصة
+            {tr('إلغاء والعودة للمنصة', lang)}
           </button>
         </div>
       </div>

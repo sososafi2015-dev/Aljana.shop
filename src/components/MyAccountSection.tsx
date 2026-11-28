@@ -44,6 +44,15 @@ import { hashPasswordWithSalt, generateSalt, verifyMemberPassword } from '../sec
 import { BackToHomeButton } from './BackToHomeButton';
 import { getStoredDonationPresets, getStoredSettings, resolveEffectiveBankSettings } from '../storage';
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import { SmartAmount } from './SmartAmount';
+import {
+  formatCurrencyValue,
+  getCurrencyLabel,
+  resolveAssociationCurrency,
+} from '../utils/currencyEngine';
+import { useCurrency } from '../context/CurrencyContext';
+import { tr } from '../i18n/tr';
+import { formatLocalizedDate, getLocalizedAssociationName, getLocalizedText } from '../utils/languageEngine';
 
 interface MyAccountSectionProps {
   member: Member;
@@ -125,8 +134,14 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
   setActiveTab,
 }) => {
   const t = translations[lang] as any;
+  const isRtl = lang === 'ar';
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resolvedAssociationSettings = settings || getStoredSettings();
+  const assocCurrency = resolveAssociationCurrency(resolvedAssociationSettings);
+  const assocCurrLabel = getCurrencyLabel(assocCurrency, lang);
+  const assocCurrencyName =
+    lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr;
+  const { visitorCurrency, convertFromTo } = useCurrency();
   const effectiveBank = resolveEffectiveBankSettings(resolvedAssociationSettings);
   const [copiedContributionRib, setCopiedContributionRib] = useState(false);
 
@@ -256,7 +271,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
         };
       default:
         return { 
-          label: cat || 'مساهمة أخرى', 
+          label: cat || tr('مساهمة أخرى', lang), 
           badgeClass: 'bg-slate-50 text-slate-700 border-slate-200', 
           dotClass: 'bg-slate-500' 
         };
@@ -292,13 +307,14 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
       if (onAddContribution) {
         const now = new Date();
         const isMembershipFee = contributionCategory === 'membership_fee';
+        const localeCode = lang === 'fr' ? 'fr-FR' : lang === 'en' ? 'en-US' : 'ar-MA';
         const res = await onAddContribution({
           memberId: member.id,
           memberCode: member.memberCode,
           memberName: member.fullName,
           amount: Number(amount),
           date: now.toISOString().slice(0, 10),
-          time: now.toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          time: now.toLocaleTimeString(localeCode, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
           status: isMembershipFee ? 'pending' : 'completed',
           category: contributionCategory,
           paymentMethod: paymentMethod,
@@ -316,7 +332,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
 
           setContributionMessage({
             type: 'success',
-            text: res.message || t.contributionSuccessMsg || 'تم تسجيل وتوثيق مساهمتك الجديدة بنجاح! شكراً لدعمك المتواصل للجمعية.'
+            text: res.message || t.contributionSuccessMsg || tr('تم تسجيل وتوثيق مساهمتك الجديدة بنجاح! شكراً لدعمك المتواصل للجمعية.', lang)
           });
 
           if (selectedPreset === 'other') {
@@ -326,14 +342,14 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
         } else {
           setContributionMessage({
             type: 'error',
-            text: res.message || 'حدث خطأ أثناء حفظ المساهمة.'
+            text: res.message || tr('حدث خطأ أثناء حفظ المساهمة.', lang)
           });
         }
       }
     } catch (err: any) {
       setContributionMessage({
         type: 'error',
-        text: err?.message || 'تعذر تسجيل المساهمة حالياً.'
+        text: err?.message || tr('تعذر تسجيل المساهمة حالياً.', lang)
       });
     } finally {
       setIsSubmittingContribution(false);
@@ -351,12 +367,12 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
       setAvatarUrl(permanentAvatarUrl);
       const res = await onUpdateProfile({ avatarUrl: permanentAvatarUrl });
       if (res && res.success === false) {
-        setProfileMessage({ type: 'error', text: res.message || 'تعذر حفظ الصورة الشخصية في قاعدة البيانات.' });
+        setProfileMessage({ type: 'error', text: res.message || tr('تعذر حفظ الصورة الشخصية في قاعدة البيانات.', lang) });
       } else {
-        setProfileMessage({ type: 'success', text: 'تم تحديث وحفظ الصورة الشخصية بشكل دائم ونشرها تلقائياً بنجاح!' });
+        setProfileMessage({ type: 'success', text: tr('تم تحديث وحفظ الصورة الشخصية بشكل دائم ونشرها تلقائياً بنجاح!', lang) });
       }
     } catch (err: any) {
-      setProfileMessage({ type: 'error', text: err.message || 'فشل تحميل الصورة' });
+      setProfileMessage({ type: 'error', text: tr(err.message || 'فشل تحميل الصورة', lang) });
     }
   };
 
@@ -366,12 +382,12 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
     setProfileMessage(null);
 
     if (!fullName.trim()) {
-      setProfileMessage({ type: 'error', text: 'الاسم الكامل مطلوب ولا يمكن تركه فارغًا.' });
+      setProfileMessage({ type: 'error', text: tr('الاسم الكامل مطلوب ولا يمكن تركه فارغًا.', lang) });
       return;
     }
 
     if (!phone.trim()) {
-      setProfileMessage({ type: 'error', text: 'رقم الهاتف مطلوب.' });
+      setProfileMessage({ type: 'error', text: tr('رقم الهاتف مطلوب.', lang) });
       return;
     }
 
@@ -387,12 +403,12 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
       });
 
       if (res && res.success === false) {
-        setProfileMessage({ type: 'error', text: res.message || 'تعذر حفظ التعديلات في قاعدة البيانات.' });
+        setProfileMessage({ type: 'error', text: res.message || tr('تعذر حفظ التعديلات في قاعدة البيانات.', lang) });
       } else {
-        setProfileMessage({ type: 'success', text: t.profileUpdatedSuccess || 'تم حفظ وتحديث بيانات حسابك ونشرها تلقائياً بنجاح!' });
+        setProfileMessage({ type: 'success', text: t.profileUpdatedSuccess || tr('تم حفظ وتحديث بيانات حسابك ونشرها تلقائياً بنجاح!', lang) });
       }
     } catch (err: any) {
-      setProfileMessage({ type: 'error', text: err?.message || 'حدث خطأ أثناء حفظ البيانات.' });
+      setProfileMessage({ type: 'error', text: err?.message || tr('حدث خطأ أثناء حفظ البيانات.', lang) });
     } finally {
       setIsSavingProfile(false);
     }
@@ -404,17 +420,17 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
     setPasswordMessage(null);
 
     if (!currentPassword) {
-      setPasswordMessage({ type: 'error', text: 'يرجى إدخال كلمة المرور الحالية.' });
+      setPasswordMessage({ type: 'error', text: tr('يرجى إدخال كلمة المرور الحالية.', lang) });
       return;
     }
 
     if (!newPassword || newPassword.length < 6) {
-      setPasswordMessage({ type: 'error', text: t.passwordTooShort || 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف أو أرقام على الأقل.' });
+      setPasswordMessage({ type: 'error', text: t.passwordTooShort || tr('يجب أن تتكون كلمة المرور الجديدة من 6 أحرف أو أرقام على الأقل.', lang) });
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      setPasswordMessage({ type: 'error', text: t.passwordsDoNotMatch || 'كلمة المرور الجديدة وتأكيدها غير متطابقين.' });
+      setPasswordMessage({ type: 'error', text: t.passwordsDoNotMatch || tr('كلمة المرور الجديدة وتأكيدها غير متطابقين.', lang) });
       return;
     }
 
@@ -431,14 +447,14 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
         setPasswordMessage({ type: 'error', text: result.message });
       }
     } catch (err: any) {
-      setPasswordMessage({ type: 'error', text: err?.message || 'حدث خطأ أثناء تغيير كلمة المرور.' });
+      setPasswordMessage({ type: 'error', text: err?.message || tr('حدث خطأ أثناء تغيير كلمة المرور.', lang) });
     } finally {
       setIsChangingPassword(false);
     }
   };
 
   return (
-    <div className="space-y-8 animate-fadeIn">
+    <div className="space-y-8 animate-fadeIn" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Return to Home Button */}
       <BackToHomeButton
         onBack={() => setActiveTab('home')}
@@ -471,8 +487,8 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="absolute -bottom-2 -left-2 rtl:-left-auto rtl:-right-2 bg-emerald-600 hover:bg-emerald-500 text-white p-2 rounded-xl shadow-md border-2 border-slate-900 transition-transform active:scale-95"
-                title="تغيير الصورة من الهاتف أو الجهاز"
+                className="absolute -bottom-2 -end-2 bg-emerald-600 hover:bg-emerald-500 text-white p-2 rounded-xl shadow-md border-2 border-slate-900 transition-transform active:scale-95"
+                title={tr('تغيير الصورة من الهاتف أو الجهاز', lang)}
               >
                 <Camera className="w-4 h-4" />
               </button>
@@ -493,7 +509,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                 </span>
                 <span className="bg-emerald-600 text-white text-[11px] font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>{t.accountActive || 'حساب مفعل ونشط 🟢'}</span>
+                  <span>{t.accountActive || tr('حساب مفعل ونشط 🟢', lang)}</span>
                 </span>
               </div>
 
@@ -523,7 +539,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               className="py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs sm:text-sm flex items-center gap-2 transition border border-white/10"
             >
               <FileText className="w-4 h-4 text-emerald-400" />
-              <span>{t.printMemberCard || 'بطاقة المنخرط / الوصل'}</span>
+              <span>{t.printMemberCard || tr('بطاقة المنخرط / الوصل', lang)}</span>
             </button>
 
             <button
@@ -531,7 +547,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               className="py-2.5 px-4 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 font-bold text-xs sm:text-sm flex items-center gap-2 transition border border-rose-500/30"
             >
               <LogOut className="w-4 h-4" />
-              <span>{t.logoutMember || 'تسجيل الخروج'}</span>
+              <span>{t.logoutMember || tr('تسجيل الخروج', lang)}</span>
             </button>
           </div>
         </div>
@@ -539,46 +555,56 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
         {/* Quick Membership Stats Row */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mt-6 pt-6 border-t border-slate-800/80">
           <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700/50">
-            <span className="text-[11px] text-slate-400 block">{t.joinDate || 'تاريخ الانخراط'}</span>
-            <span className="font-bold text-sm text-white">{member.joinDate}</span>
+            <span className="text-[11px] text-slate-400 block">{t.joinDate || tr('تاريخ الانخراط', lang)}</span>
+            <span className="font-bold text-sm text-white">{formatLocalizedDate(member.joinDate, lang)}</span>
           </div>
           <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700/50">
-            <span className="text-[11px] text-slate-400 block">مبلغ الإشتراك والمساهمات</span>
-            <span className="font-bold text-sm text-emerald-400">{effectivePaidFee.toLocaleString()} {t.currencyShort || 'د.م'}</span>
-          </div>
-          <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700/50">
-            <span className="text-[11px] text-slate-400 block">طريقة أداء الانخراط</span>
-            <span className="font-bold text-sm text-cyan-300">
-              {member.membershipPaymentMethod === 'bank_transfer'
-                ? 'الحساب البنكي'
-                : member.membershipPaymentMethod === 'cash'
-                ? 'نقدًا'
-                : member.membershipPaymentMethod === 'check'
-                ? 'شيك بنكي'
-                : 'الحساب البنكي'}
+            <span className="text-[11px] text-slate-400 block">{tr('مبلغ الإشتراك والمساهمات', lang)}</span>
+            <span className="font-bold text-sm text-emerald-400">
+              <SmartAmount
+                amount={effectivePaidFee}
+                baseCurrencyCode={assocCurrency.code}
+                lang={lang}
+                layout="stacked"
+                equivalentClassName="text-[10px] font-semibold text-emerald-200/80 mt-0.5"
+              />
             </span>
           </div>
           <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700/50">
-            <span className="text-[11px] text-slate-400 block">{t.renewalDate || 'تاريخ التجديد'}</span>
-            <span className="font-bold text-sm text-amber-300">{member.renewalDate}</span>
+            <span className="text-[11px] text-slate-400 block">{tr('طريقة أداء الانخراط', lang)}</span>
+            <span className="font-bold text-sm text-cyan-300">
+              {member.membershipPaymentMethod === 'bank_transfer'
+                ? tr('الحساب البنكي', lang)
+                : member.membershipPaymentMethod === 'cash'
+                ? tr('نقدًا', lang)
+                : member.membershipPaymentMethod === 'check'
+                ? tr('شيك بنكي', lang)
+                : tr('الحساب البنكي', lang)}
+            </span>
           </div>
           <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700/50">
-            <span className="text-[11px] text-slate-400 block">إجمالي المساهمات والاشتراكات</span>
+            <span className="text-[11px] text-slate-400 block">{t.renewalDate || tr('تاريخ التجديد', lang)}</span>
+            <span className="font-bold text-sm text-amber-300">{formatLocalizedDate(member.renewalDate, lang)}</span>
+          </div>
+          <div className="bg-slate-800/50 p-3 rounded-xl border border-slate-700/50">
+            <span className="text-[11px] text-slate-400 block">{tr('إجمالي المساهمات والاشتراكات', lang)}</span>
             <span className="font-bold text-sm text-teal-300">
-              {(totalContributionsAmount > 0 ? totalContributionsAmount : totalMemberPayments).toLocaleString()} {t.currencyShort || 'د.م'}
+              <SmartAmount
+                amount={totalContributionsAmount > 0 ? totalContributionsAmount : totalMemberPayments}
+                baseCurrencyCode={assocCurrency.code}
+                lang={lang}
+                layout="stacked"
+                equivalentClassName="text-[10px] font-semibold text-teal-200/80 mt-0.5"
+              />
             </span>
           </div>
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* NEW SECTION: إضافة مساهمة جديدة (انخراط جديد) - Prominently Above Account Edit */}
-      {/* ========================================================================= */}
+      {/* NEW SECTION: Add new contribution */}
       <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-sm border border-emerald-200/90 relative overflow-hidden space-y-6">
-        {/* Top Accent Strip */}
         <div className="absolute top-0 right-0 left-0 h-1.5 bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600" />
 
-        {/* Section Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
           <div className="flex items-start sm:items-center gap-3.5">
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center font-bold shadow-md shadow-emerald-700/10 flex-shrink-0">
@@ -587,14 +613,14 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-black text-slate-900 text-lg sm:text-xl">
-                  {t.addNewContributionSectionTitle || 'إضافة مساهمة جديدة (انخراط جديد)'}
+                  {t.addNewContributionSectionTitle || tr('إضافة مساهمة جديدة (انخراط جديد)', lang)}
                 </h3>
                 <span className="bg-emerald-100 text-emerald-800 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full">
-                  خدمة فورية
+                  {tr('خدمة فورية', lang)}
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                {t.addNewContributionSectionDesc || 'سجل مساهمة مالية أو تجديد انخراط سنوي جديد لحسابك بشكل فوري وموثق'}
+                {t.addNewContributionSectionDesc || tr('سجل مساهمة مالية أو تجديد انخراط سنوي جديد لحسابك بشكل فوري وموثق', lang)}
               </p>
             </div>
           </div>
@@ -607,7 +633,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
             >
               <Clock className="w-4 h-4 text-emerald-600" />
               <span>
-                {showContributionsHistory ? 'إخفاء الأرشيف' : `سجل مساهماتي (${memberContributionsList.length})`}
+                {showContributionsHistory ? tr('إخفاء الأرشيف', lang) : `${tr('سجل مساهماتي', lang)} (${memberContributionsList.length})`}
               </span>
             </button>
           )}
@@ -634,7 +660,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               )}
               <div>
                 <h4 className="font-black text-sm">
-                  {contributionMessage.type === 'success' ? 'تمت العملية بنجاح' : 'تنبيه في الإدخال'}
+                  {contributionMessage.type === 'success' ? tr('تمت العملية بنجاح', lang) : tr('تنبيه في الإدخال', lang)}
                 </h4>
                 <p className="font-medium text-xs mt-0.5">{contributionMessage.text}</p>
               </div>
@@ -647,7 +673,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                 className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition flex-shrink-0"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>طباعة الوصل</span>
+                <span>{tr('طباعة الوصل', lang)}</span>
               </button>
             )}
           </div>
@@ -659,16 +685,20 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <label className="block text-xs font-black text-slate-800">
-                {t.presetAmountsLabel || 'اختر مبلغ المساهمة المقترح:'} <span className="text-rose-500">*</span>
+                {t.presetAmountsLabel || tr('اختر مبلغ المساهمة المقترح:', lang)} <span className="text-rose-500">*</span>
               </label>
               <span className="text-[11px] text-slate-500">
-                انقر على المبلغ المطلوب أو اختر «مبلغ آخر»
+                {tr('انقر على المبلغ المطلوب أو اختر «مبلغ آخر»', lang)}
               </span>
             </div>
 
             <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-9 gap-2">
               {getStoredDonationPresets().map((amount) => {
                 const isSelected = selectedPreset === amount;
+                const showConverted = visitorCurrency.code !== assocCurrency.code;
+                const converted = showConverted
+                  ? convertFromTo(amount, assocCurrency.code, visitorCurrency.code)
+                  : 0;
                 return (
                   <button
                     key={amount}
@@ -684,8 +714,13 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                       {amount.toLocaleString()}
                     </span>
                     <span className={`text-[10px] font-bold ${isSelected ? 'text-emerald-100' : 'text-slate-500'}`}>
-                      {t.currencyShort || 'د.م'}
+                      {assocCurrLabel}
                     </span>
+                    {showConverted && (
+                      <span className={`text-[9px] font-semibold ${isSelected ? 'text-emerald-100/90' : 'text-slate-400'}`}>
+                        ≈ {formatCurrencyValue(converted, visitorCurrency.code, lang)}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -705,13 +740,13 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   {t.otherAmountOption || 'مبلغ آخر'}
                 </span>
                 <span className={`text-[9px] ${selectedPreset === 'other' ? 'text-teal-100' : 'text-slate-500'}`}>
-                  يدوي
+                  {tr('يدوي', lang)}
                 </span>
               </button>
             </div>
           </div>
 
-          {/* 2. Custom Amount Input (Revealed only when "Other Amount" is selected) */}
+          {/* 2. Custom Amount Input */}
           {selectedPreset === 'other' && (
             <motion.div
               initial={{ opacity: 0, y: -8 }}
@@ -719,7 +754,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               className="bg-teal-50/70 p-4 sm:p-5 rounded-2xl border border-teal-200 space-y-2"
             >
               <label className="block text-xs font-bold text-teal-950">
-                {t.customAmountInputLabel || 'أدخل المبلغ المخصص (بالدرهم المغربي)'} <span className="text-rose-500">*</span>
+                {tr('أدخل المبلغ المخصص', lang)} ({assocCurrencyName}) <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
                 <input
@@ -729,17 +764,22 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   step="any"
                   value={customAmount}
                   onChange={(e) => setCustomAmount(e.target.value)}
-                  placeholder={t.customAmountPlaceholder || 'مثال: 750 أو 12000'}
-                  className="w-full pl-16 pr-10 py-3 rounded-xl border border-teal-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-200 text-base font-mono font-black outline-none bg-white text-slate-900"
+                  placeholder={t.customAmountPlaceholder || tr('مثال: 750 أو 12000', lang)}
+                  className="w-full ps-10 pe-16 py-3 rounded-xl border border-teal-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-200 text-base font-mono font-black outline-none bg-white text-slate-900"
                   autoFocus
                 />
-                <Coins className="w-4 h-4 text-teal-600 absolute right-3.5 top-1/2 -translate-y-1/2" />
-                <span className="absolute left-4 top-1/2 -translate-y-1/2 text-xs font-black text-teal-700">
-                  {t.currencyShort || 'د.م'}
+                <Coins className="w-4 h-4 text-teal-600 absolute start-3.5 top-1/2 -translate-y-1/2" />
+                <span className="absolute end-4 top-1/2 -translate-y-1/2 text-xs font-black text-teal-700">
+                  {assocCurrLabel}
                 </span>
               </div>
+              {effectiveAmount > 0 && visitorCurrency.code !== assocCurrency.code && (
+                <p className="text-xs font-bold text-teal-800">
+                  {tr('المقابل التقريبي بعملة بلدك:', lang)} ≈ {formatCurrencyValue(convertFromTo(effectiveAmount, assocCurrency.code, visitorCurrency.code), visitorCurrency.code, lang)}
+                </p>
+              )}
               <p className="text-[11px] text-teal-800">
-                * يرجى إدخال قيمة رقمية وموجبة فقط.
+                {tr('* يرجى إدخال قيمة رقمية وموجبة فقط.', lang)}
               </p>
             </motion.div>
           )}
@@ -749,61 +789,61 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
             {/* Contribution Category */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700">
-                {t.contributionCategoryLabel || 'تحديد نوع المساهمة'} <span className="text-rose-500">*</span>
+                {t.contributionCategoryLabel || tr('تحديد نوع المساهمة', lang)} <span className="text-rose-500">*</span>
               </label>
               <select
                 value={contributionCategory}
                 onChange={(e) => setContributionCategory(e.target.value as ContributionCategory)}
                 className="w-full px-3.5 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-xs sm:text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900 font-semibold"
               >
-                <option value="membership_fee">{t.catAnnualRenewal || 'تجديد الانخراط السنوي'}</option>
-                <option value="donation">{t.catDonationSupport || 'تبرع ومساهمة مالية'}</option>
-                <option value="project_support">{t.catInitiativeWithContribution || 'اقترح عمل مبادرة خاصة بمساهمتي'}</option>
-                <option value="other">{t.catCharityAndZakat || 'صدقة، زكاة'}</option>
-                <option value="initiative_idea">{t.catInitiativeIdea || 'اقتراح مبادرة'}</option>
+                <option value="membership_fee">{t.catAnnualRenewal || tr('تجديد الانخراط السنوي', lang)}</option>
+                <option value="donation">{t.catDonationSupport || tr('تبرع ومساهمة مالية', lang)}</option>
+                <option value="project_support">{t.catInitiativeWithContribution || tr('اقترح عمل مبادرة خاصة بمساهمتي', lang)}</option>
+                <option value="other">{t.catCharityAndZakat || tr('صدقة، زكاة', lang)}</option>
+                <option value="initiative_idea">{t.catInitiativeIdea || tr('اقتراح مبادرة', lang)}</option>
               </select>
             </div>
 
             {/* Payment / Transfer Method */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700">
-                {t.paymentMethodLabel || 'طريقة التحويل أو الدفع'} <span className="text-rose-500">*</span>
+                {t.paymentMethodLabel || tr('طريقة التحويل أو الدفع', lang)} <span className="text-rose-500">*</span>
               </label>
               <select
                 value={paymentMethod}
                 onChange={(e) => setPaymentMethod(e.target.value as PaymentMethodType)}
                 className="w-full px-3.5 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-xs sm:text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
               >
-                <option value="bank_transfer">{t.methodBankTransfer || 'تحويل بنكي مباشر (RIB)'}</option>
-                <option value="cash">{t.methodCash || 'دفع نقدي مباشر مع وصل'}</option>
-                <option value="check">{t.methodCheck || 'شيك بنكي'}</option>
-                <option value="online">{t.methodOnline || 'تطبيق بنكي / دفع إلكتروني'}</option>
-                <option value="other">{t.methodOther || 'طريقة أخرى'}</option>
+                <option value="bank_transfer">{t.methodBankTransfer || tr('تحويل بنكي مباشر (RIB)', lang)}</option>
+                <option value="cash">{t.methodCash || tr('دفع نقدي مباشر مع وصل', lang)}</option>
+                <option value="check">{t.methodCheck || tr('شيك بنكي', lang)}</option>
+                <option value="online">{t.methodOnline || tr('تطبيق بنكي / دفع إلكتروني', lang)}</option>
+                <option value="other">{t.methodOther || tr('طريقة أخرى', lang)}</option>
               </select>
             </div>
 
             {/* Additional Notes */}
             <div className="space-y-1.5 sm:col-span-2 lg:col-span-1">
               <label className="block text-xs font-bold text-slate-700">
-                {t.contributionNotesLabel || 'ملاحظات أو بيان إضافي (اختياري)'}
+                {t.contributionNotesLabel || tr('ملاحظات أو بيان إضافي (اختياري)', lang)}
               </label>
               <input
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder={t.contributionNotesPlaceholder || 'مثال: مساهمة خاصة بالموسم الحالي...'}
+                placeholder={t.contributionNotesPlaceholder || tr('مثال: مساهمة خاصة بالموسم الحالي...', lang)}
                 className="w-full px-3.5 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-xs sm:text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
               />
             </div>
           </div>
 
-          {/* 3.5 Official Association Bank Account Box (When Bank Transfer is selected) */}
+          {/* 3.5 Official Association Bank Account Box */}
           {paymentMethod === 'bank_transfer' && (
             <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-emerald-900 font-bold text-xs sm:text-sm">
                   <Landmark className="w-4 h-4 text-emerald-700 flex-shrink-0" />
-                  <span>الحساب البنكي الرسمي للجمعية ({effectiveBank.bankName})</span>
+                  <span>{tr('الحساب البنكي الرسمي للجمعية', lang)} ({effectiveBank.bankName})</span>
                 </div>
                 <button
                   type="button"
@@ -811,7 +851,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition shadow-2xs cursor-pointer"
                 >
                   {copiedContributionRib ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedContributionRib ? 'تم نسخ رقم الحساب!' : 'نسخ رقم الحساب (RIB)'}</span>
+                  <span>{copiedContributionRib ? tr('تم نسخ رقم الحساب!', lang) : tr('نسخ رقم الحساب (RIB)', lang)}</span>
                 </button>
               </div>
 
@@ -823,18 +863,18 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                 <div className="flex items-center gap-1.5">
                   <Building2 className="w-3.5 h-3.5 text-emerald-700 flex-shrink-0" />
                   <span>
-                    <strong className="text-slate-900">صاحب الحساب: </strong>
-                    {resolvedAssociationSettings.name || 'الجمعية'}
+                    <strong className="text-slate-900">{tr('صاحب الحساب:', lang)} </strong>
+                    {getLocalizedAssociationName(resolvedAssociationSettings, lang) || tr('الجمعية', lang)}
                   </span>
                 </div>
                 <div>
-                  <strong className="text-slate-900">البنك المعتمد: </strong>
+                  <strong className="text-slate-900">{tr('البنك المعتمد:', lang)} </strong>
                   <span>{effectiveBank.bankName}</span>
                 </div>
               </div>
 
               <p className="text-[11px] text-emerald-800 leading-relaxed">
-                يرجى إجراء التحويل البنكي إلى الحساب أعلاه مع إرفاق اسمك أو رقم انخراطك (<span className="font-mono font-bold">{member.memberCode}</span>) في خانة موضوع التحويل.
+                {tr('يرجى إجراء التحويل البنكي إلى الحساب أعلاه مع إرفاق اسمك أو رقم انخراطك', lang)} (<span className="font-mono font-bold">{member.memberCode}</span>) {tr('في خانة موضوع التحويل.', lang)}
               </p>
             </div>
           )}
@@ -847,16 +887,18 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               </div>
               <div>
                 <span className="text-[11px] text-emerald-300/90 font-bold block">
-                  {t.contributionSummary || 'ملخص المساهمة الجديدة للمنخرط'}
+                  {t.contributionSummary || tr('ملخص المساهمة الجديدة للمنخرط', lang)}
                 </span>
-                <div className="flex items-baseline gap-2 mt-0.5">
+                <div className="flex items-baseline gap-2 mt-0.5 flex-wrap">
                   <span className="font-mono text-2xl sm:text-3xl font-black text-white">
-                    {effectiveAmount > 0 ? effectiveAmount.toLocaleString() : '0'}
+                    <SmartAmount
+                      amount={effectiveAmount > 0 ? effectiveAmount : 0}
+                      baseCurrencyCode={assocCurrency.code}
+                      lang={lang}
+                      equivalentClassName="text-xs font-bold text-emerald-300"
+                    />
                   </span>
-                  <span className="text-emerald-400 font-bold text-sm">
-                    {t.currencyShort || 'د.م'}
-                  </span>
-                  <span className="text-slate-400 text-xs mr-2">
+                  <span className="text-slate-400 text-xs ms-2">
                     ({member.fullName} - {member.memberCode})
                   </span>
                 </div>
@@ -925,33 +967,41 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
             <span className="text-xs text-slate-500 font-bold">{t.totalContributions || 'إجمالي المساهمات المالية'}</span>
             <div className="mt-2 flex items-baseline gap-1">
               <span className="text-xl sm:text-2xl font-black text-emerald-700 font-mono">
-                {totalContributionsAmount.toLocaleString()}
+                <SmartAmount
+                  amount={totalContributionsAmount}
+                  baseCurrencyCode={assocCurrency.code}
+                  lang={lang}
+                  layout="stacked"
+                />
               </span>
-              <span className="text-xs font-bold text-slate-600">{t.currencyShort || 'د.م'}</span>
             </div>
           </div>
 
           <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 flex flex-col justify-between">
-            <span className="text-xs text-slate-500 font-bold">{t.contributionsCount || 'عدد العمليات والمبادرات'}</span>
+            <span className="text-xs text-slate-500 font-bold">{t.contributionsCount || tr('عدد العمليات والمبادرات', lang)}</span>
             <div className="mt-2 flex items-baseline gap-1">
               <span className="text-xl sm:text-2xl font-black text-slate-900 font-mono">
                 {memberContributionsList.length}
               </span>
-              <span className="text-xs font-bold text-slate-500">عملية</span>
+              <span className="text-xs font-bold text-slate-500">{tr('عملية', lang)}</span>
             </div>
           </div>
 
           <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 flex flex-col justify-between">
-            <span className="text-xs text-slate-500 font-bold">{t.lastContributionDate || 'تاريخ آخر مساهمة'}</span>
+            <span className="text-xs text-slate-500 font-bold">{t.lastContributionDate || tr('تاريخ آخر مساهمة', lang)}</span>
             <div className="mt-2 flex items-baseline gap-1">
               <span className="text-sm sm:text-base font-black text-slate-800 font-mono">
-                {sortedMemberContributions[0]?.date || member.joinDate || '—'}
+                {sortedMemberContributions[0]?.date
+                  ? formatLocalizedDate(sortedMemberContributions[0].date, lang)
+                  : member.joinDate
+                  ? formatLocalizedDate(member.joinDate, lang)
+                  : '—'}
               </span>
             </div>
           </div>
 
           <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 flex flex-col justify-between">
-            <span className="text-xs text-slate-500 font-bold">{t.memberIdCode || 'رمز العضوية والتسجيل'}</span>
+            <span className="text-xs text-slate-500 font-bold">{t.memberIdCode || tr('رمز العضوية والتسجيل', lang)}</span>
             <div className="mt-2 flex items-baseline gap-1">
               <span className="text-sm sm:text-base font-black text-emerald-800 font-mono">
                 {member.memberCode}
@@ -968,10 +1018,10 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               type="text"
               value={ledgerSearchQuery}
               onChange={(e) => setLedgerSearchQuery(e.target.value)}
-              placeholder="البحث في السجل (رقم، بيان، مبلغ)..."
-              className="w-full pl-3 pr-9 py-2 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-xs bg-white text-slate-900 outline-none"
+              placeholder={tr('البحث في السجل (رقم، بيان، مبلغ)...', lang)}
+              className="w-full ps-9 pe-3 py-2 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-xs bg-white text-slate-900 outline-none"
             />
-            <FolderOpen className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+            <FolderOpen className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
           </div>
 
           {/* Category Filter */}
@@ -981,12 +1031,12 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               onChange={(e) => setLedgerCategoryFilter(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-xs bg-white text-slate-900 outline-none font-medium"
             >
-              <option value="all">جميع أنواع المساهمات (الكل)</option>
-              <option value="membership_fee">تجديد الانخراط السنوي</option>
-              <option value="donation">تبرع ومساهمة مالية</option>
-              <option value="project_support">اقترح عمل مبادرة خاصة بمساهمتي</option>
-              <option value="charity_zakat">صدقة، زكاة</option>
-              <option value="initiative_idea">اقتراح مبادرة</option>
+              <option value="all">{tr('جميع أنواع المساهمات (الكل)', lang)}</option>
+              <option value="membership_fee">{t.catAnnualRenewal || tr('تجديد الانخراط السنوي', lang)}</option>
+              <option value="donation">{t.catDonationSupport || tr('تبرع ومساهمة مالية', lang)}</option>
+              <option value="project_support">{t.catInitiativeWithContribution || tr('اقترح عمل مبادرة خاصة بمساهمتي', lang)}</option>
+              <option value="charity_zakat">{t.catCharityAndZakat || tr('صدقة، زكاة', lang)}</option>
+              <option value="initiative_idea">{t.catInitiativeIdea || tr('اقتراح مبادرة', lang)}</option>
             </select>
           </div>
 
@@ -997,11 +1047,11 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               onChange={(e) => setLedgerStatusFilter(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-xs bg-white text-slate-900 outline-none font-medium"
             >
-              <option value="all">جميع الحالات (الكل)</option>
-              <option value="completed">🟢 مكتملة وموثقة</option>
-              <option value="approved">🔴 لم يتم الدفع</option>
-              <option value="pending">⏳ قيد المعالجة والمراجعة</option>
-              <option value="rejected">❌ ملغاة</option>
+              <option value="all">{tr('جميع الحالات (الكل)', lang)}</option>
+              <option value="completed">🟢 {tr('مكتملة وموثقة', lang)}</option>
+              <option value="approved">🔴 {tr('لم يتم الدفع', lang)}</option>
+              <option value="pending">⏳ {tr('قيد المعالجة والمراجعة', lang)}</option>
+              <option value="rejected">❌ {tr('ملغاة', lang)}</option>
             </select>
           </div>
         </div>
@@ -1010,24 +1060,24 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
         {filteredMemberContributions.length === 0 ? (
           <div className="py-10 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-2">
             <FolderOpen className="w-10 h-10 text-slate-300 mx-auto" />
-            <h4 className="text-sm font-bold text-slate-700">لا توجد مساهمات مطابقة</h4>
+            <h4 className="text-sm font-bold text-slate-700">{tr('لا توجد مساهمات مطابقة', lang)}</h4>
             <p className="text-xs text-slate-500 max-w-sm mx-auto">
-              لم يتم العثور على أي مساهمة مسجلة تطابق شروط التصفية والبحث الحالية.
+              {tr('لم يتم العثور على أي مساهمة مسجلة تطابق شروط التصفية والبحث الحالية.', lang)}
             </p>
           </div>
         ) : (
           <div className="overflow-x-auto rounded-2xl border border-slate-200 shadow-xs">
-            <table className="w-full text-right text-xs">
+            <table className="w-full text-start text-xs">
               <thead>
                 <tr className="bg-slate-100/90 text-slate-700 font-bold border-b border-slate-200">
-                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColMemberName || 'اسم المنخرط'}</th>
-                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColType || 'نوع المساهمة'}</th>
-                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColAmount || 'المبلغ المسجل'}</th>
-                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColDateTime || 'تاريخ ووقت المساهمة'}</th>
-                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColOperationId || 'معرف العملية'}</th>
-                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColStatus || 'حالة المساهمة'}</th>
-                  <th className="py-3 px-4">{t.ledgerColNotes || 'البيان والملاحظات'}</th>
-                  <th className="py-3 px-4 text-center whitespace-nowrap">{t.ledgerColReceipt || 'الوصل'}</th>
+                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColMemberName || tr('اسم المنخرط', lang)}</th>
+                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColType || tr('نوع المساهمة', lang)}</th>
+                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColAmount || tr('المبلغ المسجل', lang)}</th>
+                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColDateTime || tr('تاريخ ووقت المساهمة', lang)}</th>
+                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColOperationId || tr('معرف العملية', lang)}</th>
+                  <th className="py-3 px-4 whitespace-nowrap">{t.ledgerColStatus || tr('حالة المساهمة', lang)}</th>
+                  <th className="py-3 px-4">{t.ledgerColNotes || tr('البيان والملاحظات', lang)}</th>
+                  <th className="py-3 px-4 text-center whitespace-nowrap">{t.ledgerColReceipt || tr('الوصل', lang)}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
@@ -1053,19 +1103,28 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                         </span>
                       </td>
 
-                      {/* Amount in MAD */}
+                      {/* Amount */}
                       <td className="py-3 px-4 whitespace-nowrap">
                         <span className="font-mono text-sm font-black text-emerald-800">
-                          {Number(contrib.amount) > 0 ? `${contrib.amount.toLocaleString()} ${t.currencyShort || 'د.م'}` : 'مبادرة معنوية'}
+                          {Number(contrib.amount) > 0 ? (
+                            <SmartAmount
+                              amount={Number(contrib.amount)}
+                              baseCurrencyCode={assocCurrency.code}
+                              lang={lang}
+                              layout="stacked"
+                            />
+                          ) : (
+                            tr('مبادرة معنوية', lang)
+                          )}
                         </span>
                       </td>
 
                       {/* Date & Time */}
                       <td className="py-3 px-4 whitespace-nowrap font-mono text-slate-700">
                         <div className="flex flex-col">
-                          <span className="font-bold">{contrib.date}</span>
+                          <span className="font-bold">{formatLocalizedDate(contrib.date, lang)}</span>
                           {contrib.time && (
-                            <span className="text-[10px] text-slate-400">الساعة: {contrib.time}</span>
+                            <span className="text-[10px] text-slate-400">{tr('الساعة:', lang)} {contrib.time}</span>
                           )}
                         </div>
                       </td>
@@ -1086,7 +1145,13 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                             ? 'bg-rose-100 text-rose-800 border border-rose-200'
                             : 'bg-amber-100 text-amber-800 border border-amber-200'
                         }`}>
-                          {isCompleted ? '🟢 مكتملة وموثقة' : isUnpaid ? '🔴 لم يتم الدفع' : contrib.status === 'rejected' ? '❌ ملغاة' : '⏳ قيد المعالجة'}
+                          {isCompleted
+                            ? `🟢 ${tr('مكتملة وموثقة', lang)}`
+                            : isUnpaid
+                            ? `🔴 ${tr('لم يتم الدفع', lang)}`
+                            : contrib.status === 'rejected'
+                            ? `❌ ${tr('ملغاة', lang)}`
+                            : `⏳ ${tr('قيد المعالجة', lang)}`}
                         </span>
                       </td>
 
@@ -1101,10 +1166,10 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                           type="button"
                           onClick={() => onPrintMemberCard(member)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold transition border border-emerald-200"
-                          title="عرض وطباعة الوصل والبطاقة"
+                          title={tr('عرض وطباعة الوصل والبطاقة', lang)}
                         >
                           <Printer className="w-3.5 h-3.5" />
-                          <span>الوصل</span>
+                          <span>{tr('الوصل', lang)}</span>
                         </button>
                       </td>
                     </tr>
@@ -1128,9 +1193,9 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               </div>
               <div>
                 <h3 className="font-bold text-slate-900 text-base">
-                  {t.editMyInfo || 'تعديل معلومات الحساب'}
+                  {t.editMyInfo || tr('تعديل معلومات الحساب', lang)}
                 </h3>
-                <p className="text-xs text-slate-500">تحديث الاسم الكامل ورقم الهاتف والصورة</p>
+                <p className="text-xs text-slate-500">{tr('تحديث الاسم الكامل ورقم الهاتف والصورة', lang)}</p>
               </div>
             </div>
           </div>
@@ -1156,7 +1221,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
             {/* Full Name */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700">
-                {t.fullName || 'الاسم الكامل'} <span className="text-rose-500">*</span>
+                {t.fullName || tr('الاسم الكامل', lang)} <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
                 <input
@@ -1164,16 +1229,16 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  className="w-full pl-4 pr-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
+                  className="w-full ps-10 pe-4 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
                 />
-                <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                <User className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
               </div>
             </div>
 
             {/* Phone */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700">
-                {t.phone || 'رقم الهاتف'} <span className="text-rose-500">*</span>
+                {t.phone || tr('رقم الهاتف', lang)} <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
                 <input
@@ -1181,34 +1246,34 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   required
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  className="w-full pl-4 pr-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
+                  className="w-full ps-10 pe-4 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
                   dir="ltr"
                 />
-                <Phone className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                <Phone className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
               </div>
             </div>
 
             {/* National ID / CIN */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700">
-                {t.nationalIdCin || 'رقم البطاقة الوطنية (CIN)'}
+                {t.nationalIdCin || tr('رقم البطاقة الوطنية (CIN)', lang)}
               </label>
               <div className="relative">
                 <input
                   type="text"
                   value={cin}
                   onChange={(e) => setCin(e.target.value)}
-                  placeholder="مثال: AB123456"
-                  className="w-full pl-4 pr-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900 uppercase"
+                  placeholder={tr('مثال: AB123456', lang)}
+                  className="w-full ps-10 pe-4 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900 uppercase"
                 />
-                <CreditCard className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                <CreditCard className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
               </div>
             </div>
 
             {/* Email */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700">
-                {t.email || 'البريد الإلكتروني (اختياري)'}
+                {t.email || tr('البريد الإلكتروني (اختياري)', lang)}
               </label>
               <div className="relative">
                 <input
@@ -1216,17 +1281,17 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="example@mail.com"
-                  className="w-full pl-4 pr-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
+                  className="w-full ps-10 pe-4 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
                   dir="ltr"
                 />
-                <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                <Mail className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
               </div>
             </div>
 
             {/* Photo upload from phone button */}
             <div className="pt-2">
               <label className="block text-xs font-bold text-slate-700 mb-2">
-                الصورة الشخصية
+                {tr('الصورة الشخصية', lang)}
               </label>
               <div className="flex items-center gap-3">
                 <button
@@ -1235,7 +1300,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   className="flex-1 py-3 px-4 rounded-xl border border-dashed border-emerald-300 bg-emerald-50/50 hover:bg-emerald-50 text-emerald-800 text-xs font-bold flex items-center justify-center gap-2 transition"
                 >
                   <Smartphone className="w-4 h-4 text-emerald-600" />
-                  <span>📷 اختيار صورة جديدة من الهاتف</span>
+                  <span>📷 {tr('اختيار صورة جديدة من الهاتف', lang)}</span>
                 </button>
                 {avatarUrl && (
                   <button
@@ -1245,7 +1310,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                       onUpdateProfile({ avatarUrl: undefined });
                     }}
                     className="p-3 rounded-xl border border-slate-200 text-rose-600 hover:bg-rose-50 transition"
-                    title="حذف الصورة"
+                    title={tr('حذف الصورة', lang)}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -1265,7 +1330,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                 ) : (
                   <>
                     <Save className="w-4 h-4" />
-                    <span>{t.saveChanges || 'حفظ التعديلات'}</span>
+                    <span>{t.saveChanges || tr('حفظ التعديلات', lang)}</span>
                   </>
                 )}
               </button>
@@ -1284,9 +1349,9 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                 </div>
                 <div>
                   <h3 className="font-bold text-slate-900 text-base">
-                    {t.changePassword || 'تغيير وتحديث كلمة المرور'}
+                    {t.changePassword || tr('تغيير وتحديث كلمة المرور', lang)}
                   </h3>
-                  <p className="text-xs text-slate-500">تأمين حسابك بكلمة مرور جديدة</p>
+                  <p className="text-xs text-slate-500">{tr('تأمين حسابك بكلمة مرور جديدة', lang)}</p>
                 </div>
               </div>
             </div>
@@ -1312,7 +1377,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               {/* Current Password */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-700">
-                  {t.currentPassword || 'كلمة المرور الحالية'} <span className="text-rose-500">*</span>
+                  {t.currentPassword || tr('كلمة المرور الحالية', lang)} <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
                   <input
@@ -1320,14 +1385,14 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                     required
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="كلمة المرور الحالية (أو الافتراضية 123456)"
-                    className="w-full pl-11 pr-10 py-3 rounded-xl border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
+                    placeholder={tr('كلمة المرور الحالية (أو الافتراضية 123456)', lang)}
+                    className="w-full ps-10 pe-11 py-3 rounded-xl border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
                   />
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
                   <button
                     type="button"
                     onClick={() => setShowCurrentPass(!showCurrentPass)}
-                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    className="absolute end-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                   >
                     {showCurrentPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -1337,7 +1402,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               {/* New Password */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-700">
-                  {t.newPassword || 'كلمة المرور الجديدة'} <span className="text-rose-500">*</span>
+                  {t.newPassword || tr('كلمة المرور الجديدة', lang)} <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
                   <input
@@ -1345,14 +1410,14 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                     required
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="6 أحرف أو أرقام على الأقل"
-                    className="w-full pl-11 pr-10 py-3 rounded-xl border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
+                    placeholder={tr('6 أحرف أو أرقام على الأقل', lang)}
+                    className="w-full ps-10 pe-11 py-3 rounded-xl border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
                   />
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
                   <button
                     type="button"
                     onClick={() => setShowNewPass(!showNewPass)}
-                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    className="absolute end-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                   >
                     {showNewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -1362,7 +1427,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               {/* Confirm New Password */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-700">
-                  {t.confirmNewPassword || 'تأكيد كلمة المرور الجديدة'} <span className="text-rose-500">*</span>
+                  {t.confirmNewPassword || tr('تأكيد كلمة المرور الجديدة', lang)} <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
                   <input
@@ -1370,10 +1435,10 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                     required
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="أعد إدخال كلمة المرور الجديدة"
-                    className="w-full pl-11 pr-10 py-3 rounded-xl border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
+                    placeholder={tr('أعد إدخال كلمة المرور الجديدة', lang)}
+                    className="w-full ps-10 pe-11 py-3 rounded-xl border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
                   />
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
                 </div>
               </div>
 
@@ -1389,7 +1454,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   ) : (
                     <>
                       <ShieldCheck className="w-4 h-4" />
-                      <span>{t.updatePasswordButton || 'تحديث كلمة المرور'}</span>
+                      <span>{t.updatePasswordButton || tr('تحديث كلمة المرور', lang)}</span>
                     </>
                   )}
                 </button>
@@ -1403,7 +1468,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
                   <Vote className="w-5 h-5 text-emerald-600" />
-                  <span>استطلاعات وتصويتات الجمعية المفتوحة ({activePolls.length})</span>
+                  <span>{tr('استطلاعات وتصويتات الجمعية المفتوحة', lang)} ({activePolls.length})</span>
                 </div>
                 <button
                   onClick={() => {
@@ -1412,7 +1477,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   }}
                   className="text-xs text-emerald-700 font-bold hover:underline"
                 >
-                  عرض في الرئيسية
+                  {tr('عرض في الرئيسية', lang)}
                 </button>
               </div>
 
@@ -1423,16 +1488,16 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                   return (
                     <div key={poll.id} className="bg-white p-3.5 rounded-xl border border-emerald-100 flex items-center justify-between">
                       <div>
-                        <h4 className="font-bold text-xs text-slate-900">{poll.title}</h4>
-                        <span className="text-[11px] text-slate-500">{poll.votes.length} صوت مسجل</span>
+                        <h4 className="font-bold text-xs text-slate-900">{getLocalizedText(poll, 'title', lang)}</h4>
+                        <span className="text-[11px] text-slate-500">{poll.votes.length} {tr('صوت مسجل', lang)}</span>
                       </div>
                       {hasVoted ? (
                         <span className="text-xs bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full font-bold">
-                          تم التصويت ({userVote?.choice === 'for' ? 'مع' : 'ضد'})
+                          {tr('تم التصويت', lang)} ({userVote?.choice === 'for' ? tr('مع', lang) : tr('ضد', lang)})
                         </span>
                       ) : (
                         <span className="text-xs bg-amber-100 text-amber-800 px-2.5 py-1 rounded-full font-bold">
-                          بانتظار تصويتك
+                          {tr('بانتظار تصويتك', lang)}
                         </span>
                       )}
                     </div>

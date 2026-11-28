@@ -39,6 +39,8 @@ import { parseVideoUrl, getActivityVideoUrls } from '../utils/videoUtils';
 import { getCurrentReferenceVersion, ReferenceVersionMeta } from '../utils/referenceContentVersioning';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import { apiAddGalleryPhotos } from '../api/activitiesApi';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 
 interface ManageActivitiesProps {
   activities: ActivityItem[];
@@ -89,6 +91,8 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
   onPublishReferenceActivities,
   onSyncReferenceActivities,
 }) => {
+  const assocCurrency = resolveAssociationCurrency(settings);
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
   const t = translations[lang];
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -582,9 +586,15 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
             <span className="text-xs text-slate-500 font-medium">{t.totalSpentOnActivities || 'المبالغ المنفذة'}</span>
             <Coins className="w-4 h-4 text-amber-500" />
           </div>
-          <p className="text-xl sm:text-2xl font-bold text-slate-900 font-mono">
-            {totalSpent.toLocaleString('ar-MA')} <span className="text-xs text-slate-500 font-normal">{t.currencyShort}</span>
-          </p>
+          <div className="mt-1">
+            <SmartAmount
+              amount={totalSpent}
+              baseCurrencyCode={assocCurrency.code}
+              layout="stacked"
+              primaryClassName="text-xl sm:text-2xl font-bold text-slate-900 font-mono"
+              secondaryClassName="text-[11px] text-slate-500 font-semibold mt-0.5 block"
+            />
+          </div>
           <span className="text-[11px] text-slate-400">تكلفة المشاريع</span>
         </div>
 
@@ -704,7 +714,7 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
                   </div>
                   <h5 className="font-bold text-xs text-white truncate">{displayedActivityInStore.title}</h5>
                   <p className="text-[11px] text-emerald-200/70 truncate">
-                    {getCategoryLabel(displayedActivityInStore.category)} • {displayedActivityInStore.spentAmount?.toLocaleString()} د.م
+                    {getCategoryLabel(displayedActivityInStore.category)} • {displayedActivityInStore.spentAmount?.toLocaleString()} {currLabel}
                   </p>
                 </div>
               </>
@@ -1018,9 +1028,13 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
                     <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-xs">
                       <div className="bg-slate-50 p-2 rounded-xl border border-slate-100">
                         <span className="text-[10px] text-slate-500 block">التكلفة الإجمالية</span>
-                        <span className="font-bold text-slate-900 font-mono">
-                          {act.spentAmount?.toLocaleString('ar-MA')} {t.currencyShort}
-                        </span>
+                        <SmartAmount
+                          amount={act.spentAmount || 0}
+                          baseCurrencyCode={assocCurrency.code}
+                          layout="stacked"
+                          primaryClassName="font-bold text-slate-900 font-mono"
+                          secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                        />
                       </div>
                       <div className="bg-slate-50 p-2 rounded-xl border border-slate-100">
                         <span className="text-[10px] text-slate-500 block">المستفيدون</span>
@@ -1268,9 +1282,13 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
 
                       <td className="p-3.5 whitespace-nowrap">
                         <div className="space-y-0.5">
-                          <span className="font-bold text-slate-900 font-mono block">
-                            {act.spentAmount?.toLocaleString('ar-MA')} {t.currencyShort}
-                          </span>
+                          <SmartAmount
+                            amount={act.spentAmount || 0}
+                            baseCurrencyCode={assocCurrency.code}
+                            layout="stacked"
+                            primaryClassName="font-bold text-slate-900 font-mono block"
+                            secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                          />
                           <span className="text-[11px] text-teal-700 font-medium">
                             {act.beneficiariesCount ? `+${act.beneficiariesCount} مستفيد` : 'عام'}
                           </span>
@@ -1407,7 +1425,7 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
                       <span>{activityToDelete.date}</span>
                       <span>•</span>
                       <span className="font-bold text-slate-700">
-                        {activityToDelete.spentAmount?.toLocaleString('ar-MA')} {t.currencyShort}
+                        {activityToDelete.spentAmount?.toLocaleString()} {currLabel}
                       </span>
                     </div>
                   </div>

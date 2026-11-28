@@ -46,6 +46,8 @@ import { db } from './firebase';
 import { doc, setDoc } from 'firebase/firestore';
 import { ensurePermanentImageUrl } from './api/imageApi';
 import { setTenantAuthToken, clearMasterAuthToken } from './authSessionClient';
+import { getCurrencyForCountry, resolveCountryIsoCode } from './utils/currencyEngine';
+import { getDefaultLanguageForCountry, hasArabicText } from './utils/languageEngine';
 
 export const MASTER_TEMPLATE_TENANT_ID = 'tenant_nour';
 
@@ -1102,18 +1104,27 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
     createdAt: new Date().toISOString(),
   };
 
-  // 2. Create Tenant Record
+  // 2. Create Tenant Record with automatic country-based official currency & default language
   const cleanAssocName = input.associationName.trim();
-  const cleanAssocNameFr = (input.associationNameFr || '').trim() || `Association ${cleanAssocName}`;
+  const cleanAssocNameFr =
+    (input.associationNameFr || '').trim() ||
+    (hasArabicText(cleanAssocName) ? `Association ${cleanAssocName}` : cleanAssocName);
   const cleanAssocNameEn = cleanAssocNameFr;
+  const cleanCountry = input.country.trim() || 'المغرب';
+  const cleanCity = input.city.trim();
+  const autoCurrency = getCurrencyForCountry(cleanCountry);
+  const countryIso = resolveCountryIsoCode(cleanCountry);
+  const autoDefaultLanguage = getDefaultLanguageForCountry(cleanCountry);
 
   const newTenant: AssociationTenant = {
     id: newTenantId,
     name: cleanAssocName,
     nameFr: cleanAssocNameFr,
     nameEn: cleanAssocNameEn,
-    country: input.country.trim(),
-    city: input.city.trim(),
+    country: cleanCountry,
+    city: cleanCity,
+    currency: autoCurrency.code,
+    defaultLanguage: autoDefaultLanguage,
     slug: `assoc-${timestamp}`,
     logoUrl: 'https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80',
     bannerImageUrl: 'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80',
@@ -1214,19 +1225,26 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
   saveData(`chayef_tenant_${newTenantId}_sub_admins`, []);
   saveSubAdmins([], false, newTenantId);
 
-  // Cloned settings customized for the new association
+  // Cloned settings customized for the new association with official country currency
   const freshSettings: AssociationSettings = {
     ...initialSettings,
     name: cleanAssocName,
     nameFr: cleanAssocNameFr,
     nameEn: cleanAssocNameEn,
+    country: cleanCountry,
+    city: cleanCity,
+    currency: autoCurrency.shortAr,
+    currencyFr: autoCurrency.shortFr,
+    currencyEn: autoCurrency.code,
+    currencyCode: autoCurrency.code,
+    defaultLanguage: autoDefaultLanguage,
     phone: newOwner.phone,
     whatsapp: newOwner.phone,
-    address: `${input.city}، ${input.country}`,
+    address: `${cleanCity}، ${cleanCountry}`,
     heroBadgeText: '',
     heroBadgeTextFr: '',
     heroBadgeTextEn: '',
-    licenseNumber: `W/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}-MA`,
+    licenseNumber: `W/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}-${countryIso}`,
     foundingYear: new Date().getFullYear().toString(),
     adminPin: '',
     adminUsername: cleanUsername,

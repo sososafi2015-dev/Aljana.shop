@@ -63,6 +63,8 @@ import {
   saveContributionsAndOperations,
   getActiveTenantIdFromStorage,
 } from '../storage';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 
 interface CampaignsAdminManagerProps {
   campaigns: DonationCampaign[];
@@ -98,6 +100,8 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
   const effectiveCanAdd = canAdd !== undefined ? canAdd : (isSuperAdmin || currentSession?.subAdmin?.permissions?.campaigns?.canAdd !== false);
   const effectiveCanEdit = canEdit !== undefined ? canEdit : (isSuperAdmin || currentSession?.subAdmin?.permissions?.campaigns?.canEdit !== false);
   const effectiveCanDelete = canDelete !== undefined ? canDelete : (isSuperAdmin || currentSession?.subAdmin?.permissions?.campaigns?.canDelete !== false);
+  const assocCurrency = resolveAssociationCurrency(settings);
+  const currLabel = getCurrencyLabel(assocCurrency, 'ar');
 
   // Tabs: 'campaigns' | 'contributions' (Contribution Types are exclusively managed by Super Admin)
   const [activeTab, setActiveTab] = useState<'campaigns' | 'contributions'>('campaigns');
@@ -539,7 +543,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
     }
     const numAmt = Number(manualAmount);
     if (numAmt <= 0) {
-      addToast('error', 'المبلغ يجب أن يكون أكبر من صفر (0 درهم).');
+      addToast('error', `المبلغ يجب أن يكون أكبر من صفر (0 ${currLabel}).`);
       return;
     }
 
@@ -552,6 +556,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
       amount: numAmt,
       notes: manualNotes.trim() ? `(إدخال يدوي من الإدارة) ${manualNotes.trim()}` : '(إدخال يدوي من الإدارة)',
       paymentMethod: manualPaymentMethod,
+      source: 'admin_manual',
     });
 
     if (res.success && res.contribution) {
@@ -639,7 +644,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
   // Export Contributions CSV
   const handleExportCSV = () => {
-    const headers = ['رقم الوصل', 'الحملة', 'المتبرع', 'الهاتف', 'نوع المساهمة', 'المبلغ (د.م)', 'طريقة الدفع', 'التاريخ', 'الوقت', 'ملاحظات'];
+    const headers = ['رقم الوصل', 'الحملة', 'المتبرع', 'الهاتف', 'نوع المساهمة', `المبلغ (${currLabel})`, 'طريقة الدفع', 'التاريخ', 'الوقت', 'ملاحظات'];
     const rows = contributions.map((c) => [
       `"${c.id}"`,
       `"${c.campaignTitle.replace(/"/g, '""')}"`,
@@ -749,15 +754,27 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
           </div>
           <div className="bg-emerald-900/40 backdrop-blur-sm rounded-2xl p-3 border border-emerald-500/30">
             <span className="text-xs text-emerald-200 block">الأهداف المالية المستهدفة</span>
-            <span className="text-lg sm:text-2xl font-bold text-white mt-1 block">
-              {totalTargetAll.toLocaleString()} {settings.currency}
-            </span>
+            <div className="mt-1">
+              <SmartAmount
+                amount={totalTargetAll}
+                baseCurrencyCode={assocCurrency.code}
+                layout="stacked"
+                primaryClassName="text-lg sm:text-2xl font-bold text-white"
+                secondaryClassName="text-[11px] text-emerald-200/90 font-semibold block"
+              />
+            </div>
           </div>
           <div className="bg-emerald-900/40 backdrop-blur-sm rounded-2xl p-3 border border-emerald-500/30">
             <span className="text-xs text-emerald-200 block">إجمالي التبرعات المحصلة</span>
-            <span className="text-lg sm:text-2xl font-bold text-amber-300 mt-1 block">
-              {totalCollectedAll.toLocaleString()} {settings.currency}
-            </span>
+            <div className="mt-1">
+              <SmartAmount
+                amount={totalCollectedAll}
+                baseCurrencyCode={assocCurrency.code}
+                layout="stacked"
+                primaryClassName="text-lg sm:text-2xl font-bold text-amber-300"
+                secondaryClassName="text-[11px] text-amber-200/90 font-semibold block"
+              />
+            </div>
           </div>
           <div className="bg-emerald-900/40 backdrop-blur-sm rounded-2xl p-3 border border-emerald-500/30">
             <span className="text-xs text-emerald-200 block">عدد المساهمات المسجلة</span>
@@ -984,17 +1001,23 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
                         {/* Metrics Bar */}
                         <div className="mt-4 p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-100 dark:border-slate-800">
-                          <div className="flex justify-between text-xs mb-1">
+                          <div className="flex justify-between items-start text-xs mb-1 gap-2">
                             <span className="text-slate-500">تم جمع:</span>
-                            <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                              {collected.toLocaleString()} {settings.currency}
-                            </span>
+                            <SmartAmount
+                              amount={collected}
+                              baseCurrencyCode={assocCurrency.code}
+                              layout="inline"
+                              primaryClassName="font-bold text-emerald-600 dark:text-emerald-400"
+                            />
                           </div>
-                          <div className="flex justify-between text-xs mb-2">
+                          <div className="flex justify-between items-start text-xs mb-2 gap-2">
                             <span className="text-slate-500">الهدف المالي:</span>
-                            <span className="font-bold text-slate-800 dark:text-slate-200">
-                              {target.toLocaleString()} {settings.currency}
-                            </span>
+                            <SmartAmount
+                              amount={target}
+                              baseCurrencyCode={assocCurrency.code}
+                              layout="inline"
+                              primaryClassName="font-bold text-slate-800 dark:text-slate-200"
+                            />
                           </div>
 
                           {/* Progress bar */}
@@ -1007,9 +1030,18 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           <div className="flex justify-between text-[11px] text-slate-400 mt-1">
                             <span>نسبة الإنجاز: {progressPct}%</span>
                             <span>
-                              {collected >= target
-                                ? 'اكتمل الهدف 🎉'
-                                : `المتبقي: ${(target - collected).toLocaleString()} ${settings.currency}`}
+                              {collected >= target ? (
+                                'اكتمل الهدف 🎉'
+                              ) : (
+                                <>
+                                  المتبقي:{' '}
+                                  <SmartAmount
+                                    amount={Math.max(0, target - collected)}
+                                    baseCurrencyCode={assocCurrency.code}
+                                    layout="inline"
+                                  />
+                                </>
+                              )}
                             </span>
                           </div>
                         </div>
@@ -1256,9 +1288,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           </td>
                           <td className="p-3.5">
                             {c.isFinancial ? (
-                              <span className="font-bold text-emerald-600 dark:text-emerald-400 text-base">
-                                {c.amount.toLocaleString()} {settings.currency}
-                              </span>
+                              <SmartAmount
+                                amount={c.amount}
+                                baseCurrencyCode={assocCurrency.code}
+                                layout="stacked"
+                                primaryClassName="font-bold text-emerald-600 dark:text-emerald-400 text-base"
+                                secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                              />
                             ) : (
                               <span className="text-slate-400 text-xs">مساهمة عينية / تطوعية</span>
                             )}
@@ -1399,7 +1435,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    ميزانية المشروع / الهدف المالي ({settings.currency}) *
+                    ميزانية المشروع / الهدف المالي ({assocCurrency.nameAr} - {currLabel}) *
                   </label>
                   <input
                     type="number"
@@ -1827,7 +1863,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    المبلغ ({settings.currency}) *
+                    المبلغ ({currLabel}) *
                   </label>
                   <input
                     type="number"
@@ -1837,6 +1873,11 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                     onChange={(e) => setManualAmount(e.target.value)}
                     className="w-full p-2 text-sm font-bold rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none"
                   />
+                  {Number(manualAmount) > 0 && (
+                    <div className="text-[10px] text-slate-500 mt-1">
+                      <SmartAmount amount={Number(manualAmount)} baseCurrencyCode={assocCurrency.code} layout="inline" />
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -1948,10 +1989,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               </p>
               <div className="flex items-center gap-4 text-xs text-slate-600 dark:text-slate-400 pt-1 border-t border-rose-200/50 dark:border-rose-900/40">
                 <div>
-                  المبلغ المحصل: <span className="font-bold text-emerald-600 dark:text-emerald-400">{campaignToDelete.collectedAmount?.toLocaleString() || 0} {settings.currency}</span>
+                  المبلغ المحصل: <span className="font-bold text-emerald-600 dark:text-emerald-400">{(campaignToDelete.collectedAmount || 0).toLocaleString()} {currLabel}</span>
                 </div>
                 <div>
-                  الهدف: <span className="font-bold text-slate-700 dark:text-slate-300">{campaignToDelete.targetAmount?.toLocaleString()} {settings.currency}</span>
+                  الهدف: <span className="font-bold text-slate-700 dark:text-slate-300">{campaignToDelete.targetAmount?.toLocaleString()} {currLabel}</span>
                 </div>
               </div>
             </div>
@@ -2048,7 +2089,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               </div>
               <div className="flex justify-between items-center text-sm font-bold">
                 <span className="text-slate-600 dark:text-slate-400">المبلغ:</span>
-                <span className="text-rose-600 dark:text-rose-400 font-black">{contribToDelete.amount} {settings.currency}</span>
+                <span className="text-rose-600 dark:text-rose-400 font-black">{contribToDelete.amount.toLocaleString()} {currLabel}</span>
               </div>
             </div>
 
@@ -2193,7 +2234,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   </h3>
                   <p className="text-xs text-emerald-100 mt-0.5">
                     المتبرع: {previewProofContribution.isAnonymous ? 'فاعل خير' : previewProofContribution.donorName} — المبلغ:{' '}
-                    {previewProofContribution.amount.toLocaleString()} {settings.currency}
+                    <SmartAmount
+                      amount={previewProofContribution.amount}
+                      baseCurrencyCode={assocCurrency.code}
+                      layout="inline"
+                      primaryClassName="font-bold text-white"
+                      secondaryClassName="text-emerald-200"
+                    />
                   </p>
                 </div>
               </div>

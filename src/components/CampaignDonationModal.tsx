@@ -28,6 +28,17 @@ import { apiSubmitDonationContribution } from '../api/campaignsApi';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import { VideoPlayer } from '../utils/videoUtils';
 import { resolveEffectiveBankSettings } from '../storage';
+import {
+  CurrencyDefinition,
+  formatCurrencyValue,
+  getCurrencyLabel,
+  resolveAssociationCurrency,
+} from '../utils/currencyEngine';
+import { useCurrency } from '../context/CurrencyContext';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
+import { getLocalizedText, formatLocalizedDate } from '../utils/languageEngine';
+import { SmartAmount } from './SmartAmount';
 
 interface CampaignDonationModalProps {
   isOpen: boolean;
@@ -41,6 +52,79 @@ interface CampaignDonationModalProps {
   addToast?: (type: 'success' | 'error' | 'info', message: string) => void;
 }
 
+const MIN_DONATION_AMOUNT = 50;
+const DEFAULT_DONATION_AMOUNT = 500;
+
+function normalizeNumericInput(raw: string): string {
+  return raw
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٫،]/g, '.');
+}
+
+function validateDonationAmountValue(
+  val: string,
+  currencyDef: CurrencyDefinition | undefined,
+  lang: 'ar' | 'fr' | 'en'
+): { valid: boolean; amount: number; error: string | null } {
+  const currName = !currencyDef
+    ? tr('درهم', lang)
+    : lang === 'fr'
+    ? currencyDef.nameFr || currencyDef.code
+    : lang === 'en'
+    ? currencyDef.nameEn || currencyDef.code
+    : currencyDef.nameAr;
+  const minText =
+    !currencyDef || currencyDef.code === 'MAD'
+      ? tr('الحد الأدنى للتبرع هو 50 درهمًا.', lang)
+      : `${tr('الحد الأدنى للتبرع هو 50', lang)} ${currName}.`;
+  const normalized = normalizeNumericInput(val).trim();
+  if (!normalized) {
+    return {
+      valid: false,
+      amount: 0,
+      error: `${tr('يرجى إدخال مبلغ التبرع.', lang)} ${minText}`,
+    };
+  }
+  if (normalized.includes('-')) {
+    return {
+      valid: false,
+      amount: 0,
+      error: `${tr('لا يمكن إدخال قيمة سالبة.', lang)} ${minText}`,
+    };
+  }
+  if (!/^\d+(\.\d+)?$/.test(normalized)) {
+    return {
+      valid: false,
+      amount: 0,
+      error: `${tr('القيمة المدخلة غير صالحة، يرجى إدخال أرقام صحيحة فقط.', lang)} ${minText}`,
+    };
+  }
+  const num = Number(normalized);
+  if (!Number.isFinite(num)) {
+    return {
+      valid: false,
+      amount: 0,
+      error: `${tr('القيمة المدخلة غير رقمية.', lang)} ${minText}`,
+    };
+  }
+  if (num === 0) {
+    return {
+      valid: false,
+      amount: 0,
+      error: `${tr('لا يمكن أن يكون مبلغ التبرع صفراً.', lang)} ${minText}`,
+    };
+  }
+  if (num < MIN_DONATION_AMOUNT) {
+    return {
+      valid: false,
+      amount: 0,
+      error: minText,
+    };
+  }
+  return { valid: true, amount: num, error: null };
+}
+
 export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
   isOpen,
   onClose,
@@ -52,7 +136,18 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
   onDonationSuccess,
   addToast = (_type: 'success' | 'error' | 'info', _message: string) => {},
 }) => {
-  if (!isOpen || !campaign) return null;
+  const { lang, isRtl } = useLanguage();
+  const assocCurrency = resolveAssociationCurrency(settings);
+  const assocCurrencyShort = getCurrencyLabel(assocCurrency, lang);
+  const assocCurrencyName =
+    lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr;
+  const { visitorCurrency, convertFromTo } = useCurrency();
+  const visitorCurrencyName =
+    lang === 'fr' ? visitorCurrency.nameFr : lang === 'en' ? visitorCurrency.nameEn : visitorCurrency.nameAr;
+  const minDonationErrorText =
+    assocCurrency.code === 'MAD'
+      ? tr('الحد الأدنى للتبرع هو 50 درهمًا.', lang)
+      : `${tr('الحد الأدنى للتبرع هو 50', lang)} ${assocCurrencyName}.`;
 
   // Active enabled contribution types sorted by admin order
   const activeTypes = (contributionTypes || [])
@@ -60,11 +155,11 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
     .sort((a, b) => (a.order || 0) - (b.order || 0));
   const fallbackType: ContributionTypeConfig = {
     id: 'type-charity-donation',
-    nameAr: 'مساهمة مالية في إنجاز مشروع عمل خيري',
+    nameAr: tr('مساهمة مالية في إنجاز مشروع عمل خيري', lang),
     isFinancial: true,
     enabled: true,
     isDefault: false,
-    descriptionAr: 'تبرع ومساعدة خيرية عامة أو مخصصة لصالح المشروع الخيري',
+    descriptionAr: tr('تبرع ومساعدة خيرية عامة أو مخصصة لصالح المشروع الخيري', lang),
   };
 
   const defaultType =
@@ -72,22 +167,32 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
     activeTypes[0] ||
     fallbackType;
 
-  // Presets resolution
-  const availablePresets: number[] =
+  // Presets resolution (strictly >= 50 MAD)
+  const rawPresets: number[] =
     presetAmounts && presetAmounts.length > 0
       ? presetAmounts
       : settings.donationPresetAmounts && settings.donationPresetAmounts.length > 0
       ? settings.donationPresetAmounts
       : DEFAULT_DONATION_PRESETS;
-
-  // State
-  const [selectedTypeId, setSelectedTypeId] = useState<string>(defaultType.id);
-  const [amountMode, setAmountMode] = useState<'preset' | 'custom'>('preset');
-  const [selectedPreset, setSelectedPreset] = useState<number>(
-    availablePresets[0] || 100
+  const availablePresets: number[] = rawPresets.filter(
+    (amt) => typeof amt === 'number' && Number.isFinite(amt) && amt >= MIN_DONATION_AMOUNT
   );
-  const [customAmountInput, setCustomAmountInput] = useState<string>('');
+  const hasDefaultPreset500 = availablePresets.includes(DEFAULT_DONATION_AMOUNT);
+
+  // State - Default to 500 MAD automatically
+  const [selectedTypeId, setSelectedTypeId] = useState<string>(defaultType.id);
+  const [amountMode, setAmountMode] = useState<'preset' | 'custom'>(
+    hasDefaultPreset500 ? 'preset' : 'custom'
+  );
+  const [selectedPreset, setSelectedPreset] = useState<number>(
+    hasDefaultPreset500 ? DEFAULT_DONATION_AMOUNT : availablePresets[0] || DEFAULT_DONATION_AMOUNT
+  );
+  const [customAmountInput, setCustomAmountInput] = useState<string>(
+    hasDefaultPreset500 ? '' : String(DEFAULT_DONATION_AMOUNT)
+  );
   const [customAmountError, setCustomAmountError] = useState<string | null>(null);
+  const [hasInteractedCustom, setHasInteractedCustom] = useState<boolean>(false);
+  const customAmountInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const [donorName, setDonorName] = useState<string>('');
   const [donorPhone, setDonorPhone] = useState<string>('');
@@ -120,14 +225,25 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
     (selectedTypeId === fallbackType.id ? fallbackType : defaultType);
   const isFinancial = currentType.isFinancial;
 
-  // Reset form when modal opens
+  const resetAmountToDefault = () => {
+    if (hasDefaultPreset500) {
+      setAmountMode('preset');
+      setSelectedPreset(DEFAULT_DONATION_AMOUNT);
+      setCustomAmountInput('');
+    } else {
+      setAmountMode('custom');
+      setSelectedPreset(availablePresets[0] || DEFAULT_DONATION_AMOUNT);
+      setCustomAmountInput(String(DEFAULT_DONATION_AMOUNT));
+    }
+    setCustomAmountError(null);
+    setHasInteractedCustom(false);
+  };
+
+  // Reset form when modal opens with 500 MAD default
   useEffect(() => {
     if (isOpen) {
       setSelectedTypeId(defaultType.id);
-      setAmountMode('preset');
-      setSelectedPreset(availablePresets[0] || 100);
-      setCustomAmountInput('');
-      setCustomAmountError(null);
+      resetAmountToDefault();
       setDonorName('');
       setDonorPhone('');
       setIsAnonymous(false);
@@ -143,62 +259,66 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
     }
   }, [isOpen, campaign?.id]);
 
+  if (!isOpen || !campaign) return null;
+
   // Validation function for custom amount
   const validateCustomAmount = (val: string): string | null => {
-    const trimmed = val.trim();
-    if (!trimmed) {
-      return 'يرجى كتابة مبلغ التبرع المطلوب بالدرهم.';
-    }
-    if (trimmed.includes('-')) {
-      return 'لا يمكن إدخال قيم سالبة، يرجى كتابة مبلغ موجب صحيح.';
-    }
-    const num = Number(trimmed);
-    if (isNaN(num)) {
-      return 'القيمة المدخلة غير صالحة، يرجى إدخال أرقام صحيحة فقط.';
-    }
-    if (num <= 0) {
-      return 'يجب أن يكون مبلغ التبرع أكبر من صفر (0 درهم).';
-    }
-    return null;
+    return validateDonationAmountValue(val, assocCurrency, lang).error;
   };
 
   const handleSelectPreset = (val: number) => {
+    if (!Number.isFinite(val) || val < MIN_DONATION_AMOUNT) {
+      setCustomAmountError(minDonationErrorText);
+      addToast('error', minDonationErrorText);
+      return;
+    }
     setAmountMode('preset');
     setSelectedPreset(val);
     setCustomAmountError(null);
+    setHasInteractedCustom(false);
   };
 
   const handleSelectCustomMode = () => {
     setAmountMode('custom');
-    if (customAmountInput) {
+    if (customAmountInput.trim() !== '') {
       setCustomAmountError(validateCustomAmount(customAmountInput));
     } else {
       setCustomAmountError(null);
     }
+    setTimeout(() => {
+      customAmountInputRef.current?.focus();
+    }, 30);
   };
 
   const handleCustomInputChange = (raw: string) => {
-    if (raw.startsWith('-')) return; // strictly block negative input
+    setHasInteractedCustom(true);
     setCustomAmountInput(raw);
     const err = validateCustomAmount(raw);
     setCustomAmountError(err);
   };
 
+  const handleCustomInputBlur = () => {
+    if (amountMode === 'custom') {
+      setHasInteractedCustom(true);
+      setCustomAmountError(validateCustomAmount(customAmountInput));
+    }
+  };
+
   // Compute final effective donation amount
+  const customValidation = validateDonationAmountValue(customAmountInput, assocCurrency, lang);
   const effectiveAmount: number =
     !isFinancial
       ? 0
       : amountMode === 'preset'
       ? selectedPreset
-      : Number(customAmountInput) || 0;
+      : customValidation.valid
+      ? customValidation.amount
+      : 0;
 
   const isAmountValid =
     !isFinancial ||
-    (amountMode === 'preset' && selectedPreset > 0) ||
-    (amountMode === 'custom' &&
-      customAmountInput.trim() !== '' &&
-      !customAmountError &&
-      Number(customAmountInput) > 0);
+    (amountMode === 'preset' && Number.isFinite(selectedPreset) && selectedPreset >= MIN_DONATION_AMOUNT) ||
+    (amountMode === 'custom' && customValidation.valid);
 
   const effectiveBank = resolveEffectiveBankSettings(settings);
 
@@ -206,7 +326,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
     if (effectiveBank.ribBank) {
       navigator.clipboard.writeText(effectiveBank.ribBank.replace(/\s+/g, ''));
       setCopiedRib(true);
-      addToast('info', 'تم نسخ رقم الحساب البنكي (RIB) للحافظة بنجاح.');
+      addToast('info', tr('تم نسخ رقم الحساب البنكي (RIB) للحافظة بنجاح.', lang));
       setTimeout(() => setCopiedRib(false), 2500);
     }
   };
@@ -240,13 +360,13 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
     const hasValidMime = validMimeTypes.includes((file.type || '').toLowerCase());
 
     if (!hasValidMime && !hasValidExt) {
-      addToast('error', 'يرجى اختيار صورة بصيغة مدعومة فقط: JPG أو JPEG أو PNG أو WEBP.');
+      addToast('error', tr('يرجى اختيار صورة بصيغة مدعومة فقط: JPG أو JPEG أو PNG أو WEBP.', lang));
       if (e.target) e.target.value = '';
       return;
     }
 
     if (file.size > 20 * 1024 * 1024) {
-      addToast('error', 'حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميجابايت.');
+      addToast('error', tr('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميجابايت.', lang));
       if (e.target) e.target.value = '';
       return;
     }
@@ -276,10 +396,10 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
       });
       setProofImageUrl(permanentUrl);
       setProofImagePreview(permanentUrl);
-      addToast('success', 'تم إرفاق وحفظ صورة إثبات الدفع بنجاح.');
+      addToast('success', tr('تم إرفاق وحفظ صورة إثبات الدفع بنجاح.', lang));
     } catch (err: any) {
       console.warn('[CampaignDonationModal] Proof image upload warning:', err);
-      addToast('error', err?.message || 'تعذر رفع الصورة، يرجى المحاولة مرة أخرى.');
+      addToast('error', err?.message || tr('تعذر رفع الصورة، يرجى المحاولة مرة أخرى.', lang));
     } finally {
       setIsUploadingProof(false);
       setProofUploadProgress(null);
@@ -292,21 +412,28 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
 
     if (isFinancial) {
       if (amountMode === 'custom') {
+        setHasInteractedCustom(true);
         const err = validateCustomAmount(customAmountInput);
         if (err) {
           setCustomAmountError(err);
           addToast('error', err);
+          customAmountInputRef.current?.focus();
           return;
         }
       }
-      if (effectiveAmount <= 0) {
-        addToast('error', 'يجب أن يكون مبلغ التبرع أكبر من صفر (0 درهم).');
+      if (!Number.isFinite(effectiveAmount) || effectiveAmount < MIN_DONATION_AMOUNT) {
+        const minErr = minDonationErrorText;
+        setCustomAmountError(minErr);
+        addToast('error', minErr);
+        if (amountMode === 'custom') {
+          customAmountInputRef.current?.focus();
+        }
         return;
       }
     }
 
     if (!isAnonymous && !donorName.trim()) {
-      addToast('error', 'يرجى كتابة اسم المتبرع أو تفعيل خيار "فاعل خير".');
+      addToast('error', tr('يرجى كتابة اسم المتبرع أو تفعيل خيار "فاعل خير".', lang));
       return;
     }
 
@@ -347,29 +474,31 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
         receiptUrl: resolvedProofUrl,
         tenantId: targetAssociationId,
         associationId: targetAssociationId,
+        source: 'public_donation',
       });
 
       if (result.success && result.contribution) {
         const resolvedTenant = result.tenantId || targetAssociationId;
+        const localeCode = lang === 'fr' ? 'fr-FR' : lang === 'en' ? 'en-US' : 'ar-MA';
         setSuccessReceipt({
           id: result.contribution.id,
           amount: result.contribution.amount,
           donorName: result.contribution.donorName,
           date: result.contribution.date,
-          time: result.contribution.time || new Date().toLocaleTimeString('ar-MA'),
-          campaignTitle: campaign.title,
-          typeName: result.contribution.contributionTypeName,
+          time: result.contribution.time || new Date().toLocaleTimeString(localeCode),
+          campaignTitle: getLocalizedText(campaign, 'title', lang),
+          typeName: tr(result.contribution.contributionTypeName, lang),
           proofImageUrl: result.contribution.proofImageUrl || resolvedProofUrl,
         });
 
         onDonationSuccess(result.contribution, result.campaign, resolvedTenant);
 
-        addToast('success', 'جزاكم الله خيراً! تم تسجيل وتوثيق مساهمتكم بنجاح.');
+        addToast('success', tr('جزاكم الله خيراً! تم تسجيل وتوثيق مساهمتكم بنجاح.', lang));
       } else {
-        addToast('error', result.error || 'تعذر تسجيل المساهمة، يرجى المحاولة لاحقاً.');
+        addToast('error', result.error || tr('تعذر تسجيل المساهمة، يرجى المحاولة لاحقاً.', lang));
       }
     } catch (err: any) {
-      addToast('error', 'حدث خطأ في الاتصال، يرجى المحاولة مرة أخرى.');
+      addToast('error', tr('حدث خطأ في الاتصال، يرجى المحاولة مرة أخرى.', lang));
     } finally {
       setIsSubmitting(false);
     }
@@ -381,10 +510,14 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
   const remaining = Math.max(0, target - currentCollected);
   const percent = target > 0 ? Math.min(100, Math.round((currentCollected / target) * 100)) : 0;
 
+  const localizedCampaignTitle = getLocalizedText(campaign, 'title', lang);
+  const localizedTargetProject = campaign.targetProject ? tr(campaign.targetProject, lang) : tr('مشروع خيري مستهدف', lang);
+  const currentTypeLabel = tr(getLocalizedText(currentType, 'name', lang) || currentType.nameAr, lang);
+
   return (
     <div
       className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 md:p-6 animate-fadeIn"
-      dir="rtl"
+      dir={isRtl ? 'rtl' : 'ltr'}
     >
       <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl max-w-2xl w-full border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
@@ -392,35 +525,53 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-4 left-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-            aria-label="إغلاق"
+            className="absolute top-4 end-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+            aria-label={tr('إغلاق', lang)}
           >
             <X className="w-5 h-5" />
           </button>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 pe-10">
             <div className="p-3 bg-white/10 backdrop-blur-md rounded-2xl border border-white/20">
               <HeartHandshake className="w-7 h-7 text-amber-300" />
             </div>
             <div>
               <div className="flex items-center gap-2 mb-1">
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-400/20 text-amber-300 border border-amber-400/30">
-                  {campaign.targetProject || 'مشروع خيري مستهدف'}
+                  {localizedTargetProject}
                 </span>
-                <span className="text-xs text-emerald-200 font-medium">حملة تبرع رسمية</span>
+                <span className="text-xs text-emerald-200 font-medium">{tr('حملة تبرع رسمية', lang)}</span>
               </div>
-              <h2 className="text-lg sm:text-xl font-bold line-clamp-1">{campaign.title}</h2>
+              <h2 className="text-lg sm:text-xl font-bold line-clamp-1">{localizedCampaignTitle}</h2>
             </div>
           </div>
 
           {/* Quick Progress Bar in Header */}
           <div className="mt-4 pt-3 border-t border-white/15">
-            <div className="flex items-center justify-between text-xs text-emerald-100 mb-1.5 font-medium">
-              <span>
-                تم جمع: <strong className="text-white">{currentCollected.toLocaleString()} {settings.currency || 'درهم'}</strong>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-100 mb-1.5 font-medium">
+              <span className="inline-flex items-center gap-1">
+                <span>{tr('تم جمع:', lang)}</span>
+                <strong className="text-white">
+                  <SmartAmount
+                    amount={currentCollected}
+                    baseCurrencyCode={assocCurrency.code}
+                    lang={lang}
+                    displayMode="visitor"
+                    equivalentClassName="text-[11px] font-semibold text-emerald-200/90"
+                  />
+                </strong>
               </span>
-              <span>
-                الهدف: <strong className="text-white">{target.toLocaleString()} {settings.currency || 'درهم'}</strong>
+              <span className="inline-flex items-center gap-1">
+                <span>{tr('الهدف:', lang)}</span>
+                <strong className="text-white">
+                  <SmartAmount
+                    amount={target}
+                    baseCurrencyCode={assocCurrency.code}
+                    lang={lang}
+                    displayMode="visitor"
+                    equivalentClassName="text-[11px] font-semibold text-emerald-200/90"
+                  />
+                </strong>
               </span>
               <span className="font-bold text-amber-300">{percent}%</span>
             </div>
@@ -431,8 +582,15 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
               />
             </div>
             {remaining > 0 && (
-              <div className="text-[11px] text-emerald-200/80 mt-1 text-left">
-                المتبقي لاكتمال المشروع: {remaining.toLocaleString()} {settings.currency || 'درهم'}
+              <div className="text-[11px] text-emerald-200/80 mt-1 text-end">
+                {tr('المتبقي لاكتمال المشروع:', lang)}{' '}
+                <SmartAmount
+                  amount={remaining}
+                  baseCurrencyCode={assocCurrency.code}
+                  lang={lang}
+                  displayMode="visitor"
+                  equivalentClassName="text-[10px] text-emerald-100/90"
+                />
               </div>
             )}
           </div>
@@ -449,20 +607,20 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
 
               <div>
                 <h3 className="text-xl font-bold text-slate-900 dark:text-white">
-                  تقبل الله منكم صالح الأعمال!
+                  {tr('تقبل الله منكم صالح الأعمال!', lang)}
                 </h3>
                 <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                  تم تسجيل مساهمتكم الكريمة في الحملة وتحديث رصيد المشروع بنجاح.
+                  {tr('تم تسجيل مساهمتكم الكريمة في الحملة وتحديث رصيد المشروع بنجاح.', lang)}
                 </p>
               </div>
 
               {/* Printable Receipt Card */}
-              <div className="bg-slate-50 dark:bg-slate-800/80 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 text-right space-y-3 max-w-md mx-auto shadow-sm">
+              <div className="bg-slate-50 dark:bg-slate-800/80 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 text-start space-y-3 max-w-md mx-auto shadow-sm">
                 <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
                   <div className="flex items-center gap-2">
                     <FileCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                     <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                      إيصال مساهمة تبرع
+                      {tr('إيصال مساهمة تبرع', lang)}
                     </span>
                   </div>
                   <span className="text-[11px] font-mono text-slate-500">#{successReceipt.id.slice(-8)}</span>
@@ -470,28 +628,36 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
 
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   <div>
-                    <span className="text-slate-500 dark:text-slate-400 block">المشروع / الحملة:</span>
+                    <span className="text-slate-500 dark:text-slate-400 block">{tr('المشروع / الحملة:', lang)}</span>
                     <strong className="text-slate-800 dark:text-slate-200">{successReceipt.campaignTitle}</strong>
                   </div>
                   <div>
-                    <span className="text-slate-500 dark:text-slate-400 block">المتبرع:</span>
-                    <strong className="text-slate-800 dark:text-slate-200">{successReceipt.donorName}</strong>
+                    <span className="text-slate-500 dark:text-slate-400 block">{tr('المتبرع:', lang)}</span>
+                    <strong className="text-slate-800 dark:text-slate-200">
+                      {successReceipt.donorName === 'فاعل خير' ? tr('فاعل خير', lang) : successReceipt.donorName}
+                    </strong>
                   </div>
                   <div>
-                    <span className="text-slate-500 dark:text-slate-400 block">نوع المساهمة:</span>
+                    <span className="text-slate-500 dark:text-slate-400 block">{tr('نوع المساهمة:', lang)}</span>
                     <strong className="text-slate-800 dark:text-slate-200">{successReceipt.typeName}</strong>
                   </div>
                   <div>
-                    <span className="text-slate-500 dark:text-slate-400 block">التاريخ والوقت:</span>
-                    <span className="text-slate-700 dark:text-slate-300">{successReceipt.date} - {successReceipt.time}</span>
+                    <span className="text-slate-500 dark:text-slate-400 block">{tr('التاريخ والوقت:', lang)}</span>
+                    <span className="text-slate-700 dark:text-slate-300">{formatLocalizedDate(successReceipt.date, lang)} - {successReceipt.time}</span>
                   </div>
                 </div>
 
                 {successReceipt.amount > 0 && (
                   <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between">
-                    <span className="text-sm font-bold text-slate-700 dark:text-slate-300">مبلغ التبرع:</span>
+                    <span className="text-sm font-bold text-slate-700 dark:text-slate-300">{tr('مبلغ التبرع:', lang)}</span>
                     <span className="text-lg font-bold text-emerald-600 dark:text-emerald-400">
-                      {successReceipt.amount.toLocaleString()} {settings.currency || 'درهم'}
+                      <SmartAmount
+                        amount={successReceipt.amount}
+                        baseCurrencyCode={assocCurrency.code}
+                        lang={lang}
+                        displayMode="visitor"
+                        layout="stacked"
+                      />
                     </span>
                   </div>
                 )}
@@ -503,19 +669,17 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                   onClick={onClose}
                   className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-all cursor-pointer"
                 >
-                  العودة للحملات
+                  {tr('العودة للحملات', lang)}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setSuccessReceipt(null);
-                    setAmountMode('preset');
-                    setSelectedPreset(availablePresets[0] || 100);
-                    setCustomAmountInput('');
+                    resetAmountToDefault();
                   }}
                   className="px-5 py-3 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-semibold transition-all cursor-pointer"
                 >
-                  تقديم مساهمة أخرى
+                  {tr('تقديم مساهمة أخرى', lang)}
                 </button>
               </div>
             </div>
@@ -528,7 +692,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowVideo(!showVideo)}
-                    className="w-full p-3.5 flex items-center justify-between text-right hover:bg-slate-100 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
+                    className="w-full p-3.5 flex items-center justify-between text-start hover:bg-slate-100 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
                   >
                     <div className="flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-xl bg-rose-600/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
@@ -536,15 +700,15 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                       </div>
                       <div>
                         <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white block">
-                          مشاهدة الفيديو التعريفي للمشروع
+                          {tr('مشاهدة الفيديو التعريفي للمشروع', lang)}
                         </span>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          شاهد أهداف وتفاصيل الحملة الميدانية بالفيديو
+                          {tr('شاهد أهداف وتفاصيل الحملة الميدانية بالفيديو', lang)}
                         </span>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400 font-bold">
-                      <span>{showVideo ? 'إخفاء' : 'تشغيل الفيديو'}</span>
+                      <span>{showVideo ? tr('إخفاء', lang) : tr('تشغيل الفيديو', lang)}</span>
                       {showVideo ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                     </div>
                   </button>
@@ -553,7 +717,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                       <div className="rounded-xl overflow-hidden shadow-md">
                         <VideoPlayer
                           url={campaign.videoUrl}
-                          title={campaign.title}
+                          title={localizedCampaignTitle}
                           aspectRatio="video"
                           showPlatformBadge={true}
                           autoPlay={true}
@@ -565,48 +729,52 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
               )}
 
               <form onSubmit={handleSubmit} className="space-y-6">
-              {/* 1. Contribution Type Section (نوع المساهمة المالية الموجودة بالنضام) */}
+              {/* 1. Contribution Type Section */}
               <div className="bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-700/80">
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <Layers className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                    <span>نوع المساهمة المالية الموجودة بالنضام</span>
+                    <span>{tr('نوع المساهمة المالية المتاحة بالنظام', lang)}</span>
                   </h3>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    اختر نوع المساهمة
+                    {tr('اختر نوع المساهمة', lang)}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {activeTypes.map((type) => {
                     const isSelected = selectedTypeId === type.id;
+                    const typeName = tr(getLocalizedText(type, 'name', lang) || type.nameAr, lang);
+                    const typeDesc = type.descriptionAr
+                      ? tr(getLocalizedText(type, 'description', lang) || type.descriptionAr, lang)
+                      : '';
                     return (
                       <button
                         key={type.id}
                         type="button"
                         onClick={() => setSelectedTypeId(type.id)}
-                        className={`p-3.5 rounded-xl border text-right transition-all flex items-start justify-between cursor-pointer ${
+                        className={`p-3.5 rounded-xl border text-start transition-all flex items-start justify-between cursor-pointer ${
                           isSelected
                             ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 ring-2 ring-emerald-500/20 shadow-sm'
                             : 'border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                         }`}
                       >
-                        <div className="flex-1 pl-2">
+                        <div className="flex-1 pe-2">
                           <div className="font-bold text-sm flex items-center gap-1.5">
-                            {type.nameAr}
+                            {typeName}
                             {type.isDefault && (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-200 dark:bg-emerald-800 text-emerald-800 dark:text-emerald-200 font-semibold">
-                                افتراضي
+                                {tr('افتراضي', lang)}
                               </span>
                             )}
                           </div>
-                          {type.descriptionAr ? (
+                          {typeDesc ? (
                             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">
-                              {type.descriptionAr}
+                              {typeDesc}
                             </p>
                           ) : (
                             <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
-                              {type.isFinancial ? 'مساهمة مالية نقدية' : 'مساهمة عينية / لوجستية'}
+                              {type.isFinancial ? tr('مساهمة مالية نقدية', lang) : tr('مساهمة عينية / لوجستية', lang)}
                             </p>
                           )}
                           <div className="mt-2">
@@ -615,7 +783,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                                 ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300'
                                 : 'bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-300'
                             }`}>
-                              {type.isFinancial ? 'مساهمة مالية' : 'مساهمة عينية'}
+                              {type.isFinancial ? tr('مساهمة مالية', lang) : tr('مساهمة عينية', lang)}
                             </span>
                           </div>
                         </div>
@@ -634,23 +802,34 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                 </div>
               </div>
 
-              {/* 2. Choose Donation Amount (اختر مبلغ التبرع) */}
+              {/* 2. Choose Donation Amount */}
               {isFinancial && (
                 <div className="bg-emerald-50/40 dark:bg-emerald-950/20 p-4 sm:p-5 rounded-2xl border border-emerald-200/80 dark:border-emerald-800/60 space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <Coins className="w-5 h-5 text-amber-500" />
-                      <span>اختر مبلغ التبرع</span>
+                      <span>{tr('اختر مبلغ التبرع', lang)}</span>
                     </h3>
-                    <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200">
-                      بالدرهم المغربي ({settings.currency || 'درهم'})
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200">
+                        {tr('العملة الرسمية:', lang)} {assocCurrencyName} ({assocCurrencyShort})
+                      </span>
+                      {visitorCurrency.code !== assocCurrency.code && (
+                        <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">
+                          {tr('عملة العرض:', lang)} {visitorCurrencyName} ({visitorCurrency.code})
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {/* Predefined Amounts Grid */}
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 sm:gap-2.5">
                     {availablePresets.map((val) => {
                       const isSelected = amountMode === 'preset' && selectedPreset === val;
+                      const showConvertedHint = visitorCurrency.code !== assocCurrency.code;
+                      const convertedPreset = showConvertedHint
+                        ? convertFromTo(val, assocCurrency.code, visitorCurrency.code)
+                        : 0;
                       return (
                         <button
                           key={val}
@@ -662,14 +841,28 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                               : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400 dark:hover:border-emerald-500 hover:bg-emerald-50/50 dark:hover:bg-slate-750'
                           }`}
                         >
-                          <span className="tracking-wide">{val.toLocaleString()}</span>
-                          <span className="text-[10px] font-normal opacity-80">{settings.currency || 'درهم'}</span>
+                          {showConvertedHint ? (
+                            <>
+                              <span className="tracking-wide">
+                                {formatCurrencyValue(convertedPreset, visitorCurrency.code, lang)}
+                              </span>
+                              <span className="text-[9px] font-semibold opacity-80">
+                                ({val.toLocaleString()} {assocCurrencyShort})
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="tracking-wide">{val.toLocaleString()}</span>
+                              <span className="text-[10px] font-normal opacity-80">{assocCurrencyShort}</span>
+                            </>
+                          )}
                         </button>
                       );
                     })}
 
-                    {/* "مبلغ آخر" Option Button */}
+                    {/* Other Amount Option Button */}
                     <button
+                      id="btn-custom-donation-amount"
                       type="button"
                       onClick={handleSelectCustomMode}
                       className={`py-2.5 px-3 rounded-xl font-bold text-xs sm:text-sm transition-all duration-150 flex flex-col items-center justify-center gap-0.5 cursor-pointer border ${
@@ -680,54 +873,133 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                     >
                       <span className="flex items-center gap-1">
                         <Edit3 className="w-3.5 h-3.5" />
-                        <span>مبلغ آخر</span>
+                        <span>{tr('مبلغ آخر', lang)}</span>
                       </span>
-                      <span className="text-[10px] font-normal opacity-80">تحديد مبلغ يدوي</span>
+                      <span className="text-[10px] font-normal opacity-80">
+                        {amountMode === 'custom' && customValidation.valid
+                          ? visitorCurrency.code !== assocCurrency.code
+                            ? formatCurrencyValue(
+                                convertFromTo(customValidation.amount, assocCurrency.code, visitorCurrency.code),
+                                visitorCurrency.code,
+                                lang
+                              )
+                            : formatCurrencyValue(customValidation.amount, assocCurrency.code, lang)
+                          : tr('تحديد مبلغ يدوي', lang)}
+                      </span>
                     </button>
                   </div>
 
-                  {/* Custom Amount Input Field (revealed when amountMode === 'custom') */}
+                  {/* Custom Amount Input Field */}
                   {amountMode === 'custom' && (
                     <div className="pt-2 animate-fadeIn">
                       <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border-2 border-amber-500/80 dark:border-amber-500/80 shadow-sm space-y-2">
-                        <label className="block text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">
-                          أدخل مبلغ التبرع:
-                        </label>
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="input-custom-donation-amount"
+                            className="block text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100"
+                          >
+                            {tr('أدخل مبلغ التبرع يدوياً:', lang)}
+                          </label>
+                          <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                            {tr('الحد الأدنى:', lang)}{' '}
+                            <SmartAmount
+                              amount={50}
+                              baseCurrencyCode={assocCurrency.code}
+                              lang={lang}
+                              displayMode="visitor"
+                            />
+                          </span>
+                        </div>
                         <div className="relative">
                           <input
-                            type="number"
-                            min="1"
-                            step="any"
+                            id="input-custom-donation-amount"
+                            ref={customAmountInputRef}
+                            type="text"
+                            inputMode="decimal"
+                            dir="ltr"
                             autoFocus
                             value={customAmountInput}
                             onChange={(e) => handleCustomInputChange(e.target.value)}
-                            placeholder="أدخل مبلغ التبرع المطلوب بالدرهم..."
-                            className={`w-full text-lg sm:text-xl font-bold p-3 pl-20 rounded-xl border bg-white dark:bg-slate-900 text-slate-900 dark:text-white outline-none transition-all ${
+                            onBlur={handleCustomInputBlur}
+                            placeholder={tr('50 أو أكثر (مثال: 150، 500، 1000)', lang)}
+                            aria-invalid={Boolean(customAmountError)}
+                            className={`w-full text-lg sm:text-xl font-bold p-3 pe-24 rounded-xl border bg-white dark:bg-slate-900 text-slate-900 dark:text-white outline-none transition-all text-start ${
                               customAmountError
-                                ? 'border-rose-500 ring-2 ring-rose-400/20'
+                                ? 'border-rose-500 ring-2 ring-rose-400/25'
                                 : 'border-slate-300 dark:border-slate-600 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20'
                             }`}
                           />
-                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-600 dark:text-slate-300 pointer-events-none">
-                            {settings.currency || 'درهم'}
+                          <span className="absolute end-3 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-600 dark:text-slate-300 pointer-events-none">
+                            {assocCurrencyShort}
                           </span>
                         </div>
 
-                        {/* Live Validation Guidance */}
+                        {/* Live Validation Guidance & Error Alert */}
                         {customAmountError ? (
-                          <p className="text-xs text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1.5 mt-1">
-                            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                          <div
+                            role="alert"
+                            id="donation-amount-error-alert"
+                            className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-700 dark:text-rose-300 font-bold flex items-center gap-2 mt-1 animate-fadeIn"
+                          >
+                            <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-600 dark:text-rose-400" />
                             <span>{customAmountError}</span>
+                          </div>
+                        ) : customValidation.valid ? (
+                          <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span className="inline-flex flex-wrap items-center gap-1">
+                              <span>{tr('مبلغ صالح ومعتمد:', lang)}</span>
+                              <SmartAmount amount={customValidation.amount} baseCurrencyCode={assocCurrency.code} lang={lang} displayMode="visitor" />
+                            </span>
                           </p>
                         ) : (
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                            <span>يجب أن يكون المبلغ قيمة رقمية صحيحة وأكبر من صفر (بدون قيم سالبة).</span>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                            <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            <span>{minDonationErrorText} {tr('يرجى إدخال مبلغ لا يقل عن 50', lang)} {assocCurrencyShort}.</span>
                           </p>
                         )}
                       </div>
                     </div>
                   )}
+
+                  {/* Prominent Live Selected Amount Display Banner */}
+                  <div
+                    id="selected-donation-amount-banner"
+                    className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                      isAmountValid
+                        ? 'bg-white dark:bg-slate-900 border-emerald-300 dark:border-emerald-700 shadow-2xs'
+                        : 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
+                      {isAmountValid ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                      )}
+                      <span>{tr('مبلغ التبرع المحدد:', lang)}</span>
+                    </div>
+                    <div
+                      id="selected-donation-amount-value"
+                      className={`px-3.5 py-1.5 rounded-lg font-black text-sm sm:text-base ${
+                        isAmountValid
+                          ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-700'
+                          : 'bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-700'
+                      }`}
+                    >
+                      {isAmountValid ? (
+                        <SmartAmount
+                          amount={effectiveAmount}
+                          baseCurrencyCode={assocCurrency.code}
+                          lang={lang}
+                          displayMode="visitor"
+                          equivalentClassName="text-xs font-bold opacity-85"
+                        />
+                      ) : (
+                        `${tr('الحد الأدنى 50', lang)} ${assocCurrencyShort}`
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -735,7 +1007,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    بيانات المتبرع
+                    {tr('بيانات المتبرع', lang)}
                   </label>
                   {/* Anonymous Donor Checkbox */}
                   <label className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer">
@@ -745,7 +1017,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                       onChange={(e) => setIsAnonymous(e.target.checked)}
                       className="rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer w-4 h-4"
                     />
-                    التبرع باسم «فاعل خير» (مجهول الاسم)
+                    {tr('التبرع باسم «فاعل خير» (مجهول الاسم)', lang)}
                   </label>
                 </div>
 
@@ -757,7 +1029,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                         required={!isAnonymous}
                         value={donorName}
                         onChange={(e) => setDonorName(e.target.value)}
-                        placeholder="الاسم الكامل للمتبرع *"
+                        placeholder={tr('الاسم الكامل للمتبرع *', lang)}
                         className="w-full p-3 text-sm rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
                       />
                     </div>
@@ -766,7 +1038,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                         type="tel"
                         value={donorPhone}
                         onChange={(e) => setDonorPhone(e.target.value)}
-                        placeholder="رقم الواتساب (توصل بحسابك، توصل بالدعاء)"
+                        placeholder={tr('رقم الواتساب (اختياري)', lang)}
                         className="w-full p-3 text-sm rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
                       />
                     </div>
@@ -774,7 +1046,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                 ) : (
                   <div className="p-3 bg-emerald-50 dark:bg-emerald-950/30 rounded-xl border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-                    <span>سيتم إخفاء اسمك وعرض مساهمتك في قائمة المتبرعين تحت اسم «فاعل خير».</span>
+                    <span>{tr('سيتم إخفاء اسمك وعرض مساهمتك في قائمة المتبرعين تحت اسم «فاعل خير».', lang)}</span>
                   </div>
                 )}
               </div>
@@ -783,13 +1055,13 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
               {isFinancial && (
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-slate-800 dark:text-slate-200 block">
-                    طريقة دفع المساهمة
+                    {tr('طريقة دفع المساهمة', lang)}
                   </label>
                   <div className="grid grid-cols-3 gap-2">
                     {[
-                      { id: 'bank_transfer', label: 'تحويل بنكي', desc: 'عبر تطبيق البنك' },
-                      { id: 'cash', label: 'نقداً', desc: 'بمقر الجمعية' },
-                      { id: 'check', label: 'شيك بنكي', desc: 'باسم الجمعية' },
+                      { id: 'bank_transfer', label: tr('تحويل بنكي', lang), desc: tr('عبر تطبيق البنك', lang) },
+                      { id: 'cash', label: tr('نقداً', lang), desc: tr('بمقر الجمعية', lang) },
+                      { id: 'check', label: tr('شيك بنكي', lang), desc: tr('باسم الجمعية', lang) },
                     ].map((m) => (
                       <button
                         key={m.id}
@@ -815,7 +1087,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                           <div className="flex items-center justify-between mb-1">
                             <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                               <Building className="w-3.5 h-3.5 text-emerald-600" />
-                              الحساب البنكي الرسمي للجمعية ({effectiveBank.bankName}):
+                              {tr('الحساب البنكي الرسمي للجمعية', lang)} ({effectiveBank.bankName}):
                             </span>
                             <button
                               type="button"
@@ -823,21 +1095,21 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                               className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer font-semibold"
                             >
                               {copiedRib ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                              {copiedRib ? 'تم النسخ!' : 'نسخ رقم الحساب'}
+                              {copiedRib ? tr('تم النسخ!', lang) : tr('نسخ رقم الحساب', lang)}
                             </button>
                           </div>
-                          <div className="font-mono font-bold text-slate-900 dark:text-white text-sm bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-700 tracking-wider text-center select-all">
+                          <div className="font-mono font-bold text-slate-900 dark:text-white text-sm bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-700 tracking-wider text-center select-all" dir="ltr">
                             {effectiveBank.ribBank}
                           </div>
                         </div>
                       )}
 
-                      {/* Optional Payment Proof Upload Field (Shown ONLY when bank_transfer is selected) */}
+                      {/* Optional Payment Proof Upload Field */}
                       <div className="p-3.5 rounded-2xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <label className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                             <ImageIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                            <span>إرفاق صورة إثبات الدفع (اختياري)</span>
+                            <span>{tr('إرفاق صورة إثبات الدفع (اختياري)', lang)}</span>
                           </label>
                           <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
                             JPG, JPEG, PNG, WEBP
@@ -845,10 +1117,9 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                         </div>
 
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                          يمكنك إرفاق صورة وصل التحويل البنكي من معرض الصور أو ملفات جهازك لتوثيق العملية، أو إتمام التبرع مباشرة دون إرفاق صورة.
+                          {tr('يمكنك إرفاق صورة وصل التحويل البنكي من معرض الصور أو ملفات جهازك لتوثيق العملية، أو إتمام التبرع مباشرة دون إرفاق صورة.', lang)}
                         </p>
 
-                        {/* Hidden File Picker Input - Strictly NO capture attribute so it opens File Manager / Gallery directly */}
                         <input
                           ref={proofFileInputRef}
                           type="file"
@@ -865,19 +1136,19 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                             className="w-full py-2.5 px-4 rounded-xl border-2 border-dashed border-emerald-300 dark:border-emerald-700 hover:border-emerald-500 bg-white dark:bg-slate-800/90 hover:bg-emerald-50/60 dark:hover:bg-slate-800 text-emerald-700 dark:text-emerald-300 font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
                           >
                             <Upload className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                            <span>رفع صورة</span>
+                            <span>{tr('رفع صورة', lang)}</span>
                           </button>
                         ) : (
                           <div className="space-y-2.5 bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
                             <div className="relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 max-h-48 flex items-center justify-center">
                               <img
                                 src={proofImagePreview}
-                                alt="معاينة إثبات الدفع"
+                                alt={tr('معاينة إثبات الدفع', lang)}
                                 className="max-h-48 w-auto object-contain mx-auto"
                               />
                               {isUploadingProof && (
                                 <div className="absolute inset-0 bg-black/50 backdrop-blur-2xs flex flex-col items-center justify-center text-white text-xs font-bold gap-1.5">
-                                  <span>جاري حفظ الصورة... {proofUploadProgress ? `${proofUploadProgress}%` : ''}</span>
+                                  <span>{tr('جاري حفظ الصورة...', lang)} {proofUploadProgress ? `${proofUploadProgress}%` : ''}</span>
                                 </div>
                               )}
                             </div>
@@ -885,7 +1156,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                             <div className="flex items-center justify-between gap-2 pt-1">
                               <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold truncate flex items-center gap-1">
                                 <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
-                                <span className="truncate">{proofFileName || 'تم إرفاق صورة إثبات الدفع'}</span>
+                                <span className="truncate">{proofFileName || tr('تم إرفاق صورة إثبات الدفع', lang)}</span>
                               </span>
 
                               <div className="flex items-center gap-2 flex-shrink-0">
@@ -896,7 +1167,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                                   className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 transition cursor-pointer"
                                 >
                                   <RefreshCw className="w-3.5 h-3.5" />
-                                  <span>تغيير الصورة</span>
+                                  <span>{tr('تغيير الصورة', lang)}</span>
                                 </button>
                                 <button
                                   type="button"
@@ -905,7 +1176,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                                   className="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1 transition cursor-pointer border border-rose-200/60 dark:border-rose-800/50"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>حذف الصورة</span>
+                                  <span>{tr('حذف الصورة', lang)}</span>
                                 </button>
                               </div>
                             </div>
@@ -921,34 +1192,77 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
               {(!isFinancial || paymentMethod !== 'bank_transfer') && (
                 <div>
                   <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block mb-1">
-                    ملاحظة إضافية (اختياري)
+                    {tr('ملاحظة إضافية (اختياري)', lang)}
                   </label>
                   <textarea
                     rows={2}
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="وقت تسليم، توصل بي موقع مقر الجمعية..."
+                    placeholder={tr('وقت التسليم، أو أي تفاصيل إضافية...', lang)}
                     className="w-full p-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
               )}
 
-              {/* Submit Button */}
-              <div className="pt-2">
+              {/* Live Confirmation Summary & Submit Button */}
+              <div className="pt-2 space-y-3">
+                {isFinancial && (
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <span className="text-slate-500 dark:text-slate-400 block">
+                        {tr('ملخص التأكيد وإتمام الدفع', lang)} ({paymentMethod === 'bank_transfer' ? tr('تحويل بنكي', lang) : paymentMethod === 'cash' ? tr('نقداً', lang) : tr('شيك بنكي', lang)})
+                      </span>
+                      <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                        {currentTypeLabel}
+                      </span>
+                    </div>
+                    <div className="text-end shrink-0">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 block">{tr('المبلغ المعتمد', lang)}</span>
+                      <span className={`text-sm sm:text-base font-black ${isAmountValid ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        {isAmountValid ? (
+                          <SmartAmount
+                            amount={effectiveAmount}
+                            baseCurrencyCode={assocCurrency.code}
+                            lang={lang}
+                            displayMode="visitor"
+                            layout="stacked"
+                          />
+                        ) : (
+                          tr('غير محدد', lang)
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 <button
+                  id="btn-confirm-donation-submit"
                   type="submit"
-                  disabled={isSubmitting || !isAmountValid}
-                  className="w-full py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 text-white font-bold text-base shadow-lg shadow-emerald-700/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={isSubmitting}
+                  aria-disabled={isSubmitting || !isAmountValid}
+                  className={`w-full py-4 px-6 rounded-2xl font-bold text-base shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                    isSubmitting
+                      ? 'bg-slate-400 dark:bg-slate-700 text-white cursor-not-allowed'
+                      : isAmountValid
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-700/20'
+                      : 'bg-slate-300 hover:bg-slate-400 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200'
+                  }`}
                 >
                   {isSubmitting ? (
-                    <span>جاري معالجة وتوثيق التبرع...</span>
+                    <span>{tr('جاري معالجة وتوثيق التبرع...', lang)}</span>
                   ) : (
                     <>
                       <Sparkles className="w-5 h-5 text-amber-300" />
                       <span>
-                        تأكيد التبرع والمساهمة
-                        {isFinancial && effectiveAmount > 0
-                          ? ` (${effectiveAmount.toLocaleString()} ${settings.currency || 'درهم'})`
+                        {tr('تأكيد التبرع والمساهمة', lang)}
+                        {isFinancial && isAmountValid
+                          ? visitorCurrency.code !== assocCurrency.code
+                            ? ` (${formatCurrencyValue(
+                                convertFromTo(effectiveAmount, assocCurrency.code, visitorCurrency.code),
+                                visitorCurrency.code,
+                                lang
+                              )})`
+                            : ` (${formatCurrencyValue(effectiveAmount, assocCurrency.code, lang)})`
                           : ''}
                       </span>
                     </>

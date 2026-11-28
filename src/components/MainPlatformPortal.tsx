@@ -29,6 +29,8 @@ import {
   X
 } from 'lucide-react';
 import { getPublicPortalTenants, MASTER_TEMPLATE_TENANT_ID } from '../tenantStorage';
+import { getStoredCampaigns } from '../storage';
+import { campaignsApi } from '../api/campaignsApi';
 import {
   getPortalSettings,
   fetchPortalSettings,
@@ -36,13 +38,25 @@ import {
   DEFAULT_PORTAL_SETTINGS,
   DEFAULT_WATCH_VIDEOS_COLORS
 } from '../portalSettingsStorage';
-import { AssociationTenant, PlatformPortalSettings } from '../types';
-import { DonationTeaserSection } from './DonationTeaserSection';
+import { AssociationTenant, DonationCampaign, PlatformPortalSettings } from '../types';
+import { DonationTeaserSection, PortalDonationsSummary } from './DonationTeaserSection';
 import { DonationProjectsPage } from './DonationProjectsPage';
 import { usePlatformIdentity } from '../api/platformIdentityApi';
 import { PlatformSupportModal } from './PlatformSupportModal';
 import { PlatformTutorialsSection } from './PlatformTutorialsSection';
 import { hexToRgba } from './WatchVideosColorSettingsPanel';
+import { SmartAmount, VisitorCurrencySelector } from './SmartAmount';
+import { useCurrency } from '../context/CurrencyContext';
+import { resolveAssociationCurrency } from '../utils/currencyEngine';
+import { useLanguage } from '../context/LanguageContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import { tr } from '../i18n/tr';
+import {
+  getLocalizedAssociationName,
+  getLocalizedAssociationTagline,
+  getLocalizedCityName,
+  getLocalizedCountryName,
+} from '../utils/languageEngine';
 
 interface MainPlatformPortalProps {
   onSelectTenant: (tenantId: string, fromDonations?: boolean) => void;
@@ -65,6 +79,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
 }) => {
   // Only the Master Template "جمعية النور للتنمية والتضامن" is shown on the public portal
   const tenants = getPublicPortalTenants();
+  const { visitorCurrency } = useCurrency();
+  const { lang, dir } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
   const [cityFilter, setCityFilter] = useState('all');
   const [portalSettings, setPortalSettings] = useState<PlatformPortalSettings>(getPortalSettings);
@@ -72,6 +88,13 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
   const [isSupportModalOpen, setIsSupportModalOpen] = useState<boolean>(false);
   const [isWatchVideosOpen, setIsWatchVideosOpen] = useState<boolean>(false);
   const { identity: platformIdentity } = usePlatformIdentity();
+  const [campaignsByTenant, setCampaignsByTenant] = useState<Record<string, DonationCampaign[]>>(() => {
+    const map: Record<string, DonationCampaign[]> = {};
+    for (const t of getPublicPortalTenants()) {
+      map[t.id] = getStoredCampaigns(t.id);
+    }
+    return map;
+  });
 
   // Secret Master Admin Reveal Trigger: hidden by default for users.
   // Only revealed after clicking the platform name «SYOMAX منصة العمل الجمعوي» 5 consecutive times.
@@ -164,6 +187,32 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
     return () => window.removeEventListener(PORTAL_SETTINGS_EVENT, handleSettingsChange);
   }, []);
 
+  // Hydrate campaigns for portal associations from backend/storage so funding targets & collected amounts stay live
+  useEffect(() => {
+    let cancelled = false;
+    const tenantIds = tenants.map((t) => t.id);
+    Promise.all(
+      tenantIds.map(async (tid) => {
+        try {
+          const list = await campaignsApi.getCampaigns(tid);
+          return [tid, list] as const;
+        } catch {
+          return [tid, getStoredCampaigns(tid)] as const;
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, DonationCampaign[]> = {};
+      for (const [tid, list] of entries) {
+        next[tid] = list;
+      }
+      setCampaignsByTenant(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tenants.length]);
+
   const visibility = portalSettings.visibility || DEFAULT_PORTAL_SETTINGS.visibility;
   const texts = portalSettings.texts || DEFAULT_PORTAL_SETTINGS.texts;
 
@@ -201,31 +250,38 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
 
   const masterTemplate = tenants.find((t) => t.isTemplate || t.id === MASTER_TEMPLATE_TENANT_ID) || tenants[0];
 
+  const localizedCurrencyName =
+    lang === 'ar'
+      ? visitorCurrency.nameAr
+      : lang === 'fr'
+        ? visitorCurrency.nameFr || visitorCurrency.nameEn
+        : visitorCurrency.nameEn;
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col" dir="rtl">
+    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col" dir={dir}>
       {/* ================= TOP ANNOUNCEMENT BAR ================= */}
       {visibility.announcementBar && (
         <div className="bg-slate-900 text-slate-300 text-xs py-2 px-4 border-b border-slate-800">
           <div className="max-w-7xl mx-auto flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                {texts.announcementBadge || 'SaaS Multi-Tenant'}
+                {tr(texts.announcementBadge || 'SaaS Multi-Tenant', lang)}
               </span>
               <span className="hidden sm:inline text-slate-300 font-medium">
-                {texts.announcementText || 'المنصة السحابية الموحدة لإدارة الجمعيات بنظام استقلال البيانات التام والصلاحيات المتعددة'}
+                {tr(texts.announcementText || 'المنصة السحابية الموحدة لإدارة الجمعيات بنظام استقلال البيانات التام والصلاحيات المتعددة', lang)}
               </span>
             </div>
 
             <div className="flex items-center gap-3">
-              {masterTemplate && (
+              {false && masterTemplate && (
                 <button
                   id="btn-portal-topbar-app-interface"
                   onClick={() => onSelectTenant(masterTemplate.id)}
                   className="text-[11px] font-black text-emerald-300 hover:text-emerald-200 transition-colors flex items-center gap-1.5 cursor-pointer bg-emerald-950/80 px-2.5 py-1 rounded-lg border border-emerald-500/40"
-                  title="الانتقال إلى واجهة التطبيق الرئيسية"
+                  title={tr('الانتقال إلى واجهة التطبيق الرئيسية', lang)}
                 >
                   <LayoutDashboard className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>تصفح واجهة التطبيق</span>
+                  <span>{tr('تصفح واجهة التطبيق', lang)}</span>
                 </button>
               )}
               {onOpenLoginModal && (
@@ -235,7 +291,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     className="text-[11px] font-bold text-amber-300 hover:text-amber-200 transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <LogIn className="w-3.5 h-3.5" />
-                    <span>تسجيل الدخول</span>
+                    <span>{tr('تسجيل الدخول', lang)}</span>
                   </button>
                   {showMasterAdminEntry && <span className="text-slate-600 text-xs">•</span>}
                 </>
@@ -245,10 +301,10 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   id="btn-portal-topbar-master-admin"
                   onClick={onOpenMasterAdmin}
                   className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 transition-colors flex items-center gap-1.5 cursor-pointer animate-fade-in"
-                  title="دخول إلى لوحة الإدارة"
+                  title={tr('دخول إلى لوحة الإدارة', lang)}
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>دخول إلى لوحة الإدارة</span>
+                  <span>{tr('دخول إلى لوحة الإدارة', lang)}</span>
                 </button>
               )}
             </div>
@@ -288,90 +344,83 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   <Building2 className="w-6 h-6 sm:w-7 sm:h-7" />
                 </div>
               )}
-              <div>
+                <div>
                 <div className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-1.5 leading-tight group-hover:text-emerald-950 transition-colors">
-                  <span>{texts.headerBrandName || platformIdentity?.platformName || 'SYOMAX منصة العمل الجمعوي'}</span>
+                  <span>{tr(texts.headerBrandName || platformIdentity?.platformName || 'SYOMAX منصة العمل الجمعوي', lang)}</span>
                   <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[10px] font-black">
                     PRO
                   </span>
                 </div>
-                <p className="text-[11px] sm:text-xs text-slate-500 font-medium hidden sm:block mt-0.5">{texts.headerBrandTagline || 'منظومة رقمية شاملة لإدارة وتطوير العمل الجمعوي'}</p>
+                <p className="text-[11px] sm:text-xs text-slate-500 font-medium hidden sm:block mt-0.5">{tr(texts.headerBrandTagline || 'منظومة رقمية شاملة لإدارة وتطوير العمل الجمعوي', lang)}</p>
               </div>
             </div>
 
             {/* Actions */}
             <div className="flex items-center gap-2 sm:gap-2.5">
-              {/* Direct Link to Main Application Interface «واجهة التطبيق» */}
-              {masterTemplate && (
-                <button
-                  id="btn-portal-header-app-interface"
-                  onClick={() => onSelectTenant(masterTemplate.id)}
-                  className="px-3.5 sm:px-4 py-2 sm:py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black rounded-xl shadow-md shadow-emerald-600/25 hover:shadow-emerald-600/35 transition-all flex items-center gap-1.5 sm:gap-2 cursor-pointer active:scale-95 shrink-0 ring-2 ring-emerald-400/50"
-                  title="الدخول الفوري إلى واجهة التطبيق الرئيسية (النموذج المعتمد لجمعية النور)"
-                >
-                  <LayoutDashboard className="w-4 h-4 text-emerald-200" />
-                  <span>واجهة التطبيق</span>
-                </button>
-              )}
-
               {/* Quick link to Donations & Development Projects */}
               {(visibility.donationsSection ?? true) && (
                 <button
                   id="btn-portal-header-donations"
                   onClick={handleOpenDonations}
                   className="hidden md:flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-xl transition-colors border border-emerald-200 cursor-pointer"
-                  title="تبرع وشارك في مشاريع التنمية"
+                  title={tr('تبرع وشارك في مشاريع التنمية', lang)}
                 >
                   <HeartHandshake className="w-4 h-4 text-emerald-600" />
-                  <span>مشاريع التنمية والتبرع</span>
+                  <span>{tr('مشاريع التنمية والتبرع', lang)}</span>
                 </button>
               )}
 
-              {/* Prominent Login Button for existing owners & admins */}
-              {onOpenLoginModal && (
+              {/* Top Language Switcher & Visitor Currency Selector */}
+              <LanguageSwitcher variant="light" compact id="btn-portal-language-switcher" />
+              <VisitorCurrencySelector lang={lang} variant="light" compact />
+
+              {/* Prominent Login Button for existing owners & admins (Hidden from main portal header) */}
+              {false && onOpenLoginModal && (
                 <button
                   id="btn-portal-header-login"
                   onClick={onOpenLoginModal}
                   className="px-3 sm:px-4 py-2 sm:py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs sm:text-sm font-black rounded-xl border border-emerald-300 hover:border-emerald-400 transition-all flex items-center gap-1.5 sm:gap-2 cursor-pointer shadow-xs active:scale-95"
-                  title="تسجيل الدخول للجمعيات المسجلة"
+                  title={tr('تسجيل الدخول للجمعيات المسجلة', lang)}
                 >
                   <LogIn className="w-4 h-4 text-emerald-700" />
-                  <span>تسجيل الدخول</span>
+                  <span>{tr('تسجيل الدخول', lang)}</span>
                 </button>
               )}
 
-              {/* Secret Admin Button revealed only after 5 clicks on platform name «SYOMAX منصة العمل الجمعوي» */}
+              {/* Secret Admin Button revealed only after 5 clicks on platform name */}
               {showMasterAdminEntry && (
                 <button
                   id="btn-portal-header-master-admin"
                   onClick={onOpenMasterAdmin}
                   className="flex items-center gap-1.5 px-3 py-2 sm:py-2.5 text-xs font-black text-emerald-950 bg-emerald-100 hover:bg-emerald-200 border-2 border-emerald-400/80 rounded-xl transition-all cursor-pointer shadow-md shadow-emerald-600/15 active:scale-95 animate-fade-in whitespace-nowrap"
-                  title="دخول إلى لوحة الإدارة"
+                  title={tr('دخول إلى لوحة الإدارة', lang)}
                 >
                   <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                  <span>دخول إلى لوحة الإدارة</span>
+                  <span>{tr('دخول إلى لوحة الإدارة', lang)}</span>
                 </button>
               )}
 
-              {/* WhatsApp Contact Button «تواصل معنا» */}
+              {/* WhatsApp Contact Button */}
               <button
                 id="btn-portal-header-whatsapp"
                 onClick={handleOpenWhatsApp}
                 className="px-3 sm:px-4 py-2 sm:py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white text-xs sm:text-sm font-black rounded-xl shadow-md shadow-emerald-500/20 hover:shadow-emerald-500/30 transition-all flex items-center gap-1.5 sm:gap-2 cursor-pointer active:scale-95 shrink-0"
-                title={`تواصل معنا عبر واتساب: ${platformIdentity?.whatsapp || '00212718861646'}`}
+                title={`${tr('تواصل معنا', lang)}: ${platformIdentity?.whatsapp || '00212718861646'}`}
               >
                 <MessageCircle className="w-4 h-4 fill-white/20 shrink-0" />
-                <span>تواصل معنا</span>
+                <span>{tr('تواصل معنا', lang)}</span>
               </button>
 
-              {/* The Big Glowing Create Button */}
-              <button
-                onClick={onOpenCreateWizard}
-                className="px-3.5 sm:px-5 py-2 sm:py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs sm:text-sm font-black rounded-xl shadow-md shadow-emerald-600/25 hover:shadow-emerald-600/35 transition-all flex items-center gap-1.5 sm:gap-2 group cursor-pointer"
-              >
-                <Sparkles className="w-4 h-4 text-emerald-200 group-hover:rotate-12 transition-transform shrink-0" />
-                <span>{texts.createAssociationButtonText || 'إنشاء منصة للجمعية'}</span>
-              </button>
+              {/* The Big Glowing Create Button (Hidden from main portal header) */}
+              {false && (
+                <button
+                  onClick={onOpenCreateWizard}
+                  className="px-3.5 sm:px-5 py-2 sm:py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs sm:text-sm font-black rounded-xl shadow-md shadow-emerald-600/25 hover:shadow-emerald-600/35 transition-all flex items-center gap-1.5 sm:gap-2 group cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-emerald-200 group-hover:rotate-12 transition-transform shrink-0" />
+                  <span>{tr(texts.createAssociationButtonText || 'إنشاء منصة للجمعية', lang)}</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -402,23 +451,22 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
           <div className="max-w-4xl mx-auto text-center relative z-10 space-y-6">
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold mb-2">
               <Sparkles className="w-4 h-4" />
-              <span>{texts.heroBadge || 'نظام مستقل لكل جمعية • Multi-Tenant & Multi-User Architecture'}</span>
+              <span>{tr(texts.heroBadge || 'نظام مستقل لكل جمعية • Multi-Tenant & Multi-User Architecture', lang)}</span>
             </div>
 
             <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-tight sm:leading-snug">
-              {texts.heroTitleLine1 || 'أنشئ منصة رقمية متكاملة لجمعيتك'}
+              {tr(texts.heroTitleLine1 || 'أنشئ منصة رقمية متكاملة لجمعيتك', lang)}
               <br />
               <span className="bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400 bg-clip-text text-transparent">
-                {texts.heroTitleHighlight || 'خلال دقيقة واحدة فقط'}
+                {tr(texts.heroTitleHighlight || 'خلال دقيقة واحدة فقط', lang)}
               </span>
             </h1>
 
             <p className="text-sm sm:text-lg text-slate-300 max-w-2xl mx-auto leading-relaxed">
-              {texts.heroDescription || (
-                <>
-                  المنصة تتيح لأي جمعية الحصول فوراً على نسخة إلكترونية مستقلة بالكامل مبنية على
-                  <strong> هيكل وتصميم قالب «جمعية النور للتنمية والتضامن»</strong>، مع لوحة تحكم إدارية خاصة، إدارة مالية شفافة، بطاقات منخرطين، وعزل تام لقواعد البيانات.
-                </>
+              {tr(
+                texts.heroDescription ||
+                  'المنصة تتيح لأي جمعية الحصول فوراً على نسخة إلكترونية مستقلة بالكامل مبنية على هيكل وتصميم قالب «جمعية النور للتنمية والتضامن»، مع لوحة تحكم إدارية خاصة، إدارة مالية شفافة، بطاقات منخرطين، وعزل تام لقواعد البيانات.',
+                lang
               )}
             </p>
 
@@ -428,8 +476,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 className="w-full sm:w-auto px-8 py-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-emerald-500/30 hover:shadow-emerald-500/40 transition-all flex items-center justify-center gap-2.5 group cursor-pointer"
               >
                 <Sparkles className="w-5 h-5" />
-                <span>{texts.heroCtaButtonText || 'إنشاء منصة احترافية للجمعية الآن'}</span>
-                <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
+                <span>{tr(texts.heroCtaButtonText || 'إنشاء منصة احترافية للجمعية الآن', lang)}</span>
+                <ArrowLeft className="w-4 h-4 rtl:group-hover:-translate-x-1 ltr:rotate-180 ltr:group-hover:translate-x-1 transition-transform" />
               </button>
 
               {onOpenLoginModal && (
@@ -439,7 +487,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   className="w-full sm:w-auto px-6 py-4 bg-slate-800/90 hover:bg-emerald-950/60 text-emerald-300 hover:text-emerald-200 border border-slate-700 hover:border-emerald-500/50 font-black text-sm sm:text-base rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-95"
                 >
                   <LogIn className="w-4 h-4 text-emerald-400" />
-                  <span>تسجيل الدخول إلى منصتك</span>
+                  <span>{tr('تسجيل الدخول إلى منصتك', lang)}</span>
                 </button>
               )}
 
@@ -450,8 +498,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   className="w-full sm:w-auto px-7 py-4 bg-emerald-600 hover:bg-emerald-500 text-white border-2 border-emerald-400/80 font-black text-sm sm:text-base rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-600/30 active:scale-95"
                 >
                   <LayoutDashboard className="w-5 h-5 text-emerald-200" />
-                  <span>تصفح واجهة التطبيق (النموذج المعتمد)</span>
-                  <ArrowLeft className="w-4 h-4" />
+                  <span>{tr('تصفح واجهة التطبيق (النموذج المعتمد)', lang)}</span>
+                  <ArrowLeft className="w-4 h-4 ltr:rotate-180" />
                 </button>
               )}
             </div>
@@ -461,19 +509,19 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               <div className="pt-10 grid grid-cols-2 sm:grid-cols-4 gap-4 text-slate-300 max-w-3xl mx-auto">
                 <div className="p-3 bg-white/5 border border-white/10 rounded-2xl backdrop-blur-sm">
                   <div className="text-xl sm:text-2xl font-black text-emerald-400">{tenants.length}</div>
-                  <div className="text-xs text-slate-400 mt-0.5">جمعيات منضمة</div>
+                  <div className="text-xs text-slate-400 mt-0.5">{tr('جمعيات منضمة', lang)}</div>
                 </div>
                 <div className="p-3 bg-white/5 border border-white/10 rounded-2xl backdrop-blur-sm">
                   <div className="text-xl sm:text-2xl font-black text-teal-400">100%</div>
-                  <div className="text-xs text-slate-400 mt-0.5">عزل تام للبيانات</div>
+                  <div className="text-xs text-slate-400 mt-0.5">{tr('عزل تام للبيانات', lang)}</div>
                 </div>
                 <div className="p-3 bg-white/5 border border-white/10 rounded-2xl backdrop-blur-sm">
                   <div className="text-xl sm:text-2xl font-black text-cyan-400">24/7</div>
-                  <div className="text-xs text-slate-400 mt-0.5">وصول واستقرار سحابي</div>
+                  <div className="text-xs text-slate-400 mt-0.5">{tr('وصول واستقرار سحابي', lang)}</div>
                 </div>
                 <div className="p-3 bg-white/5 border border-white/10 rounded-2xl backdrop-blur-sm">
-                  <div className="text-xl sm:text-2xl font-black text-amber-400">دقيقة 1</div>
-                  <div className="text-xs text-slate-400 mt-0.5">سرعة التدشين</div>
+                  <div className="text-xl sm:text-2xl font-black text-amber-400">{tr('دقيقة 1', lang)}</div>
+                  <div className="text-xs text-slate-400 mt-0.5">{tr('سرعة التدشين', lang)}</div>
                 </div>
               </div>
             )}
@@ -525,24 +573,24 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               <div className="flex items-center gap-2.5 flex-wrap mb-2">
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-700 text-xs font-black shadow-xs">
                   <Award className="w-4 h-4 text-amber-600" />
-                  <span>{texts.catalogBadge || 'القالب الأساسي المعتمد • Master Template'}</span>
+                  <span>{tr(texts.catalogBadge || 'القالب الأساسي المعتمد • Master Template', lang)}</span>
                 </div>
                 <button
                   type="button"
                   id="btn-back-to-home-catalog-header"
                   onClick={handleScrollToHome}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-slate-100 hover:bg-emerald-50 active:bg-emerald-100 text-slate-700 hover:text-emerald-800 border border-slate-200 hover:border-emerald-300 text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95 group"
-                  title="الرجوع إلى الصفحة الرئيسية للمنصة"
+                  title={tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}
                 >
-                  <ArrowRight className="w-3.5 h-3.5 text-emerald-600 group-hover:-translate-x-0.5 rtl:group-hover:translate-x-0.5 transition-transform shrink-0" />
-                  <span>الرجوع إلى الصفحة الرئيسية للمنصة</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-emerald-600 rtl:group-hover:translate-x-0.5 ltr:rotate-180 ltr:group-hover:-translate-x-0.5 transition-transform shrink-0" />
+                  <span>{tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}</span>
                 </button>
               </div>
               <h2 className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-slate-900 leading-tight">
-                {texts.catalogTitle || 'النموذج المعتمد بالواجهة العامة للمنصة'}
+                {tr(texts.catalogTitle || 'النموذج المعتمد بالواجهة العامة للمنصة', lang)}
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-2xl leading-relaxed font-medium">
-                {texts.catalogDescription || 'تُعرض حصريًا «جمعية النور للتنمية والتضامن» كقالب أساسي معتمد، بينما تبقى منصات الجمعيات المنشأة من طرف المستخدمين خاصة ومستقلة وتُدار حصريًا عبر الإدارة العامة (Super Admin).'}
+                {tr(texts.catalogDescription || 'تُعرض حصريًا «جمعية النور للتنمية والتضامن» كقالب أساسي معتمد، بينما تبقى منصات الجمعيات المنشأة من طرف المستخدمين خاصة ومستقلة وتُدار حصريًا عبر الإدارة العامة (Super Admin).', lang)}
               </p>
             </div>
 
@@ -550,13 +598,13 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
             <div className="flex items-center gap-2.5 flex-wrap">
               {visibility.searchFilter && (
                 <div className="relative min-w-[220px] sm:min-w-[260px]">
-                  <Search className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Search className="w-4 h-4 absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={texts.searchPlaceholder || 'ابحث عن جمعية بالاسم أو المدينة...'}
-                    className="w-full pl-3 pr-9 py-2.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl outline-none focus:border-emerald-500 shadow-sm"
+                    placeholder={tr(texts.searchPlaceholder || 'ابحث عن جمعية بالاسم أو المدينة...', lang)}
+                    className="w-full pe-3 ps-9 py-2.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl outline-none focus:border-emerald-500 shadow-sm"
                   />
                 </div>
               )}
@@ -567,10 +615,10 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   onChange={(e) => setCityFilter(e.target.value)}
                   className="px-3.5 py-2.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl outline-none focus:border-emerald-500 shadow-sm font-medium cursor-pointer"
                 >
-                  <option value="all">كل المدن</option>
+                  <option value="all">{tr('كل المدن', lang)}</option>
                   {cities.map((city) => (
                     <option key={city} value={city}>
-                      {city}
+                      {getLocalizedCityName(city, undefined, lang)}
                     </option>
                   ))}
                 </select>
@@ -582,8 +630,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
           {filteredTenants.length === 0 ? (
             <div className="col-span-full py-16 text-center bg-white rounded-3xl border border-slate-200 p-8 shadow-sm">
               <Building2 className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-              <h3 className="text-base font-bold text-slate-700">لم يتم العثور على جمعيات مطابقة للبحث</h3>
-              <p className="text-xs text-slate-400 mt-1">جرب تغيير كلمات البحث أو اختر "كل المدن".</p>
+              <h3 className="text-base font-bold text-slate-700">{tr('لم يتم العثور على جمعيات مطابقة للبحث', lang)}</h3>
+              <p className="text-xs text-slate-400 mt-1">{tr('جرب تغيير كلمات البحث أو اختر "كل المدن".', lang)}</p>
             </div>
           ) : filteredTenants.length === 1 ? (
             /* ================= SINGLE SHOWCASE CARD (BALANCED WITH DONATIONS SECTION) ================= */
@@ -591,6 +639,10 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               const assoc = filteredTenants[0];
               const isTemplate = assoc.isTemplate || assoc.id === MASTER_TEMPLATE_TENANT_ID;
               const isInactive = assoc.status === 'inactive';
+              const localizedAssocName = getLocalizedAssociationName(assoc, lang);
+              const localizedTagline = getLocalizedAssociationTagline(assoc, lang);
+              const localizedCity = getLocalizedCityName(assoc.city, assoc.country, lang);
+              const localizedCountry = getLocalizedCountryName(assoc.country, lang);
 
               return (
                 <div
@@ -601,7 +653,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   <div className="md:col-span-5 lg:col-span-5 relative min-h-[260px] sm:min-h-[300px] md:min-h-full overflow-hidden bg-slate-900 group">
                     <img
                       src={assoc.bannerImageUrl || 'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1200&q=80'}
-                      alt={assoc.name}
+                      alt={localizedAssocName}
                       className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t md:bg-gradient-to-l from-slate-950/90 via-slate-950/40 to-transparent" />
@@ -610,7 +662,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     <div className="absolute top-4 left-4 right-4 flex items-center justify-between gap-2 z-10">
                       <span className="px-3 py-1 rounded-full text-xs font-black bg-amber-500 text-white shadow-md flex items-center gap-1.5 border border-amber-400/40">
                         <Award className="w-3.5 h-3.5" />
-                        <span>النموذج الأساسي المعتمد</span>
+                        <span>{tr('النموذج الأساسي المعتمد', lang)}</span>
                       </span>
 
                       <span
@@ -623,21 +675,21 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                         {isInactive ? (
                           <>
                             <span className="w-2 h-2 rounded-full bg-white" />
-                            <span>🔴 معطلة</span>
+                            <span>{tr('🔴 معطلة', lang)}</span>
                           </>
                         ) : (
                           <>
                             <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
-                            <span>🟢 مفعلة ونشطة</span>
+                            <span>{tr('🟢 مفعلة ونشطة', lang)}</span>
                           </>
                         )}
                       </span>
                     </div>
 
                     {/* Location Badge */}
-                    <div className="absolute bottom-4 right-4 text-white text-xs font-semibold flex items-center gap-1.5 bg-slate-900/80 px-3 py-1.5 rounded-xl backdrop-blur-md border border-white/10 z-10">
+                    <div className="absolute bottom-4 start-4 text-white text-xs font-semibold flex items-center gap-1.5 bg-slate-900/80 px-3 py-1.5 rounded-xl backdrop-blur-md border border-white/10 z-10">
                       <MapPin className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span>{assoc.city}، {assoc.country}</span>
+                      <span>{localizedCity}, {localizedCountry}</span>
                     </div>
                   </div>
 
@@ -648,26 +700,99 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-300 flex items-center gap-1.5">
                           <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                          <span>باقة المنصة: PRO السحابية</span>
+                          <span>{tr('باقة المنصة: PRO السحابية', lang)}</span>
                         </span>
                         <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1.5">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>عزل تام لقواعد البيانات</span>
+                          <span>{tr('عزل تام لقواعد البيانات', lang)}</span>
                         </span>
                         <span className="px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                          نموذج استرشادي مرجعي
+                          {tr('نموذج استرشادي مرجعي', lang)}
                         </span>
                       </div>
 
                       {/* Association Title */}
                       <h3 className="text-2xl sm:text-3xl font-black text-slate-900 leading-tight">
-                        {assoc.name}
+                        {localizedAssocName}
                       </h3>
 
                       {/* Tagline / Description */}
                       <p className="text-sm sm:text-base text-slate-600 leading-relaxed font-medium">
-                        {assoc.tagline || texts.masterTemplateDescription || 'هذا هو النموذج والتصميم الذي يُستنسخ منه هيكل كل جمعية جديدة تسجل في المنصة. يحتوي على أقسام الأنشطة الميدانية، الدفتر المالي للشفافية، بطاقات الانخراط برمز QR، وحملات التبرع والتصويت.'}
+                        {tr(localizedTagline || texts.masterTemplateDescription || 'هذا هو النموذج والتصميم الذي يُستنسخ منه هيكل كل جمعية جديدة تسجل في المنصة. يحتوي على أقسام الأنشطة الميدانية، الدفتر المالي للشفافية، بطاقات الانخراط برمز QR، وحملات التبرع والتصويت.', lang)}
                       </p>
+
+                      {/* Live Financial & Campaigns Metrics (Updates immediately with VisitorCurrencySelector) - Hidden on Master Template only */}
+                      {!isTemplate && (() => {
+                        const assocCurr = resolveAssociationCurrency(null, assoc);
+                        const assocCampaigns = (campaignsByTenant[assoc.id] || getStoredCampaigns(assoc.id)).filter(
+                          (c) => c.isVisibleOnStore !== false && c.status !== 'paused'
+                        );
+                        const totalTarget = assocCampaigns.reduce((acc, c) => acc + (Number(c.targetAmount) || 0), 0);
+                        const totalCollected = assocCampaigns.reduce((acc, c) => acc + (Number(c.collectedAmount) || 0), 0);
+                        const totalBalance = Number(assoc.stats?.totalBalance ?? 46250);
+                        return (
+                          <div className="pt-2 space-y-2.5">
+                            <div className="flex items-center justify-between flex-wrap gap-2 text-[11px]">
+                              <span className="font-bold text-slate-500">
+                                {tr('المؤشرات المالية وحملات التبرع المباشرة:', lang)}
+                              </span>
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                                <span>{tr('عملة العرض:', lang)} {localizedCurrencyName} ({visitorCurrency.code})</span>
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+                                <span className="text-[11px] font-bold text-slate-500 block">
+                                  {tr('رصيد الجمعية الشفاف', lang)}
+                                </span>
+                                <div className="text-sm sm:text-base font-black text-slate-900 mt-0.5">
+                                  <SmartAmount
+                                    amount={totalBalance}
+                                    baseCurrencyCode={assocCurr.code}
+                                    lang={lang}
+                                    displayMode="visitor"
+                                    layout="stacked"
+                                    equivalentClassName="text-[10px] font-semibold text-slate-500 mt-0.5"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/80">
+                                <span className="text-[11px] font-bold text-emerald-800 block">
+                                  {tr(`التبرعات المحصلة (${assocCampaigns.length} حملات)`, lang)}
+                                </span>
+                                <div className="text-sm sm:text-base font-black text-emerald-700 mt-0.5">
+                                  <SmartAmount
+                                    amount={totalCollected}
+                                    baseCurrencyCode={assocCurr.code}
+                                    lang={lang}
+                                    displayMode="visitor"
+                                    layout="stacked"
+                                    equivalentClassName="text-[10px] font-semibold text-emerald-700/80 mt-0.5"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200/80">
+                                <span className="text-[11px] font-bold text-amber-800 block">
+                                  {tr('أهداف التمويل المطلوبة', lang)}
+                                </span>
+                                <div className="text-sm sm:text-base font-black text-amber-800 mt-0.5">
+                                  <SmartAmount
+                                    amount={totalTarget}
+                                    baseCurrencyCode={assocCurr.code}
+                                    lang={lang}
+                                    displayMode="visitor"
+                                    layout="stacked"
+                                    equivalentClassName="text-[10px] font-semibold text-amber-800/80 mt-0.5"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Prominent CTA Actions */}
@@ -678,25 +803,38 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                         id="btn-back-to-home-master-card"
                         onClick={handleScrollToHome}
                         className="w-full sm:w-auto px-6 py-4 bg-slate-100 hover:bg-emerald-50 active:bg-emerald-100 text-slate-700 hover:text-emerald-800 border border-slate-200 hover:border-emerald-300 font-black text-xs sm:text-sm rounded-2xl transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-xs hover:shadow active:scale-95 group order-2 sm:order-1"
-                        title="الرجوع إلى الصفحة الرئيسية للمنصة"
+                        title={tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}
                       >
-                        <ArrowRight className="w-4 h-4 text-emerald-600 group-hover:-translate-x-0.5 rtl:group-hover:translate-x-0.5 transition-transform shrink-0" />
-                        <span>الرجوع إلى الصفحة الرئيسية للمنصة</span>
+                        <ArrowRight className="w-4 h-4 text-emerald-600 rtl:group-hover:translate-x-0.5 ltr:rotate-180 ltr:group-hover:-translate-x-0.5 transition-transform shrink-0" />
+                        <span>{tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}</span>
                       </button>
 
-                      {/* Visit Master Template Action */}
+                      {/* Visit & Donate Actions */}
                       <div className="flex flex-col items-stretch sm:items-end gap-1.5 w-full sm:w-auto order-1 sm:order-2">
-                        <button
-                          type="button"
-                          id="btn-visit-master-template-card"
-                          onClick={() => onSelectTenant(assoc.id)}
-                          className="w-full sm:w-auto px-8 py-4 bg-gradient-to-r from-amber-600 via-amber-700 to-amber-800 hover:from-amber-500 hover:to-amber-700 text-white font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-amber-700/25 hover:shadow-2xl hover:scale-[1.01] transition-all flex items-center justify-center gap-3 cursor-pointer active:scale-95 group/btn border border-amber-400/40"
-                        >
-                          <span>زيارة وتصفح المنصة (النموذج المعتمد)</span>
-                          <ArrowLeft className="w-5 h-5 text-amber-200 group-hover/btn:-translate-x-1.5 transition-transform" />
-                        </button>
-                        <span className="text-[11px] text-slate-400 text-center sm:text-left font-medium">
-                          انقر للانتقال المباشر وتجربة كافة وظائف الجمعية المعتمدة
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+                          {!isTemplate && onDirectDonate && (
+                            <button
+                              type="button"
+                              id="btn-donate-master-template-card"
+                              onClick={() => onDirectDonate(assoc)}
+                              className="w-full sm:w-auto px-6 py-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm sm:text-base rounded-2xl shadow-lg shadow-emerald-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                            >
+                              <HeartHandshake className="w-5 h-5 text-amber-300" />
+                              <span>{tr('تبرع الآن', lang)}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            id="btn-visit-master-template-card"
+                            onClick={() => onSelectTenant(assoc.id)}
+                            className="w-full sm:w-auto px-8 py-4 bg-gradient-to-r from-amber-600 via-amber-700 to-amber-800 hover:from-amber-500 hover:to-amber-700 text-white font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-amber-700/25 hover:shadow-2xl hover:scale-[1.01] transition-all flex items-center justify-center gap-3 cursor-pointer active:scale-95 group/btn border border-amber-400/40"
+                          >
+                            <span>{tr('زيارة وتصفح المنصة (النموذج المعتمد)', lang)}</span>
+                            <ArrowLeft className="w-5 h-5 text-amber-200 rtl:group-hover/btn:-translate-x-1.5 ltr:rotate-180 ltr:group-hover/btn:translate-x-1.5 transition-transform" />
+                          </button>
+                        </div>
+                        <span className="text-[11px] text-slate-400 text-center sm:text-end font-medium">
+                          {tr('انقر للانتقال المباشر وتجربة كافة وظائف الجمعية المعتمدة', lang)}
                         </span>
                       </div>
                     </div>
@@ -710,6 +848,17 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               {filteredTenants.map((assoc) => {
                 const isTemplate = assoc.isTemplate || assoc.id === MASTER_TEMPLATE_TENANT_ID;
                 const isInactive = assoc.status === 'inactive';
+                const assocCurr = resolveAssociationCurrency(null, assoc);
+                const localizedAssocName = getLocalizedAssociationName(assoc, lang);
+                const localizedTagline = getLocalizedAssociationTagline(assoc, lang);
+                const localizedCity = getLocalizedCityName(assoc.city, assoc.country, lang);
+                const localizedCountry = getLocalizedCountryName(assoc.country, lang);
+                const assocCampaigns = (campaignsByTenant[assoc.id] || getStoredCampaigns(assoc.id)).filter(
+                  (c) => c.isVisibleOnStore !== false && c.status !== 'paused'
+                );
+                const totalTarget = assocCampaigns.reduce((acc, c) => acc + (Number(c.targetAmount) || 0), 0);
+                const totalCollected = assocCampaigns.reduce((acc, c) => acc + (Number(c.collectedAmount) || 0), 0);
+                const totalBalance = Number(assoc.stats?.totalBalance ?? 0);
 
                 return (
                   <div
@@ -722,17 +871,17 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     <div className="h-44 sm:h-48 md:h-52 bg-slate-800 relative overflow-hidden group">
                       <img
                         src={assoc.bannerImageUrl || 'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=800&q=80'}
-                        alt={assoc.name}
+                        alt={localizedAssocName}
                         className="w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-500"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/20 to-transparent" />
 
                       {/* Status Badge */}
-                      <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                      <div className="absolute top-3 end-3 flex items-center gap-1.5">
                         {isTemplate && (
                           <span className="px-2.5 py-1 rounded-full text-xs font-black bg-amber-500 text-white shadow-sm flex items-center gap-1">
                             <Award className="w-3.5 h-3.5" />
-                            <span>النموذج الأساسي</span>
+                            <span>{tr('النموذج الأساسي', lang)}</span>
                           </span>
                         )}
                         <span
@@ -745,21 +894,21 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                           {isInactive ? (
                             <>
                               <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                              <span>🔴 معطلة</span>
+                              <span>{tr('🔴 معطلة', lang)}</span>
                             </>
                           ) : (
                             <>
                               <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                              <span>🟢 مفعلة</span>
+                              <span>{tr('🟢 مفعلة', lang)}</span>
                             </>
                           )}
                         </span>
                       </div>
 
                       {/* Location Badge */}
-                      <div className="absolute bottom-3 right-3 text-white text-xs font-semibold flex items-center gap-1 bg-slate-900/70 px-2.5 py-1 rounded-lg backdrop-blur-xs">
+                      <div className="absolute bottom-3 start-3 text-white text-xs font-semibold flex items-center gap-1 bg-slate-900/70 px-2.5 py-1 rounded-lg backdrop-blur-xs">
                         <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>{assoc.city}، {assoc.country}</span>
+                        <span>{localizedCity}, {localizedCountry}</span>
                       </div>
                     </div>
 
@@ -767,20 +916,68 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     <div className="p-6 flex-1 flex flex-col justify-between space-y-4">
                       <div>
                         <h3 className="text-lg font-black text-slate-900 leading-snug">
-                          {assoc.name}
+                          {localizedAssocName}
                         </h3>
-                        {assoc.tagline && (
+                        {localizedTagline && (
                           <p className="text-xs sm:text-sm text-slate-500 mt-1.5 line-clamp-2 leading-relaxed">
-                            {assoc.tagline}
+                            {tr(localizedTagline, lang)}
                           </p>
                         )}
                       </div>
 
-                      {/* Tier info */}
-                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                        <span className="text-[10px] font-bold text-slate-400">الباقة:</span>
-                        <span className="font-bold text-emerald-700 uppercase text-[11px]">
-                          {assoc.tier || 'PRO'}
+                      {/* Reactive Financial Metrics Strip */}
+                      <div className="grid grid-cols-3 gap-2 py-2.5 px-2.5 bg-slate-50 rounded-2xl border border-slate-100 text-center">
+                        <div>
+                          <span className="text-[10px] text-slate-400 block font-medium">{tr('الرصيد', lang)}</span>
+                          <span className="text-xs font-black text-slate-800">
+                            <SmartAmount
+                              amount={totalBalance}
+                              baseCurrencyCode={assocCurr.code}
+                              lang={lang}
+                              displayMode="visitor"
+                              layout="stacked"
+                              equivalentClassName="text-[9px] text-slate-400 mt-0.5"
+                            />
+                          </span>
+                        </div>
+                        <div className="border-x border-slate-200/80 px-1">
+                          <span className="text-[10px] text-slate-400 block font-medium">{tr('تم جمع', lang)}</span>
+                          <span className="text-xs font-black text-emerald-700">
+                            <SmartAmount
+                              amount={totalCollected}
+                              baseCurrencyCode={assocCurr.code}
+                              lang={lang}
+                              displayMode="visitor"
+                              layout="stacked"
+                              equivalentClassName="text-[9px] text-emerald-700/70 mt-0.5"
+                            />
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-400 block font-medium">{tr('الهدف', lang)}</span>
+                          <span className="text-xs font-black text-amber-700">
+                            <SmartAmount
+                              amount={totalTarget}
+                              baseCurrencyCode={assocCurr.code}
+                              lang={lang}
+                              displayMode="visitor"
+                              layout="stacked"
+                              equivalentClassName="text-[9px] text-amber-700/70 mt-0.5"
+                            />
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Tier & Official Currency info */}
+                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-slate-400">{tr('الباقة:', lang)}</span>
+                          <span className="font-bold text-emerald-700 uppercase text-[11px]">
+                            {assoc.tier || 'PRO'}
+                          </span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold text-[10px] border border-slate-200">
+                          {lang === 'fr' ? 'Devise :' : lang === 'en' ? 'Currency:' : 'العملة الرسمية:'} {lang === 'ar' ? assocCurr.shortAr : assocCurr.code} ({assocCurr.code})
                         </span>
                       </div>
 
@@ -793,8 +990,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                             : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/20'
                         }`}
                       >
-                        <span>زيارة وتصفح المنصة</span>
-                        <ArrowLeft className="w-4 h-4" />
+                        <span>{tr('زيارة وتصفح المنصة', lang)}</span>
+                        <ArrowLeft className="w-4 h-4 ltr:rotate-180" />
                       </button>
                     </div>
                   </div>
@@ -806,15 +1003,31 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
       )}
 
       {/* ================= DONATE AND PARTICIPATE IN DEVELOPMENT PROJECTS (TEASER ONLY) ================= */}
-      {(visibility.donationsSection ?? true) && (
-        <DonationTeaserSection
-          onOpenDonationsPage={handleOpenDonations}
-          customTitle={texts.donationsSectionTitle}
-          customDescription={texts.donationsSectionDesc}
-          coverImage={texts.donationsSectionCoverImage}
-          coverOverlayOpacity={texts.donationsSectionCoverOverlayOpacity}
-        />
-      )}
+      {(visibility.donationsSection ?? true) && (() => {
+        const masterAssoc = masterTemplate || tenants[0];
+        const masterCurr = resolveAssociationCurrency(null, masterAssoc);
+        const masterCampaigns = masterAssoc
+          ? (campaignsByTenant[masterAssoc.id] || getStoredCampaigns(masterAssoc.id)).filter(
+              (c) => c.isVisibleOnStore !== false && c.status !== 'paused'
+            )
+          : [];
+        const portalSummary: PortalDonationsSummary = {
+          totalCollected: masterCampaigns.reduce((sum, c) => sum + (Number(c.collectedAmount) || 0), 0),
+          totalTarget: masterCampaigns.reduce((sum, c) => sum + (Number(c.targetAmount) || 0), 0),
+          activeCampaignsCount: masterCampaigns.length,
+          baseCurrencyCode: masterCurr.code,
+        };
+        return (
+          <DonationTeaserSection
+            onOpenDonationsPage={handleOpenDonations}
+            customTitle={texts.donationsSectionTitle}
+            customDescription={texts.donationsSectionDesc}
+            coverImage={texts.donationsSectionCoverImage}
+            coverOverlayOpacity={texts.donationsSectionCoverOverlayOpacity}
+            financialSummary={portalSummary}
+          />
+        );
+      })()}
 
       {/* ================= WATCH VIDEO TUTORIALS TEASER SECTION (شاهد شرح بالفيديو كيفية استخدام المنصة) ================= */}
       {(() => {
@@ -941,7 +1154,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                             color: wvColors.interactiveAccentColor,
                           }}
                         />
-                        <span>دليل الاستخدام المرئي خطوة بخطوة</span>
+                        <span>{tr('دليل الاستخدام المرئي خطوة بخطوة', lang)}</span>
                       </div>
 
                       <div>
@@ -954,7 +1167,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                             border: `1px solid ${hexToRgba(wvColors.cardBorderColor, 0.45)}`,
                           }}
                         >
-                          شاهد شرح بالفيديو كيفية استخدام المنصة
+                          {tr('شاهد شرح بالفيديو كيفية استخدام المنصة', lang)}
                         </h2>
                       </div>
                     </div>
@@ -989,7 +1202,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                         className="keep-white"
                         style={{ color: wvColors.buttonTextColor || '#ffffff' }}
                       >
-                        مشاهدة الفيديوهات
+                        {tr('مشاهدة الفيديوهات', lang)}
                       </span>
                     </button>
                     <span
@@ -997,7 +1210,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                       className="text-[11px] text-center font-medium transition-colors"
                       style={{ color: wvColors.helperTextColor }}
                     >
-                      اضغط لفتح قائمة الفيديوهات ومشاهدتها
+                      {tr('اضغط لفتح قائمة الفيديوهات ومشاهدتها', lang)}
                     </span>
                   </div>
                 </div>
@@ -1018,7 +1231,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
             id="main-portal-watch-videos-modal"
             className="fixed inset-0 z-50 backdrop-blur-md overflow-y-auto p-3 sm:p-6 md:p-8 animate-fade-in"
             style={{ backgroundColor: hexToRgba(wvModalColors.cardBgColor, 0.85) }}
-            dir="rtl"
+            dir={dir}
           >
             <div
               className="max-w-7xl mx-auto rounded-3xl shadow-2xl overflow-hidden transition-colors"
@@ -1046,8 +1259,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     border: `1px solid ${hexToRgba(wvModalColors.cardBorderColor, 0.5)}`,
                   }}
                 >
-                  <ArrowRight className="w-4 h-4" style={{ color: wvModalColors.interactiveAccentColor }} />
-                  <span>الرجوع إلى الصفحة الرئيسية للمنصة</span>
+                  <ArrowRight className="w-4 h-4 ltr:rotate-180" style={{ color: wvModalColors.interactiveAccentColor }} />
+                  <span>{tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}</span>
                 </button>
 
                 <button
@@ -1060,7 +1273,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     color: '#ffffff',
                     border: `1px solid ${hexToRgba(wvModalColors.cardBorderColor, 0.5)}`,
                   }}
-                  title="إغلاق"
+                  title={tr('إغلاق', lang)}
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -1070,7 +1283,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               <div className="p-4 sm:p-6 lg:p-8" style={{ backgroundColor: wvModalColors.outerSectionBgColor }}>
                 <PlatformTutorialsSection
                   activeTenantId="main_portal_watch_videos"
-                  customTitle="شاهد شرح بالفيديو كيفية استخدام المنصة"
+                  lang={lang}
+                  customTitle={tr('شاهد شرح بالفيديو كيفية استخدام المنصة', lang)}
                   isMainPortalSection={true}
                   onBack={() => setIsWatchVideosOpen(false)}
                 />
@@ -1085,9 +1299,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
         <section className="bg-slate-900 text-white py-16 px-4 sm:px-6 lg:px-8 border-t border-slate-800">
           <div className="max-w-7xl mx-auto space-y-10">
             <div className="text-center max-w-2xl mx-auto space-y-2">
-              <h2 className="text-2xl sm:text-3xl font-black">{texts.pillarsTitle || 'ماذا تحصل كل جمعية عند إنشائها؟'}</h2>
+              <h2 className="text-2xl sm:text-3xl font-black">{tr(texts.pillarsTitle || 'ماذا تحصل كل جمعية عند إنشائها؟', lang)}</h2>
               <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                {texts.pillarsSubtitle || 'كل جمعية تنضم للمنصة تحصل تلقائياً على نسخة مستقلة كاملة من كافة وظائف قالب جمعية النور'}
+                {tr(texts.pillarsSubtitle || 'كل جمعية تنضم للمنصة تحصل تلقائياً على نسخة مستقلة كاملة من كافة وظائف قالب جمعية النور', lang)}
               </p>
             </div>
 
@@ -1097,9 +1311,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
                   <BarChart3 className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">{texts.pillar1Title || 'إدارة مالية شفافة بالكامل'}</h3>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar1Title || 'إدارة مالية شفافة بالكامل', lang)}</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  {texts.pillar1Desc || 'لوحة تحكم للمصاريف والمداخيل، إيصالات الدفع، إثباتات الفواتير، ومتابعة الرصيد المالي المباشر مع عزل تام عن سائر الجمعيات.'}
+                  {tr(texts.pillar1Desc || 'لوحة تحكم للمصاريف والمداخيل، إيصالات الدفع، إثباتات الفواتير، ومتابعة الرصيد المالي المباشر مع عزل تام عن سائر الجمعيات.', lang)}
                 </p>
               </div>
 
@@ -1108,9 +1322,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-teal-500/10 text-teal-400 flex items-center justify-center">
                   <Users className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">{texts.pillar2Title || 'سجلات الأعضاء والاشتراكات'}</h3>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar2Title || 'سجلات الأعضاء والاشتراكات', lang)}</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  {texts.pillar2Desc || 'استمارة تسجيل قابلة للتخصيص، نظام اشتراكات شهرية، وبطاقات عضوية ذكية قابلة للطباعة برمز QR.'}
+                  {tr(texts.pillar2Desc || 'استمارة تسجيل قابلة للتخصيص، نظام اشتراكات شهرية، وبطاقات عضوية ذكية قابلة للطباعة برمز QR.', lang)}
                 </p>
               </div>
 
@@ -1119,9 +1333,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center">
                   <ShieldCheck className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">{texts.pillar3Title || 'أدمن بدرجات وصلاحيات دقيقة'}</h3>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar3Title || 'أدمن بدرجات وصلاحيات دقيقة', lang)}</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  {texts.pillar3Desc || 'صاحب الجمعية (Super Admin) يمتلك الصلاحية الكاملة لإضافة أدمن من الدرجة الثانية مع تحديد الصلاحيات لكل قسم بشكل مستقل.'}
+                  {tr(texts.pillar3Desc || 'صاحب الجمعية (Super Admin) يمتلك الصلاحية الكاملة لإضافة أدمن من الدرجة الثانية مع تحديد الصلاحيات لكل قسم بشكل مستقل.', lang)}
                 </p>
               </div>
 
@@ -1130,9 +1344,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-400 flex items-center justify-center">
                   <HeartHandshake className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">{texts.pillar4Title || 'إنشاء حملات التبرع'}</h3>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar4Title || 'إنشاء حملات التبرع', lang)}</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  {texts.pillar4Desc || 'إمكانية إنشاء وإدارة حملات التبرع لتمويل المشاريع الخيرية وجمع المساهمات الداعمة بكل سهولة وشفافية من خلال لوحة التحكم الخاصة بكل جمعية.'}
+                  {tr(texts.pillar4Desc || 'إمكانية إنشاء وإدارة حملات التبرع لتمويل المشاريع الخيرية وجمع المساهمات الداعمة بكل سهولة وشفافية من خلال لوحة التحكم الخاصة بكل جمعية.', lang)}
                 </p>
               </div>
 
@@ -1141,9 +1355,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 text-indigo-400 flex items-center justify-center">
                   <FolderKanban className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">{texts.pillar5Title || 'عرض جميع الأعمال والأنشطة'}</h3>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar5Title || 'عرض جميع الأعمال والأنشطة', lang)}</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  {texts.pillar5Desc || 'قسم مخصص لعرض وتوثيق كافة الأعمال والأنشطة الخيرية والتنموية بالصور والتفاصيل أمام الزوار والمنخرطين بطريقة منظمة واحترافية تعزز الثقة.'}
+                  {tr(texts.pillar5Desc || 'قسم مخصص لعرض وتوثيق كافة الأعمال والأنشطة الخيرية والتنموية بالصور والتفاصيل أمام الزوار والمنخرطين بطريقة منظمة واحترافية تعزز الثقة.', lang)}
                 </p>
               </div>
 
@@ -1152,23 +1366,23 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
                   <Coins className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">{texts.pillar6Title || 'إستفادة من تبرعات مالية'}</h3>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar6Title || 'إستفادة من تبرعات مالية', lang)}</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  {texts.pillar6Desc || 'استفد من تبرعات مالية ومساهمات المنخرطين الجدد والمحسنين، واستقطب دعم القطاع الخاص والجالية المقيمة بالخارج، لبناء شراكات وتمويل مشاريعك الخيرية والتنموية وتحقيق أثر أكبر في المجتمع.'}
+                  {tr(texts.pillar6Desc || 'استفد من تبرعات مالية ومساهمات المنخرطين الجدد والمحسنين، واستقطب دعم القطاع الخاص والجالية المقيمة بالخارج، لبناء شراكات وتمويل مشاريعك الخيرية والتنموية وتحقيق أثر أكبر في المجتمع.', lang)}
                 </p>
               </div>
             </div>
 
-            {/* بانر زر «دعم المنصة» أسفل قسم الميزات مباشرة بتصميم بارز ومتناسق */}
+            {/* Support platform banner */}
             <div className="mt-8 p-6 bg-gradient-to-r from-orange-500/15 via-amber-500/10 to-orange-500/5 rounded-3xl border border-orange-500/30 flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div className="flex items-center gap-3 text-right">
+              <div className="flex items-center gap-3 text-start">
                 <div className="w-12 h-12 rounded-2xl bg-orange-500/20 text-orange-400 flex items-center justify-center shrink-0 border border-orange-500/30 shadow-inner">
                   <Heart className="w-6 h-6 fill-orange-500/30 text-orange-400 animate-pulse" />
                 </div>
                 <div>
-                  <h4 className="text-base font-black text-white">هل ترغب في المساهمة في تطوير ودعم المنصة؟</h4>
+                  <h4 className="text-base font-black text-white">{tr('هل ترغب في المساهمة في تطوير ودعم المنصة؟', lang)}</h4>
                   <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-                    مساهمتكم الكريمة تساعدنا على تطوير المنصة وتحسين خدماتها لخدمة الجمعيات والمجتمع بشكل أفضل.
+                    {tr('مساهمتكم الكريمة تساعدنا على تطوير المنصة وتحسين خدماتها لخدمة الجمعيات والمجتمع بشكل أفضل.', lang)}
                   </p>
                 </div>
               </div>
@@ -1180,7 +1394,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 className="shrink-0 px-8 py-3.5 bg-orange-500 hover:bg-orange-600 active:scale-95 text-white font-black text-sm rounded-2xl shadow-xl shadow-orange-500/30 hover:shadow-orange-500/50 transition-all flex items-center justify-center gap-2.5 cursor-pointer border border-orange-400/40"
               >
                 <Heart className="w-5 h-5 fill-white/20 text-white animate-pulse" />
-                <span>دعم المنصة</span>
+                <span>{tr('دعم المنصة', lang)}</span>
               </button>
             </div>
           </div>
@@ -1213,7 +1427,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 </div>
               )}
               <span className="font-bold text-slate-300 group-hover:text-emerald-400 transition-colors">
-                {platformIdentity?.platformName ? `${platformIdentity.platformName} - Smart Multi-Association Platform` : (texts.footerBrandName || 'SYOMAX منصة العمل الجمعوي - Smart Multi-Association Platform')}
+                {platformIdentity?.platformName
+                  ? `${tr(platformIdentity.platformName, lang)} - Smart Multi-Association Platform`
+                  : tr(texts.footerBrandName || 'SYOMAX منصة العمل الجمعوي - Smart Multi-Association Platform', lang)}
               </span>
             </div>
 
@@ -1224,14 +1440,18 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   type="button"
                   onClick={onOpenMasterAdmin}
                   className="text-xs text-emerald-400 hover:text-emerald-300 transition-colors flex items-center gap-1.5 cursor-pointer font-bold animate-fade-in"
-                  title="دخول إلى لوحة الإدارة"
+                  title={tr('دخول إلى لوحة الإدارة', lang)}
                 >
                   <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>دخول إلى لوحة الإدارة</span>
+                  <span>{tr('دخول إلى لوحة الإدارة', lang)}</span>
                 </button>
               )}
               <div className="text-slate-500 text-[11px]">
-                {texts.footerCopyrightText || `جميع الحقوق محفوظة © ${new Date().getFullYear()} • القالب المعتمد: جمعية النور للتنمية والتضامن`}
+                {lang === 'ar'
+                  ? (texts.footerCopyrightText || `جميع الحقوق محفوظة © ${new Date().getFullYear()} • القالب المعتمد: جمعية النور للتنمية والتضامن`)
+                  : lang === 'fr'
+                    ? `Tous droits réservés © ${new Date().getFullYear()} • Modèle certifié : Association Al-Nour`
+                    : `All rights reserved © ${new Date().getFullYear()} • Certified Template: Al-Nour Association`}
               </div>
             </div>
           </div>

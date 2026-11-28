@@ -16,16 +16,21 @@ import {
   Loader2,
   FileCheck
 } from 'lucide-react';
-import { FinancialOperation, ExpenseCategory, OperationType, Language, Member, PaymentMethodType } from '../types';
+import { FinancialOperation, ExpenseCategory, OperationType, Language, Member, PaymentMethodType, AssociationSettings } from '../types';
 import { translations } from '../translations';
 import { processInvoiceDocument, formatFileSize, OptimizedProofFile } from '../utils/documentOptimizer';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { tr } from '../i18n/tr';
+import { useLanguage } from '../context/LanguageContext';
 
 interface AddOperationModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (operation: Omit<FinancialOperation, 'id' | 'balanceAfter' | 'createdAt'>) => void;
   members: Member[];
-  lang: Language;
+  settings?: AssociationSettings;
+  lang?: Language;
 }
 
 export const AddOperationModal: React.FC<AddOperationModalProps> = ({
@@ -33,9 +38,16 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
   onClose,
   onSave,
   members,
-  lang,
+  settings,
+  lang: propLang,
 }) => {
+  const { language: ctxLang } = useLanguage();
+  const lang = propLang || ctxLang;
+  const isRtl = lang === 'ar';
   const t = translations[lang];
+  const assocCurrency = resolveAssociationCurrency(settings);
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
+  const currName = lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr;
 
   const [type, setType] = useState<OperationType>('expense');
   const [title, setTitle] = useState('');
@@ -66,7 +78,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
       const optimized = await processInvoiceDocument(file);
       setProofFile(optimized);
     } catch (err: any) {
-      setFileError(err?.message || 'تعذر معالجة الملف المرفوع. يرجى تجربة ملف آخر.');
+      setFileError(err?.message || tr('تعذر معالجة الملف المرفوع. يرجى تجربة ملف آخر.', lang));
     } finally {
       setIsProcessingFile(false);
     }
@@ -147,6 +159,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
         initial={{ opacity: 0, scale: 0.95, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 10 }}
+        dir={isRtl ? 'rtl' : 'ltr'}
         className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden my-auto"
       >
         {/* Header */}
@@ -212,7 +225,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder={type === 'expense' ? 'مثال: عملية تشجير وغرس 150 شجرة زيتون' : 'مثال: استخلاص واجب انخراط سنوي'}
+              placeholder={type === 'expense' ? tr('مثال: عملية تشجير وغرس 150 شجرة زيتون', lang) : tr('مثال: استخلاص واجب انخراط سنوي', lang)}
               className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
             />
           </div>
@@ -221,7 +234,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1.5">
-                {t.amount} *
+                {tr('المبلغ', lang)} ({currName}) *
               </label>
               <div className="relative">
                 <input
@@ -232,12 +245,17 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
                   value={amount}
                   onChange={(e) => setAmount(e.target.value === '' ? '' : Number(e.target.value))}
                   placeholder="2500"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm font-mono font-bold focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 pe-16 text-sm font-mono font-bold focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
                 />
-                <span className="absolute top-3 left-3 rtl:left-auto rtl:right-3 text-xs font-semibold text-slate-400 pointer-events-none">
-                  {t.currencyShort}
+                <span className="absolute top-3 end-3 text-xs font-semibold text-slate-500 pointer-events-none">
+                  {currLabel}
                 </span>
               </div>
+              {Number(amount) > 0 && (
+                <div className="text-[11px] text-slate-500 mt-1">
+                  <SmartAmount amount={Number(amount)} baseCurrencyCode={assocCurrency.code} lang={lang} layout="inline" />
+                </div>
+              )}
             </div>
 
             <div>
@@ -289,18 +307,18 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
           {/* Payment Method */}
           <div>
             <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1.5">
-              طريقة الدفع / الاستخلاص *
+              {tr('طريقة الدفع / الاستخلاص *', lang)}
             </label>
             <select
               value={paymentMethod}
               onChange={(e) => setPaymentMethod(e.target.value as PaymentMethodType)}
               className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
             >
-              <option value="bank_transfer">تحويل بنكي (Virement)</option>
-              <option value="cash">نقداً (Espèces)</option>
-              <option value="check">شيك بنكي (Chèque)</option>
-              <option value="online">دفع إلكتروني (En ligne)</option>
-              <option value="other">طريقة أخرى</option>
+              <option value="bank_transfer">{tr('تحويل بنكي (Virement)', lang)}</option>
+              <option value="cash">{tr('نقداً (Espèces)', lang)}</option>
+              <option value="check">{tr('شيك بنكي (Chèque)', lang)}</option>
+              <option value="online">{tr('دفع إلكتروني (En ligne)', lang)}</option>
+              <option value="other">{tr('طريقة أخرى', lang)}</option>
             </select>
           </div>
 
@@ -308,17 +326,17 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
           {type === 'income' && (
             <div>
               <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1.5">
-                ربط بالمنخرط (اختياري)
+                {tr('ربط بالمنخرط (اختياري)', lang)}
               </label>
               <select
                 value={memberId}
                 onChange={(e) => setMemberId(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
               >
-                <option value="">-- بدون تحديد منخرط --</option>
+                <option value="">{tr('-- بدون تحديد منخرط --', lang)}</option>
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.fullName} ({m.memberCode}) - {m.annualFee} {t.currencyShort}
+                    {m.fullName} ({m.memberCode}) - {m.annualFee} {currLabel}
                   </option>
                 ))}
               </select>
@@ -328,13 +346,13 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
           {/* Description */}
           <div>
             <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1.5">
-              وصف العملية والتفاصيل
+              {tr('وصف العملية والتفاصيل', lang)}
             </label>
             <textarea
               rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="اكتب تفاصيل التكلفة ومبرر الصرف أو مصدر المساهمة..."
+              placeholder={tr('اكتب تفاصيل التكلفة ومبرر الصرف أو مصدر المساهمة...', lang)}
               className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
             />
           </div>
@@ -344,10 +362,10 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs sm:text-sm font-bold text-slate-800 flex items-center gap-1.5">
                 <FileCheck className="w-4 h-4 text-emerald-600" />
-                <span>وثائق وفواتير الإثبات (رفع من الهاتف أو الحاسوب)</span>
+                <span>{tr('وثائق وفواتير الإثبات (رفع من الهاتف أو الحاسوب)', lang)}</span>
               </label>
               <span className="text-[11px] text-slate-500 font-medium bg-slate-100 px-2 py-0.5 rounded-md">
-                اختياري
+                {tr('اختياري', lang)}
               </span>
             </div>
 
@@ -385,8 +403,8 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
                 {isProcessingFile ? (
                   <div className="py-4 flex flex-col items-center justify-center gap-2">
                     <Loader2 className="w-8 h-8 text-emerald-600 animate-spin" />
-                    <p className="text-xs font-bold text-slate-700">جاري معالجة وتحسين جودة الوثيقة...</p>
-                    <span className="text-[11px] text-slate-500">الحفاظ على وضوح أرقام وتفاصيل الفاتورة</span>
+                    <p className="text-xs font-bold text-slate-700">{tr('جاري معالجة وتحسين جودة الوثيقة...', lang)}</p>
+                    <span className="text-[11px] text-slate-500">{tr('الحفاظ على وضوح أرقام وتفاصيل الفاتورة', lang)}</span>
                   </div>
                 ) : (
                   <div className="flex flex-col items-center justify-center gap-2">
@@ -395,15 +413,15 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
                     </div>
                     <div>
                       <p className="text-xs sm:text-sm font-bold text-slate-800">
-                        اضغط لاختيار صورة الفاتورة أو الوصل من جهازك
+                        {tr('اضغط لاختيار صورة الفاتورة أو الوصل من جهازك', lang)}
                       </p>
                       <p className="text-[11px] text-slate-500 mt-1 max-w-sm mx-auto">
-                        يدعم صور الوصولات والفواتير (JPG, PNG, WebP) ومستندات PDF الرسمية
+                        {tr('يدعم صور الوصولات والفواتير (JPG, PNG, WebP) ومستندات PDF الرسمية', lang)}
                       </p>
                     </div>
                     <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 shadow-2xs text-xs font-bold text-emerald-800 mt-1">
                       <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>اختيار ملف من الهاتف أو الحاسوب</span>
+                      <span>{tr('اختيار ملف من الهاتف أو الحاسوب', lang)}</span>
                     </div>
                   </div>
                 )}
@@ -418,7 +436,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
                       <div 
                         onClick={() => setIsPreviewModalOpen(true)}
                         className="relative w-16 h-16 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0 shadow-2xs cursor-pointer group"
-                        title="انقر للمعاينة الكاملة"
+                        title={tr('انقر للمعاينة الكاملة', lang)}
                       >
                         <img
                           src={proofFile.dataUrl}
@@ -433,7 +451,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
                       <div 
                         onClick={() => setIsPreviewModalOpen(true)}
                         className="w-16 h-16 rounded-xl bg-rose-100 text-rose-700 flex flex-col items-center justify-center shrink-0 border border-rose-200 shadow-2xs cursor-pointer hover:bg-rose-200 transition-colors"
-                        title="انقر للمعاينة الكاملة"
+                        title={tr('انقر للمعاينة الكاملة', lang)}
                       >
                         <FileText className="w-7 h-7" />
                         <span className="text-[10px] font-bold mt-0.5">PDF</span>
@@ -448,7 +466,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
                         </h5>
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-100/80 px-1.5 py-0.5 rounded-full shrink-0">
                           <CheckCircle2 className="w-3 h-3" />
-                          جاهز
+                          {tr('جاهز', lang)}
                         </span>
                       </div>
 
@@ -458,7 +476,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
                         </span>
                         {proofFile.originalSize > proofFile.size && (
                           <span className="text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded text-[10px] font-medium">
-                            تم تحسين الحجم مع الحفاظ على الوضوح
+                            {tr('تم تحسين الحجم مع الحفاظ على الوضوح', lang)}
                           </span>
                         )}
                       </div>
@@ -471,30 +489,30 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
                       type="button"
                       onClick={() => setIsPreviewModalOpen(true)}
                       className="p-2 rounded-xl text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold transition-colors flex items-center gap-1"
-                      title="معاينة الوثيقة"
+                      title={tr('معاينة الوثيقة', lang)}
                     >
                       <Eye className="w-3.5 h-3.5 text-emerald-600" />
-                      <span className="hidden sm:inline">معاينة</span>
+                      <span className="hidden sm:inline">{tr('معاينة', lang)}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={handleTriggerFileInput}
                       className="p-2 rounded-xl text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold transition-colors flex items-center gap-1"
-                      title="استبدال بملف آخر"
+                      title={tr('استبدال بملف آخر', lang)}
                     >
                       <RefreshCw className="w-3.5 h-3.5 text-slate-600" />
-                      <span>استبدال</span>
+                      <span>{tr('استبدال', lang)}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={handleRemoveProof}
                       className="p-2 rounded-xl text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-xs font-bold transition-colors flex items-center gap-1"
-                      title="حذف الوثيقة"
+                      title={tr('حذف الوثيقة', lang)}
                     >
                       <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                      <span>حذف</span>
+                      <span>{tr('حذف', lang)}</span>
                     </button>
                   </div>
                 </div>
@@ -538,18 +556,18 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
               exit={{ opacity: 0, scale: 0.95 }}
               className="relative max-w-3xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl p-4 space-y-3"
               onClick={(e) => e.stopPropagation()}
-              dir="rtl"
+              dir={isRtl ? 'rtl' : 'ltr'}
             >
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div className="flex items-center gap-2">
                   <FileCheck className="w-5 h-5 text-emerald-600" />
                   <div>
                     <h4 className="font-bold text-slate-900 text-sm">
-                      معاينة الوثيقة المرفقة: {proofFile.name}
+                      {tr('معاينة الوثيقة المرفقة:', lang)} {proofFile.name}
                     </h4>
                     <p className="text-[11px] text-slate-500">
-                      الحجم: {formatFileSize(proofFile.size)} • النوع:{' '}
-                      {proofFile.type === 'image' ? 'صورة' : 'مستند PDF'}
+                      {tr('الحجم:', lang)} {formatFileSize(proofFile.size)} • {tr('النوع:', lang)}{' '}
+                      {proofFile.type === 'image' ? tr('صورة', lang) : tr('مستند PDF', lang)}
                     </p>
                   </div>
                 </div>
@@ -582,14 +600,14 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
               {/* Bottom footer */}
               <div className="flex items-center justify-between pt-2">
                 <div className="text-xs text-slate-500">
-                  سيتم حفظ هذه الوثيقة وإرفاقها تلقائيًا بالعملية المالية.
+                  {tr('سيتم حفظ هذه الوثيقة وإرفاقها تلقائيًا بالعملية المالية.', lang)}
                 </div>
                 <button
                   type="button"
                   onClick={() => setIsPreviewModalOpen(false)}
                   className="px-4 py-2 bg-slate-900 text-white rounded-xl font-bold text-xs hover:bg-slate-800 transition-colors"
                 >
-                  إغلاق المعاينة
+                  {tr('إغلاق المعاينة', lang)}
                 </button>
               </div>
             </motion.div>

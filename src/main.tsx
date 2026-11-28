@@ -64,25 +64,35 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, E
 
   render() {
     if (this.state.hasError) {
+      const fbLang = getFallbackErrorLang();
+      const fbDir = fbLang === 'ar' ? 'rtl' : 'ltr';
       return (
         <div
-          dir="rtl"
+          dir={fbDir}
           className="min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center p-6 font-['Cairo',sans-serif]"
         >
           <div className="max-w-md w-full bg-white rounded-3xl border border-slate-200 shadow-xl p-8 text-center space-y-4">
             <div className="w-14 h-14 rounded-2xl bg-emerald-600 text-white font-black text-xl flex items-center justify-center mx-auto shadow-md">
               S
             </div>
-            <h1 className="text-xl font-black text-slate-900">SYOMAX منصة العمل الجمعوي</h1>
+            <h1 className="text-xl font-black text-slate-900">{tr('SYOMAX منصة العمل الجمعوي', fbLang)}</h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              حدث خطأ مؤقت أثناء تحميل بيانات الجلسة. اضغط على الزر أدناه لتحديث الواجهة فوراً.
+              {fbLang === 'fr'
+                ? 'Une erreur temporaire est survenue lors du chargement de la session. Cliquez ci-dessous pour actualiser.'
+                : fbLang === 'en'
+                ? 'A temporary error occurred while loading session data. Click below to reload immediately.'
+                : 'حدث خطأ مؤقت أثناء تحميل بيانات الجلسة. اضغط على الزر أدناه لتحديث الواجهة فوراً.'}
             </p>
             <button
               type="button"
               onClick={this.handleResetAndReload}
               className="w-full py-3 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-all cursor-pointer"
             >
-              تحديث وإعادة فتح المنصة
+              {fbLang === 'fr'
+                ? 'Actualiser et rouvrir la plateforme'
+                : fbLang === 'en'
+                ? 'Reload & Reopen Platform'
+                : 'تحديث وإعادة فتح المنصة'}
             </button>
           </div>
         </div>
@@ -92,6 +102,11 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, E
   }
 }
 
+import { CurrencyProvider } from './context/CurrencyContext';
+import { LanguageProvider, USER_LANGUAGE_OVERRIDE_KEY } from './context/LanguageContext';
+import { detectAutoVisitorLanguage } from './utils/languageEngine';
+import { tr } from './i18n/tr';
+
 let rootElement = document.getElementById('root');
 if (!rootElement) {
   rootElement = document.createElement('div');
@@ -99,10 +114,23 @@ if (!rootElement) {
   document.body.appendChild(rootElement);
 }
 
+// Localize error boundary cleanly using saved or auto-detected language
+const getFallbackErrorLang = () => {
+  try {
+    const saved = localStorage.getItem(USER_LANGUAGE_OVERRIDE_KEY);
+    if (saved === 'ar' || saved === 'fr' || saved === 'en') return saved;
+  } catch {}
+  return detectAutoVisitorLanguage();
+};
+
 createRoot(rootElement).render(
   <StrictMode>
     <RootErrorBoundary>
-      <App />
+      <CurrencyProvider>
+        <LanguageProvider>
+          <App />
+        </LanguageProvider>
+      </CurrencyProvider>
     </RootErrorBoundary>
   </StrictMode>
 );

@@ -4,6 +4,7 @@ import { X, ExternalLink, Download, FileText, Image as ImageIcon, Video as Video
 import { Language } from '../types';
 import { translations } from '../translations';
 import { VideoPlayer } from '../utils/videoUtils';
+import { tr } from '../i18n/tr';
 
 interface MediaViewerModalProps {
   isOpen: boolean;
@@ -29,7 +30,10 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   if (!isOpen || !mediaUrl) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/85 backdrop-blur-md">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/85 backdrop-blur-md"
+      dir={lang === 'ar' ? 'rtl' : 'ltr'}
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
@@ -47,9 +51,9 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
             <div>
               <h4 className="font-bold text-sm sm:text-base line-clamp-1">{title}</h4>
               <span className="text-xs text-slate-400">
-                {type === 'image' ? (lang === 'ar' ? 'معاينة صورة الإثبات' : 'Photo Proof') : ''}
-                {type === 'video' ? (lang === 'ar' ? 'فيديو توثيقي للنشاط' : 'Video Documentation') : ''}
-                {type === 'document' ? (lang === 'ar' ? 'فاتورة / وصل معتمد' : 'Verified Document') : ''}
+                {type === 'image' ? tr('معاينة صورة الإثبات', lang) : ''}
+                {type === 'video' ? tr('فيديو توثيقي للنشاط', lang) : ''}
+                {type === 'document' ? tr('فاتورة / وصل معتمد', lang) : ''}
               </span>
             </div>
           </div>
@@ -59,23 +63,24 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
               href={mediaUrl}
               download={title || 'document'}
               className="p-2 rounded-lg bg-slate-800 hover:bg-emerald-600 text-slate-300 hover:text-white transition-colors flex items-center gap-1 text-xs font-bold"
-              title="تحميل الملف"
+              title={tr('تحميل الملف', lang)}
             >
               <Download className="w-4 h-4" />
-              <span className="hidden sm:inline">تحميل</span>
+              <span className="hidden sm:inline">{tr('تحميل', lang)}</span>
             </a>
             <a
               href={mediaUrl}
               target="_blank"
               rel="noreferrer"
               className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors"
-              title="فتح في نافذة جديدة"
+              title={tr('فتح في نافذة جديدة', lang)}
             >
               <ExternalLink className="w-4 h-4" />
             </a>
             <button
               onClick={onClose}
               className="p-2 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white transition-colors"
+              title={tr('إغلاق', lang)}
             >
               <X className="w-5 h-5" />
             </button>
@@ -108,7 +113,9 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
               </div>
               <div>
                 <h3 className="font-bold text-base">{title}</h3>
-                <p className="text-xs text-slate-400 mt-1">مستند Word (DOC / DOCX) - جاهز للتحميل والاطلاع</p>
+                <p className="text-xs text-slate-400 mt-1">
+                  {tr('مستند Word (DOC / DOCX) - جاهز للتحميل والاطلاع', lang)}
+                </p>
               </div>
               <a
                 href={mediaUrl}
@@ -116,7 +123,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                 className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-all shadow-md"
               >
                 <Download className="w-4 h-4" />
-                <span>تحميل المستند الآن</span>
+                <span>{tr('تحميل المستند الآن', lang)}</span>
               </a>
             </div>
           ) : (

@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowRight, ArrowLeft, Store, Home } from 'lucide-react';
 import { Language } from '../types';
+import { useLanguage } from '../context/LanguageContext';
 
 interface BackToHomeButtonProps {
   onBack: () => void;
@@ -15,7 +16,7 @@ interface BackToHomeButtonProps {
 
 export const BackToHomeButton: React.FC<BackToHomeButtonProps> = ({
   onBack,
-  lang = 'ar',
+  lang: propLang,
   currentPageTitle,
   parentPageTitle,
   onParentClick,
@@ -23,6 +24,8 @@ export const BackToHomeButton: React.FC<BackToHomeButtonProps> = ({
   className = '',
   id = 'back-to-home-btn',
 }) => {
+  const { lang: ctxLang } = useLanguage();
+  const lang = propLang ?? ctxLang;
   const isRtl = lang === 'ar';
   const BackArrow = isRtl ? ArrowRight : ArrowLeft;
 

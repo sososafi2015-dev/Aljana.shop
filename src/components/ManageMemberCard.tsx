@@ -48,6 +48,7 @@ import {
   Language,
   MemberRegistrationField
 } from '../types';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 import { resolveEffectiveBankSettings } from '../storage';
 import { translations } from '../translations';
 import { initialMemberCardSettings } from '../initialData';
@@ -555,7 +556,8 @@ export const ManageMemberCard: React.FC<ManageMemberCardProps> = ({
     if (key === 'renewalDate') return member.renewalDate;
     if (key === 'annualFee') {
       const totalPaid = getMemberTotalPaidContributions(member);
-      return `${totalPaid.toLocaleString()} ${associationSettings.currency || 'د.م'}`;
+      const curr = getCurrencyLabel(resolveAssociationCurrency(associationSettings), lang);
+      return `${totalPaid.toLocaleString()} ${curr}`;
     }
     if (key === 'status') return member.status === 'active' ? (t.statusActive || 'نشط ومؤدى') : (t.statusPending || 'قيد التجديد');
     if (key === 'transparencyPledge') {
@@ -1030,7 +1032,7 @@ export const ManageMemberCard: React.FC<ManageMemberCardProps> = ({
                         {draftSettings.fields.find((f) => f.key === 'annualFee')?.labelAr || 'مبلغ الإشتراك والمساهمات'}
                       </span>
                       <span className={`text-xl font-extrabold ${currentTheme.primary} font-mono`}>
-                        {getMemberTotalPaidContributions(previewMember).toLocaleString()} {associationSettings.currency || 'د.م'}
+                        {getMemberTotalPaidContributions(previewMember).toLocaleString()} {getCurrencyLabel(resolveAssociationCurrency(associationSettings), lang)}
                       </span>
                     </div>
                   )}

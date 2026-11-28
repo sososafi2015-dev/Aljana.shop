@@ -297,6 +297,7 @@ export interface UIElementConfig {
   page?: 'home' | 'activities' | 'members' | 'ledger' | 'campaigns' | 'voting' | 'footer' | 'all';
   customContent?: UICustomContent;
   updatedAt?: string;
+  _gatewayMembersDefaultHiddenV2?: boolean;
 }
 
 export type MemberCardFieldType = 
@@ -592,6 +593,7 @@ export interface AssociationSettings {
   donationPresetAmounts?: number[]; // مبالغ التبرع السريعة الجاهزة (قابلة للإدارة والتعديل)
   enablePublicDonations?: boolean; // الاستفادة من التبرعات - ظهور بواجهة المنصة من أجل تلقي التبرعات (قسم «تبرع وشارك في مشاريع التنمية»)
   associationDomains?: string[]; // مجالات الجمعية (افتراضياً: ['جميع المجالات'])
+  defaultLanguage?: Language; // اللغة الافتراضية المعتمدة تلقائياً حسب دولة الجمعية
 }
 
 export const DEFAULT_DONATION_PRESETS: number[] = [
@@ -716,6 +718,7 @@ export interface AssociationTenant {
   country: string; // الدولة (e.g. "المغرب")
   city: string; // المدينة (e.g. "الدار البيضاء")
   currency?: SupportedCurrency; // العملة الرسمية المعتمدة تلقائياً حسب دولة الجمعية
+  defaultLanguage?: Language; // اللغة الافتراضية للجمعية حسب الدولة
   slug: string; // URL-safe identifier e.g. "nour"
   logoUrl?: string;
   bannerImageUrl?: string;

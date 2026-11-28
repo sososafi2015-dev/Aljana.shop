@@ -12,6 +12,7 @@ import {
   getCountryDisplayName,
   getCurrencyForCountry,
 } from '../utils/currencyEngine';
+import { getDefaultLanguageForCountry } from '../utils/languageEngine';
 
 function sendJson(res: ServerResponse, statusCode: number, data: any) {
   res.statusCode = statusCode;
@@ -77,17 +78,21 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
   const pathname = urlObj.pathname;
   const method = req.method || 'GET';
 
-  // 0. GET /api/geo/detect -> Detect visitor country and official currency
+  // 0. GET /api/geo/detect -> Detect visitor country, default language, and official currency
   if (method === 'GET' && pathname === '/api/geo/detect') {
     const { countryCode, source } = detectCountryFromRequestHeaders(req);
     const currency = getCurrencyForCountry(countryCode);
     const geoData = resolveCountryGeoData(countryCode);
+    const acceptLangHeader = String(req.headers['accept-language'] || '');
+    const defaultLanguage = getDefaultLanguageForCountry(countryCode, acceptLangHeader, true);
     sendJson(res, 200, {
       success: true,
       countryCode,
       countryNameAr: geoData?.nameAr || getCountryDisplayName(countryCode, 'ar'),
+      countryNameFr: geoData?.nameFr || getCountryDisplayName(countryCode, 'fr'),
       countryNameEn: geoData?.nameEn || getCountryDisplayName(countryCode, 'en'),
       flag: geoData?.flag || '🌐',
+      defaultLanguage,
       currencyCode: currency.code,
       currencyShortAr: currency.shortAr,
       currencyShortFr: currency.shortFr,
@@ -168,6 +173,7 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
       flag: c.flag,
       citiesCount: c.cities.length,
       currencyCode: getCurrencyForCountry(c.id).code,
+      defaultLanguage: getDefaultLanguageForCountry(c.id),
     }));
 
     sendJson(res, 200, {

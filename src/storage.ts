@@ -15,7 +15,7 @@ import {
 import { firestoreSyncService } from './services/firestoreSyncService';
 import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from './authSessionClient';
 import { normalizeAssociationDomains } from './utils/associationDomains';
-import { resolveAssociationCurrency } from './utils/currencyEngine';
+import { resolveAssociationCurrency, getCurrencyLabel } from './utils/currencyEngine';
 
 export const KEYS = {
   MEMBERS: 'chayef_assoc_members_v1',
@@ -2147,29 +2147,27 @@ export const saveGlobalRegistrationFieldsForAllTenants = async (
   }
 };
 
-export const getStoredUIElements = (tenantId?: string): UIElementConfig[] => {
-  const current = tenantId || getActiveTenantIdFromStorage();
-  const loaded = loadData<UIElementConfig[]>(getScopedKey(KEYS.UI_ELEMENTS, current), initialUIElements);
-  const cleanInitial = initialUIElements
-    .filter((el) => el.id !== 'pillars_section' && el.id !== 'gateway_financials')
-    .map((el) =>
-      el.id === 'current_financial_balance'
-        ? { ...el, enabled: true, visibleToNonMembers: false }
-        : el
-    );
-  if (!Array.isArray(loaded) || loaded.length === 0) return cleanInitial;
-
-  // Filter out any deprecated elements and ensure current_financial_balance is hidden from visitors
-  const normalized = loaded
+export const normalizeUIElementsGatewayMembers = (elements: UIElementConfig[]): UIElementConfig[] => {
+  return (Array.isArray(elements) ? elements : [])
     .filter((el) => el && el.id && el.id !== 'pillars_section' && el.id !== 'gateway_financials')
     .map((el) => {
       if (el.id === 'current_financial_balance') {
         return { ...el, enabled: true, visibleToNonMembers: false };
       }
+      if (el.id === 'gateway_members' && !el._gatewayMembersDefaultHiddenV2) {
+        return { ...el, enabled: false, _gatewayMembersDefaultHiddenV2: true };
+      }
       return el;
     });
+};
 
-  return normalized;
+export const getStoredUIElements = (tenantId?: string): UIElementConfig[] => {
+  const current = tenantId || getActiveTenantIdFromStorage();
+  const loaded = loadData<UIElementConfig[]>(getScopedKey(KEYS.UI_ELEMENTS, current), initialUIElements);
+  const cleanInitial = normalizeUIElementsGatewayMembers(initialUIElements);
+  if (!Array.isArray(loaded) || loaded.length === 0) return cleanInitial;
+
+  return normalizeUIElementsGatewayMembers(loaded);
 };
 export const getUIElementsTimestamp = (tenantId?: string): number => {
   try {
@@ -2191,11 +2189,15 @@ export const saveUIElements = (elements: UIElementConfig[], tenantId?: string, u
   const current = tenantId || getActiveTenantIdFromStorage();
   const cleanElements = elements
     .filter((el) => el && el.id !== 'pillars_section' && el.id !== 'gateway_financials')
-    .map((el) =>
-      el.id === 'current_financial_balance'
-        ? { ...el, enabled: true, visibleToNonMembers: false }
-        : el
-    );
+    .map((el) => {
+      if (el.id === 'current_financial_balance') {
+        return { ...el, enabled: true, visibleToNonMembers: false };
+      }
+      if (el.id === 'gateway_members' && !el._gatewayMembersDefaultHiddenV2) {
+        return { ...el, _gatewayMembersDefaultHiddenV2: true };
+      }
+      return el;
+    });
   saveData(getScopedKey(KEYS.UI_ELEMENTS, current), cleanElements);
   if (updateTimestamp) {
     setUIElementsTimestamp(Date.now(), current);
@@ -3285,8 +3287,10 @@ export const exportBackupJSON = () => {
 };
 
 // CSV Export for financials
-export const exportOperationsCSV = (operations: FinancialOperation[]) => {
-  const headers = ['رقم المعاملة', 'البيان', 'النوع', 'الفئة', 'المبلغ (د.م)', 'التاريخ', 'المسؤول'];
+export const exportOperationsCSV = (operations: FinancialOperation[], currencyLabel?: string) => {
+  const resolvedLabel =
+    currencyLabel || getCurrencyLabel(resolveAssociationCurrency(getStoredSettings()), 'ar');
+  const headers = ['رقم المعاملة', 'البيان', 'النوع', 'الفئة', `المبلغ (${resolvedLabel})`, 'التاريخ', 'المسؤول'];
   const rows = operations.map((op) => [
     `"${op.code}"`,
     `"${op.title.replace(/"/g, '""')}"`,

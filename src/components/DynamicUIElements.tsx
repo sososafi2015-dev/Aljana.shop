@@ -30,6 +30,10 @@ import {
 } from 'lucide-react';
 import { UIElementConfig, Language, AssociationSettings, FinancialOperation } from '../types';
 import { resolveEffectiveBankSettings } from '../storage';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency } from '../utils/currencyEngine';
+import { tr } from '../i18n/tr';
+import { getLocalizedCityName, getLocalizedText } from '../utils/languageEngine';
 
 interface DynamicUIElementsProps {
   category?: string;
@@ -139,14 +143,14 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white uppercase tracking-wider">
-                      إعلان هام
+                      {tr('إعلان هام', lang)}
                     </span>
                     <h4 className="font-bold text-slate-900 text-sm">
-                      {lang === 'ar' ? el.nameAr : lang === 'fr' ? el.nameFr : el.nameEn}
+                      {getLocalizedText(lang, el.nameAr, el.nameFr, el.nameEn)}
                     </h4>
                   </div>
                   <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                    {lang === 'ar' ? el.descriptionAr : lang === 'fr' ? el.descriptionFr : el.descriptionEn}
+                    {getLocalizedText(lang, el.descriptionAr, el.descriptionFr, el.descriptionEn)}
                   </p>
                 </div>
               </div>
@@ -156,7 +160,7 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                   style={{ backgroundColor: settings.themeColors?.primaryColor || '#059669' }}
                   className="hidden sm:flex px-4 py-2 rounded-xl text-white text-xs font-bold items-center gap-1.5 hover:opacity-90 transition-opacity flex-shrink-0 shadow-xs"
                 >
-                  <span>تبرع وشارك الآن</span>
+                  <span>{tr('تبرع وشارك الآن', lang)}</span>
                   {lang === 'ar' ? <ArrowLeft className="w-3.5 h-3.5" /> : <ArrowRight className="w-3.5 h-3.5" />}
                 </button>
               )}
@@ -184,8 +188,8 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                   <Heart className="w-5 h-5" />
                 </div>
                 <div>
-                  <span className="font-bold text-xs sm:text-sm text-slate-900 block">تبرع فوري</span>
-                  <span className="text-[10px] text-slate-500 block">دعم المشاريع الخيرية</span>
+                  <span className="font-bold text-xs sm:text-sm text-slate-900 block">{tr('تبرع فوري', lang)}</span>
+                  <span className="text-[10px] text-slate-500 block">{tr('دعم المشاريع الخيرية', lang)}</span>
                 </div>
               </button>
 
@@ -203,8 +207,8 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                   <UserPlus className="w-5 h-5" />
                 </div>
                 <div>
-                  <span className="font-bold text-xs sm:text-sm text-slate-900 block">تسجيل منخرط جديد</span>
-                  <span className="text-[10px] text-slate-500 block">عضوية وفضاء شخصي</span>
+                  <span className="font-bold text-xs sm:text-sm text-slate-900 block">{tr('تسجيل منخرط جديد', lang)}</span>
+                  <span className="text-[10px] text-slate-500 block">{tr('عضوية وفضاء شخصي', lang)}</span>
                 </div>
               </button>
 
@@ -216,8 +220,8 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                   <FileCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <span className="font-bold text-xs sm:text-sm text-slate-900 block">الكشف المالي</span>
-                  <span className="text-[10px] text-slate-500 block">استخراج تقرير موثق</span>
+                  <span className="font-bold text-xs sm:text-sm text-slate-900 block">{tr('الكشف المالي', lang)}</span>
+                  <span className="text-[10px] text-slate-500 block">{tr('استخراج تقرير موثق', lang)}</span>
                 </div>
               </button>
 
@@ -229,8 +233,8 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                   <FileSpreadsheet className="w-5 h-5" />
                 </div>
                 <div>
-                  <span className="font-bold text-xs sm:text-sm text-slate-900 block">سجل العمليات</span>
-                  <span className="text-[10px] text-slate-500 block">فواتير ووصولات حية</span>
+                  <span className="font-bold text-xs sm:text-sm text-slate-900 block">{tr('سجل العمليات', lang)}</span>
+                  <span className="text-[10px] text-slate-500 block">{tr('فواتير ووصولات حية', lang)}</span>
                 </div>
               </button>
             </div>
@@ -243,7 +247,7 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
               <div className="flex items-center gap-2">
                 <Award className="w-5 h-5 text-emerald-600" />
                 <h3 className="font-black text-slate-900 text-lg">
-                  {lang === 'ar' ? el.nameAr : lang === 'fr' ? el.nameFr : el.nameEn}
+                  {getLocalizedText(lang, el.nameAr, el.nameFr, el.nameEn)}
                 </h3>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -251,27 +255,27 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                   <span className="w-7 h-7 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold text-xs">
                     01
                   </span>
-                  <h4 className="font-bold text-slate-900 text-sm">العمل الإنساني والتكافل</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('العمل الإنساني والتكافل', lang)}</h4>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    تقديم المساعدات الميدانية المباشرة ورعاية الأسر الهشة وتوزيع المواد الغذائية والطبية.
+                    {tr('تقديم المساعدات الميدانية المباشرة ورعاية الأسر الهشة وتوزيع المواد الغذائية والطبية.', lang)}
                   </p>
                 </div>
                 <div className="p-4 rounded-2xl bg-blue-50/60 border border-blue-100 space-y-1.5">
                   <span className="w-7 h-7 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-xs">
                     02
                   </span>
-                  <h4 className="font-bold text-slate-900 text-sm">التربية والتشجيع الدراسي</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('التربية والتشجيع الدراسي', lang)}</h4>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    دعم تمدرس الأطفال، توفير المحافظ واللوازم المدرسية، ومحاربة الهدر المدرسي.
+                    {tr('دعم تمدرس الأطفال، توفير المحافظ واللوازم المدرسية، ومحاربة الهدر المدرسي.', lang)}
                   </p>
                 </div>
                 <div className="p-4 rounded-2xl bg-purple-50/60 border border-purple-100 space-y-1.5">
                   <span className="w-7 h-7 rounded-xl bg-purple-600 text-white flex items-center justify-center font-bold text-xs">
                     03
                   </span>
-                  <h4 className="font-bold text-slate-900 text-sm">الشفافية والحكامة المالية</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('الشفافية والحكامة المالية', lang)}</h4>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    نشر كل درهم يتم التبرع به أو صرفه مرفقاً بالوثيقة المحاسبية الرسمية لترسيخ الثقة.
+                    {tr('نشر كل درهم يتم التبرع به أو صرفه مرفقاً بالوثيقة المحاسبية الرسمية لترسيخ الثقة.', lang)}
                   </p>
                 </div>
               </div>
@@ -289,15 +293,15 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
               }}
             >
               <div className="relative z-10 flex flex-col sm:flex-row items-center justify-between gap-6">
-                <div className="space-y-2 text-center sm:text-start rtl:sm:text-right max-w-xl">
+                <div className="space-y-2 text-center sm:text-start max-w-xl">
                   <span className="px-3 py-1 rounded-full bg-white/20 text-white text-xs font-bold backdrop-blur-xs inline-block">
-                    انضم إلى عائلة الجمعية
+                    {tr('انضم إلى عائلة الجمعية', lang)}
                   </span>
                   <h3 className="text-xl sm:text-2xl font-black text-white">
-                    كن شريكاً في صناعة الأثر والخير المجتمعي
+                    {tr('كن شريكاً في صناعة الأثر والخير المجتمعي', lang)}
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
-                    تسجيل انخراطك يمنحك حق التصويت على القرارات، الاطلاع الكامل على السجلات، واستخراج بطاقة العضوية الرسمية.
+                    {tr('تسجيل انخراطك يمنحك حق التصويت على القرارات، الاطلاع الكامل على السجلات، واستخراج بطاقة العضوية الرسمية.', lang)}
                   </p>
                 </div>
                 <button
@@ -305,7 +309,7 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                   className="px-6 py-3 rounded-2xl bg-white text-slate-900 hover:bg-slate-100 font-bold text-xs sm:text-sm shadow-md transition-all flex items-center gap-2 flex-shrink-0 cursor-pointer"
                 >
                   <Users className="w-4 h-4 text-emerald-700" />
-                  <span>تقديم طلب الانخراط الآن</span>
+                  <span>{tr('تقديم طلب الانخراط الآن', lang)}</span>
                   {lang === 'ar' ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
                 </button>
               </div>
@@ -319,21 +323,23 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
               <div className="flex items-center gap-2">
                 <Building className="w-5 h-5 text-emerald-600" />
                 <h3 className="font-bold text-slate-900 text-base">
-                  {lang === 'ar' ? el.nameAr : lang === 'fr' ? el.nameFr : el.nameEn}
+                  {getLocalizedText(lang, el.nameAr, el.nameFr, el.nameEn)}
                 </h3>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-100">
                   <MapPin className="w-4 h-4 text-emerald-600 flex-shrink-0" />
                   <div>
-                    <span className="text-slate-400 block text-[10px]">المقر الرسمي:</span>
-                    <span className="font-bold text-slate-800">{settings.city || 'المغرب'}</span>
+                    <span className="text-slate-400 block text-[10px]">{tr('المقر الرسمي:', lang)}</span>
+                    <span className="font-bold text-slate-800">
+                      {getLocalizedCityName(settings.city, settings.country, lang) || tr('المغرب', lang)}
+                    </span>
                   </div>
                 </div>
                 <div className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-100">
                   <Phone className="w-4 h-4 text-blue-600 flex-shrink-0" />
                   <div>
-                    <span className="text-slate-400 block text-[10px]">الهاتف والواتساب:</span>
+                    <span className="text-slate-400 block text-[10px]">{tr('الهاتف والواتساب:', lang)}</span>
                     <span className="font-bold text-slate-800 font-mono" dir="ltr">
                       {settings.whatsapp || settings.phone || '+212 600-000000'}
                     </span>
@@ -342,7 +348,7 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                 <div className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-100">
                   <CreditCard className="w-4 h-4 text-purple-600 flex-shrink-0" />
                   <div>
-                    <span className="text-slate-400 block text-[10px]">الحساب البنكي (RIB):</span>
+                    <span className="text-slate-400 block text-[10px]">{tr('الحساب البنكي (RIB):', lang)}</span>
                     <span className="font-bold text-slate-800 font-mono text-[11px] truncate block max-w-[170px]">{resolveEffectiveBankSettings(settings).ribBank}</span>
                   </div>
                 </div>
@@ -359,14 +365,14 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                 <div className="flex items-center gap-2">
                   <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
                   <h3 className="font-bold text-slate-900 text-base">
-                    {lang === 'ar' ? el.nameAr : lang === 'fr' ? el.nameFr : el.nameEn}
+                    {getLocalizedText(lang, el.nameAr, el.nameFr, el.nameEn)}
                   </h3>
                 </div>
                 <button
                   onClick={() => setActiveTab('ledger')}
                   className="text-xs text-emerald-600 hover:text-emerald-700 font-bold flex items-center gap-1"
                 >
-                  <span>عرض السجل الكامل</span>
+                  <span>{tr('عرض السجل الكامل', lang)}</span>
                   {lang === 'ar' ? <ArrowLeft className="w-3.5 h-3.5" /> : <ArrowRight className="w-3.5 h-3.5" />}
                 </button>
               </div>
@@ -381,7 +387,12 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                     <div className="flex items-center gap-3">
                       <span className="text-slate-400 text-[11px] font-mono">{op.date}</span>
                       <span className={`font-mono font-black ${op.type === 'income' ? 'text-emerald-600' : 'text-rose-600'}`}>
-                        {op.type === 'income' ? '+' : '-'}{op.amount.toLocaleString()} د.م
+                        <SmartAmount
+                          amount={op.amount}
+                          baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                          lang={lang}
+                          sign={op.type === 'income' ? '+' : '-'}
+                        />
                       </span>
                     </div>
                   </div>
@@ -392,11 +403,11 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
         }
 
         // 2. Custom UI Element (dynamic card / banner created by admin)
-        const custom = el.customContent;
-        const title = custom?.titleAr || el.nameAr;
-        const body = custom?.bodyAr || el.descriptionAr;
-        const badge = custom?.badgeTextAr;
-        const btnText = custom?.buttonTextAr;
+        const custom = el.customContent as any;
+        const title = getLocalizedText(lang, custom?.titleAr || el.nameAr, custom?.titleFr || el.nameFr, custom?.titleEn || el.nameEn);
+        const body = getLocalizedText(lang, custom?.bodyAr || el.descriptionAr, custom?.bodyFr || el.descriptionFr, custom?.bodyEn || el.descriptionEn);
+        const badge = getLocalizedText(lang, custom?.badgeTextAr, custom?.badgeTextFr, custom?.badgeTextEn);
+        const btnText = getLocalizedText(lang, custom?.buttonTextAr, custom?.buttonTextFr, custom?.buttonTextEn);
         const btnAction = custom?.buttonAction || 'tab';
         const btnLink = custom?.buttonLink;
         const targetTab = custom?.targetTab || 'home';

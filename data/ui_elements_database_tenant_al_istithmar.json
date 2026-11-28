@@ -124,7 +124,8 @@
     "visibleToNonMembers": true,
     "order": 8,
     "iconName": "Users",
-    "_gatewayMembersDefaultHiddenV1": true
+    "_gatewayMembersDefaultHiddenV1": true,
+    "_gatewayMembersDefaultHiddenV2": true
   },
   {
     "id": "board_members",

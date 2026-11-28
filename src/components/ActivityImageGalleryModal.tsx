@@ -13,6 +13,7 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { Language } from '../types';
+import { tr } from '../i18n/tr';
 
 export interface GalleryImageItem {
   url: string;
@@ -35,30 +36,33 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
   onClose,
   images,
   initialIndex = 0,
-  activityTitle = 'توثيق النشاط الميداني',
+  activityTitle,
   activityDescription,
   lang = 'ar',
 }) => {
+  const resolvedActivityTitle = activityTitle || tr('توثيق النشاط الميداني', lang);
+
   // Normalize images array to uniform objects
   const normalizedImages = React.useMemo(() => {
+    const photoWord = tr('صورة', lang);
     return images
       .filter(Boolean)
       .map((item, idx) => {
         if (typeof item === 'string') {
           return {
             url: item,
-            title: `${activityTitle} - صورة ${idx + 1}`,
+            title: `${resolvedActivityTitle} - ${photoWord} ${idx + 1}`,
             description: activityDescription,
           };
         }
         return {
           url: item.url,
-          title: item.title || `${activityTitle} - صورة ${idx + 1}`,
+          title: item.title || `${resolvedActivityTitle} - ${photoWord} ${idx + 1}`,
           description: item.description || activityDescription,
         };
       })
       .filter((img) => img.url && img.url.trim().length > 0);
-  }, [images, activityTitle, activityDescription]);
+  }, [images, resolvedActivityTitle, activityDescription, lang]);
 
   const [currentIndex, setCurrentIndex] = useState(() => {
     if (initialIndex >= 0 && initialIndex < images.length) {
@@ -239,7 +243,7 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h3 className="font-bold text-sm sm:text-base text-white truncate max-w-[200px] sm:max-w-md">
-                {activityTitle}
+                {resolvedActivityTitle}
               </h3>
               {/* Image Counter (e.g. 3 / 12) */}
               <span className="px-2.5 py-0.5 rounded-full bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-mono text-xs font-bold shrink-0">
@@ -247,7 +251,7 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
               </span>
             </div>
             <p className="text-[11px] text-slate-400 truncate max-w-[220px] sm:max-w-lg hidden xs:block">
-              {currentImage.title || (isRTL ? 'معرض توثيق الأنشطة الميدانية' : 'Field Activity Photo Gallery')}
+              {currentImage.title || tr('معرض توثيق الأنشطة الميدانية', lang)}
             </p>
           </div>
         </div>
@@ -259,7 +263,7 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
             type="button"
             onClick={() => setZoomLevel((z) => (z >= 2.5 ? 1 : z + 0.5))}
             className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
-            title={zoomLevel > 1 ? (isRTL ? 'إعادة ضبط الحجم' : 'Reset Zoom') : (isRTL ? 'تكبير الصورة' : 'Zoom In')}
+            title={zoomLevel > 1 ? tr('إعادة ضبط الحجم', lang) : tr('تكبير الصورة', lang)}
           >
             {zoomLevel > 1 ? <ZoomOut className="w-4 h-4 text-emerald-400" /> : <ZoomIn className="w-4 h-4" />}
           </button>
@@ -269,7 +273,7 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
             type="button"
             onClick={() => setRotation((r) => (r + 90) % 360)}
             className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer hidden sm:flex"
-            title={isRTL ? 'تدوير الصورة' : 'Rotate'}
+            title={tr('تدوير الصورة', lang)}
           >
             <RotateCw className="w-4 h-4" />
           </button>
@@ -281,10 +285,10 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
             target="_blank"
             rel="noreferrer"
             className="p-2 rounded-xl bg-slate-800/80 hover:bg-emerald-600 text-slate-300 hover:text-white transition-colors flex items-center gap-1 text-xs font-bold cursor-pointer"
-            title={isRTL ? 'تحميل الصورة الأصلية' : 'Download Photo'}
+            title={tr('تحميل الصورة الأصلية', lang)}
           >
             <Download className="w-4 h-4" />
-            <span className="hidden md:inline">{isRTL ? 'تحميل' : 'Download'}</span>
+            <span className="hidden md:inline">{tr('تحميل', lang)}</span>
           </a>
 
           {/* Open in new tab */}
@@ -293,7 +297,7 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
             target="_blank"
             rel="noreferrer"
             className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer hidden sm:flex"
-            title={isRTL ? 'فتح الصورة في نافذة جديدة' : 'Open in New Tab'}
+            title={tr('فتح الصورة في نافذة جديدة', lang)}
           >
             <ExternalLink className="w-4 h-4" />
           </a>
@@ -303,11 +307,11 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
             type="button"
             id="close-activity-image-gallery"
             onClick={onClose}
-            className="p-2 sm:px-3 sm:py-2 rounded-xl bg-rose-600/90 hover:bg-rose-600 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-md cursor-pointer ml-1 rtl:ml-0 rtl:mr-1"
-            title={isRTL ? 'إغلاق عارض الصور (Esc)' : 'Close Gallery (Esc)'}
+            className="p-2 sm:px-3 sm:py-2 rounded-xl bg-rose-600/90 hover:bg-rose-600 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-md cursor-pointer ms-1"
+            title={tr('إغلاق عارض الصور (Esc)', lang)}
           >
             <X className="w-5 h-5" />
-            <span className="hidden sm:inline">{isRTL ? 'إغلاق' : 'Close'}</span>
+            <span className="hidden sm:inline">{tr('إغلاق', lang)}</span>
           </button>
         </div>
       </header>
@@ -329,8 +333,8 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
               handlePrev();
             }}
             className="absolute z-30 start-3 sm:start-6 top-1/2 -translate-y-1/2 w-11 h-11 sm:w-14 sm:h-14 rounded-full bg-black/60 hover:bg-emerald-600 border border-white/20 hover:border-emerald-500 text-white flex items-center justify-center transition-all shadow-xl backdrop-blur-md cursor-pointer active:scale-95 group focus:outline-hidden"
-            aria-label={isRTL ? 'الصورة السابقة' : 'Previous image'}
-            title={isRTL ? 'الصورة السابقة (السهم الأيمن)' : 'Previous photo'}
+            aria-label={tr('الصورة السابقة', lang)}
+            title={tr('الصورة السابقة', lang)}
           >
             {isRTL ? (
               <ChevronRight className="w-6 h-6 sm:w-8 sm:h-8 group-hover:scale-110 transition-transform" />
@@ -350,8 +354,8 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
               handleNext();
             }}
             className="absolute z-30 end-3 sm:end-6 top-1/2 -translate-y-1/2 w-11 h-11 sm:w-14 sm:h-14 rounded-full bg-black/60 hover:bg-emerald-600 border border-white/20 hover:border-emerald-500 text-white flex items-center justify-center transition-all shadow-xl backdrop-blur-md cursor-pointer active:scale-95 group focus:outline-hidden"
-            aria-label={isRTL ? 'الصورة الموالية' : 'Next image'}
-            title={isRTL ? 'الصورة الموالية (السهم الأيسر)' : 'Next photo'}
+            aria-label={tr('الصورة الموالية', lang)}
+            title={tr('الصورة الموالية', lang)}
           >
             {isRTL ? (
               <ChevronLeft className="w-6 h-6 sm:w-8 sm:h-8 group-hover:scale-110 transition-transform" />
@@ -417,7 +421,7 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
           <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none sm:hidden">
             <span className="px-3 py-1 rounded-full bg-black/60 backdrop-blur-md text-[11px] text-slate-300 border border-white/10 shadow-md flex items-center gap-1.5 font-medium">
               <Sparkles className="w-3 h-3 text-emerald-400" />
-              <span>{isRTL ? 'مرر بإصبعك للتنقل بين الصور' : 'Swipe to navigate photos'}</span>
+              <span>{tr('مرر بإصبعك للتنقل بين الصور', lang)}</span>
             </span>
           </div>
         )}
@@ -440,7 +444,7 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
                       ? 'border-emerald-500 ring-2 ring-emerald-500/40 scale-105 shadow-md'
                       : 'border-slate-700 opacity-60 hover:opacity-100 hover:border-slate-500'
                   }`}
-                  title={`${isRTL ? 'صورة' : 'Photo'} ${idx + 1}`}
+                  title={`${tr('صورة', lang)} ${idx + 1}`}
                 >
                   <img
                     src={img.url}
@@ -448,7 +452,7 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
                     className="w-full h-full object-cover"
                     loading="lazy"
                   />
-                  <span className="absolute bottom-0.5 right-0.5 text-[9px] font-mono font-bold bg-black/75 text-white px-1 rounded-xs">
+                  <span className="absolute bottom-0.5 end-0.5 text-[9px] font-mono font-bold bg-black/75 text-white px-1 rounded-xs">
                     {idx + 1}
                   </span>
                 </button>

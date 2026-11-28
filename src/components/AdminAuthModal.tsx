@@ -18,6 +18,8 @@ import { getStoredSubAdmins } from '../storage';
 import { firestoreSyncService } from '../services/firestoreSyncService';
 import { BOOTSTRAP_ADMIN_EMAIL, auth } from '../firebase';
 import { User, onAuthStateChanged } from 'firebase/auth';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
 
 interface AdminAuthModalProps {
   isOpen: boolean;
@@ -38,6 +40,8 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   lang,
   activeTenantId,
 }) => {
+  const { dir } = useLanguage();
+  const activeLang = lang;
   const [authMode, setAuthMode] = useState<'password' | 'firebase'>('password');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -50,7 +54,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
 
-  const t = translations[lang] as any;
+  const t = translations[activeLang] as any;
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -77,7 +81,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
       await firestoreSyncService.logout();
       setErrorMessage(null);
     } catch (err: any) {
-      setErrorMessage('تعذر تسجيل الخروج من Firebase: ' + (err?.message || ''));
+      setErrorMessage(tr('تعذر تسجيل الخروج من Firebase:', activeLang) + ' ' + (err?.message || ''));
     }
   };
 
@@ -89,30 +93,30 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
     const passTrimmed = firebasePassword.trim();
 
     if (!emailTrimmed) {
-      setErrorMessage('يرجى إدخال البريد الإلكتروني لحساب Firebase.');
+      setErrorMessage(tr('يرجى إدخال البريد الإلكتروني لحساب Firebase.', activeLang));
       return;
     }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(emailTrimmed)) {
-      setErrorMessage('صيغة البريد الإلكتروني غير صالحة. يرجى إدخال بريد إلكتروني صحيح (مثال: admin@gmail.com).');
+      setErrorMessage(tr('صيغة البريد الإلكتروني غير صالحة. يرجى إدخال بريد إلكتروني صحيح (مثال: admin@gmail.com).', activeLang));
       return;
     }
 
     if (!passTrimmed) {
-      setErrorMessage('يرجى إدخال كلمة المرور.');
+      setErrorMessage(tr('يرجى إدخال كلمة المرور.', activeLang));
       return;
     }
 
     if (passTrimmed.length < 6) {
-      setErrorMessage('كلمة المرور يجب أن تتكون من 6 أحرف أو أرقام على الأقل وفق معايير أمان Firebase.');
+      setErrorMessage(tr('كلمة المرور يجب أن تتكون من 6 أحرف أو أرقام على الأقل.', activeLang));
       return;
     }
 
     setIsSubmitting(true);
     try {
       let user: User;
-      const effectiveDisplayName = firebaseDisplayName.trim() || (emailTrimmed === BOOTSTRAP_ADMIN_EMAIL ? 'المسؤول العام' : 'مسؤول الجمعية');
+      const effectiveDisplayName = firebaseDisplayName.trim() || (emailTrimmed === BOOTSTRAP_ADMIN_EMAIL ? tr('المسؤول العام', activeLang) : tr('مسؤول الجمعية', activeLang));
 
       if (isRegisteringFirebase) {
         user = await firestoreSyncService.registerWithEmail(
@@ -124,7 +128,6 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
         try {
           user = await firestoreSyncService.loginWithEmail(emailTrimmed, passTrimmed);
         } catch (loginErr: any) {
-          // If user doesn't exist yet and it's the bootstrapped admin, offer smooth auto-setup
           if (loginErr?.code === 'auth/user-not-found' || loginErr?.code === 'auth/invalid-credential') {
             try {
               user = await firestoreSyncService.registerWithEmail(
@@ -146,7 +149,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
         const session: CurrentAdminSession = {
           id: user.uid,
           phone: '',
-          fullName: user.displayName || effectiveDisplayName || user.email || 'مسؤول النظام',
+          fullName: user.displayName || effectiveDisplayName || user.email || tr('مسؤول النظام', activeLang),
           role: isSuper ? 'main_admin' : 'secondary_admin',
           type: isSuper ? 'super_admin' : 'sub_admin',
           isMasterPlatformAdmin: isSuper,
@@ -160,23 +163,17 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
       console.error('Firebase Auth error:', err);
       const code = err?.code || '';
       if (code === 'auth/wrong-password') {
-        setErrorMessage('كلمة المرور غير صحيحة. يرجى التأكد وإعادة المحاولة.');
+        setErrorMessage(tr('كلمة المرور غير صحيحة. يرجى التأكد وإعادة المحاولة.', activeLang));
       } else if (code === 'auth/invalid-credential') {
-        setErrorMessage('بيانات الاعتماد غير صالحة. يرجى التأكد من صحة البريد الإلكتروني وكلمة المرور.');
+        setErrorMessage(tr('بيانات الدخول غير صحيحة.', activeLang));
       } else if (code === 'auth/user-not-found') {
-        setErrorMessage('لم يتم العثور على حساب مسجل بهذا البريد. يمكنك التبديل إلى «إنشاء حساب جديد في Firebase».');
+        setErrorMessage(tr('لم يتم العثور على أي حساب بهذه البيانات.', activeLang));
       } else if (code === 'auth/email-already-in-use') {
-        setErrorMessage('هذا البريد الإلكتروني مسجل بالفعل. يرجى التبديل إلى تسجيل الدخول.');
+        setErrorMessage(tr('لديك حساب بالفعل؟ تسجيل الدخول', activeLang));
       } else if (code === 'auth/weak-password') {
-        setErrorMessage('كلمة المرور ضعيفة جداً. يجب أن تحتوي على 6 أحرف على الأقل.');
-      } else if (code === 'auth/invalid-email') {
-        setErrorMessage('صيغة البريد الإلكتروني غير صالحة.');
-      } else if (code === 'auth/too-many-requests') {
-        setErrorMessage('تم حظر المحاولات مؤقتاً بسبب تكرار المحاولات الخاطئة. يرجى الانتظار دقيقة ثم إعادة المحاولة.');
-      } else if (code === 'auth/network-request-failed') {
-        setErrorMessage('فشل الاتصال بالإنترنت أو بخوادم Firebase. يرجى التحقق من الشبكة.');
+        setErrorMessage(tr('كلمة المرور يجب أن تتكون من 6 أحرف أو أرقام على الأقل.', activeLang));
       } else {
-        setErrorMessage(err?.message || 'تعذر إتمام عملية المصادقة عبر Firebase.');
+        setErrorMessage(tr(err?.message || 'حدث خطأ غير متوقع أثناء التحقق.', activeLang));
       }
     } finally {
       setIsSubmitting(false);
@@ -192,13 +189,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
     const cleanPass = password.trim();
     if (!cleanPass) {
-      setErrorMessage(
-        lang === 'ar' 
-          ? 'يرجى إدخال كلمة المرور للوصول إلى لوحة التحكم.' 
-          : lang === 'fr' 
-            ? 'Veuillez saisir le mot de passe.' 
-            : 'Please enter the password.'
-      );
+      setErrorMessage(tr('يرجى إدخال كلمة المرور.', activeLang));
       return;
     }
 
@@ -225,17 +216,17 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
         setErrorMessage(null);
         onSuccess(result.session);
       } else {
-        setErrorMessage(result.error || (lang === 'ar' ? 'بيانات الدخول غير صحيحة.' : 'Incorrect credentials.'));
+        setErrorMessage(tr(result.error || 'بيانات الدخول غير صحيحة.', activeLang));
       }
     } catch (err: any) {
-      setErrorMessage(err?.message || 'حدث خطأ غير متوقع أثناء التحقق.');
+      setErrorMessage(tr(err?.message || 'حدث خطأ غير متوقع أثناء التحقق.', activeLang));
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/75 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/75 backdrop-blur-xs" dir={dir}>
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -246,8 +237,8 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
         <div className="bg-gradient-to-r from-emerald-800 via-teal-800 to-slate-900 p-6 text-white text-center relative">
           <button
             onClick={onClose}
-            className="absolute top-4 left-4 rtl:left-auto rtl:right-4 p-1.5 rounded-full bg-white/10 hover:bg-white/20 transition-colors text-white"
-            aria-label="Close"
+            className="absolute top-4 end-4 p-1.5 rounded-full bg-white/10 hover:bg-white/20 transition-colors text-white"
+            aria-label={tr('إغلاق', activeLang)}
           >
             <X className="w-5 h-5" />
           </button>
@@ -256,9 +247,9 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             <Lock className="w-7 h-7 text-emerald-200" />
           </div>
           
-          <h3 className="text-xl font-bold tracking-tight">بوابة دخول الإدارة</h3>
+          <h3 className="text-xl font-bold tracking-tight">{tr('بوابة دخول الإدارة', activeLang)}</h3>
           <p className="text-emerald-200/90 text-xs mt-1">
-            أدخل اسم المستخدم وكلمة المرور المخصصة للوصول إلى لوحة التحكم
+            {tr('أدخل اسم المستخدم وكلمة المرور المخصصة للوصول إلى لوحة التحكم', activeLang)}
           </p>
         </div>
 
@@ -274,7 +265,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" />
-            <span>كلمة المرور الإدارية</span>
+            <span>{tr('كلمة المرور الإدارية', activeLang)}</span>
           </button>
           <button
             type="button"
@@ -286,7 +277,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             }`}
           >
             <Shield className="w-3.5 h-3.5 text-amber-500" />
-            <span>حساب Firebase السحابي</span>
+            <span>{tr('حساب Firebase السحابي', activeLang)}</span>
           </button>
         </div>
 
@@ -296,10 +287,10 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             <div className="space-y-3.5">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  اسم المستخدم
+                  {tr('اسم المستخدم', activeLang)}
                 </label>
                 <div className="relative">
-                  <UserIcon className="w-4 h-4 text-slate-400 absolute top-3.5 left-3.5 rtl:left-auto rtl:right-3.5 pointer-events-none" />
+                  <UserIcon className="w-4 h-4 text-slate-400 absolute top-3.5 start-3.5 pointer-events-none" />
                   <input
                     type="text"
                     value={username}
@@ -307,7 +298,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                       setUsername(e.target.value);
                       if (errorMessage) setErrorMessage(null);
                     }}
-                    placeholder="أدخل اسم المستخدم"
+                    placeholder={tr('أدخل اسم المستخدم', activeLang)}
                     autoFocus
                     disabled={isSubmitting}
                     className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 rounded-xl py-3 px-10 text-slate-800 text-sm font-medium transition-all outline-hidden"
@@ -317,10 +308,10 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  كلمة المرور
+                  {tr('كلمة المرور', activeLang)}
                 </label>
                 <div className="relative">
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute top-3.5 left-3.5 rtl:left-auto rtl:right-3.5 pointer-events-none" />
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute top-3.5 start-3.5 pointer-events-none" />
                   
                   <input
                     type={showPassword ? 'text' : 'password'}
@@ -338,7 +329,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     tabIndex={-1}
-                    className="absolute top-3.5 right-3.5 rtl:right-auto rtl:left-3.5 text-slate-400 hover:text-slate-600 transition-colors"
+                    className="absolute top-3.5 end-3.5 text-slate-400 hover:text-slate-600 transition-colors"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -348,14 +339,14 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
           ) : (
             <div className="space-y-3">
               <div className="bg-emerald-50 border border-emerald-200/80 rounded-xl p-2.5 text-xs text-emerald-800 flex items-center justify-between">
-                <span>قاعدة بيانات Cloud Firestore: <strong>نشطة</strong></span>
+                <span>{tr('قاعدة بيانات Cloud Firestore:', activeLang)} <strong>{tr('نشطة', activeLang)}</strong></span>
                 <span className="text-[10px] bg-emerald-200/70 text-emerald-900 font-bold px-2 py-0.5 rounded-full">us-west2</span>
               </div>
 
               {currentUser && (
                 <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 flex items-center justify-between">
                   <div>
-                    <span className="font-bold block">متصل حالياً بحساب Firebase:</span>
+                    <span className="font-bold block">{tr('متصل حالياً بحساب Firebase:', activeLang)}</span>
                     <span className="text-blue-700 font-mono text-[11px]">{currentUser.email}</span>
                   </div>
                   <button
@@ -363,7 +354,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                     onClick={handleFirebaseLogout}
                     className="px-2.5 py-1 bg-white border border-blue-300 hover:bg-blue-100 text-blue-800 rounded-lg text-xs font-bold transition-colors cursor-pointer"
                   >
-                    تسجيل الخروج
+                    {tr('تسجيل الخروج', activeLang)}
                   </button>
                 </div>
               )}
@@ -371,22 +362,22 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               {isRegisteringFirebase && (
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    الاسم الكامل أو صفة المسؤول
+                    {tr('الاسم الكامل أو صفة المسؤول', activeLang)}
                   </label>
                   <input
                     type="text"
                     value={firebaseDisplayName}
                     onChange={(e) => setFirebaseDisplayName(e.target.value)}
-                    placeholder="مثال: ذ. محمد العلوي (رئيس الجمعية)"
+                    placeholder={tr('الاسم الكامل أو صفة المسؤول', activeLang)}
                     disabled={isSubmitting}
-                    className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 rounded-xl py-2.5 px-3.5 text-slate-800 text-sm font-medium transition-all outline-hidden text-right"
+                    className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 rounded-xl py-2.5 px-3.5 text-slate-800 text-sm font-medium transition-all outline-hidden text-start"
                   />
                 </div>
               )}
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  البريد الإلكتروني لحساب Firebase
+                  {tr('البريد الإلكتروني لحساب Firebase', activeLang)}
                 </label>
                 <input
                   type="email"
@@ -397,17 +388,18 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                   }}
                   placeholder="example@gmail.com"
                   disabled={isSubmitting}
-                  className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 rounded-xl py-2.5 px-3.5 text-slate-800 text-sm font-medium transition-all outline-hidden text-left dir-ltr"
+                  dir="ltr"
+                  className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 rounded-xl py-2.5 px-3.5 text-slate-800 text-sm font-medium transition-all outline-hidden text-left"
                 />
               </div>
 
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-bold text-slate-700">
-                    كلمة المرور
+                    {tr('كلمة المرور', activeLang)}
                   </label>
                   <span className="text-[10px] text-slate-400">
-                    {isRegisteringFirebase ? '(6 خانات على الأقل)' : ''}
+                    {isRegisteringFirebase ? tr('(6 خانات على الأقل)', activeLang) : ''}
                   </span>
                 </div>
                 <div className="relative">
@@ -420,7 +412,8 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                     }}
                     placeholder="••••••••"
                     disabled={isSubmitting}
-                    className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 rounded-xl py-2.5 px-3.5 text-slate-800 text-sm font-medium transition-all outline-hidden text-left dir-ltr"
+                    dir="ltr"
+                    className="w-full bg-slate-50 border border-slate-300 focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 rounded-xl py-2.5 px-3.5 text-slate-800 text-sm font-medium transition-all outline-hidden text-left"
                   />
                   <button
                     type="button"
@@ -442,7 +435,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                   }}
                   className="text-emerald-700 hover:underline font-semibold cursor-pointer"
                 >
-                  {isRegisteringFirebase ? 'لديك حساب بالفعل؟ تسجيل الدخول' : 'إنشاء حساب جديد في Firebase'}
+                  {isRegisteringFirebase ? tr('لديك حساب بالفعل؟ تسجيل الدخول', activeLang) : tr('إنشاء حساب جديد في Firebase', activeLang)}
                 </button>
               </div>
             </div>
@@ -465,7 +458,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               onClick={onClose}
               className="flex-1 py-3 px-4 rounded-xl border border-slate-300 text-slate-700 font-semibold text-xs sm:text-sm hover:bg-slate-50 transition-colors"
             >
-              {t.cancel || 'إلغاء'}
+              {t.cancel || tr('إلغاء', activeLang)}
             </button>
             
             <button
@@ -476,10 +469,10 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               <Shield className="w-4 h-4" />
               <span>
                 {isSubmitting 
-                  ? 'جاري التحقق...' 
+                  ? tr('جاري التحقق...', activeLang)
                   : authMode === 'firebase'
-                    ? (isRegisteringFirebase ? 'إنشاء الحساب والدخول' : 'دخول بحساب Firebase')
-                    : 'دخول إلى لوحة التحكم'}
+                    ? (isRegisteringFirebase ? tr('إنشاء الحساب والدخول', activeLang) : tr('دخول بحساب Firebase', activeLang))
+                    : tr('دخول إلى لوحة التحكم', activeLang)}
               </span>
             </button>
           </div>

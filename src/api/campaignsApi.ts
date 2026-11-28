@@ -12,7 +12,9 @@ import {
   getActiveTenantIdFromStorage,
   recordDeletedCampaignId,
   getDeletedCampaignIds,
+  getStoredSettings,
 } from '../storage';
+import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import {
   saveGlobalContributionTypes,
   saveGlobalContributionTypesToServer,
@@ -499,6 +501,7 @@ export async function apiSubmitDonationContribution(payload: {
   receiptUrl?: string;
   tenantId?: string;
   associationId?: string;
+  source?: 'public_donation' | 'admin_manual';
 }): Promise<{
   success: boolean;
   message?: string;
@@ -510,6 +513,30 @@ export async function apiSubmitDonationContribution(payload: {
 }> {
   const targetTenant = payload.tenantId || payload.associationId || getActiveTenantIdFromStorage() || 'tenant_nour';
   const cleanProofUrl = (payload.proofImageUrl || payload.receiptUrl || '').trim() || undefined;
+
+  const storedTypes = getStoredContributionTypes(targetTenant);
+  const resolvedType = storedTypes.find((t) => t.id === payload.contributionTypeId);
+  const isFinancialContribution = resolvedType ? resolvedType.isFinancial !== false : true;
+
+  if (isFinancialContribution && payload.source !== 'admin_manual') {
+    const assocCurrency = resolveAssociationCurrency(getStoredSettings(targetTenant));
+    const minErr =
+      assocCurrency.code === 'MAD'
+        ? 'الحد الأدنى للتبرع هو 50 درهمًا.'
+        : `الحد الأدنى للتبرع هو 50 ${assocCurrency.nameAr}.`;
+    const rawAmount: unknown = payload.amount;
+    const isEmptyValue =
+      rawAmount === undefined ||
+      rawAmount === null ||
+      (typeof rawAmount === 'string' && rawAmount.trim() === '');
+    const numericAmount = Number(rawAmount);
+    if (isEmptyValue || !Number.isFinite(numericAmount) || numericAmount < 50) {
+      return {
+        success: false,
+        error: minErr,
+      };
+    }
+  }
 
   try {
     const res = await fetch(`/api/campaigns/contributions?tenantId=${encodeURIComponent(targetTenant)}`, {
@@ -578,9 +605,20 @@ export async function apiSubmitDonationContribution(payload: {
       isFinancial: true,
     };
 
-    const parsedAmount = Number(payload.amount) || 0;
-    if (matchedType.isFinancial && parsedAmount <= 0) {
-      return { success: false, error: 'يرجى إدخال مبلغ صحيح أكبر من صفر.' };
+    const parsedAmount = Number(payload.amount);
+    if (matchedType.isFinancial) {
+      const assocCurrency = resolveAssociationCurrency(getStoredSettings(targetTenant));
+      const minErr =
+        assocCurrency.code === 'MAD'
+          ? 'الحد الأدنى للتبرع هو 50 درهمًا.'
+          : `الحد الأدنى للتبرع هو 50 ${assocCurrency.nameAr}.`;
+      if (payload.source === 'admin_manual') {
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+          return { success: false, error: 'يرجى إدخال مبلغ صحيح أكبر من صفر.' };
+        }
+      } else if (!Number.isFinite(parsedAmount) || parsedAmount < 50) {
+        return { success: false, error: minErr };
+      }
     }
 
     const now = new Date();

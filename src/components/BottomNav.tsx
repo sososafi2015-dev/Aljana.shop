@@ -3,6 +3,7 @@ import { Layers, HeartHandshake, Users, TrendingUp, FileSpreadsheet, Settings, U
 import { UserRole, Language, UIElementConfig, Member, AssociationSettings } from '../types';
 import { translations } from '../translations';
 import { isSectionVisibleForUser } from '../utils/visibilityRules';
+import { tr } from '../i18n/tr';
 
 interface BottomNavProps {
   activeTab: string;
@@ -44,7 +45,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     { id: 'activities', elementId: 'nav_tab_activities', label: t.activities, icon: HeartHandshake },
     { id: 'members', elementId: 'nav_tab_members', label: t.members, icon: Users },
     { id: 'ledger', elementId: 'nav_tab_ledger', label: t.ledger, icon: FileSpreadsheet },
-    ...(loggedInMember ? [{ id: 'my-account', elementId: 'my-account', label: t.myAccount || 'حسابي', icon: User }] : []),
+    ...(loggedInMember ? [{ id: 'my-account', elementId: 'my-account', label: t.myAccount || tr('حسابي', lang), icon: User }] : []),
     ...(!loggedInMember && (role === 'admin' || isMasterPlatformAdmin) ? [{ id: 'admin', elementId: 'admin', label: t.adminPanel, icon: Settings }] : []),
   ];
 
@@ -101,20 +102,20 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 onClick={onRequestRegisterMember}
                 style={{ color: primaryColor }}
                 className="flex flex-col items-center justify-center py-1 px-1.5 rounded-xl transition-all font-semibold cursor-pointer"
-                title="تسجيل منخرط جديد"
+                title={tr('تسجيل منخرط جديد', lang)}
               >
                 <UserPlus className="w-5 h-5" style={{ color: primaryColor }} />
-                <span className="text-[10px] mt-0.5 whitespace-nowrap">انخراط</span>
+                <span className="text-[10px] mt-0.5 whitespace-nowrap">{tr('انخراط', lang)}</span>
               </button>
             )}
             {onRequestMemberLogin && (
               <button
                 onClick={onRequestMemberLogin}
                 className="flex flex-col items-center justify-center py-1 px-1.5 rounded-xl transition-all font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
-                title="تسجيل الدخول"
+                title={tr('تسجيل الدخول', lang)}
               >
                 <UserCheck className="w-5 h-5 text-slate-600" />
-                <span className="text-[10px] mt-0.5 whitespace-nowrap">دخول</span>
+                <span className="text-[10px] mt-0.5 whitespace-nowrap">{tr('دخول', lang)}</span>
               </button>
             )}
           </div>

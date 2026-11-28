@@ -18,9 +18,10 @@ import {
   Check,
   X
 } from 'lucide-react';
-import { AssociationTenant } from '../types';
+import { AssociationTenant, DonationCampaign } from '../types';
 import { getAllTenants } from '../tenantStorage';
-import { getStoredSettings } from '../storage';
+import { getStoredCampaigns, getStoredSettings } from '../storage';
+import { campaignsApi } from '../api/campaignsApi';
 import { DEFAULT_DONATIONS_COVER_IMAGE } from '../portalSettingsStorage';
 import {
   ASSOCIATION_DOMAIN_OPTIONS,
@@ -32,6 +33,18 @@ import {
   AD_CAMPAIGNS_EVENT,
   fetchAdCampaignsFromServer,
 } from '../adCampaignStorage';
+import { SmartAmount, VisitorCurrencySelector } from './SmartAmount';
+import { useCurrency } from '../context/CurrencyContext';
+import { resolveAssociationCurrency } from '../utils/currencyEngine';
+import { useLanguage } from '../context/LanguageContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import { tr } from '../i18n/tr';
+import {
+  getLocalizedAssociationName,
+  getLocalizedAssociationTagline,
+  getLocalizedCityName,
+  getLocalizedCountryName,
+} from '../utils/languageEngine';
 
 interface DonationProjectsPageProps {
   onBackToHome: () => void;
@@ -178,6 +191,22 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
       ? Math.max(0, Math.min(100, coverOverlayOpacity))
       : 80;
   const overlayAlpha = opacityPercent / 100;
+
+  const { visitorCurrency } = useCurrency();
+  const { lang, dir } = useLanguage();
+  const localizedCurrencyName =
+    lang === 'ar'
+      ? visitorCurrency.nameAr
+      : lang === 'fr'
+        ? visitorCurrency.nameFr || visitorCurrency.nameEn
+        : visitorCurrency.nameEn;
+  const [assocCampaignsMap, setAssocCampaignsMap] = useState<Record<string, DonationCampaign[]>>(() => {
+    const map: Record<string, DonationCampaign[]> = {};
+    for (const t of tenants) {
+      map[t.id] = getStoredCampaigns(t.id);
+    }
+    return map;
+  });
 
   // Filter States
   const [selectedCountry, setSelectedCountry] = useState<string>('');
@@ -326,6 +355,32 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
     };
   }, []);
 
+  // Hydrate campaigns for loaded tenants so funding goals & collected figures stay fresh
+  useEffect(() => {
+    if (tenants.length === 0) return;
+    let cancelled = false;
+    Promise.all(
+      tenants.map(async (t) => {
+        try {
+          const list = await campaignsApi.getCampaigns(t.id);
+          return [t.id, list] as const;
+        } catch {
+          return [t.id, getStoredCampaigns(t.id)] as const;
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, DonationCampaign[]> = {};
+      for (const [tid, list] of entries) {
+        next[tid] = list;
+      }
+      setAssocCampaignsMap(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tenants]);
+
   // Available countries derived from active associations
   const availableCountries = useMemo(() => {
     const countriesSet = new Set<string>();
@@ -385,10 +440,12 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
   const filteredDomainOptions = useMemo(() => {
     const normQuery = normalizeArabic(domainsSearchQuery);
     if (!normQuery) return availableDomainOptions;
-    return availableDomainOptions.filter((domain) =>
-      normalizeArabic(domain).includes(normQuery)
+    return availableDomainOptions.filter(
+      (domain) =>
+        normalizeArabic(domain).includes(normQuery) ||
+        normalizeArabic(tr(domain, lang)).includes(normQuery)
     );
-  }, [availableDomainOptions, domainsSearchQuery]);
+  }, [availableDomainOptions, domainsSearchQuery, lang]);
 
   const handleToggleDomain = (domain: string) => {
     setSelectedDomains((prev) =>
@@ -468,7 +525,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
   }, [tenants, selectedCountry, selectedCity, selectedDomains, searchQuery, campaignsVersion]);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col" dir="rtl">
+    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col" dir={dir}>
       {/* ================= STICKY TOP NAVIGATION BAR ================= */}
       <header className="bg-white/95 backdrop-blur-md border-b border-slate-200 sticky top-0 z-40 shadow-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-4">
@@ -479,27 +536,31 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
             </div>
             <div>
               <div className="text-base font-black text-slate-900 flex items-center gap-2">
-                <span>تبرع وشارك في مشاريع التنمية</span>
+                <span>{tr('تبرع وشارك في مشاريع التنمية', lang)}</span>
                 <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full text-[10px] font-black">
-                  بوابة النفع العام
+                  {tr('بوابة النفع العام', lang)}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 font-medium hidden sm:block">
-                استكشف مبادرات ومشاريع الجمعيات المعتمدة وساهم في صناعة الأثر الإيجابي
+                {tr('استكشف مبادرات ومشاريع الجمعيات المعتمدة وساهم في صناعة الأثر الإيجابي', lang)}
               </p>
             </div>
           </div>
 
-          {/* Return to Main Portal Button */}
-          <button
-            id="btn-back-to-home-portal"
-            onClick={onBackToHome}
-            className="px-4 py-2 sm:py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-xs sm:text-sm font-bold rounded-xl border border-slate-200 transition-all flex items-center gap-2 cursor-pointer active:scale-95 shadow-xs shrink-0"
-            title="العودة إلى الواجهة الرئيسية للمنصة"
-          >
-            <ArrowRight className="w-4 h-4 text-slate-600" />
-            <span>العودة للواجهة الرئيسية</span>
-          </button>
+          {/* Language Switcher, Currency Switcher & Return to Main Portal Button */}
+          <div className="flex items-center gap-2 shrink-0">
+            <LanguageSwitcher variant="light" compact id="btn-donations-language-switcher" />
+            <VisitorCurrencySelector lang={lang} variant="light" compact />
+            <button
+              id="btn-back-to-home-portal"
+              onClick={onBackToHome}
+              className="px-4 py-2 sm:py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-xs sm:text-sm font-bold rounded-xl border border-slate-200 transition-all flex items-center gap-2 cursor-pointer active:scale-95 shadow-xs shrink-0"
+              title={tr('العودة إلى الواجهة الرئيسية للمنصة', lang)}
+            >
+              <ArrowRight className="w-4 h-4 text-slate-600 ltr:rotate-180" />
+              <span>{tr('العودة للواجهة الرئيسية', lang)}</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -537,30 +598,33 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
             <div className="max-w-3xl space-y-4">
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-black shadow-sm backdrop-blur-md">
                 <Sparkles className="w-4 h-4 text-emerald-300" />
-                <span>دليل الجمعيات المعتمدة • التبرع والمساهمة المباشرة</span>
+                <span>{tr('دليل الجمعيات المعتمدة • التبرع والمساهمة المباشرة', lang)}</span>
               </div>
 
               <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-white leading-tight">
-                {customTitle || 'تبرع وشارك في مشاريع التنمية'}
+                {tr(customTitle || 'تبرع وشارك في مشاريع التنمية', lang)}
               </h1>
 
               <p className="text-sm sm:text-base text-slate-200 leading-relaxed max-w-2xl font-medium">
-                {customDescription ||
-                  'ساهم وشارك في الخير. تبرع وساهم في دعم مشاريع الجمعيات ومبادراتها الخيرية والتنموية، وكن جزءًا من صناعة أثر إيجابي في المجتمع.'}
+                {tr(
+                  customDescription ||
+                    'ساهم وشارك في الخير. تبرع وساهم في دعم مشاريع الجمعيات ومبادراتها الخيرية والتنموية، وكن جزءًا من صناعة أثر إيجابي في المجتمع.',
+                  lang
+                )}
               </p>
 
               <div className="pt-2 flex items-center flex-wrap gap-4 sm:gap-6 text-xs text-emerald-200">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span>تحويل مباشر لمشاريع الجمعيات</span>
+                  <span>{tr('تحويل مباشر لمشاريع الجمعيات', lang)}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span>شفافية رقمية وتوثيق ميداني</span>
+                  <span>{tr('شفافية رقمية وتوثيق ميداني', lang)}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span>تصفية ذكية حسب دولتك ومدينتك</span>
+                  <span>{tr('تصفية ذكية حسب دولتك ومدينتك', lang)}</span>
                 </div>
               </div>
             </div>
@@ -579,27 +643,35 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
               </div>
               <div>
                 <h2 className="text-sm sm:text-base font-black text-slate-900">
-                  البحث والتصفية الذكية للجمعيات والمشاريع
+                  {tr('البحث والتصفية الذكية للجمعيات والمشاريع', lang)}
                 </h2>
                 <p className="text-[11px] text-slate-500">
-                  تم تحديد دولتك تلقائيًا لتسهيل الوصول للمبادرات والجمعيات الأقرب إليك
+                  {tr('تم تحديد دولتك تلقائيًا لتسهيل الوصول للمبادرات والجمعيات الأقرب إليك', lang)}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 self-end lg:self-auto">
+            <div className="flex items-center flex-wrap gap-2 self-end lg:self-auto">
               {(selectedCity !== 'all' || selectedDomains.length > 0 || searchQuery.trim() !== '') && (
                 <button
                   onClick={handleResetFilters}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:text-emerald-700 bg-slate-100 hover:bg-emerald-50 transition-colors cursor-pointer"
-                  title="إعادة ضبط الفلاتر"
+                  title={tr('إعادة ضبط الفلاتر', lang)}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>إعادة ضبط</span>
+                  <span>{tr('إعادة ضبط', lang)}</span>
                 </button>
               )}
+              <span className="px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                {tr('عملة العرض:', lang)} {localizedCurrencyName} ({visitorCurrency.code})
+              </span>
               <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                {filteredAssociations.length} جمعية متاحة
+                {filteredAssociations.length}{' '}
+                {lang === 'ar'
+                  ? 'جمعية متاحة'
+                  : lang === 'fr'
+                    ? 'associations disponibles'
+                    : 'available associations'}
               </span>
             </div>
           </div>
@@ -611,7 +683,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
               <label htmlFor="donations-country-select" className="block text-[11px] font-black text-slate-700 mb-1.5">
                 <span className="flex items-center gap-1">
                   <Globe className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>فلتر الدولة (تحديد تلقائي):</span>
+                  <span>{tr('فلتر الدولة (تحديد تلقائي):', lang)}</span>
                 </span>
               </label>
               <div className="relative">
@@ -619,15 +691,15 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                   id="donations-country-select"
                   value={selectedCountry}
                   onChange={(e) => handleCountryChange(e.target.value)}
-                  className="w-full pl-3 pr-9 py-2.5 text-xs font-bold bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 rounded-xl outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-800 transition-all cursor-pointer shadow-xs appearance-none"
+                  className="w-full pe-3 ps-9 py-2.5 text-xs font-bold bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 rounded-xl outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-800 transition-all cursor-pointer shadow-xs appearance-none"
                 >
                   {availableCountries.map((c) => (
                     <option key={c} value={c}>
-                      {c} {c === selectedCountry ? '📍 (الدولة المحددة)' : ''}
+                      {getLocalizedCountryName(c, lang)} {c === selectedCountry ? `📍 ${tr('(الدولة المحددة)', lang)}` : ''}
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ChevronDown className="w-4 h-4 text-slate-400 absolute end-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
             </div>
 
@@ -636,7 +708,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
               <label htmlFor="donations-city-select" className="block text-[11px] font-black text-slate-700 mb-1.5">
                 <span className="flex items-center gap-1">
                   <MapPin className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>فلتر المدينة:</span>
+                  <span>{tr('فلتر المدينة:', lang)}</span>
                 </span>
               </label>
               <div className="relative">
@@ -644,25 +716,27 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                   id="donations-city-select"
                   value={selectedCity}
                   onChange={(e) => setSelectedCity(e.target.value)}
-                  className="w-full pl-3 pr-9 py-2.5 text-xs font-bold bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 rounded-xl outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-800 transition-all cursor-pointer shadow-xs appearance-none"
+                  className="w-full pe-3 ps-9 py-2.5 text-xs font-bold bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 rounded-xl outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-800 transition-all cursor-pointer shadow-xs appearance-none"
                 >
-                  <option value="all">كل المدن ({availableCities.length} مدينة)</option>
+                  <option value="all">
+                    {tr('كل المدن', lang)} ({availableCities.length})
+                  </option>
                   {availableCities.map((city) => (
                     <option key={city} value={city}>
-                      {city}
+                      {getLocalizedCityName(city, selectedCountry, lang)}
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ChevronDown className="w-4 h-4 text-slate-400 absolute end-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
             </div>
 
-            {/* 3. Association Domains Filter (Multi-select, strictly between City Filter and Name Search) */}
+            {/* 3. Association Domains Filter */}
             <div className="sm:col-span-1 lg:col-span-3 relative" ref={domainsDropdownRef}>
               <label htmlFor="donations-domains-filter-btn" className="block text-[11px] font-black text-slate-700 mb-1.5">
                 <span className="flex items-center gap-1">
                   <Tag className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>مجالات الجمعية:</span>
+                  <span>{tr('مجالات الجمعية:', lang)}</span>
                 </span>
               </label>
               <div className="relative">
@@ -672,9 +746,9 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                   onClick={() => setIsDomainsDropdownOpen((prev) => !prev)}
                   aria-expanded={isDomainsDropdownOpen}
                   aria-haspopup="listbox"
-                  className={`w-full py-2.5 pr-3.5 ${
-                    selectedDomains.length > 0 ? 'pl-14' : 'pl-9'
-                  } text-xs font-bold border rounded-xl outline-none transition-all cursor-pointer shadow-xs text-right flex items-center justify-between gap-2 ${
+                  className={`w-full py-2.5 ps-3.5 ${
+                    selectedDomains.length > 0 ? 'pe-14' : 'pe-9'
+                  } text-xs font-bold border rounded-xl outline-none transition-all cursor-pointer shadow-xs text-start flex items-center justify-between gap-2 ${
                     isDomainsDropdownOpen || selectedDomains.length > 0
                       ? 'bg-white border-emerald-500 ring-2 ring-emerald-500/15 text-slate-900'
                       : 'bg-slate-50 hover:bg-white border-slate-200 text-slate-800'
@@ -682,10 +756,14 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                 >
                   <span className="truncate">
                     {selectedDomains.length === 0
-                      ? `كل مجالات الجمعية (${availableDomainOptions.length} مجال)`
+                      ? `${lang === 'ar' ? 'كل مجالات الجمعية' : lang === 'fr' ? 'Tous les domaines' : 'All Domains'} (${availableDomainOptions.length})`
                       : selectedDomains.length === 1
-                      ? selectedDomains[0]
-                      : `تم تحديد ${selectedDomains.length} مجالات`}
+                      ? tr(selectedDomains[0], lang)
+                      : lang === 'ar'
+                        ? `تم تحديد ${selectedDomains.length} مجالات`
+                        : lang === 'fr'
+                          ? `${selectedDomains.length} domaines sélectionnés`
+                          : `${selectedDomains.length} domains selected`}
                   </span>
                 </button>
 
@@ -696,16 +774,16 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                       e.stopPropagation();
                       setSelectedDomains([]);
                     }}
-                    className="absolute left-8 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-600 p-0.5 rounded cursor-pointer transition-colors"
-                    title="إلغاء تحديد مجالات الجمعية"
-                    aria-label="إلغاء تحديد مجالات الجمعية"
+                    className="absolute end-8 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-600 p-0.5 rounded cursor-pointer transition-colors"
+                    title={tr('إلغاء تحديد مجالات الجمعية', lang)}
+                    aria-label={tr('إلغاء تحديد مجالات الجمعية', lang)}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
 
                 <ChevronDown
-                  className={`w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-200 ${
+                  className={`w-4 h-4 text-slate-400 absolute end-3 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-200 ${
                     isDomainsDropdownOpen ? 'rotate-180 text-emerald-600' : ''
                   }`}
                 />
@@ -715,22 +793,18 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                     id="donations-domains-dropdown-panel"
                     role="listbox"
                     aria-multiselectable="true"
-                    className="absolute top-full right-0 mt-2 w-full sm:min-w-[310px] max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-2xl shadow-xl z-50 overflow-hidden"
+                    className="absolute top-full start-0 mt-2 w-full sm:min-w-[310px] max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-2xl shadow-xl z-50 overflow-hidden"
                   >
                     <div className="p-2.5 border-b border-slate-100 bg-slate-50/80 space-y-2">
                       <div className="flex items-center justify-between gap-2 px-1">
                         <span className="text-[11px] font-black text-slate-700">
                           {selectedDomains.length === 0
-                            ? 'اختر مجالاً أو أكثر للتصفية'
-                            : `تم تحديد ${selectedDomains.length} ${
-                                selectedDomains.length === 1
-                                  ? 'مجال'
-                                  : selectedDomains.length === 2
-                                  ? 'مجالين'
-                                  : selectedDomains.length <= 10
-                                  ? 'مجالات'
-                                  : 'مجالاً'
-                              }`}
+                            ? tr('اختر مجالاً أو أكثر للتصفية', lang)
+                            : lang === 'ar'
+                              ? `تم تحديد ${selectedDomains.length} مجالات`
+                              : lang === 'fr'
+                                ? `${selectedDomains.length} sélectionné(s)`
+                                : `${selectedDomains.length} selected`}
                         </span>
                         {selectedDomains.length > 0 && (
                           <button
@@ -738,26 +812,26 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                             onClick={() => setSelectedDomains([])}
                             className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
                           >
-                            عرض الكل
+                            {tr('عرض الكل', lang)}
                           </button>
                         )}
                       </div>
 
                       <div className="relative">
-                        <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                           type="text"
                           value={domainsSearchQuery}
                           onChange={(e) => setDomainsSearchQuery(e.target.value)}
-                          placeholder="ابحث داخل مجالات الجمعية..."
-                          className="w-full bg-white border border-slate-200 rounded-xl py-1.5 pr-8 pl-7 text-xs text-slate-800 focus:border-emerald-500 outline-none placeholder:text-slate-400"
+                          placeholder={tr('ابحث داخل مجالات الجمعية...', lang)}
+                          className="w-full bg-white border border-slate-200 rounded-xl py-1.5 ps-8 pe-7 text-xs text-slate-800 focus:border-emerald-500 outline-none placeholder:text-slate-400"
                         />
                         {domainsSearchQuery && (
                           <button
                             type="button"
                             onClick={() => setDomainsSearchQuery('')}
-                            className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                            aria-label="مسح بحث المجالات"
+                            className="absolute end-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            aria-label={tr('مسح بحث المجالات', lang)}
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -768,7 +842,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                     <div className="max-h-64 overflow-y-auto p-1.5 space-y-1">
                       {filteredDomainOptions.length === 0 ? (
                         <div className="py-6 text-center text-xs text-slate-400 font-medium">
-                          لا توجد مجالات مطابقة لبحثك
+                          {tr('لا توجد مجالات مطابقة لبحثك', lang)}
                         </div>
                       ) : (
                         filteredDomainOptions.map((domain) => {
@@ -780,7 +854,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                               role="option"
                               aria-selected={isChecked}
                               onClick={() => handleToggleDomain(domain)}
-                              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-right text-xs transition-colors cursor-pointer ${
+                              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-start text-xs transition-colors cursor-pointer ${
                                 isChecked
                                   ? 'bg-emerald-50 text-emerald-900 font-bold'
                                   : 'hover:bg-slate-50 text-slate-700 font-medium'
@@ -795,7 +869,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                               >
                                 {isChecked && <Check className="w-3 h-3" />}
                               </span>
-                              <span className="flex-1 leading-snug">{domain}</span>
+                              <span className="flex-1 leading-snug">{tr(domain, lang)}</span>
                             </button>
                           );
                         })
@@ -811,7 +885,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
               <label htmlFor="donations-search-name-input" className="block text-[11px] font-black text-slate-700 mb-1.5">
                 <span className="flex items-center gap-1">
                   <Search className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>البحث باسم الجمعية (بحث فوري جزئي):</span>
+                  <span>{tr('البحث باسم الجمعية (بحث فوري جزئي):', lang)}</span>
                 </span>
               </label>
               <div className="relative">
@@ -820,15 +894,15 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="اكتب اسم الجمعية (مثال: النور، الأمل، أطلس، البر...)"
-                  className="w-full pl-9 pr-9 py-2.5 text-xs font-medium bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 rounded-xl outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 transition-all shadow-xs placeholder:text-slate-400"
+                  placeholder={tr('اكتب اسم الجمعية (مثال: النور، الأمل، أطلس، البر...)', lang)}
+                  className="w-full pe-9 ps-9 py-2.5 text-xs font-medium bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 rounded-xl outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 transition-all shadow-xs placeholder:text-slate-400"
                 />
-                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold px-1 py-0.5 rounded cursor-pointer"
+                    className="absolute end-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold px-1 py-0.5 rounded cursor-pointer"
                   >
                     ✕
                   </button>
@@ -840,21 +914,20 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
           {/* Active Selected Domains Pills */}
           {selectedDomains.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
-              <span className="text-[11px] font-bold text-slate-500 ml-1">
-                المجالات المحددة:
+              <span className="text-[11px] font-bold text-slate-500 me-1">
+                {tr('المجالات المحددة:', lang)}
               </span>
               {selectedDomains.map((domain) => (
                 <span
                   key={domain}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold"
                 >
-                  <span>{domain}</span>
+                  <span>{tr(domain, lang)}</span>
                   <button
                     type="button"
                     onClick={() => handleToggleDomain(domain)}
                     className="text-emerald-600 hover:text-rose-600 transition-colors cursor-pointer"
-                    aria-label={`إزالة ${domain}`}
-                    title={`إزالة ${domain}`}
+                    aria-label={tr(domain, lang)}
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -869,7 +942,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
           {isLoading ? (
             <div className="py-20 text-center bg-white rounded-3xl border border-slate-200 p-8 space-y-3">
               <div className="w-10 h-10 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto" />
-              <p className="text-xs font-bold text-slate-500">جاري تحميل الجمعيات والمشاريع التنموية المعتمدة...</p>
+              <p className="text-xs font-bold text-slate-500">{tr('جاري تحميل الجمعيات والمشاريع التنموية المعتمدة...', lang)}</p>
             </div>
           ) : filteredAssociations.length === 0 ? (
             /* ================= EMPTY STATE ================= */
@@ -882,15 +955,13 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
               </div>
               <div className="space-y-1">
                 <h3 className="text-base sm:text-lg font-black text-slate-800">
-                  لم يتم العثور على جمعيات مطابقة لبحثك.
+                  {tr('لم يتم العثور على جمعيات مطابقة لبحثك.', lang)}
                 </h3>
                 <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                  لا توجد جمعيات تطابق معايير التصفية الحالية (
-                  {selectedCountry && `الدولة: ${selectedCountry}`}
-                  {selectedCity !== 'all' && ` • المدينة: ${selectedCity}`}
-                  {selectedDomains.length > 0 && ` • المجالات: ${selectedDomains.join('، ')}`}
-                  {searchQuery && ` • البحث: "${searchQuery}"`}
-                  ).
+                  {selectedCountry ? `${getLocalizedCountryName(selectedCountry, lang)}` : ''}
+                  {selectedCity !== 'all' ? ` • ${getLocalizedCityName(selectedCity, selectedCountry, lang)}` : ''}
+                  {selectedDomains.length > 0 ? ` • ${selectedDomains.map((d) => tr(d, lang)).join(', ')}` : ''}
+                  {searchQuery ? ` • "${searchQuery}"` : ''}
                 </p>
               </div>
               <div className="pt-2">
@@ -899,7 +970,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-bold text-xs bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span>إعادة ضبط معايير البحث</span>
+                  <span>{tr('إعادة ضبط معايير البحث', lang)}</span>
                 </button>
               </div>
             </div>
@@ -909,6 +980,10 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
               {filteredAssociations.map((assoc) => {
                 const isTemplate = assoc.isTemplate || assoc.id === 'tenant_nour';
                 const activeCampaign = getAdCampaignForTenant(assoc.id);
+                const localizedAssocName = getLocalizedAssociationName(assoc, lang);
+                const localizedTagline = getLocalizedAssociationTagline(assoc, lang);
+                const localizedCity = getLocalizedCityName(assoc.city, assoc.country, lang);
+                const localizedCountry = getLocalizedCountryName(assoc.country, lang);
                 const stats = assoc.stats || {
                   membersCount: 12,
                   activitiesCount: 5,
@@ -935,37 +1010,37 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                           assoc.bannerImageUrl ||
                           'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=800&q=80'
                         }
-                        alt={assoc.name}
+                        alt={localizedAssocName}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover opacity-75 group-hover:scale-105 transition-transform duration-500"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-transparent" />
 
                       {/* Top Badges */}
-                      <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 z-10">
+                      <div className="absolute top-3 end-3 flex flex-wrap items-center gap-1.5 z-10">
                         {activeCampaign && (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-sm flex items-center gap-1 animate-in fade-in">
                             <Sparkles className="w-3 h-3 text-amber-200" />
-                            <span>{activeCampaign.title || 'مبادرة متميزة'}</span>
+                            <span>{tr(activeCampaign.title || 'مبادرة متميزة', lang)}</span>
                           </span>
                         )}
                         {isTemplate && !activeCampaign && (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white shadow-sm flex items-center gap-1">
                             <Award className="w-3 h-3" />
-                            <span>النموذج الأساسي</span>
+                            <span>{tr('النموذج الأساسي', lang)}</span>
                           </span>
                         )}
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 shadow-sm bg-emerald-600 text-white">
                           <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                          <span>جمعية نشطة</span>
+                          <span>{tr('جمعية نشطة', lang)}</span>
                         </span>
                       </div>
 
                       {/* Location Badge */}
-                      <div className="absolute bottom-3 right-3 text-white text-xs font-bold flex items-center gap-1.5 z-10 bg-black/40 backdrop-blur-sm px-2.5 py-1 rounded-lg">
+                      <div className="absolute bottom-3 start-3 text-white text-xs font-bold flex items-center gap-1.5 z-10 bg-black/40 backdrop-blur-sm px-2.5 py-1 rounded-lg">
                         <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         <span>
-                          {assoc.city}، {assoc.country}
+                          {localizedCity}, {localizedCountry}
                         </span>
                       </div>
                     </div>
@@ -975,13 +1050,16 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                       <div className="space-y-2">
                         {/* Name */}
                         <h3 className="text-base font-black text-slate-900 leading-snug group-hover:text-emerald-700 transition-colors">
-                          {assoc.name}
+                          {localizedAssocName}
                         </h3>
 
                         {/* Tagline / Mission */}
                         <p className="text-xs text-slate-500 leading-relaxed line-clamp-2 min-h-[36px]">
-                          {assoc.tagline ||
-                            'مبادرات خيرية، دعم الأسر المعوزة، وتنفيذ مشاريع تنموية مستدامة بالمنطقة.'}
+                          {tr(
+                            localizedTagline ||
+                              'مبادرات خيرية، دعم الأسر المعوزة، وتنفيذ مشاريع تنموية مستدامة بالمنطقة.',
+                            lang
+                          )}
                         </p>
                       </div>
 
@@ -989,38 +1067,112 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                       <div className="grid grid-cols-3 gap-2 py-2.5 px-3 bg-slate-50 rounded-2xl border border-slate-100 text-center">
                         <div>
                           <span className="text-[10px] text-slate-400 block font-medium">
-                            حملات التبرع
+                            {tr('حملات التبرع', lang)}
                           </span>
                           <span className="text-xs font-black text-emerald-700">
-                            {stats.campaignsCount ?? 2} حملات
+                            {stats.campaignsCount ?? 2}
                           </span>
                         </div>
                         <div className="border-x border-slate-200/80">
                           <span className="text-[10px] text-slate-400 block font-medium">
-                            الأنشطة
+                            {tr('الأنشطة', lang)}
                           </span>
                           <span className="text-xs font-black text-slate-700">
-                            {stats.activitiesCount ?? 5} أنشطة
+                            {stats.activitiesCount ?? 5}
                           </span>
                         </div>
                         <div>
                           <span className="text-[10px] text-slate-400 block font-medium">
-                            الأعضاء
+                            {tr('الأعضاء', lang)}
                           </span>
                           <span className="text-xs font-black text-slate-700">
-                            {stats.membersCount ?? 14} عضو
+                            {stats.membersCount ?? 14}
                           </span>
                         </div>
                       </div>
 
-                      {/* Owner Info */}
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 pt-2 border-t border-slate-100">
-                        <span className="font-bold text-slate-700 truncate max-w-[170px]">
-                          المسؤول: {assoc.ownerName || 'إدارة الجمعية'}
+                      {/* Reactive Financial & Campaign Targets Ribbon */}
+                      {(() => {
+                        const assocCurr = resolveAssociationCurrency(null, assoc);
+                        const assocCampaigns = (assocCampaignsMap[assoc.id] || getStoredCampaigns(assoc.id)).filter(
+                          (c) => c.isVisibleOnStore !== false && c.status !== 'paused'
+                        );
+                        const totalTarget = assocCampaigns.reduce((acc, c) => acc + (Number(c.targetAmount) || 0), 0);
+                        const totalCollected = assocCampaigns.reduce((acc, c) => acc + (Number(c.collectedAmount) || 0), 0);
+                        const totalBalance = Number(stats.totalBalance ?? 0);
+                        const hasCampaigns = totalTarget > 0 || totalCollected > 0;
+                        const pct = totalTarget > 0 ? Math.min(100, Math.round((totalCollected / totalTarget) * 100)) : 0;
+                        return (
+                          <div className="p-3 bg-emerald-50/40 rounded-2xl border border-emerald-200/70 space-y-2">
+                            <div className="grid grid-cols-3 gap-1.5 text-center">
+                              <div>
+                                <span className="text-[10px] text-slate-500 block font-medium">{tr('الرصيد', lang)}</span>
+                                <span className="text-[11px] font-black text-slate-900">
+                                  <SmartAmount
+                                    amount={totalBalance}
+                                    baseCurrencyCode={assocCurr.code}
+                                    lang={lang}
+                                    displayMode="visitor"
+                                    layout="stacked"
+                                    equivalentClassName="text-[9px] text-slate-500 mt-0.5"
+                                  />
+                                </span>
+                              </div>
+                              <div className="border-x border-emerald-200/70 px-1">
+                                <span className="text-[10px] text-slate-500 block font-medium">{tr('تم جمع', lang)}</span>
+                                <span className="text-[11px] font-black text-emerald-700">
+                                  <SmartAmount
+                                    amount={totalCollected}
+                                    baseCurrencyCode={assocCurr.code}
+                                    lang={lang}
+                                    displayMode="visitor"
+                                    layout="stacked"
+                                    equivalentClassName="text-[9px] text-emerald-700/75 mt-0.5"
+                                  />
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[10px] text-slate-500 block font-medium">{tr('هدف التمويل', lang)}</span>
+                                <span className="text-[11px] font-black text-amber-700">
+                                  <SmartAmount
+                                    amount={totalTarget}
+                                    baseCurrencyCode={assocCurr.code}
+                                    lang={lang}
+                                    displayMode="visitor"
+                                    layout="stacked"
+                                    equivalentClassName="text-[9px] text-amber-700/75 mt-0.5"
+                                  />
+                                </span>
+                              </div>
+                            </div>
+
+                            {hasCampaigns && (
+                              <div className="space-y-1">
+                                <div className="w-full h-1.5 bg-white rounded-full overflow-hidden border border-emerald-200/70">
+                                  <div
+                                    className="h-full bg-gradient-to-r from-emerald-600 to-teal-500 rounded-full transition-all duration-500"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* Owner & Official Currency Info */}
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 pt-2 border-t border-slate-100 gap-2">
+                        <span className="font-bold text-slate-700 truncate max-w-[160px]">
+                          {tr('المسؤول:', lang)} {assoc.ownerName || tr('إدارة الجمعية', lang)}
                         </span>
-                        <span className="px-2 py-0.5 rounded-md font-bold bg-emerald-50 text-emerald-800 text-[10px]">
-                          تبرع ومساهمة
-                        </span>
+                        {(() => {
+                          const assocCurr = resolveAssociationCurrency(null, assoc);
+                          return (
+                            <span className="px-2 py-0.5 rounded-md font-bold bg-emerald-50 text-emerald-800 border border-emerald-200/70 text-[10px] shrink-0">
+                              {lang === 'fr' ? 'Devise :' : lang === 'en' ? 'Currency:' : 'عملة الجمعية:'} {lang === 'ar' ? assocCurr.shortAr : assocCurr.code} ({assocCurr.code})
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       {/* Action CTA Buttons */}
@@ -1038,11 +1190,11 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                             }
                           }}
                           className="w-full py-2.5 px-3 rounded-xl font-black text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/20 shadow-xs active:scale-[0.98] select-none touch-manipulation"
-                          title={`تبرع الآن لمشاريع وحملات ${assoc.name}`}
-                          aria-label={`تبرع الآن لمشاريع وحملات ${assoc.name}`}
+                          title={`${tr('تبرع الآن', lang)} — ${localizedAssocName}`}
+                          aria-label={`${tr('تبرع الآن', lang)} — ${localizedAssocName}`}
                         >
                           <HeartHandshake className="w-3.5 h-3.5 text-amber-300" />
-                          <span>تبرع الآن</span>
+                          <span>{tr('تبرع الآن', lang)}</span>
                         </button>
 
                         <button
@@ -1058,12 +1210,12 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                               ? 'border-amber-200 text-amber-800 bg-amber-50 hover:bg-amber-100'
                               : 'border-slate-200 text-slate-700 bg-slate-50 hover:bg-slate-100'
                           }`}
-                          title={`تصفح مشاريع وحملات ${assoc.name}`}
-                          aria-label={`تصفح مشاريع وحملات ${assoc.name}`}
+                          title={`${tr('تصفح المشاريع', lang)} — ${localizedAssocName}`}
+                          aria-label={`${tr('تصفح المشاريع', lang)} — ${localizedAssocName}`}
                         >
                           <FolderHeart className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>تصفح المشاريع</span>
-                          <ArrowLeft className="w-3 h-3" />
+                          <span>{tr('تصفح المشاريع', lang)}</span>
+                          <ArrowLeft className="w-3 h-3 ltr:rotate-180" />
                         </button>
                       </div>
                     </div>
@@ -1076,13 +1228,13 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
 
         {/* Back to Home Portal Bottom Banner */}
         <div className="pt-6 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <span>SYOMAX منصة العمل الجمعوي • منظومة موحدة للتنمية والتضامن</span>
+          <span>{tr('SYOMAX منصة العمل الجمعوي • منظومة موحدة للتنمية والتضامن', lang)}</span>
           <button
             onClick={onBackToHome}
             className="inline-flex items-center gap-2 text-emerald-700 hover:text-emerald-800 font-bold cursor-pointer"
           >
-            <ArrowRight className="w-4 h-4" />
-            <span>الرجوع إلى الصفحة الرئيسية للمنصة</span>
+            <ArrowRight className="w-4 h-4 ltr:rotate-180" />
+            <span>{tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}</span>
           </button>
         </div>
       </main>

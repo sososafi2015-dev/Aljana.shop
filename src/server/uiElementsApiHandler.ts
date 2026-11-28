@@ -69,6 +69,11 @@ export function readUIElementsFromDisk(tenantId?: string | null): UIElementConfi
           merged.enabled = true;
           merged.visibleToNonMembers = false;
         }
+        if (merged.id === 'gateway_members' && !merged._gatewayMembersDefaultHiddenV2) {
+          merged.enabled = false;
+          merged._gatewayMembersDefaultHiddenV2 = true;
+          didMigrateElement = true;
+        }
         if (
           merged.id === 'gateway_ledger' &&
           merged.descriptionAr === 'زر وبطاقة الدخول إلى سجل الشفافية المباشر الموثق بالفواتير والوصولات'
@@ -105,11 +110,15 @@ export function writeUIElementsToDisk(
   const filePath = getUIElementsFile(cleanTenant);
   const cleaned = (Array.isArray(elements) ? elements : [])
     .filter((el) => el && el.id !== 'pillars_section' && el.id !== 'gateway_financials')
-    .map((el) =>
-      el.id === 'current_financial_balance'
-        ? { ...el, enabled: true, visibleToNonMembers: false }
-        : el
-    );
+    .map((el) => {
+      if (el.id === 'current_financial_balance') {
+        return { ...el, enabled: true, visibleToNonMembers: false };
+      }
+      if (el.id === 'gateway_members' && !el._gatewayMembersDefaultHiddenV2) {
+        return { ...el, _gatewayMembersDefaultHiddenV2: true };
+      }
+      return el;
+    });
   writeJsonFileAtomicSync(filePath, cleaned, 'ui_elements');
   uiElementsCloudReconcileCache.set(`ui_${cleanTenant}`, Date.now());
 

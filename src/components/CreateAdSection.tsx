@@ -49,6 +49,9 @@ import {
 } from '../adCampaignStorage';
 import { PaymentMethodModal } from './PaymentMethodModal';
 import { AdCampaignPreviewModal } from './AdCampaignPreviewModal';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
+import { formatLocalizedDate, getLocalizedAssociationName } from '../utils/languageEngine';
 
 interface CreateAdSectionProps {
   tenant: AssociationTenant;
@@ -61,16 +64,20 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
   onRefreshTenant,
   onNavigateToPublicDonations,
 }) => {
+  const { lang } = useLanguage();
+  const isRtl = lang === 'ar';
+  const assocName = getLocalizedAssociationName(tenant, lang) || tenant.name;
   const [paymentSettings, setPaymentSettings] = useState<PlatformPaymentSettings>(() => getPlatformPaymentSettings());
   const adFeeInfo = getAdCreationFeeForCountry(tenant.country, paymentSettings);
   
-  // Rate per month - strictly derived from central platform settings (الإدارة العامة للمنصة)
+  // Rate per month - strictly derived from central platform settings
   const monthlyRate = adFeeInfo.amount;
-  const currencySymbol = adFeeInfo.currency === 'MAD' ? 'درهم مغربي' : (adFeeInfo.currencyNameAr ? `${adFeeInfo.currencyNameAr} (${adFeeInfo.currency})` : adFeeInfo.currency);
+  const localizedCurrencyName = adFeeInfo.currencyNameAr ? tr(adFeeInfo.currencyNameAr, lang) : adFeeInfo.currency;
+  const currencySymbol = adFeeInfo.currency === 'MAD' ? tr('درهم مغربي', lang) : (adFeeInfo.currencyNameAr ? `${localizedCurrencyName} (${adFeeInfo.currency})` : adFeeInfo.currency);
   const currencyCode = adFeeInfo.currency;
 
   // Form states
-  const [campaignTitle, setCampaignTitle] = useState(`إعلان مشاريع ${tenant.name}`);
+  const [campaignTitle, setCampaignTitle] = useState(`${tr('إعلان مشاريع', lang)} ${assocName}`);
   const [monthsCount, setMonthsCount] = useState<number>(1);
   
   // Date calculation
@@ -202,7 +209,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
 
   const validateAndCalculateMonths = (startStr: string, endStr: string) => {
     if (!startStr || !endStr) {
-      setDateError('يرجى تحديد تاريخ البداية وتاريخ النهاية.');
+      setDateError(tr('يرجى تحديد تاريخ البداية وتاريخ النهاية.', lang));
       return;
     }
 
@@ -210,7 +217,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
     const end = new Date(endStr);
 
     if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-      setDateError('صيغة التاريخ غير صالحة.');
+      setDateError(tr('صيغة التاريخ غير صالحة.', lang));
       return;
     }
 
@@ -219,7 +226,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
     const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
 
     if (diffDays < 28) {
-      setDateError('مدة الإعلان يجب أن تكون بالشهور فقط، ولا يسمح النظام بإنشاء إعلان لمدة أقل من شهر واحد (30 يومًا على الأقل).');
+      setDateError(tr('مدة الإعلان يجب أن تكون بالشهور فقط، ولا يسمح النظام بإنشاء إعلان لمدة أقل من شهر واحد (30 يومًا على الأقل).', lang));
       return;
     }
 
@@ -244,7 +251,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
   const handleProceedToPayment = () => {
     if (dateError) return;
     if (monthsCount < 1) {
-      setDateError('الحد الأدنى لمدة الإعلان هو شهر واحد.');
+      setDateError(tr('الحد الأدنى لمدة الإعلان هو شهر واحد.', lang));
       return;
     }
     setSelectedPaymentMethodForModal(null);
@@ -287,7 +294,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
         ownerId: tenant.ownerId,
         ownerName: tenant.ownerName,
         ownerPhone: tenant.ownerPhone,
-        campaignTitle: campaignTitle.trim() || `إعلان مشاريع ${tenant.name}`,
+        campaignTitle: campaignTitle.trim() || `${tr('إعلان مشاريع', lang)} ${assocName}`,
         monthsCount,
         startDate: startDate || todayStr,
         endDate: calculatedEnd,
@@ -312,7 +319,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
 
   const openCorrectionModal = (req: AdCampaignRequest) => {
     setCorrectionModalReq(req);
-    setCorrectedTitle(req.campaignTitle || `إعلان مشاريع ${tenant.name}`);
+    setCorrectedTitle(req.campaignTitle || `${tr('إعلان مشاريع', lang)} ${assocName}`);
     setCorrectedMonths(req.monthsCount || 1);
     setCorrectedStart(req.startDate || todayStr);
     setCorrectedEnd(req.endDate || todayStr);
@@ -348,60 +355,60 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
   };
 
   return (
-    <div className="space-y-8 animate-fade-in text-slate-800" dir="rtl">
+    <div className="space-y-8 animate-fade-in text-slate-800" dir={isRtl ? 'rtl' : 'ltr'}>
       
       {/* Top Header Card */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-l from-indigo-900 via-indigo-800 to-slate-900 text-white p-6 sm:p-8 shadow-xl border border-indigo-700/40">
-        <div className="absolute top-0 left-0 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none -translate-x-1/2 -translate-y-1/2" />
-        <div className="absolute bottom-0 right-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none translate-x-1/3 translate-y-1/3" />
+        <div className="absolute top-0 start-0 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none -translate-x-1/2 -translate-y-1/2" />
+        <div className="absolute bottom-0 end-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none translate-x-1/3 translate-y-1/3" />
 
         <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/30 border border-indigo-400/30 text-indigo-200 text-xs font-semibold backdrop-blur-md">
               <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              <span>خدمة الترويج والظهور المميز للمشاريع</span>
+              <span>{tr('خدمة الترويج والظهور المميز للمشاريع', lang)}</span>
             </div>
             
             <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-3">
               <Megaphone className="w-7 h-7 sm:w-8 sm:h-8 text-amber-400 shrink-0" />
-              إنشاء إعلان
+              {tr('إنشاء إعلان', lang)}
             </h1>
             
             <p className="text-sm sm:text-base text-indigo-100/90 leading-relaxed font-medium">
-              سيتم إظهار جمعيتك في الصفحة الأولى بواجهة المنصة في قسم تلقي التبرعات.
+              {tr('سيتم إظهار جمعيتك في الصفحة الأولى بواجهة المنصة في قسم تلقي التبرعات.', lang)}
             </p>
           </div>
 
           {/* Quick Stat / Action Badge */}
           {activeCampaign ? (
-            <div className="bg-emerald-950/80 border border-emerald-500/40 rounded-2xl p-4 sm:p-5 backdrop-blur-md text-right shrink-0 w-full md:w-auto shadow-lg">
+            <div className="bg-emerald-950/80 border border-emerald-500/40 rounded-2xl p-4 sm:p-5 backdrop-blur-md text-start shrink-0 w-full md:w-auto shadow-lg">
               <div className="flex items-center gap-2 text-emerald-300 text-xs font-bold mb-1">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-                حملة إعلانية نشطة حالياً
+                {tr('حملة إعلانية نشطة حالياً', lang)}
               </div>
               <p className="text-white font-bold text-sm truncate max-w-xs">{activeCampaign.title}</p>
               <div className="text-xs text-emerald-200/80 mt-1 flex items-center gap-2">
-                <span>تنتهي في: {new Date(activeCampaign.endDate).toLocaleDateString('ar-MA')}</span>
+                <span>{tr('تنتهي في:', lang)} {formatLocalizedDate(activeCampaign.endDate, lang)}</span>
               </div>
             </div>
           ) : pendingPayment ? (
-            <div className="bg-amber-950/80 border border-amber-500/40 rounded-2xl p-4 sm:p-5 backdrop-blur-md text-right shrink-0 w-full md:w-auto shadow-lg">
+            <div className="bg-amber-950/80 border border-amber-500/40 rounded-2xl p-4 sm:p-5 backdrop-blur-md text-start shrink-0 w-full md:w-auto shadow-lg">
               <div className="flex items-center gap-2 text-amber-300 text-xs font-bold mb-1">
                 <Clock className="w-3.5 h-3.5 animate-spin" />
-                طلب إعلان قيد التحقق من الدفع
+                {tr('طلب إعلان قيد التحقق من الدفع', lang)}
               </div>
-              <p className="text-white font-bold text-sm">مرجع: {pendingPayment.transactionReference}</p>
-              <span className="text-xs text-amber-200/80 block mt-1">بانتظار تأكيد الإدارة العامة لتفعيل الظهور</span>
+              <p className="text-white font-bold text-sm">{tr('مرجع:', lang)} {pendingPayment.transactionReference}</p>
+              <span className="text-xs text-amber-200/80 block mt-1">{tr('بانتظار تأكيد الإدارة العامة لتفعيل الظهور', lang)}</span>
             </div>
           ) : (
-            <div className="bg-white/10 border border-white/20 rounded-2xl p-4 sm:p-5 backdrop-blur-md text-right shrink-0 w-full md:w-auto">
-              <div className="text-xs text-indigo-200 font-semibold mb-0.5">سعر الإعلان الشهري المعتمد:</div>
+            <div className="bg-white/10 border border-white/20 rounded-2xl p-4 sm:p-5 backdrop-blur-md text-start shrink-0 w-full md:w-auto">
+              <div className="text-xs text-indigo-200 font-semibold mb-0.5">{tr('سعر الإعلان الشهري المعتمد:', lang)}</div>
               <div className="text-xl sm:text-2xl font-black text-amber-300 font-mono">
-                {monthlyRate} {currencySymbol} <span className="text-xs text-indigo-200 font-normal">/ شهر</span>
+                {monthlyRate} {currencySymbol} <span className="text-xs text-indigo-200 font-normal">/ {tr('شهر', lang)}</span>
               </div>
               <div className="text-[10px] text-amber-200/90 font-medium mt-1 flex items-center gap-1">
                 <Lock className="w-3 h-3 text-amber-300 inline shrink-0" />
-                <span>محدد ومعتمد من الإدارة العامة للمنصة</span>
+                <span>{tr('محدد ومعتمد من الإدارة العامة للمنصة', lang)}</span>
               </div>
             </div>
           )}
@@ -414,7 +421,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               className="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-black text-xs sm:text-sm shadow-xl flex items-center justify-center gap-2 transition-all cursor-pointer border border-amber-300/50 shrink-0 hover:scale-[1.02]"
             >
               <Eye className="w-4 h-4 text-amber-100" />
-              <span>👁 مشاهدة الحملة الإعلانية</span>
+              <span>{tr('مشاهدة الحملة الإعلانية', lang)}</span>
             </button>
           )}
         </div>
@@ -427,14 +434,14 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
             <div>
               <div className="flex items-center gap-2">
-                <h4 className="font-bold text-emerald-900 text-sm">تمت الموافقة على الحملة الإعلانية وتفعيل الظهور بنجاح</h4>
-                <span className="px-2.5 py-0.5 rounded-full bg-emerald-200 text-emerald-900 text-[10px] font-black">معتمد ونشط</span>
+                <h4 className="font-bold text-emerald-900 text-sm">{tr('تمت الموافقة على الحملة الإعلانية وتفعيل الظهور بنجاح', lang)}</h4>
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-200 text-emerald-900 text-[10px] font-black">{tr('معتمد ونشط', lang)}</span>
               </div>
               <p className="text-xs text-emerald-800 mt-1 leading-relaxed">
-                تم اعتماد وتدشين حملتكم الإعلانية <strong>«{approvedRequest.campaignTitle}»</strong> بنجاح. تظهر جمعيتكم الآن في مقدمة الجمعيات في الصفحة الأولى بقسم تبرع وشارك في مشاريع التنمية.
+                {tr('تم اعتماد وتدشين حملتكم الإعلانية بنجاح:', lang)} <strong>«{approvedRequest.campaignTitle}»</strong>. {tr('تظهر جمعيتكم الآن في مقدمة الجمعيات في الصفحة الأولى بقسم تبرع وشارك في مشاريع التنمية.', lang)}
               </p>
               <div className="text-[11px] text-emerald-700/80 mt-1 font-mono">
-                الفترة النشطة: {approvedRequest.startDate ? new Date(approvedRequest.startDate).toLocaleDateString('ar-MA') : '—'} إلى {approvedRequest.endDate ? new Date(approvedRequest.endDate).toLocaleDateString('ar-MA') : '—'}
+                {tr('الفترة النشطة:', lang)} {approvedRequest.startDate ? formatLocalizedDate(approvedRequest.startDate, lang) : '—'} — {approvedRequest.endDate ? formatLocalizedDate(approvedRequest.endDate, lang) : '—'}
               </div>
             </div>
           </div>
@@ -445,7 +452,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs shrink-0 flex items-center gap-1.5 shadow transition-all cursor-pointer"
             >
               <Eye className="w-4 h-4" />
-              <span>👁 مشاهدة الحملة الإعلانية</span>
+              <span>{tr('مشاهدة الحملة الإعلانية', lang)}</span>
             </button>
             {onNavigateToPublicDonations && (
               <button
@@ -454,7 +461,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                 className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shrink-0 flex items-center gap-1.5 shadow transition-all cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>معاينة بالصفحة الأولى</span>
+                <span>{tr('معاينة بالصفحة الأولى', lang)}</span>
               </button>
             )}
           </div>
@@ -468,11 +475,11 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <AlertCircle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
             <div>
               <div className="flex items-center gap-2">
-                <h4 className="font-bold text-amber-900 text-sm">ملاحظة من الإدارة العامة: مطلوب استكمال أو تصحيح بيانات الحملة</h4>
-                <span className="px-2 py-0.5 rounded-full bg-amber-200 text-amber-900 text-[10px] font-bold">تتطلب تدخلك</span>
+                <h4 className="font-bold text-amber-900 text-sm">{tr('ملاحظة من الإدارة العامة: مطلوب استكمال أو تصحيح بيانات الحملة', lang)}</h4>
+                <span className="px-2 py-0.5 rounded-full bg-amber-200 text-amber-900 text-[10px] font-bold">{tr('تتطلب تدخلك', lang)}</span>
               </div>
               <p className="text-xs text-amber-800 mt-1 leading-relaxed bg-amber-100/70 p-2.5 rounded-xl border border-amber-200/60 font-medium">
-                "{correctionRequestedRequest.correctionNotes || 'يرجى مراجعة وتحديث تفاصيل الحملة الإعلانية وإعادة إرسالها.'}"
+                "{correctionRequestedRequest.correctionNotes || tr('يرجى مراجعة وتحديث تفاصيل الحملة الإعلانية وإعادة إرسالها.', lang)}"
               </p>
             </div>
           </div>
@@ -483,7 +490,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs shrink-0 flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5 text-amber-400" />
-              <span>👁 مشاهدة الحملة الإعلانية</span>
+              <span>{tr('مشاهدة الحملة الإعلانية', lang)}</span>
             </button>
             <button
               type="button"
@@ -491,7 +498,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shrink-0 flex items-center gap-1.5 shadow transition-all cursor-pointer"
             >
               <Edit3 className="w-3.5 h-3.5" />
-              <span>تعديل البيانات وإعادة الإرسال</span>
+              <span>{tr('تعديل البيانات وإعادة الإرسال', lang)}</span>
             </button>
           </div>
         </div>
@@ -503,9 +510,9 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
           <div className="flex items-start gap-3">
             <XCircle className="w-6 h-6 text-rose-600 shrink-0 mt-0.5" />
             <div>
-              <h4 className="font-bold text-rose-900 text-sm">تم رفض طلب تدشين الحملة الإعلانية</h4>
+              <h4 className="font-bold text-rose-900 text-sm">{tr('تم رفض طلب تدشين الحملة الإعلانية', lang)}</h4>
               <p className="text-xs text-rose-700 mt-1 leading-relaxed bg-rose-100/60 p-2 rounded-lg border border-rose-200/50">
-                <strong>سبب الرفض:</strong> {rejectedRequest.rejectionReason || 'تعذر اعتماد الطلب بالصيغة الحالية.'}
+                <strong>{tr('سبب الرفض:', lang)}</strong> {rejectedRequest.rejectionReason || tr('تعذر اعتماد الطلب بالصيغة الحالية.', lang)}
               </p>
             </div>
           </div>
@@ -516,10 +523,10 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs shrink-0 flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5 text-amber-400" />
-              <span>👁 مشاهدة الحملة</span>
+              <span>{tr('مشاهدة الحملة', lang)}</span>
             </button>
             <span className="px-3 py-1 rounded-xl bg-rose-200 text-rose-900 font-bold text-xs shrink-0">
-              مرفوض من الإدارة
+              {tr('مرفوض من الإدارة', lang)}
             </span>
           </div>
         </div>
@@ -531,10 +538,10 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
           <div className="flex items-start gap-3">
             <Clock className="w-6 h-6 text-sky-600 shrink-0 mt-0.5 animate-pulse" />
             <div>
-              <h4 className="font-bold text-sky-900 text-sm">طلب تدشين الحملة الإعلانية قيد المراجعة والتدقيق</h4>
+              <h4 className="font-bold text-sky-900 text-sm">{tr('طلب تدشين الحملة الإعلانية قيد المراجعة والتدقيق', lang)}</h4>
               <p className="text-xs text-sky-700 mt-0.5 leading-relaxed">
-                تم استلام طلبكم بنجاح بمبلغ <strong>{pendingReviewRequest.amount} {pendingReviewRequest.currency}</strong> (حملة: <strong>{pendingReviewRequest.campaignTitle}</strong>).
-                تقوم الإدارة العامة حالياً بالتحقق من وصل الدفع واعتماد ترتيب ظهور جمعيتكم في الصفحة الأولى.
+                {tr('تم استلام طلبكم بنجاح بمبلغ', lang)} <strong>{pendingReviewRequest.amount} {pendingReviewRequest.currency}</strong> ({tr('حملة:', lang)} <strong>{pendingReviewRequest.campaignTitle}</strong>).
+                {' '}{tr('تقوم الإدارة العامة حالياً بالتحقق من وصل الدفع واعتماد ترتيب ظهور جمعيتكم في الصفحة الأولى.', lang)}
               </p>
             </div>
           </div>
@@ -545,10 +552,10 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shrink-0 flex items-center gap-1.5 shadow transition-all cursor-pointer"
             >
               <Eye className="w-4 h-4 text-amber-300" />
-              <span>👁 مشاهدة الحملة الإعلانية</span>
+              <span>{tr('مشاهدة الحملة الإعلانية', lang)}</span>
             </button>
             <span className="px-3 py-1.5 rounded-xl bg-sky-200 text-sky-900 font-bold text-xs shrink-0 border border-sky-300 flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 animate-spin" /> قيد المراجعة الإدارية
+              <Clock className="w-3.5 h-3.5 animate-spin" /> {tr('قيد المراجعة الإدارية', lang)}
             </span>
           </div>
         </div>
@@ -560,15 +567,15 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
           <div className="flex items-start gap-3">
             <Clock className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
             <div>
-              <h4 className="font-bold text-amber-900 text-sm">لديك طلب إعلان مسجل قيد مراجعة الدفع</h4>
+              <h4 className="font-bold text-amber-900 text-sm">{tr('لديك طلب إعلان مسجل قيد مراجعة الدفع', lang)}</h4>
               <p className="text-xs text-amber-700 mt-0.5 leading-relaxed">
-                تم إرسال تفاصيل الدفع بمبلغ <strong>{pendingPayment.amount} {pendingPayment.currency}</strong> (مرجع: <code className="font-mono bg-amber-100 px-1 py-0.5 rounded text-amber-900">{pendingPayment.transactionReference}</code>).
-                تقوم الإدارة العامة بالتحقق من وصل الدفع وتفعيل ظهور الجمعية فوراً.
+                {tr('تم إرسال تفاصيل الدفع بمبلغ', lang)} <strong>{pendingPayment.amount} {pendingPayment.currency}</strong> ({tr('مرجع:', lang)} <code className="font-mono bg-amber-100 px-1 py-0.5 rounded text-amber-900">{pendingPayment.transactionReference}</code>).
+                {' '}{tr('تقوم الإدارة العامة بالتحقق من وصل الدفع وتفعيل ظهور الجمعية فوراً.', lang)}
               </p>
             </div>
           </div>
           <span className="px-3 py-1.5 rounded-xl bg-amber-200/80 text-amber-900 font-bold text-xs shrink-0 border border-amber-300">
-            قيد التحقق ⏳
+            {tr('قيد التحقق', lang)}
           </span>
         </div>
       )}
@@ -585,28 +592,28 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               <div>
                 <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                   <CalendarDays className="w-5 h-5 text-indigo-600" />
-                  تحديد مدة وفترة الإعلان
+                  {tr('تحديد مدة وفترة الإعلان', lang)}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  حدد تاريخ بداية ونهاية الحملة الإعلانية، أو اختر المدة بالشهور مباشرة.
+                  {tr('حدد تاريخ بداية ونهاية الحملة الإعلانية، أو اختر المدة بالشهور مباشرة.', lang)}
                 </p>
               </div>
               <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                الحد الأدنى: شهر واحد
+                {tr('الحد الأدنى: شهر واحد', lang)}
               </span>
             </div>
 
             {/* Campaign Title Input */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700 flex items-center justify-between">
-                <span>عنوان الإعلان / الحملة الترويجية</span>
-                <span className="text-xs font-normal text-slate-400">يظهر في تقرير الحملات والواجهة</span>
+                <span>{tr('عنوان الإعلان / الحملة الترويجية', lang)}</span>
+                <span className="text-xs font-normal text-slate-400">{tr('يظهر في تقرير الحملات والواجهة', lang)}</span>
               </label>
               <input
                 type="text"
                 value={campaignTitle}
                 onChange={(e) => setCampaignTitle(e.target.value)}
-                placeholder="مثال: إعلان مشاريع جمعية النور للتنمية والتضامن"
+                placeholder={tr('مثال: إعلان مشاريع جمعية النور للتنمية والتضامن', lang)}
                 className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none text-sm font-medium text-slate-800"
               />
             </div>
@@ -615,15 +622,15 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="space-y-2">
               <label className="block text-xs font-bold text-slate-700 flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-indigo-600" />
-                <span>اختر مدة الإعلان بالشهور:</span>
+                <span>{tr('اختر مدة الإعلان بالشهور:', lang)}</span>
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 {[
-                  { months: 1, label: 'شهر واحد', badge: '1 شهر' },
-                  { months: 2, label: 'شهران', badge: '2 أشهر' },
-                  { months: 3, label: '3 أشهر', badge: 'فصل كامل' },
-                  { months: 6, label: '6 أشهر', badge: 'نصف سنة' },
-                  { months: 12, label: 'سنة كاملة', badge: '12 شهراً' },
+                  { months: 1, label: tr('شهر واحد', lang), badge: tr('1 شهر', lang) },
+                  { months: 2, label: tr('شهران', lang), badge: tr('2 أشهر', lang) },
+                  { months: 3, label: tr('3 أشهر', lang), badge: tr('فصل كامل', lang) },
+                  { months: 6, label: tr('6 أشهر', lang), badge: tr('نصف سنة', lang) },
+                  { months: 12, label: tr('سنة كاملة', lang), badge: tr('12 شهراً', lang) },
                 ].map((item) => {
                   const isSelected = monthsCount === item.months;
                   return (
@@ -656,7 +663,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-700 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                  <span>تاريخ بداية الحملة الإعلانية:</span>
+                  <span>{tr('تاريخ بداية الحملة الإعلانية:', lang)}</span>
                 </label>
                 <input
                   type="date"
@@ -671,7 +678,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-700 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                  <span>تاريخ نهاية الحملة الإعلانية:</span>
+                  <span>{tr('تاريخ نهاية الحملة الإعلانية:', lang)}</span>
                 </label>
                 <input
                   type="date"
@@ -689,7 +696,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2.5 animate-fade-in">
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold">تنبيه بشأن مدة الإعلان:</p>
+                  <p className="font-bold">{tr('تنبيه بشأن مدة الإعلان:', lang)}</p>
                   <p className="mt-0.5">{dateError}</p>
                 </div>
               </div>
@@ -699,12 +706,12 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-slate-600 text-xs flex items-start gap-3">
               <Info className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
               <div className="leading-relaxed space-y-1">
-                <p className="font-bold text-slate-800">ضوابط مدة الإعلان والظهور:</p>
+                <p className="font-bold text-slate-800">{tr('ضوابط مدة الإعلان والظهور:', lang)}</p>
                 <p>
-                  • مدة الإعلان محددة بالشهور فقط، ولا يسمح النظام بأي إعلان يقل عن شهر كامل (30 يوماً).
+                  • {tr('مدة الإعلان محددة بالشهور فقط، ولا يسمح النظام بأي إعلان يقل عن شهر كامل (30 يوماً).', lang)}
                 </p>
                 <p>
-                  • يبدأ ظهور الجمعية فور تأكيد الدفع من الإدارة العامة، ويستمر طوال فترة الحملة المحددة.
+                  • {tr('يبدأ ظهور الجمعية فور تأكيد الدفع من الإدارة العامة، ويستمر طوال فترة الحملة المحددة.', lang)}
                 </p>
               </div>
             </div>
@@ -716,28 +723,28 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Receipt className="w-4 h-4 text-indigo-600" />
-                سجل طلبات تدشين الحملات الإعلانية للجمعية
+                {tr('سجل طلبات تدشين الحملات الإعلانية للجمعية', lang)}
               </h3>
               <span className="text-xs text-slate-500 font-medium">
-                {tenantRequests.length} طلب / طلبات
+                {tenantRequests.length} {tr('طلب / طلبات', lang)}
               </span>
             </div>
 
             {tenantRequests.length === 0 && tenantPayments.length === 0 ? (
               <div className="text-center py-8 text-slate-400 text-xs">
-                لا توجد طلبات إعلانات سابقة لهذه الجمعية حتى الآن.
+                {tr('لا توجد طلبات إعلانات سابقة لهذه الجمعية حتى الآن.', lang)}
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-right text-xs">
+                <table className="w-full text-start text-xs">
                   <thead>
                     <tr className="border-b border-slate-100 text-slate-400 font-semibold">
-                      <th className="pb-3 pr-2">الحملة</th>
-                      <th className="pb-3 px-2">المدة</th>
-                      <th className="pb-3 px-2">الفترة</th>
-                      <th className="pb-3 px-2">المبلغ</th>
-                      <th className="pb-3 px-2">حالة الطلب</th>
-                      <th className="pb-3 pl-2 text-center">إجراءات</th>
+                      <th className="pb-3 pe-2">{tr('الحملة', lang)}</th>
+                      <th className="pb-3 px-2">{tr('المدة', lang)}</th>
+                      <th className="pb-3 px-2">{tr('الفترة', lang)}</th>
+                      <th className="pb-3 px-2">{tr('المبلغ', lang)}</th>
+                      <th className="pb-3 px-2">{tr('حالة الطلب', lang)}</th>
+                      <th className="pb-3 ps-2 text-center">{tr('إجراءات', lang)}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -750,7 +757,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
 
                       return (
                         <tr key={req.id} className="hover:bg-slate-50 transition-colors">
-                          <td className="py-3 pr-2">
+                          <td className="py-3 pe-2">
                             <div className="flex items-center gap-2">
                               {tenant.logoUrl ? (
                                 <img
@@ -767,17 +774,17 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                                 <div className="font-bold text-slate-900 truncate max-w-[160px]">
                                   {req.campaignTitle}
                                 </div>
-                                <div className="text-[10px] text-slate-400 font-mono">
+                                <div className="text-[10px] text-slate-400 font-mono" dir="ltr">
                                   {req.id.slice(-8)}
                                 </div>
                               </div>
                             </div>
                           </td>
                           <td className="py-3 px-2 font-medium">
-                            {req.monthsCount} شهر / أشهر
+                            {req.monthsCount} {tr('شهر / أشهر', lang)}
                           </td>
                           <td className="py-3 px-2 text-[11px] text-slate-500 font-mono">
-                            {req.startDate ? new Date(req.startDate).toLocaleDateString('ar-MA') : '-'} إلى {req.endDate ? new Date(req.endDate).toLocaleDateString('ar-MA') : '-'}
+                            {req.startDate ? formatLocalizedDate(req.startDate, lang) : '-'} — {req.endDate ? formatLocalizedDate(req.endDate, lang) : '-'}
                           </td>
                           <td className="py-3 px-2 font-mono font-bold text-emerald-700">
                             {req.amount} {req.currency}
@@ -785,40 +792,40 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                           <td className="py-3 px-2">
                             {isApproved && (
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
-                                <Check className="w-3 h-3" /> معتمد ونشط
+                                <Check className="w-3 h-3" /> {tr('معتمد ونشط', lang)}
                               </span>
                             )}
                             {isUnderReview && (
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold text-[10px]">
-                                <Clock className="w-3 h-3 animate-spin" /> قيد المراجعة
+                                <Clock className="w-3 h-3 animate-spin" /> {tr('قيد المراجعة', lang)}
                               </span>
                             )}
                             {isCorrection && (
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px]">
-                                <AlertCircle className="w-3 h-3" /> مطلوب تصحيح
+                                <AlertCircle className="w-3 h-3" /> {tr('مطلوب تصحيح', lang)}
                               </span>
                             )}
                             {isRejected && (
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold text-[10px]">
-                                <XCircle className="w-3 h-3" /> مرفوض
+                                <XCircle className="w-3 h-3" /> {tr('مرفوض', lang)}
                               </span>
                             )}
                             {isPendingPay && (
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px]">
-                                <CreditCard className="w-3 h-3" /> بانتظار الدفع
+                                <CreditCard className="w-3 h-3" /> {tr('بانتظار الدفع', lang)}
                               </span>
                             )}
                           </td>
-                          <td className="py-3 pl-2 text-center">
+                          <td className="py-3 ps-2 text-center">
                             <div className="flex items-center justify-center gap-1.5 flex-wrap">
                               <button
                                 type="button"
                                 onClick={() => openCampaignPreview(req)}
                                 className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] transition-colors flex items-center gap-1 cursor-pointer"
-                                title="مشاهدة الحملة الإعلانية"
+                                title={tr('مشاهدة الحملة الإعلانية', lang)}
                               >
                                 <Eye className="w-3 h-3" />
-                                <span>مشاهدة</span>
+                                <span>{tr('مشاهدة', lang)}</span>
                               </button>
                               {isCorrection && (
                                 <button
@@ -826,7 +833,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                                   onClick={() => openCorrectionModal(req)}
                                   className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition-colors cursor-pointer"
                                 >
-                                  استكمال
+                                  {tr('استكمال', lang)}
                                 </button>
                               )}
                               {isPendingPay && (
@@ -835,7 +842,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                                   onClick={handleProceedToPayment}
                                   className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition-colors cursor-pointer"
                                 >
-                                  دفع
+                                  {tr('دفع', lang)}
                                 </button>
                               )}
                             </div>
@@ -860,44 +867,44 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
                 <Coins className="w-5 h-5 text-amber-500" />
-                ملخص التكلفة والحساب
+                {tr('ملخص التكلفة والحساب', lang)}
               </h3>
               <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800">
-                تسعيرة رسمية
+                {tr('تسعيرة رسمية', lang)}
               </span>
             </div>
 
             <div className="space-y-3 text-xs">
               
               <div className="flex items-center justify-between text-slate-600">
-                <span>سعر الإعلان للشهر الواحد:</span>
+                <span>{tr('سعر الإعلان للشهر الواحد:', lang)}</span>
                 <span className="font-mono font-bold text-slate-900">{monthlyRate} {currencySymbol}</span>
               </div>
 
               <div className="flex items-center justify-between text-slate-600">
-                <span>المدة المختارة:</span>
+                <span>{tr('المدة المختارة:', lang)}</span>
                 <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
-                  {monthsCount} {monthsCount === 1 ? 'شهر واحد' : monthsCount === 2 ? 'شهران' : `${monthsCount} أشهر`}
+                  {monthsCount} {monthsCount === 1 ? tr('شهر واحد', lang) : monthsCount === 2 ? tr('شهران', lang) : tr('أشهر', lang)}
                 </span>
               </div>
 
               <div className="flex items-center justify-between text-slate-600">
-                <span>تاريخ البداية:</span>
+                <span>{tr('تاريخ البداية:', lang)}</span>
                 <span className="font-mono text-slate-700">{startDate}</span>
               </div>
 
               <div className="flex items-center justify-between text-slate-600">
-                <span>تاريخ النهاية:</span>
+                <span>{tr('تاريخ النهاية:', lang)}</span>
                 <span className="font-mono text-slate-700">{endDate}</span>
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                <span className="text-sm font-bold text-slate-900">التكلفة الإجمالية المستحقة:</span>
-                <div className="text-right">
+                <span className="text-sm font-bold text-slate-900">{tr('التكلفة الإجمالية المستحقة:', lang)}</span>
+                <div className="text-end">
                   <span className="text-2xl font-black text-emerald-600 font-mono">
                     {totalCost.toLocaleString()}
                   </span>
-                  <span className="text-xs font-bold text-slate-600 mr-1">{currencyCode}</span>
+                  <span className="text-xs font-bold text-slate-600 ms-1">{currencyCode}</span>
                 </div>
               </div>
 
@@ -907,19 +914,19 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100/80 space-y-2 text-xs text-indigo-950">
               <div className="font-bold text-indigo-900 flex items-center gap-1.5 mb-1">
                 <Sparkles className="w-4 h-4 text-indigo-600" />
-                <span>مميزات الظهور الإعلاني:</span>
+                <span>{tr('مميزات الظهور الإعلاني:', lang)}</span>
               </div>
               <p className="flex items-start gap-1.5 text-indigo-800">
                 <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                <span>إظهار مشاريع وتبرعات الجمعية في واجهة المنصة بالصفحة الأولى.</span>
+                <span>{tr('إظهار مشاريع وتبرعات الجمعية في واجهة المنصة بالصفحة الأولى.', lang)}</span>
               </p>
               <p className="flex items-start gap-1.5 text-indigo-800">
                 <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                <span>أولوية في ترتيب الظهور لجذب المحسنين والمتبرعين.</span>
+                <span>{tr('أولوية في ترتيب الظهور لجذب المحسنين والمتبرعين.', lang)}</span>
               </p>
               <p className="flex items-start gap-1.5 text-indigo-800">
                 <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                <span>شعار وبطاقة الجمعية مع رابط مباشر لصفحة جمع التبرعات.</span>
+                <span>{tr('شعار وبطاقة الجمعية مع رابط مباشر لصفحة جمع التبرعات.', lang)}</span>
               </p>
             </div>
 
@@ -933,7 +940,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                 className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-l from-indigo-600 via-indigo-700 to-indigo-800 hover:from-indigo-700 hover:to-indigo-900 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 <CreditCard className="w-4 h-4" />
-                <span>الانتقال إلى خطوة الدفع والتدشين</span>
+                <span>{tr('الانتقال إلى خطوة الدفع والتدشين', lang)}</span>
               </button>
 
               {/* View Ad Campaign Modal Button */}
@@ -943,7 +950,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                 className="w-full py-3 px-4 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-black text-xs sm:text-sm shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Eye className="w-4 h-4 text-amber-600" />
-                <span>👁 مشاهدة الحملة الإعلانية</span>
+                <span>{tr('مشاهدة الحملة الإعلانية', lang)}</span>
               </button>
 
               {/* Save Campaign Draft */}
@@ -956,17 +963,17 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                 {isSavingDraft ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>جارٍ حفظ بيانات الحملة...</span>
+                    <span>{tr('جارٍ حفظ بيانات الحملة...', lang)}</span>
                   </>
                 ) : saveDraftSuccess ? (
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    <span className="text-emerald-700">تم حفظ الحملة بنجاح في قاعدة البيانات</span>
+                    <span className="text-emerald-700">{tr('تم حفظ الحملة بنجاح في قاعدة البيانات', lang)}</span>
                   </>
                 ) : (
                   <>
                     <Receipt className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>حفظ بيانات الحملة الإعلانية</span>
+                    <span>{tr('حفظ بيانات الحملة الإعلانية', lang)}</span>
                   </>
                 )}
               </button>
@@ -978,7 +985,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                   className="w-full py-2.5 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 font-semibold text-xs transition-colors flex items-center justify-center gap-1.5"
                 >
                   <Eye className="w-3.5 h-3.5 text-slate-500" />
-                  <span>معاينة قسم التبرعات في الصفحة الأولى</span>
+                  <span>{tr('معاينة قسم التبرعات في الصفحة الأولى', lang)}</span>
                 </button>
               )}
             </div>
@@ -1006,14 +1013,14 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
           startDate,
           endDate,
           monthsCount,
-          campaignTitle: campaignTitle.trim() || `إعلان مشاريع ${tenant.name}`,
+          campaignTitle: campaignTitle.trim() || `${tr('إعلان مشاريع', lang)} ${assocName}`,
         }}
       />
 
       {/* Correction & Details Modal */}
       {correctionModalReq && (
         <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-slate-200 text-slate-800 space-y-6 relative my-8 animate-fade-in" dir="rtl">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-slate-200 text-slate-800 space-y-6 relative my-8 animate-fade-in" dir={isRtl ? 'rtl' : 'ltr'}>
             
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
@@ -1021,8 +1028,8 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                   <Edit3 className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900">استكمال وتصحيح بيانات الحملة الإعلانية</h3>
-                  <p className="text-xs text-slate-500">طلب رقم: {correctionModalReq.id.slice(-8)}</p>
+                  <h3 className="font-bold text-base text-slate-900">{tr('استكمال وتصحيح بيانات الحملة الإعلانية', lang)}</h3>
+                  <p className="text-xs text-slate-500">{tr('طلب رقم:', lang)} <span dir="ltr">{correctionModalReq.id.slice(-8)}</span></p>
                 </div>
               </div>
               <button
@@ -1039,7 +1046,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
                 <div className="font-bold flex items-center gap-1.5 text-amber-800">
                   <AlertCircle className="w-4 h-4 text-amber-600" />
-                  <span>ملاحظات ومطالب الإدارة العامة:</span>
+                  <span>{tr('ملاحظات ومطالب الإدارة العامة:', lang)}</span>
                 </div>
                 <p className="leading-relaxed bg-white/80 p-2.5 rounded-xl border border-amber-200/60 font-medium">
                   {correctionModalReq.correctionNotes}
@@ -1051,7 +1058,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="space-y-4 text-xs">
               
               <div className="space-y-1.5">
-                <label className="block font-bold text-slate-700">عنوان الحملة الإعلانية:</label>
+                <label className="block font-bold text-slate-700">{tr('عنوان الحملة الإعلانية:', lang)}</label>
                 <input
                   type="text"
                   value={correctedTitle}
@@ -1062,7 +1069,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <label className="block font-bold text-slate-700">تاريخ البداية:</label>
+                  <label className="block font-bold text-slate-700">{tr('تاريخ البداية:', lang)}</label>
                   <input
                     type="date"
                     value={correctedStart}
@@ -1071,7 +1078,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="block font-bold text-slate-700">تاريخ النهاية:</label>
+                  <label className="block font-bold text-slate-700">{tr('تاريخ النهاية:', lang)}</label>
                   <input
                     type="date"
                     value={correctedEnd}
@@ -1090,7 +1097,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                 onClick={() => setCorrectionModalReq(null)}
                 className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 font-bold text-xs transition-colors"
               >
-                إلغاء
+                {tr('إلغاء', lang)}
               </button>
               <button
                 type="button"
@@ -1101,12 +1108,12 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                 {isSubmittingCorrection ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>جارٍ الإرسال...</span>
+                    <span>{tr('جارٍ الإرسال...', lang)}</span>
                   </>
                 ) : (
                   <>
                     <Send className="w-3.5 h-3.5" />
-                    <span>حفظ وإعادة الإرسال للإدارة</span>
+                    <span>{tr('حفظ وإعادة الإرسال للإدارة', lang)}</span>
                   </>
                 )}
               </button>

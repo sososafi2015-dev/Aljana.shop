@@ -20,6 +20,9 @@ import { getTenantById, updateTenantDetails, getAllTenants } from '../tenantStor
 import { apiSyncSettings } from '../api/settingsApi';
 import { useAssociationSectionsConfig } from '../associationSectionsStorage';
 import { getStoredSettings, saveSettings } from '../storage';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
+import { getLocalizedAssociationName, getLocalizedCityName } from '../utils/languageEngine';
 
 interface ManageDonationsBenefitProps {
   settings?: AssociationSettings;
@@ -36,10 +39,13 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
   onUpdateSettings,
   activeTenantId,
   addToast,
-  lang = 'ar',
+  lang: propLang,
   onLogAudit,
   currentAdminSession,
 }) => {
+  const { language: ctxLang } = useLanguage();
+  const lang = propLang || ctxLang;
+  const isRtl = lang === 'ar';
   const currentTenantId = activeTenantId || 'tenant_nour';
   const tenant = getTenantById(currentTenantId);
   const { config: sectionsConfig } = useAssociationSectionsConfig();
@@ -146,15 +152,15 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
 
       setInitialValue(isEnabled);
       const successMessage = isEnabled
-        ? 'تم تفعيل الظهور في واجهة المنصة واستقبال التبرعات وحفظ الإعدادات في قاعدة البيانات بنجاح!'
-        : 'تم تعطيل الظهور وإخفاء الجمعية من قسم التبرعات بالواجهة العامة وحفظ التغييرات بنجاح!';
+        ? tr('تم تفعيل الظهور في واجهة المنصة واستقبال التبرعات وحفظ الإعدادات في قاعدة البيانات بنجاح!', lang)
+        : tr('تم تعطيل الظهور وإخفاء الجمعية من قسم التبرعات بالواجهة العامة وحفظ التغييرات بنجاح!', lang);
       
       setSaveSuccessMsg(successMessage);
       addToast?.('success', successMessage);
 
     } catch (error: any) {
       console.error('[ManageDonationsBenefit] Save error:', error);
-      const errorMsg = 'حدث خطأ أثناء حفظ التغييرات في قاعدة البيانات. يرجى المحاولة مرة أخرى.';
+      const errorMsg = tr('حدث خطأ أثناء حفظ التغييرات في قاعدة البيانات. يرجى المحاولة مرة أخرى.', lang);
       setSaveErrorMsg(errorMsg);
       addToast?.('error', errorMsg);
     } finally {
@@ -163,21 +169,21 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
   };
 
   return (
-    <div className="space-y-6" dir="rtl" id="manage-donations-benefit-section">
+    <div className="space-y-6" dir={isRtl ? 'rtl' : 'ltr'} id="manage-donations-benefit-section">
       {/* ================= HEADER HERO CARD ================= */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-emerald-950 to-teal-950 text-white p-6 sm:p-8 shadow-xl border border-emerald-800/30">
-        <div className="absolute top-0 left-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute top-0 end-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-bold">
               <HeartHandshake className="w-3.5 h-3.5" />
-              <span>بوابة جمع التبرعات والمشاريع التنموية</span>
+              <span>{tr('بوابة جمع التبرعات والمشاريع التنموية', lang)}</span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-              اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية
+              {tr('اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية', lang)}
             </h2>
             <p className="text-slate-300 text-xs sm:text-sm max-w-2xl leading-relaxed">
-              تحكم في ظهور جمعيتكم بواجهة {brandName} منصة العمل الجمعوي لاستقبال مساهمات وتبرعات المحسنين، الشركاء، والجالية بالخارج.
+              {tr('تحكم في ظهور جمعيتكم بواجهة المنصة لاستقبال مساهمات وتبرعات المحسنين، الشركاء، والجالية بالخارج.', lang)} ({brandName})
             </p>
           </div>
 
@@ -186,13 +192,13 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
               <Building2 className="w-6 h-6" />
             </div>
             <div>
-              <div className="text-[11px] text-slate-300 font-medium">الجمعية المستهدفة</div>
+              <div className="text-[11px] text-slate-300 font-medium">{tr('الجمعية المستهدفة', lang)}</div>
               <div className="text-sm font-black text-white truncate max-w-[200px]">
-                {settings.name || tenant?.name || 'جمعية النور للتنمية والتضامن'}
+                {getLocalizedAssociationName(settings, lang) || (tenant ? getLocalizedAssociationName(tenant, lang) : tr('جمعية النور للتنمية والتضامن', lang))}
               </div>
               <div className="text-[10px] text-emerald-300 flex items-center gap-1 mt-0.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span>{tenant?.city || 'المغرب'}</span>
+                <span>{tenant?.city ? getLocalizedCityName(tenant.city, lang) : tr('المغرب', lang)}</span>
               </div>
             </div>
           </div>
@@ -226,7 +232,7 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
               </div>
               <div>
                 <h3 className="text-base sm:text-lg font-black text-slate-900">
-                  ظهور بواجهة المنصة من أجل تلقي التبرعات
+                  {tr('ظهور بواجهة المنصة من أجل تلقي التبرعات', lang)}
                 </h3>
                 <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold mt-1 ${
                   isEnabled 
@@ -234,18 +240,18 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
                     : 'bg-slate-100 text-slate-600 border border-slate-200'
                 }`}>
                   <span className={`w-1.5 h-1.5 rounded-full ${isEnabled ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                  {isEnabled ? 'مفعل ويظهر للعموم' : 'معطل ومخفي حالياً'}
+                  {isEnabled ? tr('مفعل ويظهر للعموم', lang) : tr('معطل ومخفي حالياً', lang)}
                 </span>
               </div>
             </div>
 
-            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed pt-1 pr-13">
-              سوف تتمكن من تلقي التبرعات من طرف المحسنين والقطاع الخاص والجالية المقيمة بالخارج والحصول على منخرطين جدد.
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed pt-1 ps-13">
+              {tr('سوف تتمكن من تلقي التبرعات من طرف المحسنين والقطاع الخاص والجالية المقيمة بالخارج والحصول على منخرطين جدد.', lang)}
             </p>
           </div>
 
           {/* Toggle Switch Button */}
-          <div className="flex items-center gap-3 self-start sm:self-center pr-13 sm:pr-0 shrink-0">
+          <div className="flex items-center gap-3 self-start sm:self-center ps-13 sm:ps-0 shrink-0">
             <button
               type="button"
               id="btn-toggle-public-donations"
@@ -260,10 +266,10 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
                 isEnabled ? 'bg-emerald-600' : 'bg-slate-300'
               }`}
             >
-              <span className="sr-only">ظهور بواجهة المنصة من أجل تلقي التبرعات</span>
+              <span className="sr-only">{tr('ظهور بواجهة المنصة من أجل تلقي التبرعات', lang)}</span>
               <span
                 className={`pointer-events-none inline-block h-7 w-7 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                  isEnabled ? '-translate-x-8' : 'translate-x-0'
+                  isEnabled ? (isRtl ? '-translate-x-8' : 'translate-x-8') : 'translate-x-0'
                 }`}
               />
             </button>
@@ -279,14 +285,14 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
           }`}>
             <div className="flex items-center gap-2.5 font-bold text-sm mb-2 text-emerald-900">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>عند التفعيل (الحالة الحالية: {isEnabled ? 'نشطة' : 'غير نشطة'})</span>
+              <span>{tr('عند التفعيل', lang)} ({tr('الحالة الحالية:', lang)} {isEnabled ? tr('نشطة', lang) : tr('غير نشطة', lang)})</span>
             </div>
             <p className="text-xs leading-relaxed text-slate-700">
-              تظهر الجمعية تلقائياً في واجهة <strong className="text-emerald-900">{brandName} منصة العمل الجمعوي</strong> داخل قسم:
+              {tr('تظهر الجمعية تلقائياً في واجهة المنصة', lang)} (<strong className="text-emerald-900">{brandName}</strong>) {tr('داخل قسم:', lang)}
               <span className="block mt-1 p-2 rounded-xl bg-white border border-emerald-200 font-black text-emerald-800 text-center">
-                «تبرع وشارك في مشاريع التنمية»
+                {tr('«تبرع وشارك في مشاريع التنمية»', lang)}
               </span>
-              تُعرض بطاقة الجمعية، مشاريعها التنموية، وحملات التبرع للزوار والمتبرعين.
+              {tr('تُعرض بطاقة الجمعية، مشاريعها التنموية، وحملات التبرع للزوار والمتبرعين.', lang)}
             </p>
           </div>
 
@@ -297,12 +303,12 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
           }`}>
             <div className="flex items-center gap-2.5 font-bold text-sm mb-2 text-amber-900">
               <XCircle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>عند التعطيل (الحالة الحالية: {!isEnabled ? 'نشطة' : 'غير نشطة'})</span>
+              <span>{tr('عند التعطيل', lang)} ({tr('الحالة الحالية:', lang)} {!isEnabled ? tr('نشطة', lang) : tr('غير نشطة', lang)})</span>
             </div>
             <p className="text-xs leading-relaxed text-slate-700">
-              تختفي الجمعية مباشرة من قسم <strong className="text-slate-900">«تبرع وشارك في مشاريع التنمية»</strong> في الواجهة العامة للمنصة.
+              {tr('تختفي الجمعية مباشرة من قسم', lang)} <strong className="text-slate-900">{tr('«تبرع وشارك في مشاريع التنمية»', lang)}</strong> {tr('في الواجهة العامة للمنصة.', lang)}
               <span className="block mt-1 p-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-center font-bold">
-                تبقى جميع بياناتكم، حملاتكم، وأنشطتكم محفوظة بالكامل دون أي حذف.
+                {tr('تبقى جميع بياناتكم، حملاتكم، وأنشطتكم محفوظة بالكامل دون أي حذف.', lang)}
               </span>
             </p>
           </div>
@@ -311,7 +317,7 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
         {/* ================= KEY BENEFITS GRID ================= */}
         <div className="space-y-3 pt-2">
           <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider">
-            المزايا المكتسبة عند تفعيل الظهور للعموم:
+            {tr('المزايا المكتسبة عند تفعيل الظهور للعموم:', lang)}
           </h4>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-start gap-3">
@@ -319,9 +325,9 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
                 <Globe className="w-4 h-4" />
               </div>
               <div className="text-xs space-y-0.5">
-                <div className="font-bold text-slate-900">تلقي التبرعات المباشرة</div>
+                <div className="font-bold text-slate-900">{tr('تلقي التبرعات المباشرة', lang)}</div>
                 <div className="text-slate-500 text-[11px] leading-relaxed">
-                  استقبال دعم مالي موجه لمشاريع الجمعية وحملاتها الخيرية.
+                  {tr('استقبال دعم مالي موجه لمشاريع الجمعية وحملاتها الخيرية.', lang)}
                 </div>
               </div>
             </div>
@@ -331,9 +337,9 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
                 <Users className="w-4 h-4" />
               </div>
               <div className="text-xs space-y-0.5">
-                <div className="font-bold text-slate-900">استقطاب منخرطين جدد</div>
+                <div className="font-bold text-slate-900">{tr('استقطاب منخرطين جدد', lang)}</div>
                 <div className="text-slate-500 text-[11px] leading-relaxed">
-                  إتاحة الانخراط للجمهور والجالية بالخارج بسهولة.
+                  {tr('إتاحة الانخراط للجمهور والجالية بالخارج بسهولة.', lang)}
                 </div>
               </div>
             </div>
@@ -343,9 +349,9 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
                 <ShieldCheck className="w-4 h-4" />
               </div>
               <div className="text-xs space-y-0.5">
-                <div className="font-bold text-slate-900">إدارة مستقلة ومحمية</div>
+                <div className="font-bold text-slate-900">{tr('إدارة مستقلة ومحمية', lang)}</div>
                 <div className="text-slate-500 text-[11px] leading-relaxed">
-                  إعداد مستقل لكل جمعية ومحفوظ بشكل دائم بقاعدة البيانات.
+                  {tr('إعداد مستقل لكل جمعية ومحفوظ بشكل دائم بقاعدة البيانات.', lang)}
                 </div>
               </div>
             </div>
@@ -358,12 +364,12 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
             {hasUnsavedChanges ? (
               <span className="flex items-center gap-1.5 text-amber-600 font-bold">
                 <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-                توجد تغييرات غير محفوظة! اضغط على زر حفظ التغييرات لاعتمادها.
+                {tr('توجد تغييرات غير محفوظة! اضغط على زر حفظ التغييرات لاعتمادها.', lang)}
               </span>
             ) : (
               <span className="flex items-center gap-1.5 text-emerald-600 font-bold">
                 <CheckCircle2 className="w-4 h-4" />
-                الحالة الحالية محفوظة ومتزامنة بقاعدة البيانات
+                {tr('الحالة الحالية محفوظة ومتزامنة بقاعدة البيانات', lang)}
               </span>
             )}
           </div>
@@ -382,12 +388,12 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
             {isSaving ? (
               <>
                 <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                <span>جاري الحفظ في قاعدة البيانات...</span>
+                <span>{tr('جاري الحفظ في قاعدة البيانات...', lang)}</span>
               </>
             ) : (
               <>
                 <Save className="w-4 h-4" />
-                <span>حفظ التغييرات</span>
+                <span>{tr('حفظ التغييرات', lang)}</span>
               </>
             )}
           </button>

@@ -96,6 +96,15 @@ import {
   normalizeAssociationDomains,
   toggleAssociationDomain,
 } from '../utils/associationDomains';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCountryDisplayName } from '../utils/currencyEngine';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
+import {
+  formatLocalizedDate,
+  getLocalizedAssociationName,
+  getLocalizedText,
+} from '../utils/languageEngine';
 
 interface AdminPanelProps {
   settings: AssociationSettings;
@@ -216,7 +225,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   contributionTypes = [],
   onUpdateContributionTypes,
   addToast,
-  lang,
+  lang: propLang,
   onOpenAddMember,
   onEditMember,
   onDeleteMember,
@@ -251,6 +260,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onBackToMasterAdmin,
   onLogoutAdmin,
 }) => {
+  const { lang: ctxLang } = useLanguage();
+  const lang = propLang || ctxLang;
   const t = translations[lang] as any;
 
   const masterAdminSession = getMasterAdminSession();
@@ -492,49 +503,51 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const getActiveSectionInfo = (tab: AdminTabType): { title: string; icon: React.ReactNode } => {
     switch (tab) {
       case 'createAd':
-        return { title: 'إنشاء إعلان وترويج الجمعية', icon: <Megaphone className="w-4 h-4 text-indigo-600" /> };
+        return { title: tr('إنشاء إعلان وترويج الجمعية', lang), icon: <Megaphone className="w-4 h-4 text-indigo-600" /> };
       case 'donationsBenefit':
-        return { title: 'اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية', icon: <HeartHandshake className="w-4 h-4 text-emerald-600" /> };
+        return { title: tr('اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية', lang), icon: <HeartHandshake className="w-4 h-4 text-emerald-600" /> };
       case 'subscriptionRenewal':
-        return { title: 'تجديد الاشتراك ومعلومات المنظومة', icon: <RefreshCw className="w-4 h-4 text-indigo-600" /> };
+        return { title: tr('تجديد الاشتراك ومعلومات المنظومة', lang), icon: <RefreshCw className="w-4 h-4 text-indigo-600" /> };
       case 'platformTutorials':
-        return { title: 'تعلم كيفية استخدام المنصة', icon: <GraduationCap className="w-4 h-4 text-indigo-600" /> };
+        return { title: tr('تعلم كيفية استخدام المنصة', lang), icon: <GraduationCap className="w-4 h-4 text-indigo-600" /> };
+      case 'platformSetupService':
+        return { title: tr('سنقوم بإعداد منصة جمعيتك نيابة عنك', lang), icon: <Sparkles className="w-4 h-4 text-emerald-600" /> };
       case 'subAdmins':
-        return { title: 'إدارة أدمن من الدرجة الثانية', icon: <UserPlus className="w-4 h-4 text-emerald-600" /> };
+        return { title: tr('إدارة أدمن من الدرجة الثانية', lang), icon: <UserPlus className="w-4 h-4 text-emerald-600" /> };
       case 'operations':
-        return { title: t.manageFinances || 'جميع العمليات المالية (مداخيل ومصاريف)', icon: <TrendingUp className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.manageFinances || tr('جميع العمليات المالية (مداخيل ومصاريف)', lang), icon: <TrendingUp className="w-4 h-4 text-emerald-600" /> };
       case 'campaigns':
-        return { title: t.campaignsSection || 'حملة تبرع', icon: <HeartHandshake className="w-4 h-4 text-amber-500" /> };
+        return { title: t.campaignsSection || tr('حملة تبرع', lang), icon: <HeartHandshake className="w-4 h-4 text-amber-500" /> };
       case 'members':
-        return { title: t.manageMembers || 'إدارة المنخرطين', icon: <Users className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.manageMembers || tr('إدارة المنخرطين', lang), icon: <Users className="w-4 h-4 text-emerald-600" /> };
       case 'boardMembers':
-        return { title: t.boardMembers || 'أعضاء المكتب المسير', icon: <Award className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.boardMembers || tr('أعضاء المكتب المسير', lang), icon: <Award className="w-4 h-4 text-emerald-600" /> };
       case 'contributions':
-        return { title: t.manageContributions || 'إدارة المساهمات', icon: <CreditCard className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.manageContributions || tr('إدارة المساهمات', lang), icon: <CreditCard className="w-4 h-4 text-emerald-600" /> };
       case 'memberCard':
-        return { title: t.manageMemberCard || 'تخصيص بطاقة الانخراط', icon: <CreditCard className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.manageMemberCard || tr('تخصيص بطاقة الانخراط', lang), icon: <CreditCard className="w-4 h-4 text-emerald-600" /> };
       case 'activities':
-        return { title: t.manageFeaturedActivitiesTitle || 'أبرز الأعمال والأنشطة الخيرية', icon: <HeartHandshake className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.manageFeaturedActivitiesTitle || tr('أبرز الأعمال والأنشطة الخيرية', lang), icon: <HeartHandshake className="w-4 h-4 text-emerald-600" /> };
       case 'branding':
-        return { title: t.manageBrandingTitle || 'شعار التطبيق وغلاف البانر', icon: <ImageIcon className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.manageBrandingTitle || tr('شعار التطبيق وغلاف البانر', lang), icon: <ImageIcon className="w-4 h-4 text-emerald-600" /> };
       case 'polls':
-        return { title: t.polls || 'التصويت والقرارات', icon: <Vote className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.polls || tr('التصويت والقرارات', lang), icon: <Vote className="w-4 h-4 text-emerald-600" /> };
       case 'uiElements':
-        return { title: t.manageUIElements || 'إدارة ظهور أقسام الواجهة', icon: <Eye className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.manageUIElements || tr('إدارة ظهور أقسام الواجهة', lang), icon: <Eye className="w-4 h-4 text-emerald-600" /> };
       case 'nonMemberVisibility':
-        return { title: t.manageNonMemberVisibility || 'تحكم ظهور الأقسام لغير المنخرطين', icon: <EyeOff className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.manageNonMemberVisibility || tr('تحكم ظهور الأقسام لغير المنخرطين', lang), icon: <EyeOff className="w-4 h-4 text-emerald-600" /> };
       case 'fields':
-        return { title: t.manageRegistrationFields || 'حقول استمارة الانخراط', icon: <SlidersHorizontal className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.manageRegistrationFields || tr('حقول استمارة الانخراط', lang), icon: <SlidersHorizontal className="w-4 h-4 text-emerald-600" /> };
       case 'accessControl':
-        return { title: t.accessControlTitle || 'صلاحيات الأدمن ونظام التسجيل', icon: <ShieldAlert className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.accessControlTitle || tr('صلاحيات الأدمن ونظام التسجيل', lang), icon: <ShieldAlert className="w-4 h-4 text-emerald-600" /> };
       case 'settings':
-        return { title: t.associationSettings || 'إعدادات الجمعية والتواصل', icon: <Settings className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.associationSettings || tr('إعدادات الجمعية والتواصل', lang), icon: <Settings className="w-4 h-4 text-emerald-600" /> };
       case 'audit':
-        return { title: t.auditTrailTitle || 'سجل العمليات والرقابة', icon: <History className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.auditTrailTitle || tr('سجل العمليات والرقابة', lang), icon: <History className="w-4 h-4 text-emerald-600" /> };
       case 'backup':
-        return { title: t.backupAndRestore || 'النسخ الاحتياطي والاستعادة', icon: <Database className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.backupAndRestore || tr('النسخ الاحتياطي والاستعادة', lang), icon: <Database className="w-4 h-4 text-emerald-600" /> };
       default:
-        return { title: t.adminDashboard || 'لوحة التحكم الإدارية', icon: <LayoutDashboard className="w-4 h-4 text-emerald-600" /> };
+        return { title: t.adminDashboard || tr('لوحة التحكم الإدارية', lang), icon: <LayoutDashboard className="w-4 h-4 text-emerald-600" /> };
     }
   };
 
@@ -658,9 +671,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const totalIncomes = propTotalIncomes !== undefined ? propTotalIncomes : effectiveUnifiedFinancials.totalIncomes;
   const totalExpenses = propTotalExpenses !== undefined ? propTotalExpenses : effectiveUnifiedFinancials.totalExpenses;
   const balance = propCurrentBalance !== undefined ? propCurrentBalance : effectiveUnifiedFinancials.currentBalance;
+  const assocCurrency = useMemo(() => resolveAssociationCurrency(settings), [settings]);
+  const localizedTenantName = getLocalizedAssociationName(currentTenant, lang) || getLocalizedAssociationName(settings, lang) || currentTenant?.name || settings.name;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Super Admin Notice if Association is Suspended or Pending */}
       {currentAdminSession?.isMasterPlatformAdmin && currentTenant && (currentTenant.status === 'inactive' || currentTenant.status === 'pending_activation') && (
         <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-bold ${
@@ -672,8 +687,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <ShieldAlert className="w-5 h-5 flex-shrink-0 text-amber-400" />
             <span>
               {currentTenant.status === 'inactive'
-                ? `تنبيه إداري: جمعية «${currentTenant.name}» معطلة حالياً عن العرض العام للمستخدمين. أنت تتصفح لوحة التحكم وتدير بياناتها بصفتك الأدمن الرئيسي للمنصة.`
-                : `تنبيه إداري: جمعية «${currentTenant.name}» في انتظار إتمام التفعيل. أنت تتصفح لوحة التحكم وتدير بياناتها بصفتك الأدمن الرئيسي للمنصة.`
+                ? `${tr('تنبيه إداري: هذه الجمعية معطلة حالياً عن العرض العام للمستخدمين.', lang)} (${localizedTenantName}) ${tr('أنت تتصفح لوحة التحكم وتدير بياناتها بصفتك الأدمن الرئيسي للمنصة.', lang)}`
+                : `${tr('تنبيه إداري: هذه الجمعية في انتظار إتمام التفعيل.', lang)} (${localizedTenantName}) ${tr('أنت تتصفح لوحة التحكم وتدير بياناتها بصفتك الأدمن الرئيسي للمنصة.', lang)}`
               }
             </span>
           </div>
@@ -684,7 +699,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap text-xs shadow-xs self-end sm:self-auto"
             >
               <ShieldCheck className="w-4 h-4 text-amber-400" />
-              <span>العودة للإدارة العامة للمنصة</span>
+              <span>{tr('العودة للإدارة العامة للمنصة', lang)}</span>
             </button>
           )}
         </div>
@@ -718,10 +733,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     : 'text-blue-300 bg-blue-950/80 border-blue-500/40'
               }`}>
                 {currentAdminSession?.isMasterPlatformAdmin
-                  ? 'الأدمن الرئيسي للمنصة (Master Admin) - صلاحيات الإدارة العامة'
+                  ? tr('الأدمن الرئيسي للمنصة (Master Admin) - صلاحيات الإدارة العامة', lang)
                   : isSuperAdmin
-                    ? 'الأدمن الرئيسي (Super Admin) - صلاحيات كاملة'
-                    : 'أدمن من الدرجة الثانية - صلاحيات مخصصة'}
+                    ? tr('الأدمن الرئيسي (Super Admin) - صلاحيات كاملة', lang)
+                    : tr('أدمن من الدرجة الثانية - صلاحيات مخصصة', lang)}
               </span>
               {!isSuperAdmin && (currentSubAdmin || currentAdminSession) && (
                 <span className="text-xs text-slate-300 font-bold flex items-center gap-1.5 flex-wrap">
@@ -742,10 +757,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <h2 className="text-xl font-bold mt-1.5">{t.adminDashboard}</h2>
             <p className="text-xs text-slate-300">
               {currentAdminSession?.isMasterPlatformAdmin
-                ? `مرحباً بك! أنت تدير هذه الجمعية بصلاحيات الأدمن الرئيسي الشاملة للإدارة العامة للمنصة.`
+                ? tr('مرحباً بك! أنت تدير هذه الجمعية بصلاحيات الأدمن الرئيسي الشاملة للإدارة العامة للمنصة.', lang)
                 : isSuperAdmin
                   ? t.adminWelcome
-                  : `مرحباً بك! الأقسام والأزرار المتاحة مطابقة بدقة للصلاحيات الممنوحة لك من طرف الأدمن الرئيسي.`}
+                  : tr('مرحباً بك! الأقسام والأزرار المتاحة مطابقة بدقة للصلاحيات الممنوحة لك من طرف الأدمن الرئيسي.', lang)}
             </p>
           </div>
         </div>
@@ -757,10 +772,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               type="button"
               onClick={onBackToMasterAdmin}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition-all shadow-xs cursor-pointer"
-              title="الرجوع إلى لوحة الإدارة العامة للمنصة"
+              title={tr('الرجوع إلى لوحة الإدارة العامة للمنصة', lang)}
             >
               <ShieldCheck className="w-4 h-4 text-slate-950" />
-              <span>العودة للإدارة العامة</span>
+              <span>{tr('العودة للإدارة العامة', lang)}</span>
             </button>
           )}
           {activeAdminTab !== 'overview' && (
@@ -772,10 +787,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-xs cursor-pointer group"
-              title={t.backToAdminDashboard || 'الرجوع إلى لوحة التحكم الإدارية'}
+              title={t.backToAdminDashboard || tr('الرجوع إلى لوحة التحكم الإدارية', lang)}
             >
               <BackArrow className="w-4 h-4 transition-transform group-hover:-translate-x-1 rtl:group-hover:translate-x-1" />
-              <span>{t.backToAdminDashboardShort || 'الرجوع للوحة التحكم'}</span>
+              <span>{t.backToAdminDashboardShort || tr('الرجوع للوحة التحكم', lang)}</span>
             </button>
           )}
           {hasPermission('members', 'canAdd') && (
@@ -794,7 +809,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold transition-colors shadow-xs cursor-pointer"
             >
               <PlusCircle className="w-4 h-4 text-emerald-400" />
-              <span>تسجيل عملية مالية</span>
+              <span>{tr('تسجيل عملية مالية', lang)}</span>
             </button>
           )}
 
@@ -814,21 +829,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               id="admin-header-logout-btn"
               onClick={onLogoutAdmin}
               className="flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white text-xs font-black transition-all shadow-sm hover:shadow cursor-pointer border border-rose-400/30"
-              title="تسجيل الخروج وإنهاء جلسة الدخول الحالية بشكل آمن"
+              title={tr('تسجيل الخروج وإنهاء جلسة الدخول الحالية بشكل آمن', lang)}
             >
               <LogOut className="w-4 h-4" />
-              <span>تسجيل الخروج</span>
+              <span>{tr('تسجيل الخروج', lang)}</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Dedicated Secondary Admin Account Bar (صفحة حساب الأدمن من الدرجة الثانية) */}
+      {/* Dedicated Secondary Admin Account Bar */}
       {!isSuperAdmin && (currentSubAdmin || currentAdminSession) && (
         <div
           id="secondary-admin-account-card"
           className="bg-white rounded-2xl border border-blue-200/80 shadow-xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-          dir="rtl"
+          dir={isRtl ? 'rtl' : 'ltr'}
         >
           <div className="flex items-start sm:items-center gap-3.5">
             <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-200 text-blue-600 flex items-center justify-center shrink-0 shadow-2xs">
@@ -837,17 +852,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-black text-slate-900 text-sm sm:text-base">
-                  حساب الأدمن من الدرجة الثانية: {currentSubAdmin?.fullName || currentAdminSession?.fullName}
+                  {tr('حساب الأدمن من الدرجة الثانية:', lang)} {currentSubAdmin?.fullName || currentAdminSession?.fullName}
                 </h3>
                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>جلسة نشطة • صلاحيات مفعلة</span>
+                  <span>{tr('جلسة نشطة • صلاحيات مفعلة', lang)}</span>
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
                 {(currentSubAdmin?.username || currentAdminSession?.username) && (
                   <span className="flex items-center gap-1">
-                    <span className="text-slate-400 font-semibold">اسم المستخدم:</span>
+                    <span className="text-slate-400 font-semibold">{tr('اسم المستخدم:', lang)}</span>
                     <span className="font-mono font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200/60" dir="ltr">
                       {currentSubAdmin?.username || currentAdminSession?.username}
                     </span>
@@ -855,15 +870,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 )}
                 {(currentSubAdmin?.phone || currentAdminSession?.phone) && (
                   <span className="flex items-center gap-1">
-                    <span className="text-slate-400 font-semibold">رقم الهاتف:</span>
+                    <span className="text-slate-400 font-semibold">{tr('رقم الهاتف:', lang)}</span>
                     <span className="font-mono font-semibold text-slate-700" dir="ltr">
                       {currentSubAdmin?.phone || currentAdminSession?.phone}
                     </span>
                   </span>
                 )}
                 <span className="flex items-center gap-1">
-                  <span className="text-slate-400 font-semibold">الأقسام المصرح بها:</span>
-                  <span className="font-bold text-emerald-700">{totalVisibleSectionsCount} أقسام</span>
+                  <span className="text-slate-400 font-semibold">{tr('الأقسام المصرح بها:', lang)}</span>
+                  <span className="font-bold text-emerald-700">{totalVisibleSectionsCount} {tr('أقسام', lang)}</span>
                 </span>
               </div>
             </div>
@@ -875,10 +890,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               id="secondary-admin-account-logout-btn"
               onClick={onLogoutAdmin}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white font-black text-xs sm:text-sm shadow-sm hover:shadow transition-all cursor-pointer shrink-0"
-              title="إنهاء الجلسة الحالية وتسجيل الخروج إلى صفحة تسجيل الدخول"
+              title={tr('إنهاء الجلسة الحالية وتسجيل الخروج إلى صفحة تسجيل الدخول', lang)}
             >
               <LogOut className="w-4 h-4" />
-              <span>تسجيل الخروج</span>
+              <span>{tr('تسجيل الخروج', lang)}</span>
             </button>
           )}
         </div>
@@ -893,11 +908,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             id="admin-toggle-sidebar-btn"
             onClick={() => setIsSidebarOpen((prev) => !prev)}
             className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-xs cursor-pointer group"
-            title="فتح القائمة الجانبية لأقسام لوحة التحكم"
+            title={tr('فتح القائمة الجانبية لأقسام لوحة التحكم', lang)}
           >
             <Menu className="w-4 h-4 text-emerald-400 group-hover:scale-110 transition-transform" />
-            <span className="hidden sm:inline">القائمة الجانبية للأقسام</span>
-            <span className="sm:hidden">الأقسام</span>
+            <span className="hidden sm:inline">{tr('القائمة الجانبية للأقسام', lang)}</span>
+            <span className="sm:hidden">{tr('الأقسام', lang)}</span>
             <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono font-bold">
               {totalVisibleSectionsCount}
             </span>
@@ -934,25 +949,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             id="admin-topbar-logout-btn"
             onClick={onLogoutAdmin}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 hover:border-rose-600 text-xs font-bold transition-all whitespace-nowrap cursor-pointer shrink-0"
-            title="تسجيل الخروج وإنهاء الجلسة الحالية"
+            title={tr('تسجيل الخروج وإنهاء الجلسة الحالية', lang)}
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>تسجيل الخروج</span>
+            <span>{tr('تسجيل الخروج', lang)}</span>
           </button>
         )}
       </div>
 
       {/* Comprehensive Sidebar Drawer for Association Sections */}
       {isSidebarOpen && (
-        <div className="fixed inset-0 z-50 overflow-hidden animate-fade-in" dir="rtl">
+        <div className="fixed inset-0 z-50 overflow-hidden animate-fade-in" dir={isRtl ? 'rtl' : 'ltr'}>
           {/* Backdrop overlay */}
           <div
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs transition-opacity cursor-pointer"
             onClick={() => setIsSidebarOpen(false)}
           />
 
-          <div className="fixed inset-y-0 right-0 max-w-full flex pl-10 pointer-events-none">
-            <div className="w-screen max-w-sm sm:max-w-md bg-white shadow-2xl flex flex-col border-l border-slate-200 pointer-events-auto">
+          <div className="fixed inset-y-0 start-0 max-w-full flex pe-10 pointer-events-none">
+            <div className="w-screen max-w-sm sm:max-w-md bg-white shadow-2xl flex flex-col border-e border-slate-200 pointer-events-auto">
               {/* Sidebar Header */}
               <div className="p-4 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white flex items-center justify-between border-b border-slate-700">
                 <div className="flex items-center gap-2.5">
@@ -960,9 +975,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <Layers className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="font-black text-sm text-white">القائمة الجانبية للأقسام</h3>
+                    <h3 className="font-black text-sm text-white">{tr('القائمة الجانبية للأقسام', lang)}</h3>
                     <p className="text-[11px] text-slate-300">
-                      {totalVisibleSectionsCount} قسم متاح ومفعّل حالياً
+                      {totalVisibleSectionsCount} {tr('قسم متاح ومفعّل حالياً', lang)}
                     </p>
                   </div>
                 </div>
@@ -971,7 +986,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="button"
                   onClick={() => setIsSidebarOpen(false)}
                   className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                  title="إغلاق القائمة الجانبية"
+                  title={tr('إغلاق القائمة الجانبية', lang)}
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -984,15 +999,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     type="text"
                     value={sidebarSearch}
                     onChange={(e) => setSidebarSearch(e.target.value)}
-                    placeholder="ابحث في الأقسام المتاحة..."
-                    className="w-full bg-white border border-slate-300 rounded-xl py-2 px-3 pr-8 text-xs focus:border-emerald-600 focus:outline-hidden"
+                    placeholder={tr('ابحث في الأقسام المتاحة...', lang)}
+                    className="w-full bg-white border border-slate-300 rounded-xl py-2 px-3 ps-8 text-xs focus:border-emerald-600 focus:outline-hidden"
                   />
-                  <Layers className="w-4 h-4 text-slate-400 absolute right-2.5 top-2.5" />
+                  <Layers className="w-4 h-4 text-slate-400 absolute start-2.5 top-2.5" />
                   {sidebarSearch && (
                     <button
                       type="button"
                       onClick={() => setSidebarSearch('')}
-                      className="absolute left-2.5 top-2.5 text-xs text-slate-400 hover:text-slate-600 font-bold"
+                      className="absolute end-2.5 top-2.5 text-xs text-slate-400 hover:text-slate-600 font-bold"
                     >
                       ✕
                     </button>
@@ -1003,23 +1018,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {/* Sidebar Categories & Sections List */}
               <div className="flex-1 overflow-y-auto p-4 space-y-5">
                 {sidebarCategories.map((category) => {
-                  const filteredItems = category.items.filter((item) =>
-                    !sidebarSearch.trim() ||
-                    item.title.toLowerCase().includes(sidebarSearch.toLowerCase().trim())
-                  );
+                  const translatedCatTitle = tr(category.categoryTitle, lang);
+                  const filteredItems = category.items.filter((item) => {
+                    if (!sidebarSearch.trim()) return true;
+                    const q = sidebarSearch.toLowerCase().trim();
+                    return (
+                      item.title.toLowerCase().includes(q) ||
+                      tr(item.title, lang).toLowerCase().includes(q)
+                    );
+                  });
 
                   if (filteredItems.length === 0) return null;
 
                   return (
                     <div key={category.categoryKey} className="space-y-1.5">
                       <div className="flex items-center justify-between text-[11px] font-bold text-slate-400 px-2 pb-1 border-b border-slate-100">
-                        <span>{category.categoryTitle}</span>
+                        <span>{translatedCatTitle}</span>
                         <span className="text-[10px] font-mono text-slate-400">({filteredItems.length})</span>
                       </div>
 
                       <div className="space-y-1">
                         {filteredItems.map((item) => {
                           const isActive = activeAdminTab === item.key;
+                          const translatedItemTitle = tr(item.title, lang);
                           return (
                             <button
                               key={item.key}
@@ -1029,7 +1050,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 setIsSidebarOpen(false);
                                 window.scrollTo({ top: 0, behavior: 'smooth' });
                               }}
-                              className={`w-full flex items-center justify-between gap-2.5 p-2.5 rounded-xl text-xs font-bold transition-all text-right cursor-pointer ${
+                              className={`w-full flex items-center justify-between gap-2.5 p-2.5 rounded-xl text-xs font-bold transition-all text-start cursor-pointer ${
                                 isActive
                                   ? 'bg-emerald-600 text-white shadow-xs'
                                   : 'bg-white hover:bg-slate-100 text-slate-700 hover:text-emerald-900 border border-slate-100 hover:border-slate-200'
@@ -1039,7 +1060,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 <span className={isActive ? 'text-white' : 'text-slate-500'}>
                                   {item.icon}
                                 </span>
-                                <span className="truncate">{item.title}</span>
+                                <span className="truncate">{translatedItemTitle}</span>
                               </div>
 
                               {isActive && (
@@ -1066,11 +1087,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer"
                   >
                     <LogOut className="w-4 h-4" />
-                    <span>تسجيل الخروج</span>
+                    <span>{tr('تسجيل الخروج', lang)}</span>
                   </button>
                 )}
                 <div className="text-center text-[11px] text-slate-500 leading-relaxed">
-                  يتم التحكم في ظهور وإخفاء الأقسام مركزياً من طرف الإدارة العامة للمنصة.
+                  {tr('يتم التحكم في ظهور وإخفاء الأقسام مركزياً من طرف الإدارة العامة للمنصة.', lang)}
                 </div>
               </div>
             </div>
@@ -1134,10 +1155,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               id="admin-subpage-sidebar-shortcut-btn"
               onClick={() => setIsSidebarOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all cursor-pointer min-h-[40px] shadow-xs"
-              title="فتح القائمة الجانبية للتنقل بين الأقسام"
+              title={tr('فتح القائمة الجانبية للتنقل بين الأقسام', lang)}
             >
               <Menu className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">القائمة الجانبية</span>
+              <span className="hidden sm:inline">{tr('القائمة الجانبية', lang)}</span>
               <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-500/20 text-emerald-300 font-mono font-bold">
                 {totalVisibleSectionsCount}
               </span>
@@ -1170,39 +1191,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {members.length}
               </span>
               <span className="text-[11px] text-emerald-600 font-bold mt-1 block">
-                {members.filter((m) => m.status === 'active').length} نشط مؤدى
+                {members.filter((m) => m.status === 'active').length} {tr('نشط مؤدى', lang)}
               </span>
             </div>
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
               <span className="text-xs text-slate-500 font-semibold block">{t.totalIncomes}</span>
-              <span className="text-2xl font-black text-emerald-700 font-mono mt-1 block">
-                +{totalIncomes.toLocaleString()}
-              </span>
-              <span className="text-[11px] text-slate-400 font-mono">{t.currencyShort}</span>
+              <div className="mt-1">
+                <SmartAmount
+                  amount={totalIncomes}
+                  baseCurrencyCode={assocCurrency.code}
+                  lang={lang}
+                  sign="+"
+                  layout="stacked"
+                  primaryClassName="text-2xl font-black text-emerald-700 font-mono"
+                  secondaryClassName="text-[11px] text-slate-500 font-semibold mt-0.5 block"
+                />
+              </div>
             </div>
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
               <span className="text-xs text-slate-500 font-semibold block">{t.totalExpenses}</span>
-              <span className="text-2xl font-black text-rose-700 font-mono mt-1 block">
-                -{totalExpenses.toLocaleString()}
-              </span>
-              <span className="text-[11px] text-slate-400 font-mono">{t.currencyShort}</span>
+              <div className="mt-1">
+                <SmartAmount
+                  amount={totalExpenses}
+                  baseCurrencyCode={assocCurrency.code}
+                  lang={lang}
+                  sign="-"
+                  layout="stacked"
+                  primaryClassName="text-2xl font-black text-rose-700 font-mono"
+                  secondaryClassName="text-[11px] text-slate-500 font-semibold mt-0.5 block"
+                />
+              </div>
             </div>
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
               <span className="text-xs text-slate-500 font-semibold block">{t.currentBalance}</span>
-              <span className="text-2xl font-black text-slate-900 font-mono mt-1 block">
-                {balance.toLocaleString()}
-              </span>
-              <span className="text-[11px] text-emerald-700 font-bold">رصيد حي مباشر</span>
+              <div className="mt-1">
+                <SmartAmount
+                  amount={balance}
+                  baseCurrencyCode={assocCurrency.code}
+                  lang={lang}
+                  layout="stacked"
+                  primaryClassName="text-2xl font-black text-slate-900 font-mono"
+                  secondaryClassName="text-[11px] text-slate-500 font-semibold mt-0.5 block"
+                />
+              </div>
+              <span className="text-[11px] text-emerald-700 font-bold mt-1 block">{tr('رصيد حي مباشر', lang)}</span>
             </div>
           </div>
 
           {/* Quick Management Shortcuts */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
             <h3 className="font-bold text-slate-900 text-sm sm:text-base">
-              الإجراءات الإدارية المتاحة:
+              {tr('الإجراءات الإدارية المتاحة:', lang)}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {/* إضافة أدمن من الدرجة الثانية (Super Admin only & Enabled by Platform Master Admin) */}
@@ -1218,9 +1260,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {subAdmins.length}
                     </span>
                   </div>
-                  <h4 className="font-bold text-slate-900 text-sm">إضافة أدمن من الدرجة الثانية</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('إضافة أدمن من الدرجة الثانية', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    تعيين مسؤولي ومساعدي الإدارة وضبط صلاحيات الوصول لكل قسم ومهمة بدقة
+                    {tr('تعيين مسؤولي ومساعدي الإدارة وضبط صلاحيات الوصول لكل قسم ومهمة بدقة', lang)}
                   </p>
                 </div>
               )}
@@ -1238,9 +1280,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {campaigns.length}
                     </span>
                   </div>
-                  <h4 className="font-bold text-slate-900 text-sm">حملة تبرع</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('حملة تبرع', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    إنشاء وإدارة حملات التبرع والمشاريع الخيرية، وتتبع التبرعات المجمعة والهدف المالي
+                    {tr('إنشاء وإدارة حملات التبرع والمشاريع الخيرية، وتتبع التبرعات المجمعة والهدف المالي', lang)}
                   </p>
                 </div>
               )}
@@ -1258,9 +1300,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {operations.length}
                     </span>
                   </div>
-                  <h4 className="font-bold text-slate-900 text-sm">جميع العمليات المالية (مداخيل ومصاريف)</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('جميع العمليات المالية (مداخيل ومصاريف)', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    جدول جميع المداخيل والمصاريف، البحث والتصفية، تعديل السجلات وإعادة احتساب الرصيد
+                    {tr('جدول جميع المداخيل والمصاريف، البحث والتصفية، تعديل السجلات وإعادة احتساب الرصيد', lang)}
                   </p>
                 </div>
               )}
@@ -1278,9 +1320,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {effectiveUnifiedFinancials.metrics.totalOperationsCount}
                     </span>
                   </div>
-                  <h4 className="font-bold text-slate-900 text-sm">{t.manageContributionsTitle || 'سجل المساهمات والانخراطات'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.manageContributionsTitle || tr('سجل المساهمات والانخراطات', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    سجل مدفوعات الانخراطات والمساهمات السنوية وإصدار الوصولات وإثباتات الأداء
+                    {tr('سجل مدفوعات الانخراطات والمساهمات السنوية وإصدار الوصولات وإثباتات الأداء', lang)}
                   </p>
                 </div>
               )}
@@ -1296,9 +1338,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <ShieldCheck className="w-6 h-6 text-emerald-700 group-hover:scale-110 transition-transform" />
                     <span className={`w-2.5 h-2.5 rounded-full ${settings.enableTripleClickLogoLogin ? 'bg-emerald-500' : 'bg-slate-400'}`} />
                   </div>
-                  <h4 className="font-bold text-slate-900 text-sm">تحكم في الدخول إلى لوحة التحكم</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('تحكم في الدخول إلى لوحة التحكم', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    ضبط وتأمين طرق الدخول: إظهار أو إخفاء زر الإدارة، والدخول السري عبر النقر ثلاث مرات على الشعار
+                    {tr('ضبط وتأمين طرق الدخول: إظهار أو إخفاء زر الإدارة، والدخول السري عبر النقر ثلاث مرات على الشعار', lang)}
                   </p>
                 </div>
               )}
@@ -1311,9 +1353,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
                 >
                   <Settings className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">{t.associationSettings || 'بيانات الجمعية والإعدادات'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.associationSettings || tr('بيانات الجمعية والإعدادات', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    تعديل البيانات الأساسية، الحساب البنكي RIB، رقم الترخيص، أرقام التواصل والعنوان
+                    {tr('تعديل البيانات الأساسية، الحساب البنكي RIB، رقم الترخيص، أرقام التواصل والعنوان', lang)}
                   </p>
                 </div>
               )}
@@ -1326,9 +1368,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
                 >
                   <CreditCard className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">{t.manageMemberCardTitle || 'تعديل وصل / بطاقة المنخرط'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.manageMemberCardTitle || tr('تعديل وصل / بطاقة المنخرط', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    تخصيص تصميم وهوية بطاقة الانخراط ووصل المساهمة وتحديد الحقول المطبوعة والباركود
+                    {tr('تخصيص تصميم وهوية بطاقة الانخراط ووصل المساهمة وتحديد الحقول المطبوعة والباركود', lang)}
                   </p>
                 </div>
               )}
@@ -1341,9 +1383,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
                 >
                   <SlidersHorizontal className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">{t.manageRegistrationFields || 'إدارة حقول تسجيل المنخرطين'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.manageRegistrationFields || tr('إدارة حقول تسجيل المنخرطين', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    إضافة وتعديل وترتيب حقول استمارة المنخرطين وتفعيلها أو تعطيلها
+                    {tr('إضافة وتعديل وترتيب حقول استمارة المنخرطين وتفعيلها أو تعطيلها', lang)}
                   </p>
                 </div>
               )}
@@ -1361,9 +1403,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {auditLogs.length}
                     </span>
                   </div>
-                  <h4 className="font-bold text-slate-900 text-sm">{t.auditTrailTitle || 'سجل التدقيق والرقابة الإدارية'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.auditTrailTitle || tr('سجل التدقيق والرقابة الإدارية', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    تتبع كافة العمليات والتعديلات والإجراءات المتخذة بالمنصة مع هوية المسؤول وتوقيت الإجراء
+                    {tr('تتبع كافة العمليات والتعديلات والإجراءات المتخذة بالمنصة مع هوية المسؤول وتوقيت الإجراء', lang)}
                   </p>
                 </div>
               )}
@@ -1376,9 +1418,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
                 >
                   <Database className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">{t.backupAndRestore || 'النسخ الاحتياطي واسترجاع البيانات'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.backupAndRestore || tr('النسخ الاحتياطي واسترجاع البيانات', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    تصدير نسخة احتياطية كاملة بصيغة JSON واسترجاع البيانات أو إعادة ضبط النظام
+                    {tr('تصدير نسخة احتياطية كاملة بصيغة JSON واسترجاع البيانات أو إعادة ضبط النظام', lang)}
                   </p>
                 </div>
               )}
@@ -1396,9 +1438,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {members.filter((m) => m.status === 'active').length}/{members.length}
                     </span>
                   </div>
-                  <h4 className="font-bold text-slate-900 text-sm">{t.manageMembersListTitle || 'قائمة المنخرطين والاشتراكات'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.manageMembersListTitle || tr('قائمة المنخرطين والاشتراكات', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    عرض وتعديل وتفعيل وإلغاء تفعيل المنخرطين ومتابعة الاشتراكات السنوية
+                    {tr('عرض وتعديل وتفعيل وإلغاء تفعيل المنخرطين ومتابعة الاشتراكات السنوية', lang)}
                   </p>
                 </div>
               )}
@@ -1416,9 +1458,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {boardMembers.length}
                     </span>
                   </div>
-                  <h4 className="font-bold text-slate-900 text-sm">{t.manageBoardMembersTitle || 'أعضاء مكتب الجمعية'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.manageBoardMembersTitle || tr('أعضاء مكتب الجمعية', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    تعيين وتوزيع مناصب المكتب المسير وترتيب الهرم القيادي للظهور في واجهة المتجر
+                    {tr('تعيين وتوزيع مناصب المكتب المسير وترتيب الهرم القيادي للظهور في واجهة المتجر', lang)}
                   </p>
                 </div>
               )}
@@ -1433,7 +1475,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <PlusCircle className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-slate-900 text-sm">{t.addMember}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    تسجيل منخرط جديد وتحديد مبلغ الانخراط وتاريخ التجديد
+                    {tr('تسجيل منخرط جديد وتحديد مبلغ الانخراط وتاريخ التجديد', lang)}
                   </p>
                 </div>
               )}
@@ -1446,9 +1488,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
                 >
                   <Vote className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">{t.polls || 'التصويت والقرارات'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.polls || tr('التصويت والقرارات', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    طرح وتعديل قرارات التصويت، تتبع النتائج، وحصيلة أصوات المنخرطين مع/ضد
+                    {tr('طرح وتعديل قرارات التصويت، تتبع النتائج، وحصيلة أصوات المنخرطين مع/ضد', lang)}
                   </p>
                 </div>
               )}
@@ -1461,9 +1503,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
                 >
                   <HeartHandshake className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">{t.manageFeaturedActivitiesTitle || 'أبرز الأعمال والأنشطة الخيرية'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.manageFeaturedActivitiesTitle || tr('أبرز الأعمال والأنشطة الخيرية', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    إدارة وتفعيل وتعديل وحذف الأنشطة الخيرية والتحكم في ظهورها للمستخدمين
+                    {tr('إدارة وتفعيل وتعديل وحذف الأنشطة الخيرية والتحكم في ظهورها للمستخدمين', lang)}
                   </p>
                 </div>
               )}
@@ -1476,9 +1518,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
                 >
                   <ImageIcon className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">{t.manageBrandingTitle || 'شعار التطبيق وغلاف البانر'}</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{t.manageBrandingTitle || tr('شعار التطبيق وغلاف البانر', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    رفع وتغيير شعار الجمعية وصورة غلاف الصفحة الرئيسية مباشرة من الهاتف
+                    {tr('رفع وتغيير شعار الجمعية وصورة غلاف الصفحة الرئيسية مباشرة من الهاتف', lang)}
                   </p>
                 </div>
               )}
@@ -1493,7 +1535,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <Eye className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-slate-900 text-sm">{t.manageUIElements}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    التحكم في إظهار أو إخفاء أقسام وبانرات وأدوات وسجلات الواجهة
+                    {tr('التحكم في إظهار أو إخفاء أقسام وبانرات وأدوات وسجلات الواجهة', lang)}
                   </p>
                 </div>
               )}
@@ -1506,9 +1548,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
                 >
                   <EyeOff className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">تحكم في ظهور الأقسام للغير المنخرطين</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('تحكم في ظهور الأقسام للغير المنخرطين', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    تحديد الأقسام المسموح للزوار رؤيتها مع بقاء كافة الأقسام متاحة للمنخرطين
+                    {tr('تحديد الأقسام المسموح للزوار رؤيتها مع بقاء كافة الأقسام متاحة للمنخرطين', lang)}
                   </p>
                 </div>
               )}
@@ -1523,12 +1565,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="flex items-center justify-between mb-2">
                     <Megaphone className="w-6 h-6 text-indigo-700 group-hover:scale-110 transition-transform" />
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-200 text-amber-900 border border-amber-300">
-                      الصفحة الأولى ⭐
+                      {tr('الصفحة الأولى ⭐', lang)}
                     </span>
                   </div>
-                  <h4 className="font-bold text-slate-900 text-sm">إنشاء إعلان وترويج الجمعية</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('إنشاء إعلان وترويج الجمعية', lang)}</h4>
                   <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                    سيتم إظهار جمعيتك في الصفحة الأولى بواجهة المنصة في قسم تلقي التبرعات
+                    {tr('سيتم إظهار جمعيتك في الصفحة الأولى بواجهة المنصة في قسم تلقي التبرعات', lang)}
                   </p>
                 </div>
               )}
@@ -1541,9 +1583,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
                 >
                   <Sparkles className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">{tr('اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية', lang)}</h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    التحكم في ظهور الجمعية بواجهة المنصة واستقبال مساهمات المحسنين والداعمين
+                    {tr('التحكم في ظهور الجمعية بواجهة المنصة واستقبال مساهمات المحسنين والداعمين', lang)}
                   </p>
                 </div>
               )}
@@ -1557,7 +1599,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 >
                   <RefreshCw className="w-6 h-6 text-indigo-700 mb-2 group-hover:rotate-180 transition-transform duration-500" />
                   <div className="flex items-center justify-between">
-                    <h4 className="font-bold text-indigo-950 text-sm">تجديد الاشتراك</h4>
+                    <h4 className="font-bold text-indigo-950 text-sm">{tr('تجديد الاشتراك', lang)}</h4>
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                       tenantSubInfo.status === 'active' 
                         ? 'bg-emerald-100 text-emerald-800' 
@@ -1565,11 +1607,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         ? 'bg-amber-100 text-amber-800 animate-pulse'
                         : 'bg-red-100 text-red-800'
                     }`}>
-                      {tenantSubInfo.remainingDays > 0 ? `${tenantSubInfo.remainingDays} يوم متبقي` : 'منتهي'}
+                      {tenantSubInfo.remainingDays > 0 ? `${tenantSubInfo.remainingDays} ${tr('يوم متبقي', lang)}` : tr('منتهي', lang)}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 mt-1">
-                    متابعة مدة الصلاحية، أداء واجب التجديد السنوي، وسجل المعاملات
+                    {tr('متابعة مدة الصلاحية، أداء واجب التجديد السنوي، وسجل المعاملات', lang)}
                   </p>
                 </div>
               )}
@@ -1584,12 +1626,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="flex items-center justify-between mb-2">
                     <GraduationCap className="w-6 h-6 text-indigo-700 group-hover:scale-110 transition-transform duration-300" />
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
-                      فيديوهات وشروحات 🎥
+                      {tr('فيديوهات وشروحات 🎥', lang)}
                     </span>
                   </div>
-                  <h4 className="font-bold text-indigo-950 text-sm">تعلم كيفية استخدام المنصة</h4>
+                  <h4 className="font-bold text-indigo-950 text-sm">{tr('تعلم كيفية استخدام المنصة', lang)}</h4>
                   <p className="text-xs text-slate-600 mt-1">
-                    دليل شامل وفيديوهات مسجلة لشرح جميع وظائف المنصة خطوة بخطوة وإمكانية إضافة وإدارة الشروحات
+                    {tr('دليل شامل وفيديوهات مسجلة لشرح جميع وظائف المنصة خطوة بخطوة وإمكانية إضافة وإدارة الشروحات', lang)}
                   </p>
                 </div>
               )}
@@ -1604,12 +1646,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="flex items-center justify-between mb-2">
                     <Sparkles className="w-6 h-6 text-emerald-700 group-hover:scale-110 transition-transform duration-300" />
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                      خدمة الإعداد المتكامل ✨
+                      {tr('خدمة الإعداد المتكامل ✨', lang)}
                     </span>
                   </div>
-                  <h4 className="font-bold text-emerald-950 text-sm">سنقوم بإعداد منصة جمعيتك نيابة عنك</h4>
+                  <h4 className="font-bold text-emerald-950 text-sm">{tr('سنقوم بإعداد منصة جمعيتك نيابة عنك', lang)}</h4>
                   <p className="text-xs text-slate-600 mt-1">
-                    سنتولى إعداد وتجهيز واجهة منصة جمعيتك بعناية واحترافية، مع إدخال جميع معلوماتها وبياناتها الأساسية لتكون جاهزة للانطلاق
+                    {tr('سنتولى إعداد وتجهيز واجهة منصة جمعيتك بعناية واحترافية، مع إدخال جميع معلوماتها وبياناتها الأساسية لتكون جاهزة للانطلاق', lang)}
                   </p>
                 </div>
               )}
@@ -1675,7 +1717,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           adminSession={currentAdminSession}
           isMasterAdminView={currentAdminSession?.isMasterPlatformAdmin === true}
           onSaveSuccess={() => {
-            if (addToast) addToast('success', 'تم حفظ التعديلات بنجاح');
+            if (addToast) addToast('success', tr('تم حفظ التعديلات بنجاح', lang));
           }}
         />
       )}
@@ -1699,6 +1741,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           currentBalance={balance}
           approvedIncomesCount={effectiveUnifiedFinancials.metrics.approvedCount}
           approvedExpensesCount={effectiveUnifiedFinancials.approvedExpensesCount}
+          settings={settings}
           lang={lang}
         />
       )}
@@ -1728,6 +1771,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           operations={operations}
           contributions={contributions || []}
           registrationFields={registrationFields}
+          settings={settings}
           lang={lang}
           canAdd={hasPermission('members', 'canAdd')}
           canEdit={hasPermission('members', 'canEdit')}
@@ -1792,6 +1836,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           operations={operations || []}
           tenantId={activeTenantId}
           unifiedFinancials={effectiveUnifiedFinancials}
+          settings={settings}
           lang={lang}
           canAdd={hasPermission('contributions', 'canAdd')}
           canEdit={hasPermission('contributions', 'canEdit')}
@@ -1984,10 +2029,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
                 <div>
                   <strong className="text-xs sm:text-sm font-bold text-slate-900 block">
-                    تحكم في الدخول إلى لوحة التحكم (إخفاء الزر / الدخول عبر الشعار 3 مرات)
+                    {tr('تحكم في الدخول إلى لوحة التحكم (إخفاء الزر / الدخول عبر الشعار 3 مرات)', lang)}
                   </strong>
                   <p className="text-[11px] text-slate-600">
-                    الحالة الحالية: {settings.showAdminLoginButton ? 'زر الإدارة ظاهر للعموم' : 'زر الإدارة مخفي عن العموم'} • {settings.enableTripleClickLogoLogin ? 'الدخول عبر الشعار 3 مرات مفعل' : 'الدخول عبر الشعار معطل'}
+                    {tr('الحالة الحالية:', lang)} {settings.showAdminLoginButton ? tr('زر الإدارة ظاهر للعموم', lang) : tr('زر الإدارة مخفي عن العموم', lang)} • {settings.enableTripleClickLogoLogin ? tr('الدخول عبر الشعار 3 مرات مفعل', lang) : tr('الدخول عبر الشعار معطل', lang)}
                   </p>
                 </div>
               </div>
@@ -1996,14 +2041,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 onClick={() => setActiveAdminTab('accessControl')}
                 className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-all shrink-0"
               >
-                ضبط طرق الدخول
+                {tr('ضبط طرق الدخول', lang)}
               </button>
             </div>
           )}
 
           <form onSubmit={handleSettingsSubmit} className="space-y-4 max-w-3xl">
             <h3 className="font-bold text-base text-slate-900 mb-2">
-              {`بيانات وهوية ${settings.name || 'الجمعية'}`}
+              {`${tr('بيانات وهوية', lang)} ${getLocalizedAssociationName(settings, lang) || tr('الجمعية', lang)}`}
             </h3>
 
             {savedSuccess && (
@@ -2015,7 +2060,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">اسم الجمعية بالعربية</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">{tr('إسم الجمعية باللغة الرسمية', lang)}</label>
                 <input
                   type="text"
                   required
@@ -2026,7 +2071,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">اسم الجمعية بالفرنسية</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">{tr('إسم الجمعية باللغة الأجنبية', lang)}</label>
                 <input
                   type="text"
                   value={formData.nameFr}
@@ -2037,7 +2082,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">شعار وأهداف الجمعية</label>
+              <label className="block text-xs font-bold text-slate-700 mb-1">{tr('شعار وأهداف الجمعية', lang)}</label>
               <input
                 type="text"
                 value={formData.tagline}
@@ -2071,7 +2116,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">رقم الترخيص</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">{tr('رقم الترخيص', lang)}</label>
                 <input
                   type="text"
                   value={formData.licenseNumber}
@@ -2096,7 +2141,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex items-center justify-between mb-1">
                   <label htmlFor="admin-settings-whatsapp-input" className="block text-xs font-bold text-emerald-900 flex items-center gap-1.5">
                     <WhatsAppIcon className="w-3.5 h-3.5 fill-[#25D366]" />
-                    <span>رقم واتساب الجمعية</span>
+                    <span>{tr('رقم واتساب الجمعية', lang)}</span>
                   </label>
                   {formData.whatsapp && (
                     <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
@@ -2104,7 +2149,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         ? 'bg-emerald-100 text-emerald-800'
                         : 'bg-amber-100 text-amber-800'
                     }`}>
-                      {validateWhatsAppPhone(formData.whatsapp).valid ? '✓ رقم صحيح' : 'تنسيق غير مكتمل'}
+                      {validateWhatsAppPhone(formData.whatsapp).valid ? tr('✓ رقم صحيح', lang) : tr('تنسيق غير مكتمل', lang)}
                     </span>
                   )}
                 </div>
@@ -2113,21 +2158,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   id="admin-settings-whatsapp-input"
                   value={formData.whatsapp || ''}
                   onChange={(e) => setFormData({ ...formData, whatsapp: e.target.value })}
-                  placeholder="0661000001 أو 002126..."
+                  placeholder={tr('0661000001 أو 002126...', lang)}
                   className="w-full bg-slate-50 border border-emerald-300 rounded-xl p-2.5 text-xs sm:text-sm font-mono font-bold text-emerald-900 focus:border-emerald-600 focus:bg-white outline-hidden"
                   dir="ltr"
                 />
                 <div className="mt-1 flex items-center justify-between text-[11px]">
-                  <span className="text-slate-500">يدعم أرقام المغرب (+212 / 06 / 07 / 05) والدولية</span>
+                  <span className="text-slate-500">{tr('يدعم أرقام المغرب (+212 / 06 / 07 / 05) والدولية', lang)}</span>
                   {formData.whatsapp && validateWhatsAppPhone(formData.whatsapp).valid && (
                     <a
-                      href={buildWhatsAppChatUrl(formData.whatsapp, `السلام عليكم، تجربة تواصل مع ${formData.name || 'الجمعية'}`)}
+                      href={buildWhatsAppChatUrl(formData.whatsapp, `${tr('السلام عليكم، تجربة تواصل مع', lang)} ${getLocalizedAssociationName(formData, lang) || tr('الجمعية', lang)}`)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-emerald-700 hover:text-emerald-800 font-bold hover:underline inline-flex items-center gap-1"
-                      title="تجربة فتح محادثة واتساب للتأكد من صحة الرقم"
+                      title={tr('تجربة فتح محادثة واتساب للتأكد من صحة الرقم', lang)}
                     >
-                      <span>تجربة الرابط</span>
+                      <span>{tr('تجربة الرابط', lang)}</span>
                       <span>↗</span>
                     </a>
                   )}
@@ -2135,12 +2180,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">الرمز السري للإدارة (PIN)</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">{tr('الرمز السري للإدارة (PIN)', lang)}</label>
                 <input
                   type="text"
                   value={formData.adminPin || ''}
                   onChange={(e) => setFormData({ ...formData, adminPin: e.target.value })}
-                  placeholder="أدخل كلمة مرور جديدة لتغييرها (أو اتركه فارغاً)"
+                  placeholder={tr('أدخل كلمة مرور جديدة لتغييرها (أو اتركه فارغاً)', lang)}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs sm:text-sm font-mono font-bold focus:border-emerald-600 focus:bg-white outline-hidden"
                 />
               </div>
@@ -2148,16 +2193,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <div>
               <label htmlFor="admin-settings-username-input" className="block text-xs font-bold text-slate-700 mb-1">
-                اسم المستخدم
+                {tr('اسم المستخدم', lang)}
               </label>
               <input
                 type="text"
                 id="admin-settings-username-input"
                 value={formData.adminUsername || ''}
                 onChange={(e) => setFormData({ ...formData, adminUsername: e.target.value })}
-                placeholder="اسم المستخدم الخاص بحساب الجمعية"
+                placeholder={tr('اسم المستخدم الخاص بحساب الجمعية', lang)}
                 dir="ltr"
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs sm:text-sm font-mono font-bold text-right focus:border-emerald-600 focus:bg-white outline-hidden"
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs sm:text-sm font-mono font-bold text-start focus:border-emerald-600 focus:bg-white outline-hidden"
               />
             </div>
 
@@ -2171,17 +2216,41 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             </div>
 
+            {/* Automatic Country & Official Accounting Currency Display */}
+            <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <Coins className="w-4.5 h-4.5" />
+                </div>
+                <div>
+                  <span className="text-[11px] font-bold text-emerald-800 block">
+                    {tr('الدولة والعملة المحاسبية الرسمية للجمعية (مربوطة تلقائيًا)', lang)}
+                  </span>
+                  <div className="text-xs sm:text-sm font-black text-slate-900 mt-0.5 flex flex-wrap items-center gap-2">
+                    <span>{getCountryDisplayName(formData.country || currentTenant?.country || 'MA', lang)}</span>
+                    <span className="text-slate-300">•</span>
+                    <span className="text-emerald-800">
+                      {(lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr)} ({(lang === 'fr' ? assocCurrency.shortFr : lang === 'en' ? assocCurrency.shortEn : assocCurrency.shortAr)} / {assocCurrency.code})
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white text-emerald-800 border border-emerald-200 shrink-0">
+                {tr('المرجع المحاسبي الرسمي', lang)}
+              </span>
+            </div>
+
             {/* مجالات الجمعية (Multi-select with default: جميع المجالات) */}
             <div className="space-y-2" id="admin-settings-association-domains-field">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="block text-xs font-bold text-slate-700 flex items-center gap-1.5">
                   <Tag className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>مجالات الجمعية</span>
+                  <span>{tr('مجالات الجمعية', lang)}</span>
                 </label>
                 <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
                   {isAllDomainsSelected
-                    ? 'جميع المجالات (اختيار شامل)'
-                    : `تم تحديد ${selectedDomains.length} ${selectedDomains.length === 1 ? 'مجال' : selectedDomains.length === 2 ? 'مجالين' : selectedDomains.length <= 10 ? 'مجالات' : 'مجالاً'}`}
+                    ? tr('جميع المجالات (اختيار شامل)', lang)
+                    : `${tr('تم تحديد', lang)} ${selectedDomains.length} ${selectedDomains.length === 1 ? tr('مجال', lang) : tr('مجالات', lang)}`}
                 </span>
               </div>
 
@@ -2192,7 +2261,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     {isAllDomainsSelected ? (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-700 text-white text-xs font-bold shadow-2xs">
                         <Check className="w-3.5 h-3.5" />
-                        <span>{ALL_ASSOCIATION_DOMAINS}</span>
+                        <span>{tr(ALL_ASSOCIATION_DOMAINS, lang)}</span>
                       </span>
                     ) : (
                       selectedDomains.map((domain) => (
@@ -2200,13 +2269,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           key={domain}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-300 text-xs font-bold"
                         >
-                          <span>{domain}</span>
+                          <span>{tr(domain, lang)}</span>
                           <button
                             type="button"
                             onClick={() => handleToggleDomainOption(domain)}
                             className="text-emerald-700 hover:text-rose-600 transition-colors cursor-pointer rounded-full p-0.5"
-                            title={`إزالة ${domain}`}
-                            aria-label={`إزالة ${domain}`}
+                            title={`${tr('إزالة', lang)} ${tr(domain, lang)}`}
+                            aria-label={`${tr('إزالة', lang)} ${tr(domain, lang)}`}
                           >
                             <X className="w-3 h-3" />
                           </button>
@@ -2222,7 +2291,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         onClick={() => handleToggleDomainOption(ALL_ASSOCIATION_DOMAINS)}
                         className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-bold transition-colors cursor-pointer"
                       >
-                        تعيين «جميع المجالات»
+                        {tr('تعيين «جميع المجالات»', lang)}
                       </button>
                     )}
                     <button
@@ -2231,7 +2300,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       onClick={() => setIsDomainsDropdownOpen((prev) => !prev)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer shadow-2xs"
                     >
-                      <span>{isDomainsDropdownOpen ? 'إغلاق القائمة' : 'تحديد / تعديل المجالات'}</span>
+                      <span>{isDomainsDropdownOpen ? tr('إغلاق القائمة', lang) : tr('تحديد / تعديل المجالات', lang)}</span>
                       <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isDomainsDropdownOpen ? 'rotate-180' : ''}`} />
                     </button>
                   </div>
@@ -2241,20 +2310,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {isDomainsDropdownOpen && (
                   <div className="pt-2.5 mt-2 border-t border-slate-200 space-y-2.5">
                     <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 right-3 pointer-events-none" />
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
                       <input
                         type="text"
                         value={domainsSearchQuery}
                         onChange={(e) => setDomainsSearchQuery(e.target.value)}
-                        placeholder="ابحث ضمن مجالات الجمعية..."
-                        className="w-full bg-white border border-slate-300 rounded-lg py-2 pr-9 pl-8 text-xs focus:border-emerald-600 outline-hidden"
+                        placeholder={tr('ابحث ضمن مجالات الجمعية...', lang)}
+                        className="w-full bg-white border border-slate-300 rounded-lg py-2 ps-9 pe-8 text-xs focus:border-emerald-600 outline-hidden"
                       />
                       {domainsSearchQuery && (
                         <button
                           type="button"
                           onClick={() => setDomainsSearchQuery('')}
-                          className="absolute top-1/2 -translate-y-1/2 left-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                          aria-label="مسح البحث"
+                          className="absolute top-1/2 -translate-y-1/2 end-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          aria-label={tr('مسح البحث', lang)}
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -2262,11 +2331,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
 
                     {/* Comprehensive Option: جميع المجالات */}
-                    {(!domainsSearchQuery.trim() || ALL_ASSOCIATION_DOMAINS.includes(domainsSearchQuery.trim())) && (
+                    {(!domainsSearchQuery.trim() || ALL_ASSOCIATION_DOMAINS.includes(domainsSearchQuery.trim()) || tr(ALL_ASSOCIATION_DOMAINS, lang).toLowerCase().includes(domainsSearchQuery.trim().toLowerCase())) && (
                       <button
                         type="button"
                         onClick={() => handleToggleDomainOption(ALL_ASSOCIATION_DOMAINS)}
-                        className={`w-full flex items-center justify-between gap-2 p-2.5 rounded-xl border text-right transition-all cursor-pointer ${
+                        className={`w-full flex items-center justify-between gap-2 p-2.5 rounded-xl border text-start transition-all cursor-pointer ${
                           isAllDomainsSelected
                             ? 'bg-emerald-50 border-emerald-500 text-emerald-950 shadow-2xs'
                             : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-800'
@@ -2283,15 +2352,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             {isAllDomainsSelected && <Check className="w-3 h-3" />}
                           </span>
                           <div>
-                            <span className="text-xs font-black block">{ALL_ASSOCIATION_DOMAINS}</span>
+                            <span className="text-xs font-black block">{tr(ALL_ASSOCIATION_DOMAINS, lang)}</span>
                             <span className="text-[10px] text-slate-500 block">
-                              اختيار شامل يغطي جميع مجالات العمل الجمعوي (الخيار الافتراضي)
+                              {tr('اختيار شامل يغطي جميع مجالات العمل الجمعوي (الخيار الافتراضي)', lang)}
                             </span>
                           </div>
                         </div>
                         {isAllDomainsSelected && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white shrink-0">
-                            مفعل حالياً
+                            {tr('مفعل حالياً', lang)}
                           </span>
                         )}
                       </button>
@@ -2306,7 +2375,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             key={domain}
                             type="button"
                             onClick={() => handleToggleDomainOption(domain)}
-                            className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-right text-xs transition-all cursor-pointer ${
+                            className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-start text-xs transition-all cursor-pointer ${
                               isChecked
                                 ? 'bg-emerald-50 border-emerald-500 text-emerald-950 font-bold shadow-2xs'
                                 : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-700 font-medium'
@@ -2321,25 +2390,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             >
                               {isChecked && <Check className="w-3 h-3" />}
                             </span>
-                            <span className="leading-snug">{domain}</span>
+                            <span className="leading-snug">{tr(domain, lang)}</span>
                           </button>
                         );
                       })}
                       {filteredSpecificDomains.length === 0 && (
                         <div className="col-span-full text-center py-4 text-xs text-slate-500">
-                          لا توجد مجالات مطابقة لعبارة البحث.
+                          {tr('لا توجد مجالات مطابقة لعبارة البحث.', lang)}
                         </div>
                       )}
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 text-[11px] text-slate-500">
-                      <span>يمكنك تحديد مجال واحد أو عدة مجالات، ثم الضغط على «حفظ التعديلات» لاعتمادها.</span>
+                      <span>{tr('يمكنك تحديد مجال واحد أو عدة مجالات، ثم الضغط على «حفظ التعديلات» لاعتمادها.', lang)}</span>
                       <button
                         type="button"
                         onClick={() => setIsDomainsDropdownOpen(false)}
                         className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs cursor-pointer shrink-0"
                       >
-                        تم
+                        {tr('تم', lang)}
                       </button>
                     </div>
                   </div>
@@ -2355,8 +2424,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <ImageIcon className="w-5 h-5" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-xs sm:text-sm text-slate-900">{t.manageBrandingTitle || 'شعار التطبيق وصورة الغلاف'}</h4>
-                    <p className="text-[11px] text-slate-500">رفع وإدارة الهوية البصرية وشعار الجمعية وصورة الغلاف مباشرة من الهاتف</p>
+                    <h4 className="font-bold text-xs sm:text-sm text-slate-900">{t.manageBrandingTitle || tr('شعار التطبيق وصورة الغلاف', lang)}</h4>
+                    <p className="text-[11px] text-slate-500">{tr('رفع وإدارة الهوية البصرية وشعار الجمعية وصورة الغلاف مباشرة من الهاتف', lang)}</p>
                   </div>
                 </div>
                 <button
@@ -2364,7 +2433,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onClick={() => setActiveAdminTab('branding')}
                   className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs whitespace-nowrap transition-colors"
                 >
-                  فتح قسم إدارة الصور
+                  {tr('فتح قسم إدارة الصور', lang)}
                 </button>
               </div>
             )}
@@ -2376,7 +2445,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 className="flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm shadow-md transition-all cursor-pointer"
               >
                 <Save className="w-4 h-4" />
-                <span>حفظ التعديلات</span>
+                <span>{tr('حفظ التعديلات', lang)}</span>
               </button>
             </div>
           </form>
@@ -2394,12 +2463,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-start rtl:text-right text-xs">
+            <table className="w-full text-start text-xs">
               <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                 <tr>
                   <th className="p-3">{t.timestamp}</th>
                   <th className="p-3">{t.action}</th>
-                  <th className="p-3">البيان والتفاصيل</th>
+                  <th className="p-3">{tr('البيان والتفاصيل', lang)}</th>
                   <th className="p-3">{t.user}</th>
                 </tr>
               </thead>
@@ -2407,7 +2476,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {auditLogs.map((log) => (
                   <tr key={log.id} className="hover:bg-slate-50">
                     <td className="p-3 text-slate-500 font-mono whitespace-nowrap">
-                      {new Date(log.timestamp).toLocaleString('ar-MA')}
+                      {formatLocalizedDate(log.timestamp, lang, {
+                        year: 'numeric',
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
                     </td>
                     <td className="p-3 whitespace-nowrap">
                       <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-slate-100 text-slate-800 border border-slate-200">
@@ -2432,7 +2507,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <div>
             <h3 className="font-bold text-base text-slate-900">{t.backupAndRestore}</h3>
             <p className="text-xs text-slate-500">
-              حفظ نسخة احتياطية كاملة من قاعدة بيانات المنخرطين والعمليات المالية والأنشطة لضمان عدم ضياعها.
+              {tr('حفظ نسخة احتياطية كاملة من قاعدة بيانات المنخرطين والعمليات المالية والأنشطة لضمان عدم ضياعها.', lang)}
             </p>
           </div>
 
@@ -2443,14 +2518,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <Download className="w-6 h-6 text-emerald-700 mb-2" />
                 <h4 className="font-bold text-slate-900 text-sm">{t.exportBackup}</h4>
                 <p className="text-xs text-slate-600 mt-1">
-                  تنزيل ملف JSON يحتوي على كامل المنخرطين والعمليات المالية والصور وسجل التدقيق.
+                  {tr('تنزيل ملف JSON يحتوي على كامل المنخرطين والعمليات المالية والصور وسجل التدقيق.', lang)}
                 </p>
               </div>
               <button
                 onClick={onExportBackup}
                 className="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs transition-colors shadow-xs"
               >
-                تنزيل النسخة الاحتياطية
+                {tr('تنزيل النسخة الاحتياطية', lang)}
               </button>
             </div>
 
@@ -2460,11 +2535,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <Upload className="w-6 h-6 text-slate-700 mb-2" />
                 <h4 className="font-bold text-slate-900 text-sm">{t.importBackup}</h4>
                 <p className="text-xs text-slate-600 mt-1">
-                  رفع ملف JSON تم تصديره سابقًا لاسترجاع البيانات فورًا.
+                  {tr('رفع ملف JSON تم تصديره سابقًا لاسترجاع البيانات فورًا.', lang)}
                 </p>
               </div>
               <label className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs transition-colors shadow-xs text-center cursor-pointer block">
-                <span>اختيار ملف واستيراده</span>
+                <span>{tr('اختيار ملف واستيراده', lang)}</span>
                 <input
                   type="file"
                   accept=".json"
@@ -2480,18 +2555,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <RotateCcw className="w-6 h-6 text-amber-700 mb-2" />
                 <h4 className="font-bold text-slate-900 text-sm">{t.resetDefaults}</h4>
                 <p className="text-xs text-slate-600 mt-1">
-                  استعادة البيانات النموذجية الأولية للجمعية (الاشتراكات والمصاريف).
+                  {tr('استعادة البيانات النموذجية الأولية للجمعية (الاشتراكات والمصاريف).', lang)}
                 </p>
               </div>
               <button
                 onClick={() => {
-                  if (window.confirm('هل أنت متأكد من استعادة البيانات النموذجية الأولية؟')) {
+                  if (window.confirm(tr('هل أنت متأكد من استعادة البيانات النموذجية الأولية؟', lang))) {
                     onResetDefaults();
                   }
                 }}
                 className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition-colors shadow-xs"
               >
-                استعادة النموذج الأولي
+                {tr('استعادة النموذج الأولي', lang)}
               </button>
             </div>
           </div>
@@ -2521,13 +2596,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
           <h3 className="text-lg font-bold text-slate-900">
             {!isSectionGloballyEnabled(activeAdminTab)
-              ? 'هذا القسم معطل حالياً من طرف الإدارة العامة'
-              : 'غير مصرح لك بالوصول إلى هذا القسم'}
+              ? tr('هذا القسم معطل حالياً من طرف الإدارة العامة', lang)
+              : tr('غير مصرح لك بالوصول إلى هذا القسم', lang)}
           </h3>
           <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
             {!isSectionGloballyEnabled(activeAdminTab)
-              ? 'تم إخفاء هذا القسم مركزياً لجميع الجمعيات عبر لوحة الإدارة العامة للمنصة، وبياناته محفوظة بالكامل.'
-              : 'حسابك كأدمن من الدرجة الثانية لا يملك صلاحية عرض هذا القسم. تم ضبط صلاحياتك من طرف الأدمن الرئيسي.'}
+              ? tr('تم إخفاء هذا القسم مركزياً لجميع الجمعيات عبر لوحة الإدارة العامة للمنصة، وبياناته محفوظة بالكامل.', lang)
+              : tr('حسابك كأدمن من الدرجة الثانية لا يملك صلاحية عرض هذا القسم. تم ضبط صلاحياتك من طرف الأدمن الرئيسي.', lang)}
           </p>
           <div className="pt-2">
             <button
@@ -2539,7 +2614,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer min-h-[44px]"
             >
               <BackArrow className="w-4 h-4 transition-transform group-hover:-translate-x-1 rtl:group-hover:translate-x-1" />
-              <span>{t.backToAdminDashboard || 'الرجوع إلى لوحة التحكم الإدارية'}</span>
+              <span>{t.backToAdminDashboard || tr('الرجوع إلى لوحة التحكم الإدارية', lang)}</span>
             </button>
           </div>
         </div>

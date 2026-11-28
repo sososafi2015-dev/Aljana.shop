@@ -9,6 +9,7 @@ import {
   Calendar,
   Layers,
   ArrowLeft,
+  ArrowRight,
   ChevronRight,
   ShieldCheck,
   Award,
@@ -19,6 +20,10 @@ import {
 } from 'lucide-react';
 import type { DonationCampaign, AssociationSettings, Language } from '../types';
 import { VideoPlayer } from '../utils/videoUtils';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency } from '../utils/currencyEngine';
+import { tr } from '../i18n/tr';
+import { getLocalizedText } from '../utils/languageEngine';
 
 interface CampaignsSectionProps {
   campaigns: DonationCampaign[];
@@ -41,6 +46,8 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
 }) => {
   const [filter, setFilter] = useState<'all' | 'active' | 'completed'>('all');
   const [selectedVideoCampaign, setSelectedVideoCampaign] = useState<DonationCampaign | null>(null);
+  const assocCurrency = resolveAssociationCurrency(settings);
+  const ActionArrow = lang === 'ar' ? ArrowLeft : ArrowRight;
 
   const handleTriggerDonate = (camp: DonationCampaign) => {
     if (typeof onOpenDonateModal === 'function') {
@@ -66,7 +73,7 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
   }
 
   return (
-    <section id="campaigns-section" className="py-12 sm:py-16 relative overflow-hidden" dir="rtl">
+    <section id="campaigns-section" className="py-12 sm:py-16 relative overflow-hidden" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
       {/* Subtle Background Elements */}
       <div className="absolute inset-0 pointer-events-none opacity-40">
         <div className="absolute top-0 right-1/4 w-96 h-96 bg-emerald-100 dark:bg-emerald-950/20 rounded-full blur-3xl" />
@@ -79,13 +86,13 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
           <div>
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-bold mb-3 shadow-xs">
               <Coins className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>مبادرات وحملات التمويل التشاركي الخيري</span>
+              <span>{tr('مبادرات وحملات التمويل التشاركي الخيري', lang)}</span>
             </div>
             <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              {customTitle || 'حملات التبرع والمشاريع الخيرية المستهدفة'}
+              {customTitle || tr('حملات التبرع والمشاريع الخيرية المستهدفة', lang)}
             </h2>
             <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-base mt-2 max-w-2xl leading-relaxed">
-              {customDescription || 'ساهموا معنا في تمويل مشاريعنا الخيرية المستهدفة بشفافية تامة، ومتابعة حية لنسب الإنجاز والمبالغ المحصلة يوماً بيوم.'}
+              {customDescription || tr('ساهموا معنا في تمويل مشاريعنا الخيرية المستهدفة بشفافية تامة، ومتابعة حية لنسب الإنجاز والمبالغ المحصلة يوماً بيوم.', lang)}
             </p>
           </div>
 
@@ -100,7 +107,7 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
-              جميع الحملات ({visibleCampaigns.length})
+              {tr('جميع الحملات', lang)} ({visibleCampaigns.length})
             </button>
             <button
               type="button"
@@ -111,7 +118,7 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
-              حملات نشطة ({visibleCampaigns.filter((c) => c.status === 'active').length})
+              {tr('حملات نشطة', lang)} ({visibleCampaigns.filter((c) => c.status === 'active').length})
             </button>
             <button
               type="button"
@@ -122,7 +129,7 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
-              اكتمل الهدف ({visibleCampaigns.filter((c) => c.status === 'completed').length})
+              {tr('اكتمل الهدف', lang)} ({visibleCampaigns.filter((c) => c.status === 'completed').length})
             </button>
           </div>
         </div>
@@ -161,27 +168,27 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                   <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent pointer-events-none" />
 
                   {/* Status Badges */}
-                  <div className="absolute top-3 right-3 flex items-center gap-2">
+                  <div className="absolute top-3 start-3 flex items-center gap-2">
                     {isCompleted ? (
                       <span className="px-3 py-1 rounded-full bg-emerald-600/90 backdrop-blur-md text-white text-xs font-bold shadow-md flex items-center gap-1">
                         <CheckCircle2 className="w-3.5 h-3.5 text-amber-300" />
-                        اكتمل الهدف
+                        {tr('اكتمل الهدف', lang)}
                       </span>
                     ) : isPaused ? (
                       <span className="px-3 py-1 rounded-full bg-slate-700/90 backdrop-blur-md text-slate-200 text-xs font-bold shadow-md">
-                        متوقفة مؤقتاً
+                        {tr('متوقفة مؤقتاً', lang)}
                       </span>
                     ) : (
                       <span className="px-3 py-1 rounded-full bg-emerald-700/90 backdrop-blur-md text-white text-xs font-bold shadow-md flex items-center gap-1 animate-pulse">
                         <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" />
-                        حملة نشطة
+                        {tr('حملة نشطة', lang)}
                       </span>
                     )}
                   </div>
 
                   {/* Promotional Video Badge on Image (Only if videoUrl is defined) */}
                   {camp.videoUrl && (
-                    <div className="absolute top-3 left-3 z-10">
+                    <div className="absolute top-3 end-3 z-10">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -189,19 +196,19 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                           setSelectedVideoCampaign(camp);
                         }}
                         className="px-3 py-1 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-lg backdrop-blur-md flex items-center gap-1.5 transition-all transform hover:scale-105 cursor-pointer border border-white/20"
-                        title="مشاهدة الفيديو التعريفي للحملة"
+                        title={tr('مشاهدة الفيديو التعريفي للحملة', lang)}
                       >
-                        <Play className="w-3 h-3 fill-current translate-x-0.5" />
-                        <span>فيديو تعريفي</span>
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>{tr('فيديو تعريفي', lang)}</span>
                       </button>
                     </div>
                   )}
 
                   {/* Target Project Badge on Image */}
-                  <div className="absolute bottom-3 right-3 left-3">
+                  <div className="absolute bottom-3 inset-x-3">
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/60 backdrop-blur-md text-emerald-200 border border-emerald-500/30 text-xs font-medium truncate max-w-full">
                       <Target className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-                      <span className="truncate">{camp.targetProject}</span>
+                      <span className="truncate">{getLocalizedText(lang, camp.targetProject, (camp as any).targetProjectFr, (camp as any).targetProjectEn)}</span>
                     </span>
                   </div>
                 </div>
@@ -211,12 +218,12 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                   <div>
                     {/* Title */}
                     <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors line-clamp-2 leading-snug">
-                      {camp.title}
+                      {getLocalizedText(lang, camp.title, (camp as any).titleFr, (camp as any).titleEn)}
                     </h3>
 
                     {/* Short Description */}
                     <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-2 line-clamp-2 leading-relaxed">
-                      {camp.description}
+                      {getLocalizedText(lang, camp.description, (camp as any).descriptionFr, (camp as any).descriptionEn)}
                     </p>
 
                     {/* Promotional Video Teaser Button (Only rendered if videoUrl is present) */}
@@ -229,12 +236,12 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                         >
                           <span className="flex items-center gap-2">
                             <span className="w-6 h-6 rounded-lg bg-rose-600 text-white flex items-center justify-center shadow-xs group-hover/vid:scale-110 transition-transform">
-                              <Play className="w-3 h-3 fill-current translate-x-0.5" />
+                              <Play className="w-3 h-3 fill-current" />
                             </span>
-                            <span>مشاهدة الفيديو التعريفي للمشروع</span>
+                            <span>{tr('مشاهدة الفيديو التعريفي للمشروع', lang)}</span>
                           </span>
                           <span className="text-[11px] text-rose-600 dark:text-rose-400 font-bold flex items-center gap-1">
-                            <span>تشغيل</span>
+                            <span>{tr('تشغيل', lang)}</span>
                             <span className="text-xs">▶</span>
                           </span>
                         </button>
@@ -247,27 +254,41 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                         {/* 1. هدف المشروع */}
                         <div className="flex flex-col">
                           <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                            هدف المشروع
+                            {tr('هدف المشروع', lang)}
                           </span>
                           <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                            {target.toLocaleString()} {settings.currency}
+                            <SmartAmount
+                              amount={target}
+                              baseCurrencyCode={assocCurrency.code}
+                              lang={lang}
+                              displayMode="visitor"
+                              layout="stacked"
+                              equivalentClassName="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5"
+                            />
                           </span>
                         </div>
 
                         {/* 2. تم جمع */}
                         <div className="flex flex-col border-x border-slate-200 dark:border-slate-700/60 px-1">
                           <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                            تم جمع
+                            {tr('تم جمع', lang)}
                           </span>
                           <span className="text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                            {collected.toLocaleString()} {settings.currency}
+                            <SmartAmount
+                              amount={collected}
+                              baseCurrencyCode={assocCurrency.code}
+                              lang={lang}
+                              displayMode="visitor"
+                              layout="stacked"
+                              equivalentClassName="text-[10px] font-semibold text-emerald-600/80 dark:text-emerald-300/80 mt-0.5"
+                            />
                           </span>
                         </div>
 
                         {/* 3. نسبة الإنجاز */}
                         <div className="flex flex-col">
                           <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                            نسبة الإنجاز
+                            {tr('نسبة الإنجاز', lang)}
                           </span>
                           <span className="text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400 mt-0.5">
                             {progressPct}%
@@ -278,8 +299,12 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                       {/* Exceeded target notification if collected > target */}
                       {collected > target && (
                         <div className="mt-2.5 pt-2 border-t border-slate-200 dark:border-slate-700/60 text-center">
-                          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                            تم جمع {collected.toLocaleString()} {settings.currency} من أصل {target.toLocaleString()} {settings.currency} (تجاوز الهدف بنجاح 🎉)
+                          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex flex-wrap items-center justify-center gap-1">
+                            <span>{tr('تم جمع', lang)}</span>
+                            <SmartAmount amount={collected} baseCurrencyCode={assocCurrency.code} lang={lang} displayMode="visitor" />
+                            <span>{tr('من أصل', lang)}</span>
+                            <SmartAmount amount={target} baseCurrencyCode={assocCurrency.code} lang={lang} displayMode="visitor" showEquivalent={false} />
+                            <span>({tr('تجاوز الهدف بنجاح 🎉', lang)})</span>
                           </span>
                         </div>
                       )}
@@ -287,9 +312,16 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
 
                     {/* Progress Bar (Locked visually to maximum 100%) */}
                     <div className="mt-4">
-                      <div className="flex justify-between items-center text-xs mb-1.5 font-medium">
+                      <div className="flex justify-between items-center text-xs mb-1.5 font-medium gap-2">
                         <span className="text-slate-500 dark:text-slate-400">
-                          {isCompleted ? 'اكتمل تمويل المشروع بالكامل' : `المتبقي للوصول إلى الهدف: ${remaining.toLocaleString()} ${settings.currency}`}
+                          {isCompleted ? (
+                            tr('اكتمل تمويل المشروع بالكامل', lang)
+                          ) : (
+                            <span className="inline-flex flex-wrap items-center gap-1">
+                              <span>{tr('المتبقي للوصول إلى الهدف:', lang)}</span>
+                              <SmartAmount amount={remaining} baseCurrencyCode={assocCurrency.code} lang={lang} displayMode="visitor" />
+                            </span>
+                          )}
                         </span>
                         <span className="font-bold text-slate-800 dark:text-slate-200">
                           {progressPct}%
@@ -314,8 +346,8 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                       className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 dark:disabled:bg-slate-800 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center gap-2 group-hover:gap-3 cursor-pointer"
                     >
                       <HeartHandshake className="w-4 h-4 text-amber-300" />
-                      <span>{isCompleted ? 'المساهمة الإضافية في الحملة' : 'تبرع الآن'}</span>
-                      <ArrowLeft className="w-4 h-4 transition-transform" />
+                      <span>{isCompleted ? tr('المساهمة الإضافية في الحملة', lang) : tr('تبرع الآن', lang)}</span>
+                      <ActionArrow className="w-4 h-4 transition-transform" />
                     </button>
                   </div>
                 </div>
@@ -329,24 +361,24 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
       {selectedVideoCampaign && selectedVideoCampaign.videoUrl && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 md:p-6 bg-black/80 backdrop-blur-md animate-fadeIn"
-          dir="rtl"
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
         >
           <div className="relative w-full max-w-4xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-auto flex flex-col max-h-[92vh]">
             {/* Modal Header */}
             <div className="bg-gradient-to-r from-emerald-900 via-teal-900 to-slate-900 text-white p-4 sm:p-5 flex items-center justify-between border-b border-white/10 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-2xl bg-rose-600/30 text-rose-300 border border-rose-500/40 flex items-center justify-center shrink-0">
-                  <Play className="w-5 h-5 fill-current translate-x-0.5" />
+                  <Play className="w-5 h-5 fill-current" />
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 mb-0.5">
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 truncate">
-                      {selectedVideoCampaign.targetProject}
+                      {getLocalizedText(lang, selectedVideoCampaign.targetProject, (selectedVideoCampaign as any).targetProjectFr, (selectedVideoCampaign as any).targetProjectEn)}
                     </span>
-                    <span className="text-xs text-slate-300 hidden sm:inline">فيديو تعريفي وترويجي للمشروع</span>
+                    <span className="text-xs text-slate-300 hidden sm:inline">{tr('فيديو تعريفي وترويجي للمشروع', lang)}</span>
                   </div>
                   <h3 className="text-base sm:text-lg font-bold text-white truncate">
-                    {selectedVideoCampaign.title}
+                    {getLocalizedText(lang, selectedVideoCampaign.title, (selectedVideoCampaign as any).titleFr, (selectedVideoCampaign as any).titleEn)}
                   </h3>
                 </div>
               </div>
@@ -354,7 +386,7 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                 type="button"
                 onClick={() => setSelectedVideoCampaign(null)}
                 className="p-2 rounded-full hover:bg-white/15 text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
-                aria-label="إغلاق الفيديو"
+                aria-label={tr('إغلاق الفيديو', lang)}
               >
                 <X className="w-5 h-5" />
               </button>
@@ -377,16 +409,16 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
             <div className="p-4 sm:p-5 bg-slate-50 dark:bg-slate-800/90 border-t border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0">
               <div className="flex flex-wrap items-center gap-3 text-xs w-full sm:w-auto">
                 <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                  <span className="text-slate-400">الهدف المالي:</span>
+                  <span className="text-slate-400">{tr('الهدف المالي:', lang)}</span>
                   <strong className="text-slate-900 dark:text-white">
-                    {selectedVideoCampaign.targetAmount?.toLocaleString()} {settings.currency}
+                    <SmartAmount amount={selectedVideoCampaign.targetAmount || 0} baseCurrencyCode={assocCurrency.code} lang={lang} displayMode="visitor" />
                   </strong>
                 </div>
                 <span className="text-slate-300 dark:text-slate-600">•</span>
                 <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
-                  <span>تم جمع:</span>
+                  <span>{tr('تم جمع:', lang)}</span>
                   <strong className="font-bold">
-                    {selectedVideoCampaign.collectedAmount?.toLocaleString()} {settings.currency}
+                    <SmartAmount amount={selectedVideoCampaign.collectedAmount || 0} baseCurrencyCode={assocCurrency.code} lang={lang} displayMode="visitor" />
                   </strong>
                 </div>
               </div>
@@ -397,7 +429,7 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                   onClick={() => setSelectedVideoCampaign(null)}
                   className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 font-bold text-xs transition-colors cursor-pointer"
                 >
-                  إغلاق
+                  {tr('إغلاق', lang)}
                 </button>
                 <button
                   type="button"
@@ -409,8 +441,8 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                   className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer"
                 >
                   <HeartHandshake className="w-4 h-4 text-amber-300" />
-                  <span>تبرع لهذا المشروع الآن</span>
-                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>{tr('تبرع لهذا المشروع الآن', lang)}</span>
+                  <ActionArrow className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>

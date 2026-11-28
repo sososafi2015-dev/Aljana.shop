@@ -41,14 +41,17 @@ import {
   Download,
   ExternalLink
 } from 'lucide-react';
-import { Member, MemberStatus, Language, FinancialOperation, MemberRegistrationField, MemberContribution, PaymentMethodType } from '../types';
+import { Member, MemberStatus, Language, FinancialOperation, MemberRegistrationField, MemberContribution, PaymentMethodType, AssociationSettings } from '../types';
 import { translations } from '../translations';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 
 interface ManageMembersListProps {
   members: Member[];
   operations: FinancialOperation[];
   contributions?: MemberContribution[];
   registrationFields: MemberRegistrationField[];
+  settings?: AssociationSettings;
   lang: Language;
   onOpenAddMember: () => void;
   onEditMember: (member: Member) => void;
@@ -67,6 +70,7 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
   operations,
   contributions = [],
   registrationFields,
+  settings,
   lang,
   onOpenAddMember,
   onEditMember,
@@ -80,6 +84,8 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
   canDelete = false,
 }) => {
   const t = translations[lang];
+  const assocCurrency = resolveAssociationCurrency(settings);
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
 
   // Filters and Sorting
   const [searchTerm, setSearchTerm] = useState('');
@@ -408,11 +414,14 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
               <CreditCard className="w-4 h-4" />
             </div>
           </div>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-xl sm:text-2xl font-black text-slate-900 font-mono">
-              {totalAnnualExpectedFees.toLocaleString()}
-            </span>
-            <span className="text-xs text-slate-500 font-bold">د.م</span>
+          <div>
+            <SmartAmount
+              amount={totalAnnualExpectedFees}
+              baseCurrencyCode={assocCurrency.code}
+              layout="stacked"
+              primaryClassName="text-xl sm:text-2xl font-black text-slate-900 font-mono"
+              secondaryClassName="text-[11px] text-slate-500 font-semibold mt-0.5 block"
+            />
           </div>
         </div>
       </div>
@@ -681,8 +690,14 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
 
                       {/* Subscription Fee & Dates */}
                       <td className="py-4 px-4 align-middle space-y-1">
-                        <div className="font-bold text-slate-900 text-xs">
-                          <span className="font-mono text-sm">{member.annualFee.toLocaleString()}</span> د.م / سنويًا
+                        <div className="font-bold text-slate-900 text-xs flex items-center gap-1 flex-wrap">
+                          <SmartAmount
+                            amount={member.annualFee}
+                            baseCurrencyCode={assocCurrency.code}
+                            layout="inline"
+                            primaryClassName="font-mono text-sm font-bold text-slate-900"
+                          />
+                          <span>/ سنويًا</span>
                         </div>
                         <div className="pt-0.5 flex flex-wrap items-center gap-1.5">
                           {renderPaymentMethodBadge(member.membershipPaymentMethod || 'bank_transfer')}
@@ -727,7 +742,12 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
                               title="عرض سجل جميع المساهمات"
                             >
                               <FolderOpen className="w-3.5 h-3.5 text-teal-600 group-hover:scale-110 transition-transform" />
-                              <span className="font-mono font-black">{payments.totalPaid.toLocaleString()} د.م</span>
+                              <SmartAmount
+                                amount={payments.totalPaid}
+                                baseCurrencyCode={assocCurrency.code}
+                                layout="inline"
+                                primaryClassName="font-mono font-black text-teal-800"
+                              />
                               <span className="text-[10px] text-teal-600 font-normal">({payments.count})</span>
                             </button>
                           </div>
@@ -875,7 +895,12 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
                     )}
                     <div className="flex items-center justify-between">
                       <span className="text-slate-400 font-medium">الاشتراك السنوي:</span>
-                      <span className="font-mono font-black text-emerald-700">{member.annualFee.toLocaleString()} د.م</span>
+                      <SmartAmount
+                        amount={member.annualFee}
+                        baseCurrencyCode={assocCurrency.code}
+                        layout="inline"
+                        primaryClassName="font-mono font-black text-emerald-700"
+                      />
                     </div>
                     <div className="flex items-center justify-between flex-wrap gap-1">
                       <span className="text-slate-400 font-medium">طريقة أداء الانخراط:</span>
@@ -909,7 +934,7 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
                         className="font-mono font-black text-teal-700 hover:underline flex items-center gap-1"
                       >
                         <FolderOpen className="w-3.5 h-3.5 text-teal-600" />
-                        <span>{payments.totalPaid.toLocaleString()} د.م ({payments.count})</span>
+                        <span>{payments.totalPaid.toLocaleString()} {currLabel} ({payments.count})</span>
                       </button>
                     </div>
                     <div className="flex items-center justify-between text-[11px]">
@@ -1086,9 +1111,15 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                         <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
                           <span className="text-[11px] text-emerald-700 font-bold block">إجمالي المساهمات</span>
-                          <span className="text-base sm:text-lg font-black font-mono text-emerald-900 block mt-1">
-                            {mPayments.totalPaid.toLocaleString()} {translations[lang]?.currencyShort || 'د.م'}
-                          </span>
+                          <div className="mt-1">
+                            <SmartAmount
+                              amount={mPayments.totalPaid}
+                              baseCurrencyCode={assocCurrency.code}
+                              layout="stacked"
+                              primaryClassName="text-base sm:text-lg font-black font-mono text-emerald-900 block"
+                              secondaryClassName="text-[10px] text-emerald-700 font-semibold block"
+                            />
+                          </div>
                         </div>
                         <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
                           <span className="text-[11px] text-slate-600 font-bold block">عدد العمليات</span>
@@ -1188,7 +1219,17 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
                                       </span>
                                     </td>
                                     <td className="py-2.5 px-3 whitespace-nowrap font-mono font-black text-emerald-800">
-                                      {Number(c.amount) > 0 ? `${c.amount.toLocaleString()} د.م` : 'مبادرة معنوية'}
+                                      {Number(c.amount) > 0 ? (
+                                        <SmartAmount
+                                          amount={Number(c.amount)}
+                                          baseCurrencyCode={assocCurrency.code}
+                                          layout="stacked"
+                                          primaryClassName="font-mono font-black text-emerald-800"
+                                          secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                                        />
+                                      ) : (
+                                        'مبادرة معنوية'
+                                      )}
                                     </td>
                                     <td className="py-2.5 px-3 whitespace-nowrap">
                                       {renderPaymentMethodBadge(c.paymentMethod || 'bank_transfer')}
@@ -1299,7 +1340,7 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1 text-xs">
                 <div className="font-bold text-slate-900 text-sm">{memberToDeactivate.fullName}</div>
                 <div className="font-mono text-emerald-800 font-semibold">{memberToDeactivate.memberCode}</div>
-                <div className="text-slate-500">مبلغ الاشتراك: {memberToDeactivate.annualFee.toLocaleString()} د.م</div>
+                <div className="text-slate-500">مبلغ الاشتراك: {memberToDeactivate.annualFee.toLocaleString()} {currLabel}</div>
               </div>
 
               <div className="p-3 rounded-xl bg-emerald-50 text-emerald-900 border border-emerald-200 text-xs leading-relaxed">
@@ -1359,7 +1400,7 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
               <div className="p-3.5 rounded-2xl bg-rose-50/60 border border-rose-200 space-y-1 text-xs">
                 <div className="font-bold text-slate-900 text-sm">{memberToDelete.fullName}</div>
                 <div className="font-mono text-emerald-800 font-semibold">{memberToDelete.memberCode}</div>
-                <div className="text-slate-600">تاريخ الانضمام: {memberToDelete.joinDate} | الاشتراك: {memberToDelete.annualFee.toLocaleString()} د.م</div>
+                <div className="text-slate-600">تاريخ الانضمام: {memberToDelete.joinDate} | الاشتراك: {memberToDelete.annualFee.toLocaleString()} {currLabel}</div>
               </div>
 
               {/* Security Warning & Better Alternative */}

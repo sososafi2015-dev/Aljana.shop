@@ -27,6 +27,11 @@ import { translations } from '../translations';
 import { isSectionVisibleForUser, isCurrentBalanceVisibleForUser } from '../utils/visibilityRules';
 import { WhatsAppIcon, buildWhatsAppChatUrl } from '../utils/whatsappUtils';
 import { resolveEffectiveBankSettings } from '../storage';
+import { SmartAmount, VisitorCurrencySelector } from './SmartAmount';
+import { resolveAssociationCurrency } from '../utils/currencyEngine';
+import { useLanguage } from '../context/LanguageContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import { getLocalizedAssociationName, getLocalizedAssociationTagline, getLocalizedCityName } from '../utils/languageEngine';
 
 interface NavbarProps {
   activeTab: string;
@@ -65,7 +70,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentAdminSession,
   isMasterPlatformAdmin,
 }) => {
-  const t = translations[lang] as any;
+  const { lang: ctxLang, dir, tr } = useLanguage();
+  const activeLang = lang || ctxLang;
+  const t = translations[activeLang] as any;
   const [showBankModal, setShowBankModal] = useState(false);
   const [copiedRib, setCopiedRib] = useState(false);
 
@@ -185,14 +192,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <button
                     onClick={() => setActiveTab('my-account')}
                     className="text-emerald-300 hover:text-white font-bold text-[11px] truncate max-w-[100px] sm:max-w-[140px]"
-                    title="الذهاب إلى حسابي الشخصي"
+                    title={tr('الذهاب إلى حسابي الشخصي')}
                   >
                     {loggedInMember.fullName}
                   </button>
                   <button
                     onClick={onLogoutMember}
                     className="text-slate-400 hover:text-rose-400 p-0.5 transition-colors"
-                    title="تسجيل الخروج من الحساب"
+                    title={tr('تسجيل الخروج من الحساب')}
                   >
                     <LogOut className="w-3 h-3" />
                   </button>
@@ -203,19 +210,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <button
                       onClick={onRequestRegisterMember}
                       className="flex items-center gap-1 text-emerald-100 hover:text-white transition-colors text-xs font-bold px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-600 border border-emerald-500/60 shadow-xs cursor-pointer"
-                      title="تسجيل منخرط جديد"
+                      title={tr('تسجيل منخرط جديد')}
                     >
                       <UserPlus className="w-3.5 h-3.5 text-emerald-200" />
-                      <span>{t.registerNewMember || 'تسجيل منخرط جديد'}</span>
+                      <span>{t.registerNewMember || tr('تسجيل منخرط جديد')}</span>
                     </button>
                   )}
                   <button
                     onClick={onRequestMemberLogin}
                     className="flex items-center gap-1 text-emerald-300 hover:text-white transition-colors text-xs font-semibold px-2 py-0.5 rounded bg-emerald-900/60 hover:bg-emerald-800 border border-emerald-700/60 cursor-pointer"
-                    title="تسجيل دخول المنخرطين"
+                    title={tr('تسجيل دخول المنخرطين')}
                   >
                     <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>{t.memberLogin || 'تسجيل دخول المنخرطين'}</span>
+                    <span>{t.memberLogin || tr('تسجيل دخول المنخرطين')}</span>
                   </button>
                 </div>
               )}
@@ -227,7 +234,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   className="hidden md:flex items-center gap-1 text-slate-300 hover:text-white transition-colors text-xs font-medium px-2 py-0.5 rounded bg-slate-800 border border-slate-700"
                 >
                   <CreditCard className="w-3.5 h-3.5" />
-                  <span>{lang === 'ar' ? 'الحساب البنكي' : 'RIB'}</span>
+                  <span>{tr('الحساب البنكي')}</span>
                 </button>
               )}
 
@@ -239,42 +246,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                   rel="noopener noreferrer"
                   id="topbar-whatsapp-btn"
                   className="inline-flex items-center gap-1.5 text-white bg-[#25D366] hover:bg-[#20ba59] active:scale-95 transition-all text-[11px] sm:text-xs font-bold px-2.5 py-0.5 rounded-full shadow-xs cursor-pointer group flex-shrink-0"
-                  title={`تواصل عبر واتساب مع ${settings.name || 'الجمعية'} (${effectiveWhatsApp})`}
+                  title={`${tr('واتساب الجمعية')}: ${getLocalizedAssociationName(settings, activeLang)} (${effectiveWhatsApp})`}
                 >
                   <WhatsAppIcon className="w-3.5 h-3.5 fill-current group-hover:scale-110 transition-transform" />
-                  <span className="hidden sm:inline">واتساب الجمعية</span>
-                  <span className="sm:hidden">واتساب</span>
+                  <span className="hidden sm:inline">{tr('واتساب الجمعية')}</span>
+                  <span className="sm:hidden">{tr('واتساب')}</span>
                 </a>
               )}
 
-              {/* Language Switcher */}
-              <div className="flex items-center gap-1 border-r rtl:border-r-0 rtl:border-l border-slate-700 px-1.5 sm:px-2">
-                <Globe className="w-3.5 h-3.5 text-slate-400 hidden sm:inline" />
-                <button
-                  onClick={() => setLang('ar')}
-                  className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
-                    lang === 'ar' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  عربي
-                </button>
-                <button
-                  onClick={() => setLang('fr')}
-                  className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
-                    lang === 'fr' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  FR
-                </button>
-                <button
-                  onClick={() => setLang('en')}
-                  className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
-                    lang === 'en' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  EN
-                </button>
-              </div>
+              {/* Visitor Currency Switcher */}
+              <VisitorCurrencySelector lang={activeLang} variant="dark" compact />
+
+              {/* Unified Language Switcher */}
+              <LanguageSwitcher variant="dark" compact id="btn-assoc-navbar-language-switcher" />
 
               {/* Role Indicator & Admin Auth Button */}
               {isAuthorizedAdmin ? (
@@ -295,9 +279,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                     )}
                     <span className="hidden sm:inline">
                       {currentAdminSession?.isMasterPlatformAdmin
-                        ? 'الأدمن الرئيسي (الإدارة العامة)'
+                        ? tr('الأدمن الرئيسي (الإدارة العامة)')
                         : (currentAdminSession?.type === 'sub_admin' || currentAdminSession?.role === 'secondary_admin')
-                          ? `أدمن: ${currentAdminSession.fullName}`
+                          ? `${activeLang === 'ar' ? 'أدمن:' : 'Admin:'} ${currentAdminSession.fullName}`
                           : t.roleAdmin}
                     </span>
                   </span>
@@ -305,10 +289,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                     type="button"
                     onClick={onLogoutAdmin}
                     className="px-2.5 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/40 transition-all text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                    title="تسجيل الخروج وإنهاء الجلسة الحالية"
+                    title={tr('تسجيل الخروج وإنهاء الجلسة الحالية')}
                   >
                     <LogOut className="w-3 h-3" />
-                    <span>تسجيل الخروج</span>
+                    <span>{tr('تسجيل الخروج')}</span>
                   </button>
                 </div>
               ) : (
@@ -333,13 +317,13 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div 
             onClick={handleLogoClick}
             className="flex items-center gap-3 cursor-pointer select-none group"
-            title={settings.enableTripleClickLogoLogin ? 'الصفحة الرئيسية' : undefined}
+            title={settings.enableTripleClickLogoLogin ? t.home : undefined}
           >
             {settings.logoUrl ? (
               <div className="w-11 h-11 rounded-2xl bg-white border border-slate-200 p-1 flex items-center justify-center shadow-md shadow-slate-200/50 group-hover:scale-105 transition-transform flex-shrink-0 overflow-hidden">
                 <img
                   src={settings.logoUrl}
-                  alt={settings.name}
+                  alt={getLocalizedAssociationName(settings, activeLang)}
                   className="w-full h-full object-contain"
                 />
               </div>
@@ -356,7 +340,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight store-heading">
-                  {lang === 'ar' ? settings.name : lang === 'fr' ? settings.nameFr : settings.nameEn}
+                  {getLocalizedAssociationName(settings, activeLang)}
                 </h1>
                 <span 
                   className="hidden sm:inline-block text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded"
@@ -366,11 +350,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                     border: `1px solid ${settings.themeColors?.primaryColor || '#059669'}33`,
                   }}
                 >
-                  منصة الشفافية
+                  {tr('منصة الشفافية')}
                 </span>
               </div>
               <p className="text-[11px] sm:text-xs text-slate-500 font-medium line-clamp-1">
-                {lang === 'ar' ? settings.tagline : lang === 'fr' ? settings.taglineFr : settings.taglineEn}
+                {getLocalizedAssociationTagline(settings, activeLang)}
               </p>
             </div>
           </div>
@@ -413,11 +397,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                 rel="noopener noreferrer"
                 id="main-header-whatsapp-btn"
                 className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-[#25D366] hover:bg-[#20ba59] active:scale-95 text-white font-bold text-xs sm:text-sm shadow-sm hover:shadow-md transition-all cursor-pointer group flex-shrink-0 border border-emerald-400/40"
-                title={`محادثة مباشرة عبر واتساب مع ${settings.name || 'الجمعية'} (${effectiveWhatsApp})`}
+                title={`${tr('واتساب الجمعية')}: ${getLocalizedAssociationName(settings, activeLang)} (${effectiveWhatsApp})`}
               >
                 <WhatsAppIcon className="w-4 h-4 sm:w-5 sm:h-5 fill-current group-hover:scale-110 transition-transform flex-shrink-0" />
-                <span className="hidden sm:inline font-bold">واتساب الجمعية</span>
-                <span className="sm:hidden font-bold">واتساب</span>
+                <span className="hidden sm:inline font-bold">{tr('واتساب الجمعية')}</span>
+                <span className="sm:hidden font-bold">{tr('واتساب')}</span>
               </a>
             )}
 
@@ -430,13 +414,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                   backgroundColor: `${settings.themeColors?.primaryColor || '#059669'}14`,
                   border: `1px solid ${settings.themeColors?.primaryColor || '#059669'}40`,
                 }}
-                title="انقر لعرض سجل الشفافية المباشر"
+                title={tr('سجل الشفافية المباشر')}
               >
                 <div 
                   className="w-2.5 h-2.5 rounded-full animate-ping"
                   style={{ backgroundColor: settings.themeColors?.primaryColor || '#10b981' }}
                 />
-                <div className="text-start rtl:text-right">
+                <div className="text-start">
                   <span 
                     className="text-[10px] block font-semibold leading-none"
                     style={{ color: settings.themeColors?.primaryColor || '#047857' }}
@@ -447,7 +431,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                     className="text-sm sm:text-base font-black font-mono leading-tight"
                     style={{ color: settings.themeColors?.headingColor || settings.themeColors?.primaryColor || '#022c22' }}
                   >
-                    {currentBalance.toLocaleString()} <span className="text-xs font-normal" style={{ color: settings.themeColors?.primaryColor || '#047857' }}>{t.currencyShort}</span>
+                    <SmartAmount
+                      amount={currentBalance}
+                      baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                      lang={activeLang}
+                      layout="stacked"
+                      equivalentClassName="text-[10px] font-bold opacity-80"
+                    />
                   </span>
                 </div>
               </div>
@@ -458,7 +448,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Bank RIB Modal */}
       {showBankModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs" dir={dir}>
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -471,7 +461,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <CreditCard className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-slate-900">{`الحساب البنكي لـ ${settings.name || 'الجمعية'}`}</h3>
+                  <h3 className="font-bold text-slate-900">
+                    {tr(`الحساب البنكي لـ ${getLocalizedAssociationName(settings, activeLang) || tr('الجمعية')}`)}
+                  </h3>
                   <p className="text-xs text-slate-500">{effectiveBank.bankName}</p>
                 </div>
               </div>
@@ -485,7 +477,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             <div className="space-y-3">
               <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
-                <span className="text-xs text-slate-500 block mb-1">رقم الحساب البنكي الموحد (RIB):</span>
+                <span className="text-xs text-slate-500 block mb-1">{tr('رقم الحساب البنكي الموحد (RIB):')}</span>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono font-bold text-slate-800 text-sm break-all">
                     {effectiveBank.ribBank}
@@ -493,7 +485,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <button
                     onClick={handleCopyRib}
                     className="p-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors flex-shrink-0"
-                    title="نسخ رقم الـ RIB"
+                    title="Copy RIB"
                   >
                     {copiedRib ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
                   </button>
@@ -502,19 +494,21 @@ export const Navbar: React.FC<NavbarProps> = ({
 
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                  <span className="text-slate-500 block mb-0.5">البنك:</span>
+                  <span className="text-slate-500 block mb-0.5">{tr('البنك:')}</span>
                   <span className="font-semibold text-slate-800">{effectiveBank.bankName}</span>
                 </div>
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                  <span className="text-slate-500 block mb-0.5">المدينة / الفرع:</span>
-                  <span className="font-semibold text-slate-800">{settings.address || 'المقر الرئيسي للجمعية'}</span>
+                  <span className="text-slate-500 block mb-0.5">{tr('المدينة / الفرع:')}</span>
+                  <span className="font-semibold text-slate-800">
+                    {getLocalizedCityName(settings.address || settings.city, settings.country, activeLang) || tr('المقر الرئيسي للجمعية')}
+                  </span>
                 </div>
               </div>
 
               <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
                 <p>
-                  يتم تسجيل أي تحويل أو مساهمة تلقائيًا في سجل الشفافية ونشر الوصل المعتمد بموافقة المتبرع.
+                  {tr('يتم تسجيل أي تحويل أو مساهمة تلقائيًا في سجل الشفافية ونشر الوصل المعتمد بموافقة المتبرع.')}
                 </p>
               </div>
 
@@ -522,7 +516,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onClick={() => setShowBankModal(false)}
                 className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm transition-colors mt-2"
               >
-                إغلاق
+                {tr('إغلاق')}
               </button>
             </div>
           </motion.div>

@@ -23,6 +23,8 @@ import {
 import { BoardMember, Member, AssociationSettings, Language, UserRole } from '../types';
 import { translations } from '../translations';
 import { BackToHomeButton } from './BackToHomeButton';
+import { tr } from '../i18n/tr';
+import { formatLocalizedDate } from '../utils/languageEngine';
 
 interface BoardMembersPageProps {
   boardMembers: BoardMember[];
@@ -73,23 +75,23 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
 
   if (!isAuthorized) {
     return (
-      <div className="space-y-6 animate-fadeIn pb-12">
+      <div className="space-y-6 animate-fadeIn pb-12" dir={isRtl ? 'rtl' : 'ltr'}>
         <BackToHomeButton
           onBack={onBack}
           lang={lang}
-          currentPageTitle="أعضاء مكتب الجمعية"
+          currentPageTitle={tr('أعضاء مكتب الجمعية', lang)}
           id="back-to-home-from-board-btn"
         />
 
-        <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-8 shadow-sm space-y-5" dir="rtl">
+        <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-8 shadow-sm space-y-5" dir={isRtl ? 'rtl' : 'ltr'}>
           <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto shadow-sm">
             <ShieldCheck className="w-8 h-8" />
           </div>
           <h3 className="text-xl font-bold text-slate-800">
-            قسم «أعضاء مكتب الجمعية» متاح حصرياً للمنخرطين
+            {tr('قسم «أعضاء مكتب الجمعية» متاح حصرياً للمنخرطين', lang)}
           </h3>
           <p className="text-sm text-slate-600 leading-relaxed">
-            هذا القسم متاح فقط للمنخرطين في الجمعية. يرجى الانخراط في الجمعية لكي تتمكن من الاطلاع على أعضاء مكتب الجمعية.
+            {tr('هذا القسم متاح فقط للمنخرطين في الجمعية. يرجى الانخراط في الجمعية لكي تتمكن من الاطلاع على أعضاء مكتب الجمعية.', lang)}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             {onRequestRegister && (
@@ -99,7 +101,7 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
                 style={{ backgroundColor: settings.themeColors?.buttonColor || settings.themeColors?.primaryColor || '#059669' }}
               >
                 <UserPlus className="w-4 h-4" />
-                <span>انخرط الآن</span>
+                <span>{tr('انخرط الآن', lang)}</span>
               </button>
             )}
             {onRequestLogin && (
@@ -108,14 +110,14 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
                 className="px-5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-sm transition-all flex items-center gap-2 cursor-pointer"
               >
                 <UserCheck className="w-4 h-4" />
-                <span>تسجيل دخول المنخرطين</span>
+                <span>{tr('تسجيل دخول المنخرطين', lang)}</span>
               </button>
             )}
             <button
               onClick={onBack}
               className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition-all cursor-pointer"
             >
-              العودة للواجهة الرئيسية
+              {tr('العودة للواجهة الرئيسية', lang)}
             </button>
           </div>
         </div>
@@ -124,55 +126,55 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
   }
 
   return (
-    <div className="space-y-6 animate-fadeIn pb-12">
+    <div className="space-y-6 animate-fadeIn pb-12" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Top Back Navigation Bar */}
       <BackToHomeButton
         onBack={onBack}
         lang={lang}
-        currentPageTitle="أعضاء مكتب الجمعية"
+        currentPageTitle={tr('أعضاء مكتب الجمعية', lang)}
         id="back-to-home-from-board-btn"
       />
 
       {/* Hero / Header Card */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 text-white p-6 sm:p-8 lg:p-10 shadow-xl">
         {/* Subtle background glow decorative elements */}
-        <div className="absolute top-0 right-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 left-0 w-80 h-80 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute top-0 end-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute bottom-0 start-0 w-80 h-80 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
 
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-3 max-w-2xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-bold">
               <Award className="w-4 h-4" />
-              <span>الهيئة التنفيذية والتدبيرية</span>
+              <span>{tr('الهيئة التنفيذية والتدبيرية', lang)}</span>
             </div>
 
             <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-white flex flex-wrap items-center gap-3">
-              <span>{t.boardMembersTitle || 'أعضاء مكتب الجمعية'}</span>
+              <span>{t.boardMembersTitle || tr('أعضاء مكتب الجمعية', lang)}</span>
               <span className="text-xs sm:text-sm font-bold px-3 py-1 rounded-xl bg-emerald-500/30 text-emerald-200 border border-emerald-400/30 font-mono">
-                {boardMembers.length} أعضاء مسيرين
+                {boardMembers.length} {tr('أعضاء مسيرين', lang)}
               </span>
             </h1>
 
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              {t.boardMembersDesc || 'تشكيلة المكتب المسير للجمعية وتوزيع المهام والمسؤوليات الإدارية والتنفيذية وفق مقتضيات القانون الأساسي ومحاضر الجموع العامة.'}
+              {t.boardMembersDesc || tr('تشكيلة المكتب المسير للجمعية وتوزيع المهام والمسؤوليات الإدارية والتنفيذية وفق مقتضيات القانون الأساسي ومحاضر الجموع العامة.', lang)}
             </p>
           </div>
 
           {/* Quick Search */}
           <div className="w-full md:w-80">
             <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute top-3.5 left-3.5 rtl:left-auto rtl:right-3.5 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute top-3.5 start-3.5 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث بالاسم أو المنصب..."
+                placeholder={tr('ابحث بالاسم أو المنصب...', lang)}
                 className="w-full bg-white/10 hover:bg-white/15 focus:bg-white text-white focus:text-slate-900 placeholder-slate-400 rounded-2xl py-2.5 px-10 text-xs sm:text-sm border border-white/20 focus:border-emerald-500 outline-hidden transition-all backdrop-blur-xs"
               />
             </div>
             {searchQuery && (
               <p className="text-[11px] text-slate-300 mt-1.5 px-1">
-                نتائج البحث: {sortedBoardMembers.length} من أصل {boardMembers.length}
+                {tr('نتائج البحث:', lang)} {sortedBoardMembers.length} {tr('من أصل', lang)} {boardMembers.length}
               </p>
             )}
           </div>
@@ -230,7 +232,7 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
                   </div>
 
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/20 backdrop-blur-xs font-mono">
-                    الترتيب #{bm.order}
+                    {tr('الترتيب #', lang)}{bm.order}
                   </span>
                 </div>
 
@@ -254,7 +256,7 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
 
                       {/* Online/Active status dot */}
                       {linkedMember?.status === 'active' && (
-                        <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 border-2 border-white flex items-center justify-center">
+                        <span className="absolute -bottom-1 -end-1 w-4 h-4 rounded-full bg-emerald-500 border-2 border-white flex items-center justify-center">
                           <CheckCircle2 className="w-2.5 h-2.5 text-white" />
                         </span>
                       )}
@@ -262,7 +264,7 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
 
                     <div className="flex-1 min-w-0">
                       <h3 className="font-black text-slate-900 text-base leading-tight truncate">
-                        {linkedMember?.fullName || 'عضو المكتب'}
+                        {linkedMember?.fullName || tr('عضو المكتب', lang)}
                       </h3>
                       <div className="flex items-center gap-1.5 mt-1">
                         {/* Member code shown ONLY for admin */}
@@ -273,7 +275,7 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
                         )}
                         {linkedMember?.status === 'active' && (
                           <span className="text-[10px] text-emerald-600 font-bold">
-                            • منخرط نشط
+                            • {tr('منخرط نشط', lang)}
                           </span>
                         )}
                       </div>
@@ -283,7 +285,7 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
                   {/* Role in other languages if exists */}
                   {lang === 'ar' && (bm.roleFr || bm.roleEn) && (
                     <div className="p-2 rounded-xl bg-slate-50 border border-slate-100 text-[11px] text-slate-500 flex items-center justify-between">
-                      <span className="font-semibold text-slate-700">الصفة باللاتينية:</span>
+                      <span className="font-semibold text-slate-700">{tr('الصفة باللاتينية:', lang)}</span>
                       <span className="font-medium text-slate-600">{bm.roleFr || bm.roleEn}</span>
                     </div>
                   )}
@@ -291,8 +293,10 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
                   {/* Joined Date */}
                   <div className="flex items-center gap-2 text-xs text-slate-500 pt-1">
                     <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                    <span>تاريخ التعيين / الانضمام:</span>
-                    <span className="font-semibold text-slate-700">{bm.appointedDate || (bm as any).appointedAt || linkedMember?.joinDate || '---'}</span>
+                    <span>{tr('تاريخ التعيين / الانضمام:', lang)}</span>
+                    <span className="font-semibold text-slate-700">
+                      {formatLocalizedDate(bm.appointedDate || (bm as any).appointedAt || linkedMember?.joinDate, lang) || '---'}
+                    </span>
                   </div>
                 </div>
 
@@ -300,9 +304,9 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
                 <div className="p-2.5 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px] text-slate-500 font-medium">
                   <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>عضو معتمد بالمكتب المسير</span>
+                    <span>{tr('عضو معتمد بالمكتب المسير', lang)}</span>
                   </span>
-                  <span>الهيئة التنفيذية</span>
+                  <span>{tr('الهيئة التنفيذية', lang)}</span>
                 </div>
               </motion.div>
             );
@@ -315,19 +319,21 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
             <Award className="w-8 h-8" />
           </div>
           <h3 className="font-bold text-slate-900 text-lg">
-            {searchQuery ? 'لم يتم العثور على نتائج للبحث' : 'لا يوجد أعضاء مضافون في المكتب المسير حالياً'}
+            {searchQuery
+              ? tr('لم يتم العثور على نتائج للبحث', lang)
+              : tr('لا يوجد أعضاء مضافون في المكتب المسير حالياً', lang)}
           </h3>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             {searchQuery
-              ? 'يرجى تجربة البحث بكلمات أخرى أو التحقق من صحة الاسم والمنصب.'
-              : 'يمكن للأدمن تعيين أعضاء المكتب وتوزيع المهام من خلال لوحة التحكم الإدارية.'}
+              ? tr('يرجى تجربة البحث بكلمات أخرى أو التحقق من صحة الاسم والمنصب.', lang)
+              : tr('يمكن للأدمن تعيين أعضاء المكتب وتوزيع المهام من خلال لوحة التحكم الإدارية.', lang)}
           </p>
           {searchQuery && (
             <button
               onClick={() => setSearchQuery('')}
               className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors"
             >
-              مسح البحث
+              {tr('مسح البحث', lang)}
             </button>
           )}
         </div>
@@ -340,7 +346,7 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
           className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm shadow-md transition-all cursor-pointer"
         >
           <BackArrow className="w-4 h-4" />
-          <span>الرجوع إلى واجهة المتجر الرئيسية</span>
+          <span>{tr('الرجوع إلى واجهة المتجر الرئيسية', lang)}</span>
         </button>
       </div>
     </div>

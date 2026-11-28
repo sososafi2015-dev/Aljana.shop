@@ -1096,6 +1096,30 @@ export async function handleCampaignsApi(
             isFinancial: true,
           };
 
+        const parsedAmount = Number(body?.amount);
+        if (matchedType.isFinancial !== false) {
+          const isEmptyAmount =
+            body?.amount === undefined ||
+            body?.amount === null ||
+            (typeof body?.amount === 'string' && body.amount.trim() === '');
+
+          if (body?.source === 'admin_manual') {
+            if (isEmptyAmount || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+              sendJson(res, 400, {
+                success: false,
+                error: 'يرجى إدخال مبلغ صحيح أكبر من صفر.',
+              });
+              return true;
+            }
+          } else if (isEmptyAmount || !Number.isFinite(parsedAmount) || parsedAmount < 50) {
+            sendJson(res, 400, {
+              success: false,
+              error: 'الحد الأدنى للتبرع هو 50 درهمًا.',
+            });
+            return true;
+          }
+        }
+
         const now = new Date();
         const cleanProofUrl =
           typeof body?.proofImageUrl === 'string' && body.proofImageUrl.trim()
@@ -1114,7 +1138,7 @@ export async function handleCampaignsApi(
           contributionTypeId: matchedType.id,
           contributionTypeName: matchedType.nameAr,
           isFinancial: matchedType.isFinancial,
-          amount: matchedType.isFinancial ? Number(body?.amount) || 0 : 0,
+          amount: matchedType.isFinancial ? parsedAmount : 0,
           date: now.toISOString().slice(0, 10),
           time: now.toTimeString().slice(0, 8),
           createdAt: now.toISOString(),

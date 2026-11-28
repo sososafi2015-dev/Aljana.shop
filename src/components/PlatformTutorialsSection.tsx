@@ -58,6 +58,10 @@ import {
   DEFAULT_WATCH_VIDEOS_COLORS,
 } from '../portalSettingsStorage';
 import { WatchVideosColorSettingsPanel } from './WatchVideosColorSettingsPanel';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
+import { getLocalizedAssociationName, formatLocalizedDate } from '../utils/languageEngine';
+import type { Language } from '../types';
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = (hex || '#022c22').replace('#', '').trim();
@@ -152,6 +156,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
   onToggleOrientation,
   isInsideShortsModal = false,
 }) => {
+  const { lang } = useLanguage();
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -347,7 +352,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
               type="button"
               onClick={togglePlay}
               className="p-1.5 sm:p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-all cursor-pointer"
-              title={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
+              title={isPlaying ? tr('إيقاف مؤقت', lang) : tr('تشغيل', lang)}
             >
               {isPlaying ? <Pause className="w-4 h-4 fill-white" /> : <Play className="w-4 h-4 fill-white" />}
             </button>
@@ -357,7 +362,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
                 type="button"
                 onClick={toggleMute}
                 className="p-1.5 sm:p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-all cursor-pointer"
-                title={isMuted ? 'إلغاء كتم الصوت' : 'كتم الصوت'}
+                title={isMuted ? tr('إلغاء كتم الصوت', lang) : tr('كتم الصوت', lang)}
               >
                 {isMuted || volume === 0 ? (
                   <VolumeX className="w-4 h-4 text-rose-400" />
@@ -373,7 +378,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
                 value={isMuted ? 0 : volume}
                 onChange={handleVolumeChange}
                 className="w-12 sm:w-16 h-1 bg-white/30 rounded-lg appearance-none cursor-pointer accent-indigo-400 hidden sm:block"
-                title="مستوى الصوت"
+                title={tr('مستوى الصوت', lang)}
               />
             </div>
 
@@ -389,17 +394,17 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
                 type="button"
                 onClick={onToggleOrientation}
                 className="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-slate-200 text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer"
-                title={isPortrait ? 'التحويل إلى وضع شاشة عريضة 16:9' : 'التحويل إلى نمط Shorts عمودي 9:16'}
+                title={isPortrait ? tr('عرض أفقي', lang) : tr('نمط Shorts', lang)}
               >
                 {isPortrait ? (
                   <>
                     <Monitor className="w-3 h-3 text-indigo-300" />
-                    <span className="hidden sm:inline">تحويل لأفقي</span>
+                    <span className="hidden sm:inline">{tr('تحويل لأفقي', lang)}</span>
                   </>
                 ) : (
                   <>
                     <Smartphone className="w-3 h-3 text-amber-300" />
-                    <span className="hidden sm:inline">تحويل لـ Shorts</span>
+                    <span className="hidden sm:inline">{tr('تحويل لـ Shorts', lang)}</span>
                   </>
                 )}
               </button>
@@ -410,10 +415,10 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
                 type="button"
                 onClick={onOpenShortsModal}
                 className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold flex items-center gap-1 shadow-md transition-all cursor-pointer"
-                title="مشاهدة بملء الشاشة بنمط Shorts عمودي (9:16)"
+                title={tr('ملء الشاشة Shorts', lang)}
               >
                 <Smartphone className="w-3 h-3 text-white" />
-                <span>ملء الشاشة Shorts</span>
+                <span>{tr('ملء الشاشة Shorts', lang)}</span>
               </button>
             )}
 
@@ -421,7 +426,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
               type="button"
               onClick={toggleFullscreen}
               className="p-1.5 sm:p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-all cursor-pointer"
-              title="ملء الشاشة"
+              title={tr('ملء الشاشة', lang)}
             >
               {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
@@ -446,6 +451,7 @@ const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
   onClose,
   onSelectVideo,
 }) => {
+  const { lang, dir } = useLanguage();
   const currentIndex = allVideos.findIndex((v) => v.id === video.id);
   const prevVideo = currentIndex > 0 ? allVideos[currentIndex - 1] : null;
   const nextVideo = currentIndex < allVideos.length - 1 ? allVideos[currentIndex + 1] : null;
@@ -467,7 +473,7 @@ const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
   }, [prevVideo, nextVideo, onClose, onSelectVideo]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-0 sm:p-4 overflow-hidden select-none">
+    <div dir={dir} className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-0 sm:p-4 overflow-hidden select-none">
       {/* Container: Fullscreen on mobile, centered 9:16 container on tablet/desktop */}
       <div className="relative w-full h-full max-w-[460px] sm:h-[92vh] sm:rounded-3xl bg-black border border-white/10 shadow-2xl overflow-hidden flex flex-col justify-between">
         
@@ -479,7 +485,7 @@ const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
               <span>Shorts 9:16</span>
             </span>
             <span className="text-xs text-white/80 font-bold">
-              {currentIndex + 1} من {allVideos.length}
+              {currentIndex + 1} {tr('من', lang)} {allVideos.length}
             </span>
           </div>
 
@@ -487,7 +493,7 @@ const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
             type="button"
             onClick={onClose}
             className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/30 text-white flex items-center justify-center transition-colors cursor-pointer shadow-lg active:scale-95"
-            title="إغلاق نمط Shorts"
+            title={tr('إغلاق', lang)}
           >
             <X className="w-5 h-5" />
           </button>
@@ -521,13 +527,13 @@ const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
           )}
 
           {/* Right Floating Quick Actions (Shorts & TikTok style) */}
-          <div className="absolute right-3.5 bottom-28 z-40 flex flex-col items-center gap-3 text-white pointer-events-auto">
+          <div className="absolute end-3.5 bottom-28 z-40 flex flex-col items-center gap-3 text-white pointer-events-auto">
             {prevVideo && (
               <button
                 type="button"
                 onClick={() => onSelectVideo(prevVideo)}
                 className="w-11 h-11 rounded-full bg-black/60 hover:bg-indigo-600 backdrop-blur-md text-white flex items-center justify-center shadow-lg transition-all cursor-pointer"
-                title={`الفيديو السابق: ${prevVideo.title}`}
+                title={prevVideo.title}
               >
                 <ChevronRight className="w-5 h-5 rotate-90" />
               </button>
@@ -538,7 +544,7 @@ const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
                 type="button"
                 onClick={() => onSelectVideo(nextVideo)}
                 className="w-11 h-11 rounded-full bg-black/60 hover:bg-indigo-600 backdrop-blur-md text-white flex items-center justify-center shadow-lg transition-all cursor-pointer"
-                title={`الفيديو التالي: ${nextVideo.title}`}
+                title={nextVideo.title}
               >
                 <ChevronLeft className="w-5 h-5 -rotate-90" />
               </button>
@@ -549,9 +555,9 @@ const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
         {/* Bottom Metadata & Caption Area */}
         <div className="absolute bottom-0 inset-x-0 z-40 bg-gradient-to-t from-black/95 via-black/75 to-transparent p-4 sm:p-5 text-white pointer-events-auto space-y-1.5">
           <div className="flex items-center gap-2 text-[11px] text-indigo-300 font-bold">
-            <span>{video.addedBy || 'الإدارة العامة للمنصة'}</span>
+            <span>{video.addedBy || tr('الإدارة العامة للمنصة', lang)}</span>
             <span>•</span>
-            <span>{video.duration || 'فيديو تعليمي'}</span>
+            <span>{video.duration || tr('فيديو تعليمي', lang)}</span>
           </div>
 
           <h3 className="text-sm sm:text-base font-black leading-snug line-clamp-2">
@@ -569,7 +575,7 @@ const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
                   onClick={() => setShowFullDesc(!showFullDesc)}
                   className="text-indigo-400 font-bold text-[11px] mt-0.5 hover:underline cursor-pointer"
                 >
-                  {showFullDesc ? 'عرض أقل' : 'عرض المزيد'}
+                  {showFullDesc ? tr('عرض أقل', lang) : tr('عرض المزيد', lang)}
                 </button>
               )}
             </div>
@@ -584,7 +590,7 @@ const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
 export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> = ({
   activeTenantId = 'tenant_nour',
   tenant,
-  lang = 'ar',
+  lang: langProp,
   addToast,
   isSuperAdmin = false,
   isMasterPlatformAdmin = false,
@@ -594,6 +600,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   customSubtitle,
   isMainPortalSection = false,
 }) => {
+  const { lang: contextLang, dir } = useLanguage();
+  const activeLang: Language = ((langProp === 'fr' || langProp === 'en' || langProp === 'ar') ? langProp : contextLang) as Language;
   const [tutorials, setTutorials] = useState<TutorialVideo[]>(() => getCachedTutorials(activeTenantId));
   const [isLoading, setIsLoading] = useState(false);
   const [isReordering, setIsReordering] = useState(false);
@@ -668,7 +676,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   const inlineThumbnailInputRef = useRef<HTMLInputElement>(null);
   const cardThumbnailInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  const tenantName = tenant?.name || 'جمعية النور للتنمية والتضامن';
+  const tenantName = tenant ? getLocalizedAssociationName(tenant, activeLang) : tr('جمعية النور للتنمية والتضامن', activeLang);
 
   // Permissions: Master Platform Super Admin in Admin Dashboard (public main portal view is viewer-only)
   const activeMasterSession = currentAdminSession || getMasterAdminSession();
@@ -1448,11 +1456,12 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   const isWatchVideosSection = isMainPortalWatchScope(activeTenantId) || isMainPortalSection;
   const displayTitle =
     customTitle ||
-    (isWatchVideosSection ? 'شاهد شرح بالفيديو كيفية استخدام المنصة' : 'تعلم كيفية استخدام المنصة');
+    (isWatchVideosSection ? tr('شاهد شرح بالفيديو كيفية استخدام المنصة', activeLang) : tr('تعلم كيفية استخدام المنصة', activeLang));
 
   return (
     <div
       id="platform-tutorials-section-root"
+      dir={dir}
       className={isMainPortalSection ? 'space-y-6 p-3 sm:p-5 rounded-3xl transition-colors duration-300' : 'space-y-6 pb-20'}
       style={
         isMainPortalSection && isWatchVideosSection
@@ -1480,7 +1489,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
           <div className="absolute inset-0 z-0 pointer-events-none">
             <img
               src={watchColors.coverImageUrl}
-              alt="غلاف شاهد شرح بالفيديو"
+              alt={tr('شاهد شرح بالفيديو كيفية استخدام المنصة', activeLang)}
               className="w-full h-full object-cover"
               onError={(e) => {
                 (e.currentTarget as HTMLImageElement).style.display = 'none';
@@ -1506,8 +1515,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
 
         {!isWatchVideosSection && (
           <>
-            <div className="absolute top-0 right-0 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
-            <div className="absolute bottom-0 left-0 w-80 h-80 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
+            <div className="absolute top-0 end-0 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
+            <div className="absolute bottom-0 start-0 w-80 h-80 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
           </>
         )}
 
@@ -1521,8 +1530,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   onClick={onBack}
                   className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer"
                 >
-                  <ArrowRight className="w-4 h-4" />
-                  <span>{isMainPortalSection ? 'إغلاق والرجوع' : 'العودة لقائمة الأقسام'}</span>
+                  <ArrowRight className={`w-4 h-4 ${activeLang === 'ar' ? '' : 'rotate-180'}`} />
+                  <span>{isMainPortalSection ? tr('إغلاق والرجوع', activeLang) : tr('العودة لقائمة الأقسام', activeLang)}</span>
                 </button>
               )}
               <div
@@ -1545,7 +1554,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   className={isWatchVideosSection ? 'w-4 h-4' : 'w-4 h-4 text-indigo-400'}
                   style={isWatchVideosSection ? { color: watchColors.interactiveAccentColor || '#ff6b00' } : undefined}
                 />
-                <span>فيديوهات الشرح والتدريب المباشر</span>
+                <span>{tr('فيديوهات الشرح والتدريب المباشر', activeLang)}</span>
               </div>
             </div>
             <h2
@@ -1590,7 +1599,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                     : undefined
                 }
               >
-                {tutorials.length} فيديو
+                {tutorials.length} {tr('فيديو', activeLang)}
               </span>
             </h2>
             <p
@@ -1599,8 +1608,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
             >
               {customSubtitle ||
                 (canManageVideos
-                  ? 'دليل مرئي شامل وفيديوهات مسجلة لشرح جميع وظائف وأقسام المنصة خطوة بخطوة. يمكنك إضافة الفيديوهات عبر الروابط، إدخال عنوان كل فيديو، ورفع صورة غلاف مخصصة لكل فيديو مع حفظ التعديلات بشكل دائم.'
-                  : 'دليل مرئي شامل وفيديوهات مسجلة لشرح جميع وظائف وأقسام المنصة خطوة بخطوة، بنمط Shorts عمودي على الهواتف الذكية وجودة بث أصلية.')}
+                  ? tr('دليل مرئي شامل وفيديوهات مسجلة لشرح جميع وظائف وأقسام المنصة خطوة بخطوة. يمكنك إضافة الفيديوهات عبر الروابط، إدخال عنوان كل فيديو، ورفع صورة غلاف مخصصة لكل فيديو مع حفظ التعديلات بشكل دائم.', activeLang)
+                  : tr('دليل مرئي شامل وفيديوهات مسجلة لشرح جميع وظائف وأقسام المنصة خطوة بخطوة، بنمط Shorts عمودي على الهواتف الذكية وجودة بث أصلية.', activeLang))}
             </p>
             <div
               className={`text-xs ${
@@ -1624,8 +1633,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
               />
               <span>
                 {canManageVideos
-                  ? 'نطاق الإدارة: الإدارة العامة للمنصة (حفظ دائم في قاعدة البيانات والواجهة الرئيسية)'
-                  : `شروحات رسمية معتمدة من الإدارة العامة للمنصة 🛡️ • ${tenantName}`}
+                  ? tr('نطاق الإدارة: الإدارة العامة للمنصة (حفظ دائم في قاعدة البيانات والواجهة الرئيسية)', activeLang)
+                  : `${tr('شروحات رسمية معتمدة من الإدارة العامة للمنصة 🛡️', activeLang)} • ${tenantName}`}
               </span>
             </div>
           </div>
@@ -1639,15 +1648,15 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                 fetchTutorialVideos(activeTenantId).then((data) => {
                   setTutorials(data);
                   setIsLoading(false);
-                  if (addToast) addToast('info', 'تم تحديث قائمة الفيديوهات من قاعدة البيانات.');
+                  if (addToast) addToast('info', tr('تم تحديث قائمة الفيديوهات بنجاح', activeLang));
                 });
               }}
               disabled={isLoading || isSavingAll}
               className="px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-bold text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer"
-              title="تحديث البيانات"
+              title={tr('تحديث', activeLang)}
             >
               <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">تحديث</span>
+              <span className="hidden sm:inline">{tr('تحديث', activeLang)}</span>
             </button>
 
             {canManageVideos ? (
@@ -1672,7 +1681,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   }
                 >
                   <Plus className="w-5 h-5" />
-                  <span>إضافة فيديو جديد</span>
+                  <span>{tr('إضافة فيديو جديد', activeLang)}</span>
                 </button>
 
                 <button
@@ -1689,12 +1698,12 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   {isSavingAll ? (
                     <>
                       <RefreshCw className="w-5 h-5 animate-spin" />
-                      <span>جاري حفظ التعديلات...</span>
+                      <span>{tr('جاري حفظ التعديلات...', activeLang)}</span>
                     </>
                   ) : (
                     <>
                       <Save className="w-5 h-5" />
-                      <span>حفظ التعديلات</span>
+                      <span>{tr('حفظ التعديلات', activeLang)}</span>
                     </>
                   )}
                 </button>
@@ -1716,7 +1725,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   className="w-4 h-4"
                   style={{ color: isWatchVideosSection ? watchColors.interactiveAccentColor || '#ff6b00' : '#a5b4fc' }}
                 />
-                <span>محتوى معتمد للمشاهدة والتدريب</span>
+                <span>{tr('محتوى معتمد للمشاهدة والتدريب', activeLang)}</span>
               </div>
             )}
           </div>
@@ -1974,14 +1983,14 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       {/* Search Bar, Filter Controls & Direct Save Action Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
         <div className="relative w-full lg:w-96">
-          <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             id="tutorials-search-input"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ابحث في عناوين الفيديوهات أو الشروحات..."
-            className={`w-full pl-4 pr-10 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 ${
+            placeholder={tr('ابحث في عناوين الفيديوهات أو الشروحات...', activeLang)}
+            className={`w-full pe-4 ps-10 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 ${
               isWatchVideosSection ? 'focus:ring-emerald-600' : 'focus:ring-indigo-500'
             } focus:border-transparent transition-all`}
           />
@@ -1989,7 +1998,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              className="absolute end-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -2005,7 +2014,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
             }`}
           >
             <Film className={isWatchVideosSection ? 'w-3.5 h-3.5 text-[#ff6b00]' : 'w-3.5 h-3.5 text-indigo-600'} />
-            <span>المعروض: {filteredTutorials.length} من {tutorials.length}</span>
+            <span>{tr('المعروض: {shown} من {total}', activeLang, { shown: filteredTutorials.length, total: tutorials.length })}</span>
           </span>
 
           {canManageVideos && (
@@ -2023,12 +2032,12 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
               {isSavingAll ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>جاري حفظ التعديلات...</span>
+                  <span>{tr('جاري حفظ التعديلات...', activeLang)}</span>
                 </>
               ) : (
                 <>
                   <Save className="w-4 h-4" />
-                  <span>حفظ التعديلات</span>
+                  <span>{tr('حفظ التعديلات', activeLang)}</span>
                 </>
               )}
             </button>
@@ -2040,7 +2049,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       {isLoading && tutorials.length === 0 ? (
         <div className="p-12 text-center bg-white rounded-3xl border border-slate-200 shadow-xs space-y-3">
           <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin mx-auto" />
-          <p className="text-sm font-bold text-slate-700">جاري تحميل فيديوهات الشرح والتعليم...</p>
+          <p className="text-sm font-bold text-slate-700">{tr('جاري تحميل فيديوهات الشرح والتعليم...', activeLang)}</p>
         </div>
       ) : filteredTutorials.length === 0 ? (
         <div className="p-12 text-center bg-white rounded-3xl border border-slate-200 shadow-xs space-y-4">
@@ -2049,12 +2058,12 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
           </div>
           <div className="space-y-1">
             <h3 className="text-base font-black text-slate-900">
-              {searchQuery ? 'لم يتم العثور على أي فيديو يطابق بحثك' : 'لا توجد فيديوهات مضافة حالياً'}
+              {searchQuery ? tr('لم يتم العثور على أي فيديو يطابق بحثك', activeLang) : tr('لا توجد فيديوهات مضافة حالياً', activeLang)}
             </h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
               {searchQuery
-                ? 'جرب البحث بكلمات أخرى أو قم بإلغاء التصفية لعرض جميع الفيديوهات المتاحة.'
-                : 'يمكنك البدء الآن بإضافة أول فيديو تعليمي لشرح وظائف المنصة عبر إدخال الرابط والعنوان أو الضغط على «إضافة فيديو جديد».'}
+                ? tr('جرب البحث بكلمات أخرى أو قم بإلغاء التصفية لعرض جميع الفيديوهات المتاحة.', activeLang)
+                : tr('يمكنك البدء الآن بإضافة أول فيديو تعليمي لشرح وظائف المنصة عبر إدخال الرابط والعنوان أو الضغط على «إضافة فيديو جديد».', activeLang)}
             </p>
           </div>
           {!searchQuery && canManageVideos && (
@@ -2064,7 +2073,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition-all shadow-sm cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>إضافة أول فيديو تعليمي</span>
+              <span>{tr('إضافة فيديو جديد', activeLang)}</span>
             </button>
           )}
         </div>
@@ -2192,7 +2201,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                                 }
                           }
                         >
-                          اضغط لتشغيل الفيديو
+                          {tr('اضغط لتشغيل الفيديو', activeLang)}
                         </span>
                       </div>
                     </div>
@@ -2225,7 +2234,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   )}
 
                   {/* Top Badges Overlay */}
-                  <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5 pointer-events-none">
+                  <div className="absolute top-3 start-3 z-20 flex items-center gap-1.5 pointer-events-none">
                     <span
                       className={`px-2.5 py-1 rounded-full text-[10px] font-black ${
                         isWatchVideosSection
@@ -2284,7 +2293,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                         }
                       >
                         <Monitor className="w-3 h-3" style={{ color: isWatchVideosSection ? watchColors.interactiveAccentColor || '#ff6b00' : '#6ee7b7' }} />
-                        <span>شاشة عريضة 16:9</span>
+                        <span>{tr('شاشة عريضة 16:9', activeLang)}</span>
                       </span>
                     )}
 
@@ -2311,8 +2320,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                     )}
                   </div>
 
-                  {/* Quick Toggle Button (Top Left) */}
-                  <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5">
+                  {/* Quick Toggle Button (Top End) */}
+                  <div className="absolute top-3 end-3 z-20 flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => toggleVideoOrientation(video.id, orientation)}
@@ -2329,10 +2338,10 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                               borderColor: 'rgba(16,185,129,0.3)',
                             }
                       }
-                      title={isPortrait ? 'تبديل لعرض أفقي 16:9' : 'تبديل لنمط Shorts عمودي 9:16'}
+                      title={isPortrait ? tr('عرض أفقي', activeLang) : tr('نمط Shorts', activeLang)}
                     >
                       <RotateCcw className="w-3 h-3" style={{ color: isWatchVideosSection ? watchColors.interactiveAccentColor || '#ff6b00' : '#34d399' }} />
-                      <span>{isPortrait ? 'عرض أفقي' : 'نمط Shorts'}</span>
+                      <span>{isPortrait ? tr('عرض أفقي', activeLang) : tr('نمط Shorts', activeLang)}</span>
                     </button>
 
                     {isPortrait && (
@@ -2340,7 +2349,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                         type="button"
                         onClick={() => setActiveShortsVideo(video)}
                         className="p-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-600 text-white backdrop-blur-md border border-emerald-400/40 shadow-sm transition-all cursor-pointer"
-                        title="مشاهدة بملء الشاشة بنمط Shorts"
+                        title={tr('ملء الشاشة Shorts', activeLang)}
                       >
                         <Maximize2 className="w-3.5 h-3.5" />
                       </button>
@@ -2370,7 +2379,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                               }
                             : undefined
                         }
-                        title={`اضغط لتشغيل الفيديو: ${video.title}`}
+                        title={video.title}
                       >
                         {video.title}
                       </h3>
@@ -2379,7 +2388,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                           type="button"
                           onClick={() => setActiveShortsVideo(video)}
                           className="px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-[11px] border border-emerald-200 flex items-center gap-1 shrink-0 cursor-pointer transition-all"
-                          title="فتح في مشغل Shorts العمودي"
+                          title="Shorts"
                         >
                           <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
                           <span>Shorts</span>
@@ -2392,7 +2401,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                         {video.description}
                       </p>
                     ) : (
-                      <p className="text-xs text-slate-400 italic">شرح مرئي لكيفية استخدام المنصة ووظائفها.</p>
+                      <p className="text-xs text-slate-400 italic">{tr('شرح مرئي لكيفية استخدام المنصة ووظائفها.', activeLang)}</p>
                     )}
 
                     {/* Direct Inline Edit Fields on Card for Admin Management */}
@@ -2400,20 +2409,20 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-2.5">
                         <div className="space-y-1">
                           <label className="block text-[11px] font-bold text-slate-600">
-                            عنوان الفيديو:
+                            {tr('عنوان الفيديو', activeLang)}:
                           </label>
                           <input
                             type="text"
                             value={video.title}
                             onChange={(e) => handleInlineCardFieldChange(video.id, 'title', e.target.value)}
-                            placeholder="عنوان الفيديو..."
+                            placeholder={tr('عنوان الفيديو', activeLang)}
                             className="w-full px-3 py-1.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-bold text-slate-900"
                           />
                         </div>
 
                         <div className="space-y-1">
                           <label className="block text-[11px] font-bold text-slate-600">
-                            رابط الفيديو:
+                            {tr('رابط الفيديو', activeLang)}:
                           </label>
                           <input
                             type="url"
@@ -2445,12 +2454,12 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                               {isUploadingThisCardThumb ? (
                                 <>
                                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600" />
-                                  <span>جاري رفع الغلاف...</span>
+                                  <span>{tr('جاري التحميل...', activeLang)}</span>
                                 </>
                               ) : (
                                 <>
                                   <ImageIcon className="w-3.5 h-3.5 text-indigo-600" />
-                                  <span>{hasCustomThumbnail ? 'تغيير صورة الغلاف' : 'رفع صورة غلاف'}</span>
+                                  <span>{hasCustomThumbnail ? tr('تغيير صورة الغلاف', activeLang) : tr('رفع صورة غلاف', activeLang)}</span>
                                 </>
                               )}
                             </button>
@@ -2460,9 +2469,9 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                                 type="button"
                                 onClick={() => handleInlineCardFieldChange(video.id, 'thumbnailUrl', '')}
                                 className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] transition-colors cursor-pointer"
-                                title="إزالة صورة الغلاف"
+                                title={tr('إزالة الغلاف', activeLang)}
                               >
-                                إزالة الغلاف
+                                {tr('إزالة الغلاف', activeLang)}
                               </button>
                             )}
                           </div>
@@ -2474,7 +2483,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                             className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] flex items-center gap-1 shadow-xs transition-all cursor-pointer"
                           >
                             <Save className="w-3 h-3" />
-                            <span>حفظ التعديلات</span>
+                            <span>{tr('حفظ التعديلات', activeLang)}</span>
                           </button>
                         </div>
                       </div>
@@ -2484,7 +2493,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   {/* Metadata & Actions Footer */}
                   <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-[11px] text-slate-400 font-medium">
-                      <span>{new Date(video.createdAt).toLocaleDateString('ar-MA', { year: 'numeric', month: 'short', day: 'numeric' })}</span>
+                      <span>{formatLocalizedDate(video.createdAt, activeLang, { year: 'numeric', month: 'short', day: 'numeric' })}</span>
                       {video.addedBy && (
                         <>
                           <span>•</span>
@@ -2501,7 +2510,6 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                           disabled={index === 0 || isReordering}
                           onClick={() => handleMoveVideo(index, 'up')}
                           className="p-1.5 rounded-xl bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-700 disabled:opacity-30 disabled:hover:bg-slate-100 disabled:hover:text-slate-700 transition-all cursor-pointer"
-                          title="تحريك لأعلى في الترتيب"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                         </button>
@@ -2512,7 +2520,6 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                           disabled={index === tutorials.length - 1 || isReordering}
                           onClick={() => handleMoveVideo(index, 'down')}
                           className="p-1.5 rounded-xl bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-700 disabled:opacity-30 disabled:hover:bg-slate-100 disabled:hover:text-slate-700 transition-all cursor-pointer"
-                          title="تحريك لأسفل في الترتيب"
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
@@ -2522,10 +2529,10 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                           id={`edit-tutorial-btn-${video.id}`}
                           onClick={() => openEditModal(video)}
                           className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer"
-                          title="تعديل الفيديو"
+                          title={tr('تعديل الفيديو', activeLang)}
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                          <span>تعديل الفيديو</span>
+                          <span>{tr('تعديل الفيديو', activeLang)}</span>
                         </button>
 
                         <button
@@ -2533,10 +2540,10 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                           id={`delete-tutorial-btn-${video.id}`}
                           onClick={() => setDeletingTutorial(video)}
                           className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-700 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer"
-                          title="حذف الفيديو"
+                          title={tr('حذف', activeLang)}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>حذف</span>
+                          <span>{tr('حذف', activeLang)}</span>
                         </button>
                       </div>
                     ) : (
@@ -2557,7 +2564,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                           } font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer`}
                         >
                           <Play className="w-3.5 h-3.5 fill-white" />
-                          <span>{isVideoPlaying ? 'إيقاف الفيديو' : 'تشغيل الفيديو'}</span>
+                          <span>{isVideoPlaying ? tr('إيقاف الفيديو', activeLang) : tr('تشغيل الفيديو', activeLang)}</span>
                         </button>
                       </div>
                     )}
@@ -2600,13 +2607,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   </div>
                   <div>
                     <h3 className="font-black text-base sm:text-lg text-white">
-                      {editingTutorial ? 'تعديل الفيديو' : 'إضافة فيديو جديد'}
+                      {editingTutorial ? tr('تعديل الفيديو', activeLang) : tr('إضافة فيديو جديد', activeLang)}
                     </h3>
-                    <p className="text-xs text-indigo-200/80 mt-0.5">
-                      {editingTutorial
-                        ? 'عدّل بيانات الفيديو ثم اضغط «تأكيد التعديل» وبعدها «حفظ التعديلات»'
-                        : 'أدخل بيانات الفيديو ثم اضغط «تأكيد التعديل» وبعدها «حفظ التعديلات»'}
-                    </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -2622,13 +2624,13 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                     ) : (
                       <CheckCircle2 className="w-3.5 h-3.5" />
                     )}
-                    <span>تأكيد التعديل</span>
+                    <span>{tr('تأكيد التعديل', activeLang)}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setIsAddModalOpen(false)}
                     className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-                    title="إغلاق"
+                    title={tr('إغلاق', activeLang)}
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -3020,7 +3022,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       disabled={isSaving || isUploading || isUploadingThumbnail}
                       className="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-colors cursor-pointer"
                     >
-                      إلغاء
+                      {tr('إلغاء', activeLang)}
                     </button>
                     <button
                       type="submit"
@@ -3033,7 +3035,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       ) : (
                         <CheckCircle2 className="w-4 h-4" />
                       )}
-                      <span>تأكيد التعديل</span>
+                      <span>{tr('تأكيد التعديل', activeLang)}</span>
                     </button>
                   </div>
                 </div>
@@ -3059,10 +3061,10 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
 
               <div className="space-y-1.5">
                 <h3 className="text-base font-black text-slate-900">
-                  تأكيد حذف فيديو الشرح
+                  {tr('تأكيد حذف فيديو الشرح', activeLang)}
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  هل أنت متأكد من رغبتك في حذف فيديو «<span className="font-bold text-slate-900">{deletingTutorial.title}</span>» بشكل نهائي؟
+                  «<span className="font-bold text-slate-900">{deletingTutorial.title}</span>»
                 </p>
               </div>
 
@@ -3072,7 +3074,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   onClick={() => setDeletingTutorial(null)}
                   className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
                 >
-                  تراجع
+                  {tr('تراجع', activeLang)}
                 </button>
                 <button
                   type="button"
@@ -3081,7 +3083,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-md cursor-pointer flex items-center gap-1.5"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>تأكيد الحذف النهائي</span>
+                  <span>{tr('تأكيد الحذف النهائي', activeLang)}</span>
                 </button>
               </div>
             </motion.div>
@@ -3099,18 +3101,14 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
               : 'fixed bottom-4 inset-x-4 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-3xl z-40 bg-slate-900/95 backdrop-blur-md text-white p-3.5 sm:p-4 rounded-2xl shadow-2xl border border-indigo-500/40 flex flex-col sm:flex-row items-center justify-between gap-3'
           }
         >
-          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold text-center sm:text-right">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold text-center sm:text-start">
             <span
               className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                 hasPendingChanges ? 'bg-amber-400 animate-ping' : 'bg-emerald-400'
               }`}
             />
             <span>
-              {hasPendingChanges
-                ? 'لديك تعديلات مؤكدة جاهزة للحفظ النهائي في قاعدة البيانات'
-                : lastVerifiedAt
-                ? 'جميع تعديلات وفيديوهات القسم محفوظة ومؤكدة في قاعدة البيانات ✓'
-                : 'إدارة وتخصيص الفيديوهات — اضغط «حفظ التعديلات» لحفظ كافة التغييرات بشكل دائم'}
+              {tr('حفظ التعديلات', activeLang)}
             </span>
           </div>
 
@@ -3129,12 +3127,12 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
               {isSavingAll ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>جاري حفظ التعديلات...</span>
+                  <span>{tr('جاري حفظ التعديلات...', activeLang)}</span>
                 </>
               ) : (
                 <>
                   <Save className="w-4 h-4" />
-                  <span>حفظ التعديلات</span>
+                  <span>{tr('حفظ التعديلات', activeLang)}</span>
                 </>
               )}
             </button>

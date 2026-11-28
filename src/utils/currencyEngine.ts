@@ -732,23 +732,19 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'Asia/Istanbul': 'TR',
 };
 
-export function detectClientCountryCode(): string {
+/**
+ * Pure automatic visitor country detection (Timezone -> Navigator Locale -> Default 'MA').
+ * Does NOT read manual user overrides from localStorage.
+ */
+export function detectAutoCountryCode(): string {
   try {
-    // 1. User saved preference override if any
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('syomax_visitor_country_override');
-      if (saved && COUNTRY_TO_CURRENCY[saved.toUpperCase()]) {
-        return saved.toUpperCase();
-      }
-    }
-
-    // 2. Browser IANA Timezone
+    // 1. Browser IANA Timezone
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (tz && TIMEZONE_TO_COUNTRY[tz]) {
       return TIMEZONE_TO_COUNTRY[tz];
     }
 
-    // 3. Navigator languages region subtag (e.g. ar-SA, fr-FR, en-GB)
+    // 2. Navigator languages region subtag (e.g. ar-SA, fr-FR, en-GB)
     if (typeof navigator !== 'undefined') {
       const langs = navigator.languages?.length ? navigator.languages : [navigator.language];
       for (const localeStr of langs) {
@@ -765,3 +761,17 @@ export function detectClientCountryCode(): string {
   } catch {}
   return 'MA';
 }
+
+export function detectClientCountryCode(): string {
+  try {
+    // 1. User saved preference override always wins if present
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('syomax_visitor_country_override');
+      if (saved && COUNTRY_TO_CURRENCY[saved.trim().toUpperCase()]) {
+        return saved.trim().toUpperCase();
+      }
+    }
+  } catch {}
+  return detectAutoCountryCode();
+}
+

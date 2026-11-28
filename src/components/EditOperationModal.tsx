@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { FinancialOperation, Member, OperationType, ExpenseCategory, PaymentMethodType } from '../types';
+import { FinancialOperation, Member, OperationType, ExpenseCategory, PaymentMethodType, AssociationSettings } from '../types';
 import {
   X,
   Save,
@@ -26,10 +26,15 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { processInvoiceDocument, formatFileSize, OptimizedProofFile } from '../utils/documentOptimizer';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
 
 interface EditOperationModalProps {
   operation: FinancialOperation | null;
   members?: Member[];
+  settings?: AssociationSettings;
   isOpen: boolean;
   onClose: () => void;
   onSave: (updatedFields: Partial<FinancialOperation>) => Promise<any>;
@@ -66,12 +71,21 @@ const paymentMethods: { key: PaymentMethodType; label: string }[] = [
 export const EditOperationModal: React.FC<EditOperationModalProps> = ({
   operation,
   members = [],
+  settings,
   isOpen,
   onClose,
   onSave,
   canEdit,
+  lang: propLang,
 }) => {
+  const { language: ctxLang } = useLanguage();
+  const lang = propLang || ctxLang;
+  const isRtl = lang === 'ar';
+
   if (!isOpen || !operation) return null;
+  const assocCurrency = resolveAssociationCurrency(settings);
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
+  const currName = lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr;
 
   const [type, setType] = useState<OperationType>(operation.type);
   const [title, setTitle] = useState<string>(operation.title);
@@ -122,7 +136,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
       setProofFile(optimized);
       setProofUrl(optimized.dataUrl);
     } catch (err: any) {
-      setFileError(err?.message || 'تعذر معالجة الملف المرفوع. يرجى تجربة ملف آخر.');
+      setFileError(err?.message || tr('تعذر معالجة الملف المرفوع. يرجى تجربة ملف آخر.', lang));
     } finally {
       setIsProcessingFile(false);
     }
@@ -172,7 +186,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit) {
-      setErrorMessage('لا تملك صلاحية تعديل العمليات المالية.');
+      setErrorMessage(tr('لا تملك صلاحية تعديل العمليات المالية.', lang));
       return;
     }
 
@@ -180,17 +194,17 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
 
     const numAmount = Number(amount);
     if (!numAmount || numAmount <= 0) {
-      setErrorMessage('يرجى إدخال مبلغ صحيح أكبر من الصفر.');
+      setErrorMessage(tr('يرجى إدخال مبلغ صحيح أكبر من الصفر.', lang));
       return;
     }
 
     if (!title.trim()) {
-      setErrorMessage('يرجى إدخال بيان وعنوان العملية.');
+      setErrorMessage(tr('يرجى إدخال بيان وعنوان العملية.', lang));
       return;
     }
 
     if (!date) {
-      setErrorMessage('يرجى تحديد تاريخ العملية.');
+      setErrorMessage(tr('يرجى تحديد تاريخ العملية.', lang));
       return;
     }
 
@@ -215,13 +229,13 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
     try {
       const res = await onSave(updatedFields);
       if (res && res.success === false) {
-        setErrorMessage(res.error || 'حدث خطأ أثناء حفظ التعديل.');
+        setErrorMessage(res.error || tr('حدث خطأ أثناء حفظ التعديل.', lang));
         setIsSubmitting(false);
         return;
       }
       onClose();
     } catch (err: any) {
-      setErrorMessage(err?.message || 'تعذر حفظ التعديل.');
+      setErrorMessage(err?.message || tr('تعذر حفظ التعديل.', lang));
     } finally {
       setIsSubmitting(false);
     }
@@ -237,7 +251,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
         id="edit-operation-modal-card"
         className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto"
         onClick={(e) => e.stopPropagation()}
-        dir="rtl"
+        dir={isRtl ? 'rtl' : 'ltr'}
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-slate-50">
@@ -248,21 +262,21 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-base sm:text-lg font-bold text-slate-900">
-                  تعديل العملية المالية
+                  {tr('تعديل العملية المالية', lang)}
                 </h3>
                 <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-slate-900 text-white shadow-xs">
                   {operation.code}
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                حفظ التعديلات في نفس السجل المالي الأصلي وإعادة احتساب الرصيد وتوثيق المراجعة
+                {tr('حفظ التعديلات في نفس السجل المالي الأصلي وإعادة احتساب الرصيد وتوثيق المراجعة', lang)}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
-            title="إلغاء"
+            title={tr('إلغاء', lang)}
           >
             <X className="w-5 h-5" />
           </button>
@@ -272,7 +286,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
         <div className="px-5 py-2.5 bg-emerald-50 border-b border-emerald-100 flex items-center gap-2 text-xs text-emerald-900">
           <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
           <span>
-            <strong>ضمان سلامة السجلات:</strong> يتم تحديث هذا السجل في مكانه دون إنشاء سجل جديد، ويعاد ضبط رصيد الجمعية فورًا.
+            <strong>{tr('ضمان سلامة السجلات:', lang)}</strong> {tr('يتم تحديث هذا السجل في مكانه دون إنشاء سجل جديد، ويعاد ضبط رصيد الجمعية فورًا.', lang)}
           </span>
         </div>
 
@@ -289,7 +303,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
           {/* Operation Type Switcher */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              طبيعة المعاملة المالية:
+              {tr('طبيعة المعاملة المالية:', lang)}
             </label>
             <div className="grid grid-cols-2 gap-3">
               <button
@@ -307,7 +321,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                 }`}
               >
                 <TrendingUp className="w-4 h-4" />
-                <span>مدخول / مساهمة (+)</span>
+                <span>{tr('مدخول / مساهمة (+)', lang)}</span>
               </button>
 
               <button
@@ -325,7 +339,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                 }`}
               >
                 <TrendingDown className="w-4 h-4" />
-                <span>مصروف عمل خيري (-)</span>
+                <span>{tr('مصروف عمل خيري (-)', lang)}</span>
               </button>
             </div>
           </div>
@@ -334,13 +348,13 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                بيان وعنوان العملية <span className="text-rose-600">*</span>
+                {tr('بيان وعنوان العملية', lang)} <span className="text-rose-600">*</span>
               </label>
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="مثال: اقتناء أشجار زيتون لحملة التشجير"
+                placeholder={tr('مثال: اقتناء أشجار زيتون لحملة التشجير', lang)}
                 required
                 className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-hidden transition-all"
               />
@@ -348,7 +362,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                المبلغ (بالدرهم المغربي) <span className="text-rose-600">*</span>
+                {tr('المبلغ', lang)} ({currName}) <span className="text-rose-600">*</span>
               </label>
               <div className="relative">
                 <input
@@ -358,12 +372,17 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
                   required
-                  className="w-full pl-12 pr-3 py-2 text-sm font-bold font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-hidden transition-all"
+                  className="w-full pe-14 ps-3 py-2 text-sm font-bold font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-hidden transition-all"
                 />
-                <span className="absolute left-3 top-2.5 text-xs font-bold text-slate-400 font-mono">
-                  د.م
+                <span className="absolute end-3 top-2.5 text-xs font-bold text-slate-500 font-mono">
+                  {currLabel}
                 </span>
               </div>
+              {Number(amount) > 0 && (
+                <div className="text-[11px] text-slate-500 mt-1">
+                  <SmartAmount amount={Number(amount)} baseCurrencyCode={assocCurrency.code} lang={lang} layout="inline" />
+                </div>
+              )}
             </div>
           </div>
 
@@ -371,7 +390,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                تاريخ العملية <span className="text-rose-600">*</span>
+                {tr('تاريخ العملية', lang)} <span className="text-rose-600">*</span>
               </label>
               <div className="relative">
                 <input
@@ -386,7 +405,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                التصنيف المعتمد:
+                {tr('التصنيف المعتمد:', lang)}
               </label>
               <select
                 value={category}
@@ -396,12 +415,12 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                 {type === 'income'
                   ? incomeCategories.map((c) => (
                       <option key={c.key} value={c.key}>
-                        {c.label}
+                        {tr(c.label, lang)}
                       </option>
                     ))
                   : expenseCategories.map((c) => (
                       <option key={c.key} value={c.key}>
-                        {c.label}
+                        {tr(c.label, lang)}
                       </option>
                     ))}
               </select>
@@ -409,7 +428,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                طريقة الدفع أو التحصيل:
+                {tr('طريقة الدفع أو التحصيل:', lang)}
               </label>
               <select
                 value={paymentMethod}
@@ -418,7 +437,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
               >
                 {paymentMethods.map((m) => (
                   <option key={m.key} value={m.key}>
-                    {m.label}
+                    {tr(m.label, lang)}
                   </option>
                 ))}
               </select>
@@ -429,14 +448,14 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
           {members.length > 0 && (
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                ربط بالمنخرط أو العضو المساهم (اختياري):
+                {tr('ربط بالمنخرط أو العضو المساهم (اختياري):', lang)}
               </label>
               <select
                 value={memberId}
                 onChange={(e) => setMemberId(e.target.value)}
                 className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-hidden transition-all"
               >
-                <option value="">-- بدون ربط بعضو محدد (عملية عامة) --</option>
+                <option value="">{tr('-- بدون ربط بعضو محدد (عملية عامة) --', lang)}</option>
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.fullName} ({m.memberCode})
@@ -449,13 +468,13 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
           {/* Description */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              وصف وتفاصيل العملية:
+              {tr('وصف وتفاصيل العملية:', lang)}
             </label>
             <textarea
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="تفاصيل التكاليف، أرقام الفواتير، أسماء المستفيدين، أو بنود الصرف..."
+              placeholder={tr('تفاصيل التكاليف، أرقام الفواتير، أسماء المستفيدين، أو بنود الصرف...', lang)}
               className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-hidden transition-all"
             />
           </div>
@@ -465,10 +484,10 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs sm:text-sm font-bold text-slate-800 flex items-center gap-1.5">
                 <FileCheck className="w-4 h-4 text-emerald-600" />
-                <span>وثائق وفواتير الإثبات (رفع من الهاتف أو الحاسوب)</span>
+                <span>{tr('وثائق وفواتير الإثبات (رفع من الهاتف أو الحاسوب)', lang)}</span>
               </label>
               <span className="text-[11px] text-slate-500 font-medium bg-slate-100 px-2 py-0.5 rounded-md">
-                اختياري
+                {tr('اختياري', lang)}
               </span>
             </div>
 
@@ -506,8 +525,8 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                 {isProcessingFile ? (
                   <div className="py-3 flex flex-col items-center justify-center gap-2">
                     <Loader2 className="w-7 h-7 text-emerald-600 animate-spin" />
-                    <p className="text-xs font-bold text-slate-700">جاري معالجة وتحسين جودة الوثيقة...</p>
-                    <span className="text-[11px] text-slate-500">الحفاظ على وضوح أرقام وتفاصيل الفاتورة</span>
+                    <p className="text-xs font-bold text-slate-700">{tr('جاري معالجة وتحسين جودة الوثيقة...', lang)}</p>
+                    <span className="text-[11px] text-slate-500">{tr('الحفاظ على وضوح أرقام وتفاصيل الفاتورة', lang)}</span>
                   </div>
                 ) : (
                   <div className="flex flex-col items-center justify-center gap-2">
@@ -516,15 +535,15 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                     </div>
                     <div>
                       <p className="text-xs sm:text-sm font-bold text-slate-800">
-                        اضغط لرفع صورة الفاتورة أو الوصل من جهازك
+                        {tr('اضغط لرفع صورة الفاتورة أو الوصل من جهازك', lang)}
                       </p>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        يدعم صور الوصولات والفواتير ومستندات PDF الرسمية
+                        {tr('يدعم صور الوصولات والفواتير ومستندات PDF الرسمية', lang)}
                       </p>
                     </div>
                     <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white border border-slate-200 shadow-2xs text-xs font-bold text-emerald-800 mt-1">
                       <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>اختيار ملف جديد</span>
+                      <span>{tr('اختيار ملف جديد', lang)}</span>
                     </div>
                   </div>
                 )}
@@ -539,7 +558,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                       <div
                         onClick={() => setIsPreviewModalOpen(true)}
                         className="w-16 h-16 rounded-xl bg-rose-100 text-rose-700 flex flex-col items-center justify-center shrink-0 border border-rose-200 shadow-2xs cursor-pointer hover:bg-rose-200 transition-colors"
-                        title="انقر للمعاينة الكاملة"
+                        title={tr('انقر للمعاينة الكاملة', lang)}
                       >
                         <FileText className="w-7 h-7" />
                         <span className="text-[10px] font-bold mt-0.5">PDF</span>
@@ -548,11 +567,11 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                       <div
                         onClick={() => setIsPreviewModalOpen(true)}
                         className="relative w-16 h-16 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0 shadow-2xs cursor-pointer group"
-                        title="انقر للمعاينة الكاملة"
+                        title={tr('انقر للمعاينة الكاملة', lang)}
                       >
                         <img
                           src={proofUrl}
-                          alt="وصل العملية"
+                          alt={tr('وصل العملية', lang)}
                           className="w-full h-full object-cover transition-transform group-hover:scale-105"
                         />
                         <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white">
@@ -565,11 +584,11 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <h5 className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[200px] sm:max-w-[280px]">
-                          {proofFile ? proofFile.name : 'الوثيقة الحالية المرفقة بالعملية'}
+                          {proofFile ? proofFile.name : tr('الوثيقة الحالية المرفقة بالعملية', lang)}
                         </h5>
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-100/80 px-1.5 py-0.5 rounded-full shrink-0">
                           <CheckCircle2 className="w-3 h-3" />
-                          {proofFile ? 'ملف جديد' : 'محفوظ'}
+                          {proofFile ? tr('ملف جديد', lang) : tr('محفوظ', lang)}
                         </span>
                       </div>
 
@@ -581,12 +600,12 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                             </span>
                             {proofFile.originalSize > proofFile.size && (
                               <span className="text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded text-[10px] font-medium">
-                                تم تحسين الحجم مع الحفاظ على الوضوح
+                                {tr('تم تحسين الحجم مع الحفاظ على الوضوح', lang)}
                               </span>
                             )}
                           </>
                         ) : (
-                          <span>وصل أو فاتورة إثبات معتمدة</span>
+                          <span>{tr('وصل أو فاتورة إثبات معتمدة', lang)}</span>
                         )}
                       </div>
                     </div>
@@ -598,30 +617,30 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                       type="button"
                       onClick={() => setIsPreviewModalOpen(true)}
                       className="p-2 rounded-xl text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold transition-colors flex items-center gap-1"
-                      title="معاينة الوثيقة"
+                      title={tr('معاينة الوثيقة', lang)}
                     >
                       <Eye className="w-3.5 h-3.5 text-emerald-600" />
-                      <span className="hidden sm:inline">معاينة</span>
+                      <span className="hidden sm:inline">{tr('معاينة', lang)}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={handleTriggerFileInput}
                       className="p-2 rounded-xl text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold transition-colors flex items-center gap-1"
-                      title="استبدال بملف آخر من الجهاز"
+                      title={tr('استبدال بملف آخر من الجهاز', lang)}
                     >
                       <RefreshCw className="w-3.5 h-3.5 text-slate-600" />
-                      <span>استبدال</span>
+                      <span>{tr('استبدال', lang)}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={handleRemoveProof}
                       className="p-2 rounded-xl text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-xs font-bold transition-colors flex items-center gap-1"
-                      title="حذف الوثيقة"
+                      title={tr('حذف الوثيقة', lang)}
                     >
                       <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                      <span>حذف</span>
+                      <span>{tr('حذف', lang)}</span>
                     </button>
                   </div>
                 </div>
@@ -637,7 +656,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
               disabled={isSubmitting}
               className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors"
             >
-              إلغاء التعديل
+              {tr('إلغاء التعديل', lang)}
             </button>
 
             <button
@@ -655,17 +674,17 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>جاري الحفظ وإعادة احتساب الرصيد...</span>
+                  <span>{tr('جاري الحفظ وإعادة احتساب الرصيد...', lang)}</span>
                 </>
               ) : !canEdit ? (
                 <>
                   <Lock className="w-4 h-4" />
-                  <span>صلاحية العرض فقط (غير مصرح بالتعديل)</span>
+                  <span>{tr('صلاحية العرض فقط (غير مصرح بالتعديل)', lang)}</span>
                 </>
               ) : (
                 <>
                   <Save className="w-4 h-4" />
-                  <span>حفظ التعديلات في نفس السجل</span>
+                  <span>{tr('حفظ التعديلات في نفس السجل', lang)}</span>
                 </>
               )}
             </button>
@@ -686,19 +705,19 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
               exit={{ opacity: 0, scale: 0.95 }}
               className="relative max-w-3xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl p-4 space-y-3"
               onClick={(e) => e.stopPropagation()}
-              dir="rtl"
+              dir={isRtl ? 'rtl' : 'ltr'}
             >
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div className="flex items-center gap-2">
                   <FileCheck className="w-5 h-5 text-emerald-600" />
                   <div>
                     <h4 className="font-bold text-slate-900 text-sm">
-                      معاينة الوثيقة المرفقة بالعملية
+                      {tr('معاينة الوثيقة المرفقة بالعملية', lang)}
                     </h4>
                     <p className="text-[11px] text-slate-500">
                       {proofFile
                         ? `${proofFile.name} (${formatFileSize(proofFile.size)})`
-                        : 'الوثيقة الحالية المعتمدة'}
+                        : tr('الوثيقة الحالية المعتمدة', lang)}
                     </p>
                   </div>
                 </div>
@@ -716,13 +735,13 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                 {proofUrl.startsWith('data:application/pdf') || proofUrl.toLowerCase().includes('.pdf') ? (
                   <iframe
                     src={proofUrl}
-                    title="وثيقة الفاتورة أو الوصل"
+                    title={tr('وثيقة الفاتورة أو الوصل', lang)}
                     className="w-full h-[65vh] rounded-lg border-0 bg-white"
                   />
                 ) : (
                   <img
                     src={proofUrl}
-                    alt="وصل أو فاتورة العملية"
+                    alt={tr('وصل أو فاتورة العملية', lang)}
                     className="max-h-[65vh] w-auto object-contain rounded-lg shadow-xs"
                   />
                 )}
@@ -738,14 +757,14 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
                   className="text-xs font-bold text-emerald-700 hover:underline flex items-center gap-1"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>فتح أو تحميل الوثيقة بحجم كامل</span>
+                  <span>{tr('فتح أو تحميل الوثيقة بحجم كامل', lang)}</span>
                 </a>
                 <button
                   type="button"
                   onClick={() => setIsPreviewModalOpen(false)}
                   className="px-4 py-2 bg-slate-900 text-white rounded-xl font-bold text-xs hover:bg-slate-800 transition-colors"
                 >
-                  إغلاق المعاينة
+                  {tr('إغلاق المعاينة', lang)}
                 </button>
               </div>
             </motion.div>

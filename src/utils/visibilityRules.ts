@@ -342,8 +342,11 @@ export function isSectionVisibleForUser(
 
   const element = uiElements.find((e) => e.id === canonicalId || e.id === sectionId);
 
-  // If element not registered in system, default to visible
+  // If element not registered in system, default gateway_members to hidden and others to visible
   if (!element) {
+    if (canonicalId === 'gateway_members') {
+      return false;
+    }
     return true;
   }
 

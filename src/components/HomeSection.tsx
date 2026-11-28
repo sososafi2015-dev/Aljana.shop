@@ -37,6 +37,15 @@ import { CampaignsSection } from './CampaignsSection';
 import { isSectionVisibleForUser, isProofPreviewVisibleForUser } from '../utils/visibilityRules';
 import { DynamicUIElementsSection } from './DynamicUIElements';
 import { FinancialAuditorBackdropSvg } from './FinancialAuditorBackdropSvg';
+import { SmartAmount } from './SmartAmount';
+import { resolveAssociationCurrency } from '../utils/currencyEngine';
+import { tr } from '../i18n/tr';
+import {
+  getLocalizedAssociationName,
+  getLocalizedAssociationTagline,
+  getLocalizedText,
+  formatLocalizedDate,
+} from '../utils/languageEngine';
 
 const transparencyBackdropUrl = new URL(
   '../assets/images/transparency_governance_backdrop_1795544906348.jpg',
@@ -146,20 +155,23 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
 
   const getElementTitle = (id: string, fallback: string): string => {
     const el = uiElements?.find((e) => e.id === id);
-    if (!el) return fallback;
-    const name = lang === 'ar' ? el.nameAr : lang === 'fr' ? (el.nameFr || el.nameAr) : (el.nameEn || el.nameAr);
-    return name?.trim() || fallback;
+    if (!el) return tr(fallback, lang);
+    const name = lang === 'ar' ? el.nameAr : lang === 'fr' ? (el.nameFr || tr(el.nameAr, lang)) : (el.nameEn || tr(el.nameAr, lang));
+    return name?.trim() || tr(fallback, lang);
   };
 
   const getElementDesc = (id: string, fallback: string): string => {
     const el = uiElements?.find((e) => e.id === id);
-    if (!el) return fallback;
-    const desc = lang === 'ar' ? el.descriptionAr : lang === 'fr' ? (el.descriptionFr || el.descriptionAr) : (el.descriptionEn || el.descriptionAr);
-    return desc?.trim() || fallback;
+    if (!el) return tr(fallback, lang);
+    const desc = lang === 'ar' ? el.descriptionAr : lang === 'fr' ? (el.descriptionFr || tr(el.descriptionAr, lang)) : (el.descriptionEn || tr(el.descriptionAr, lang));
+    return desc?.trim() || tr(fallback, lang);
   };
 
+  const featuredTitle = homeFeaturedActivity ? getLocalizedText(homeFeaturedActivity, 'title', lang) : '';
+  const featuredDesc = homeFeaturedActivity ? getLocalizedText(homeFeaturedActivity, 'description', lang) : '';
+
   return (
-    <div className="space-y-10">
+    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="space-y-10">
       {/* 0. Top Announcements & Urgent Ticker */}
       {isVisible('announcements_banner') && (
         <DynamicUIElementsSection
@@ -214,12 +226,12 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
 
           <div className="relative z-10 max-w-3xl space-y-6">
             <h1 className="text-3xl sm:text-4xl md:text-5xl font-black tracking-tight leading-tight text-white drop-shadow-md keep-white">
-              {lang === 'ar' ? settings.name : lang === 'fr' ? settings.nameFr : settings.nameEn}
+              {getLocalizedAssociationName(settings, lang)}
             </h1>
 
             <p className="text-sm sm:text-base text-slate-100 font-medium leading-relaxed max-w-2xl drop-shadow-sm">
-              {lang === 'ar' ? settings.tagline : lang === 'fr' ? settings.taglineFr : settings.taglineEn}. 
-              إطار جمعوي مدني تطوعي يسعى إلى تعزيز روح التعاون والتضامن المجتمعي، وإنجاز مشاريع تنموية وثقافية وبيئية تخدم الصالح العام وفق أعلى معايير الحكامة.
+              {getLocalizedAssociationTagline(settings, lang)}.{' '}
+              {tr('إطار جمعوي مدني تطوعي يسعى إلى تعزيز روح التعاون والتضامن المجتمعي، وإنجاز مشاريع تنموية وثقافية وبيئية تخدم الصالح العام وفق أعلى معايير الحكامة.', lang)}
             </p>
           </div>
         </div>
@@ -257,7 +269,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
               style={{ color: settings.themeColors?.linkColor || settings.themeColors?.primaryColor || '#047857' }}
               className="text-xs sm:text-sm font-bold flex items-center gap-1 transition-colors group cursor-pointer store-link"
             >
-              <span>{t.viewAllActivities || 'الإطلاع على جميع الأنشطة'} ({activeActivities.length})</span>
+              <span>{t.viewAllActivities || tr('الإطلاع على جميع الأنشطة', lang)} ({activeActivities.length})</span>
               {lang === 'ar' ? (
                 <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
               ) : (
@@ -285,19 +297,19 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                   const hasVideo = hasValidVideo;
 
                   return (
-                    <div className="lg:col-span-5 bg-slate-950 flex flex-col justify-between overflow-hidden border-b lg:border-b-0 lg:border-l lg:border-slate-100">
-                      {/* 1. [ الصورة الرئيسية ] - Always the Primary Visual Element, NEVER replaced by video */}
+                    <div className="lg:col-span-5 bg-slate-950 flex flex-col justify-between overflow-hidden border-b lg:border-b-0 lg:border-e lg:border-slate-100">
+                      {/* 1. Primary Image */}
                       <div 
                         className="relative w-full aspect-[16/10] sm:aspect-video bg-slate-900 overflow-hidden group cursor-pointer"
                         onClick={(e) => {
                           e.stopPropagation();
                           setActiveTab('activities');
                         }}
-                        title="انقر للانتقال مباشرة إلى صفحة جميع الأنشطة والأعمال الخيرية المنجزة"
+                        title={tr('انقر للانتقال مباشرة إلى صفحة جميع الأنشطة والأعمال الخيرية المنجزة', lang)}
                       >
                         <img
                           src={mainImage}
-                          alt={homeFeaturedActivity.title}
+                          alt={featuredTitle}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           onError={(e) => {
                             (e.target as HTMLImageElement).src =
@@ -307,55 +319,55 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30 pointer-events-none" />
 
                         {/* Top Badges */}
-                        <div className="absolute top-3 right-3 rtl:right-auto rtl:left-3 flex items-center gap-2 pointer-events-none">
+                        <div className="absolute top-3 end-3 flex items-center gap-2 pointer-events-none">
                           <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-white/95 text-slate-900 backdrop-blur-xs shadow-xs flex items-center gap-1.5">
                             <Calendar className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>{homeFeaturedActivity.date}</span>
+                            <span>{formatLocalizedDate(homeFeaturedActivity.date, lang)}</span>
                           </span>
                         </div>
 
                         {/* Featured / Automatic Mode Badge */}
-                        <div className="absolute top-3 left-3 rtl:left-auto rtl:right-3 flex items-center gap-1.5 pointer-events-none">
+                        <div className="absolute top-3 start-3 flex items-center gap-1.5 pointer-events-none">
                           {isCustomMode ? (
                             <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500 text-slate-950 shadow-xs flex items-center gap-1">
                               <Star className="w-3 h-3 fill-current" />
-                              <span>عرض مخصص بالواجهة</span>
+                              <span>{tr('عرض مخصص بالواجهة', lang)}</span>
                             </span>
                           ) : (
                             <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-600/95 text-white backdrop-blur-xs shadow-xs flex items-center gap-1">
                               <Sparkles className="w-3 h-3 text-amber-300" />
-                              <span>أحدث نشاط منجز (عرض تلقائي)</span>
+                              <span>{tr('أحدث نشاط منجز (عرض تلقائي)', lang)}</span>
                             </span>
                           )}
                         </div>
 
                         {/* Main Image Label */}
-                        <div className="absolute bottom-3 right-3 rtl:right-3 rtl:left-auto flex items-center gap-1.5 pointer-events-none">
+                        <div className="absolute bottom-3 start-3 flex items-center gap-1.5 pointer-events-none">
                           <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-black/70 text-white backdrop-blur-xs flex items-center gap-1 border border-white/10 shadow-xs">
                             <ImageIcon className="w-3 h-3 text-emerald-400" />
-                            <span>الصورة الرئيسية للنشاط</span>
+                            <span>{tr('الصورة الرئيسية للنشاط', lang)}</span>
                           </span>
                         </div>
 
-                        {/* 🎥 Video Badge / Play Button on Main Image */}
+                        {/* Video Badge / Play Button on Main Image */}
                         {hasVideo && (
-                          <div className="absolute top-12 sm:top-14 right-3 rtl:right-auto rtl:left-3 z-10">
+                          <div className="absolute top-12 sm:top-14 end-3 z-10">
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onOpenMediaModal({
-                                  title: homeFeaturedActivity.title,
+                                  title: featuredTitle,
                                   url: effectiveVideoUrl!,
                                   type: 'video',
-                                  description: homeFeaturedActivity.description,
+                                  description: featuredDesc,
                                 });
                               }}
                               className="px-3 py-1.5 rounded-full text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white shadow-lg flex items-center gap-1.5 backdrop-blur-xs transition-all hover:scale-105 cursor-pointer border border-rose-400/40"
-                              title="تشغيل فيديو التوثيق الميداني المعتمد"
+                              title={tr('تشغيل فيديو التوثيق الميداني المعتمد', lang)}
                             >
                               <Play className="w-3.5 h-3.5 fill-current" />
-                              <span>فيديو توثيقي</span>
+                              <span>{tr('فيديو توثيقي', lang)}</span>
                               {homeFeaturedActivity.videoMetadata?.durationFormatted && (
                                 <span className="text-[10px] bg-black/40 px-1.5 py-0.5 rounded-sm font-mono">
                                   {homeFeaturedActivity.videoMetadata.durationFormatted}
@@ -366,10 +378,10 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         )}
 
                         {/* Entry point indicator to All Activities */}
-                        <div className="absolute bottom-3 left-3 rtl:left-3 rtl:right-auto">
+                        <div className="absolute bottom-3 end-3">
                           <span className="px-2.5 py-1 rounded-lg bg-emerald-700/85 hover:bg-emerald-700 text-white text-[11px] font-bold backdrop-blur-xs flex items-center gap-1 border border-emerald-400/30 shadow-xs transition-transform group-hover:scale-105">
                             <HeartHandshake className="w-3 h-3 text-emerald-200" />
-                            <span>جميع الأنشطة</span>
+                            <span>{tr('جميع الأنشطة', lang)}</span>
                             {lang === 'ar' ? <ArrowLeft className="w-3 h-3" /> : <ArrowRight className="w-3 h-3" />}
                           </span>
                         </div>
@@ -378,75 +390,73 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         <div className="absolute inset-0 bg-emerald-950/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
                           <span className="px-3.5 py-2 rounded-xl bg-emerald-700/95 text-white text-xs font-bold shadow-lg flex items-center gap-2 backdrop-blur-xs">
                             <HeartHandshake className="w-4 h-4 text-emerald-200" />
-                            <span>الانتقال إلى صفحة جميع الأنشطة</span>
+                            <span>{tr('الانتقال إلى صفحة جميع الأنشطة', lang)}</span>
                           </span>
                         </div>
                       </div>
 
-                      {/* 2. [ الصور الإضافية + الفيديو ] - Displayed below the main image */}
+                      {/* 2. Additional Images + Video */}
                       {/* Case C: Additional Images + Video */}
                       {hasAdditionalImages && hasVideo && (
                         <div className="bg-slate-900 border-t border-slate-800">
                           <div className="px-3.5 py-2 flex items-center justify-between text-xs border-b border-slate-800/80">
                             <div className="flex items-center gap-1.5 font-bold text-slate-200">
                               <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                              <span>معرض الوسائط الإضافية والفيديو:</span>
+                              <span>{tr('معرض الوسائط الإضافية والفيديو:', lang)}</span>
                             </div>
                             <span className="text-[11px] text-slate-400">
-                              {additionalImages.length} صور + 1 فيديو
+                              {additionalImages.length} {tr('صور', lang)} + 1 {tr('فيديو', lang)}
                             </span>
                           </div>
 
                           <div className="p-3 grid grid-cols-3 sm:grid-cols-4 gap-2">
-                            {/* Additional Images: [ صورة إضافية 1 ] [ صورة إضافية 2 ] */}
                             {additionalImages.map((img, idx) => (
                               <div
                                 key={idx}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onOpenMediaModal({
-                                    title: `${homeFeaturedActivity.title} - صورة إضافية ${idx + 1}`,
+                                    title: `${featuredTitle} - ${tr('صورة إضافية', lang)} ${idx + 1}`,
                                     url: img,
                                     type: 'image',
-                                    description: homeFeaturedActivity.description,
+                                    description: featuredDesc,
                                   });
                                 }}
                                 className="aspect-video rounded-lg overflow-hidden bg-slate-950 border border-slate-700 hover:border-emerald-400 cursor-pointer group relative shadow-xs transition-all"
-                                title={`صورة إضافية ${idx + 1}`}
+                                title={`${tr('صورة إضافية', lang)} ${idx + 1}`}
                               >
                                 <img
                                   src={img}
-                                  alt={`صورة إضافية ${idx + 1}`}
+                                  alt={`${tr('صورة إضافية', lang)} ${idx + 1}`}
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                 />
                                 <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                                   <Eye className="w-3.5 h-3.5 text-white" />
                                 </div>
-                                <span className="absolute bottom-0.5 right-0.5 px-1 rounded-sm bg-black/70 text-[9px] font-bold text-slate-200">
+                                <span className="absolute bottom-0.5 end-0.5 px-1 rounded-sm bg-black/70 text-[9px] font-bold text-slate-200">
                                   {idx + 1}
                                 </span>
                               </div>
                             ))}
 
-                            {/* The Video Item: [ 🎥 الفيديو ] alongside additional images */}
                             <div
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onOpenMediaModal({
-                                  title: homeFeaturedActivity.title,
+                                  title: featuredTitle,
                                   url: effectiveVideoUrl!,
                                   type: 'video',
-                                  description: homeFeaturedActivity.description,
+                                  description: featuredDesc,
                                 });
                               }}
                               className="aspect-video rounded-lg overflow-hidden bg-gradient-to-br from-rose-950 via-slate-900 to-black border border-rose-500/70 hover:border-rose-400 cursor-pointer group relative flex flex-col items-center justify-center p-1 text-center shadow-md transition-all hover:scale-102"
-                              title="مشاهدة فيديو التوثيق الميداني"
+                              title={tr('مشاهدة فيديو التوثيق الميداني', lang)}
                             >
                               <div className="w-7 h-7 rounded-full bg-rose-600 group-hover:bg-rose-500 text-white flex items-center justify-center shadow-md group-hover:scale-110 transition-transform">
-                                <Play className="w-3.5 h-3.5 fill-current ml-0.5 rtl:ml-0 rtl:mr-0.5" />
+                                <Play className="w-3.5 h-3.5 fill-current ms-0.5" />
                               </div>
                               <span className="text-[10px] font-bold text-rose-200 mt-1 line-clamp-1">
-                                🎥 فيديو التوثيق
+                                🎥 {tr('فيديو التوثيق', lang)}
                               </span>
                             </div>
                           </div>
@@ -459,10 +469,10 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                           <div className="px-3.5 py-2 flex items-center justify-between text-xs border-b border-slate-800/80">
                             <div className="flex items-center gap-1.5 font-bold text-slate-200">
                               <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
-                              <span>الصور الإضافية للنشاط:</span>
+                              <span>{tr('الصور الإضافية للنشاط:', lang)}</span>
                             </div>
                             <span className="text-[11px] text-slate-400">
-                              {additionalImages.length} صور
+                              {additionalImages.length} {tr('صور', lang)}
                             </span>
                           </div>
 
@@ -473,18 +483,18 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onOpenMediaModal({
-                                    title: `${homeFeaturedActivity.title} - صورة إضافية ${idx + 1}`,
+                                    title: `${featuredTitle} - ${tr('صورة إضافية', lang)} ${idx + 1}`,
                                     url: img,
                                     type: 'image',
-                                    description: homeFeaturedActivity.description,
+                                    description: featuredDesc,
                                   });
                                 }}
                                 className="aspect-video rounded-lg overflow-hidden bg-slate-950 border border-slate-700 hover:border-emerald-400 cursor-pointer group relative shadow-xs transition-all"
-                                title={`صورة إضافية ${idx + 1}`}
+                                title={`${tr('صورة إضافية', lang)} ${idx + 1}`}
                               >
                                 <img
                                   src={img}
-                                  alt={`صورة إضافية ${idx + 1}`}
+                                  alt={`${tr('صورة إضافية', lang)} ${idx + 1}`}
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                 />
                                 <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
@@ -496,34 +506,33 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         </div>
                       )}
 
-                      {/* Case D (Case 5 in prompt): No Additional Images + Has Video */}
+                      {/* Case D: No Additional Images + Has Video */}
                       {!hasAdditionalImages && hasVideo && (
                         <div className="p-3.5 bg-slate-900 border-t border-slate-800 space-y-2">
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-1.5 text-xs font-bold text-rose-400">
                               <Play className="w-3.5 h-3.5 fill-current" />
-                              <span>🎥 فيديو التوثيق الميداني ({videoInfo?.platform ? videoInfo.platform.toUpperCase() : 'مباشر'})</span>
+                              <span>🎥 {tr('فيديو التوثيق الميداني', lang)} ({videoInfo?.platform ? videoInfo.platform.toUpperCase() : tr('مباشر', lang)})</span>
                             </div>
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onOpenMediaModal({
-                                  title: homeFeaturedActivity.title,
+                                  title: featuredTitle,
                                   url: effectiveVideoUrl!,
                                   type: 'video',
-                                  description: homeFeaturedActivity.description,
+                                  description: featuredDesc,
                                 });
                               }}
                               className="text-[11px] font-bold text-slate-300 hover:text-white flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 transition-colors cursor-pointer"
-                              title="تكبير المشغل"
+                              title={tr('تكبير المشغل', lang)}
                             >
                               <Maximize2 className="w-3 h-3" />
-                              <span>تكبير</span>
+                              <span>{tr('تكبير', lang)}</span>
                             </button>
                           </div>
 
-                          {/* Embedded Video Player right below the main image with Lazy Loading */}
                           <div
                             className="aspect-video rounded-xl overflow-hidden bg-black border border-rose-500/40 shadow-inner"
                             onClick={(e) => e.stopPropagation()}
@@ -531,7 +540,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                             <VideoPlayer
                               url={effectiveVideoUrl!}
                               poster={homeFeaturedActivity.videoMetadata?.thumbnailUrl}
-                              title={homeFeaturedActivity.title}
+                              title={featuredTitle}
                               aspectRatio="video"
                               lazy={true}
                               durationFormatted={homeFeaturedActivity.videoMetadata?.durationFormatted}
@@ -553,11 +562,11 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                       <span className="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1.5">
                         <HeartHandshake className="w-3.5 h-3.5 text-emerald-700" />
                         <span>
-                          {homeFeaturedActivity.category === 'tree_planting' ? 'تشجير وبيئة' :
-                           homeFeaturedActivity.category === 'social_aid' ? 'مساعدات اجتماعية' :
-                           homeFeaturedActivity.category === 'equipment' ? 'تجهيزات ومعدات' :
-                           homeFeaturedActivity.category === 'education' ? 'تعليم ودعم مدرسي' :
-                           (homeFeaturedActivity.category as string) === 'health' || homeFeaturedActivity.category === 'health_caravan' ? 'صحة وقوافل طبية' : 'نشاط ميداني'}
+                          {homeFeaturedActivity.category === 'tree_planting' ? (t.cat_tree_planting || tr('تشجير وبيئة', lang)) :
+                           homeFeaturedActivity.category === 'social_aid' ? (t.cat_social_aid || tr('مساعدات اجتماعية', lang)) :
+                           homeFeaturedActivity.category === 'equipment' ? (t.cat_equipment || tr('تجهيزات ومعدات', lang)) :
+                           homeFeaturedActivity.category === 'education' ? (t.cat_education || tr('تعليم ودعم مدرسي', lang)) :
+                           (homeFeaturedActivity.category as string) === 'health' || homeFeaturedActivity.category === 'health_caravan' ? (t.cat_health_caravan || tr('صحة وقوافل طبية', lang)) : tr('نشاط ميداني', lang)}
                         </span>
                       </span>
 
@@ -570,38 +579,43 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     </div>
 
                     <h3 className="text-lg sm:text-xl font-bold text-slate-900 group-hover:text-emerald-800 transition-colors leading-snug">
-                      {homeFeaturedActivity.title}
+                      {featuredTitle}
                     </h3>
 
                     <p className="text-sm text-slate-600 leading-relaxed line-clamp-3">
-                      {homeFeaturedActivity.description}
+                      {featuredDesc}
                     </p>
 
                     {/* Stats Highlights */}
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
                       {homeFeaturedActivity.spentAmount !== undefined && (
                         <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-                          <span className="text-[11px] text-slate-500 block">المبلغ المنفق الموثق</span>
+                          <span className="text-[11px] text-slate-500 block">{tr('المبلغ المنفق الموثق', lang)}</span>
                           <span className="font-bold text-slate-900 text-sm font-mono text-emerald-700">
-                            {homeFeaturedActivity.spentAmount.toLocaleString()} {settings.currency || 'د.م'}
+                            <SmartAmount
+                              amount={homeFeaturedActivity.spentAmount}
+                              baseCurrencyCode={resolveAssociationCurrency(settings).code}
+                              lang={lang}
+                              layout="stacked"
+                            />
                           </span>
                         </div>
                       )}
 
                       {homeFeaturedActivity.beneficiariesCount !== undefined && (
                         <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-                          <span className="text-[11px] text-slate-500 block">عدد المستفيدين</span>
+                          <span className="text-[11px] text-slate-500 block">{tr('عدد المستفيدين', lang)}</span>
                           <span className="font-bold text-slate-900 text-sm font-mono">
-                            {homeFeaturedActivity.beneficiariesCount.toLocaleString()} مستفيد
+                            {homeFeaturedActivity.beneficiariesCount.toLocaleString()} {tr('مستفيد', lang)}
                           </span>
                         </div>
                       )}
 
                       {homeFeaturedActivity.galleryImages && homeFeaturedActivity.galleryImages.length > 0 && (
                         <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 hidden sm:block">
-                          <span className="text-[11px] text-slate-500 block">معرض الصور</span>
+                          <span className="text-[11px] text-slate-500 block">{tr('معرض الصور', lang)}</span>
                           <span className="font-bold text-slate-900 text-sm font-mono">
-                            {homeFeaturedActivity.galleryImages.length + 1} صور ميدانية
+                            {homeFeaturedActivity.galleryImages.length + 1} {tr('صور ميدانية', lang)}
                           </span>
                         </div>
                       )}
@@ -613,7 +627,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-slate-500 flex items-center gap-1 font-medium">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>نشاط موثق ومطابق للسجل المالي</span>
+                        <span>{tr('نشاط موثق ومطابق للسجل المالي', lang)}</span>
                       </span>
                     </div>
 
@@ -625,17 +639,17 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                           onClick={(e) => {
                             e.stopPropagation();
                             onOpenMediaModal({
-                              title: homeFeaturedActivity.title,
+                              title: featuredTitle,
                               url: effectiveVideoUrl!,
                               type: 'video',
-                              description: homeFeaturedActivity.description,
+                              description: featuredDesc,
                             });
                           }}
                           className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-xs hover:shadow-md transition-all cursor-pointer"
-                          title="مشاهدة توثيق الفيديو الميداني لهذا النشاط"
+                          title={tr('مشاهدة توثيق الفيديو الميداني لهذا النشاط', lang)}
                         >
                           <Play className="w-4 h-4 fill-current" />
-                          <span>مشاهدة الفيديو الميداني</span>
+                          <span>{tr('مشاهدة الفيديو الميداني', lang)}</span>
                         </button>
                       )}
 
@@ -646,19 +660,19 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                           onClick={(e) => {
                             e.stopPropagation();
                             onOpenMediaModal({
-                              title: `وثيقة وفاتورة إثبات: ${homeFeaturedActivity.title}`,
+                              title: `${tr('وثيقة وفاتورة إثبات:', lang)} ${featuredTitle}`,
                               url: homeFeaturedActivity.proofAttachment?.url || homeFeaturedActivity.proofDocumentUrl!,
                               type: homeFeaturedActivity.proofAttachment?.type === 'image' ? 'image' : 'document',
                               description: homeFeaturedActivity.proofAttachment?.name
-                                ? `${homeFeaturedActivity.title} - ${homeFeaturedActivity.proofAttachment.name}`
-                                : homeFeaturedActivity.description,
+                                ? `${featuredTitle} - ${homeFeaturedActivity.proofAttachment.name}`
+                                : featuredDesc,
                             });
                           }}
                           className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-                          title="معاينة وثيقة أو فاتورة الإثبات المعتمدة لهذا النشاط"
+                          title={tr('معاينة وثيقة أو فاتورة الإثبات المعتمدة لهذا النشاط', lang)}
                         >
                           <FileText className="w-4 h-4 text-emerald-700" />
-                          <span>معاينة وثيقة وفاتورة الإثبات</span>
+                          <span>{tr('معاينة وثيقة وفاتورة الإثبات', lang)}</span>
                         </button>
                       )}
 
@@ -673,7 +687,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         className="px-4 sm:px-5 py-2.5 rounded-xl text-white text-xs sm:text-sm font-bold flex items-center gap-2 shadow-sm hover:shadow-md transition-all cursor-pointer btn-store-primary"
                       >
                         <HeartHandshake className="w-4 h-4 text-emerald-200" />
-                        <span>{t.viewAllActivities || 'الإطلاع على جميع الأنشطة'}</span>
+                        <span>{t.viewAllActivities || tr('الإطلاع على جميع الأنشطة', lang)}</span>
                         {lang === 'ar' ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
                       </button>
                     </div>
@@ -688,10 +702,10 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                 <HeartHandshake className="w-6 h-6" />
               </div>
               <h3 className="font-bold text-slate-900 text-base store-heading">
-                لا توجد أعمال أو أنشطة خيرية مسجلة حاليًا
+                {tr('لا توجد أعمال أو أنشطة خيرية مسجلة حاليًا', lang)}
               </h3>
               <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-                عند إضافة أنشطة خيرية جديدة إلى النظام ستظهر تلقائيًا هنا في واجهة المتجر مع كامل تفاصيلها وصورها الميدانية.
+                {tr('عند إضافة أنشطة خيرية جديدة إلى النظام ستظهر تلقائيًا هنا في واجهة المتجر مع كامل تفاصيلها وصورها الميدانية.', lang)}
               </p>
               <button
                 onClick={() => setActiveTab('activities')}
@@ -699,7 +713,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer btn-store-primary"
               >
                 <HeartHandshake className="w-4 h-4 text-emerald-200" />
-                <span>{t.viewAllActivities || 'الإطلاع على جميع الأنشطة'}</span>
+                <span>{t.viewAllActivities || tr('الإطلاع على جميع الأنشطة', lang)}</span>
                 {lang === 'ar' ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
               </button>
             </div>
@@ -763,7 +777,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
             background: `linear-gradient(135deg, ${settings.themeColors?.secondaryColor || '#0f172a'} 0%, ${settings.themeColors?.primaryColor || '#047857'} 100%)`
           }}
         >
-          <div className="space-y-1 text-center sm:text-start rtl:sm:text-right">
+          <div className="space-y-1 text-center sm:text-start">
             <h4 className="font-bold text-sm sm:text-base text-white">
               {getElementTitle('transparency_pledge', 'ميثاق الشفافية والمسؤولية المجتمعية')}
             </h4>
@@ -776,14 +790,13 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
               href="#bottom-records-section"
               className="px-5 py-2.5 rounded-xl bg-white text-slate-900 font-bold text-xs hover:bg-slate-100 transition-colors flex-shrink-0 shadow-md"
             >
-              الانتقال إلى القسم السفلي للسجلات
+              {tr('الانتقال إلى القسم السفلي للسجلات', lang)}
             </a>
           )}
         </div>
       )}
 
-      {/* 5. DEDICATED BOTTOM SECTION (القسم الموجود أسفل واجهة المتجر) */}
-      {/* Strictly contains the full access gateways to: Live Transparency Ledger, Members Directory, and Board Members */}
+      {/* 5. DEDICATED BOTTOM SECTION */}
       {isVisible('bottom_records_section') && (isVisible('gateway_ledger') || isVisible('gateway_members') || isBoardGatewayEnabled) && (
         <div id="bottom-records-section" className="pt-4 border-t-2 border-slate-200/80 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -796,7 +809,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                 }}
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>القسم السفلي المخصص للسجلات الرسمية</span>
+                <span>{tr('القسم السفلي المخصص للسجلات الرسمية', lang)}</span>
               </div>
               <h2 className="text-xl sm:text-2xl font-black text-slate-900 store-heading">
                 {getElementTitle('bottom_records_section', 'بوابة السجلات والحسابات الرسمية')}
@@ -874,39 +887,43 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                       <div className="flex items-center gap-2.5">
                         <div
                           className="w-9 h-9 rounded-xl bg-white/90 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shadow-2xs"
-                          title="الحسابات المالية"
-                          aria-label="آلة حاسبة للحسابات المالية"
+                          title={tr('الحسابات المالية', lang)}
+                          aria-label={tr('آلة حاسبة للحسابات المالية', lang)}
                         >
                           <Calculator className="w-4 h-4" strokeWidth={1.85} />
                         </div>
                         <div
                           className="w-9 h-9 rounded-xl bg-white/90 border border-sky-200/80 text-sky-700 flex items-center justify-center shadow-2xs"
-                          title="السجلات والتوثيق"
-                          aria-label="كتاب للسجلات والتوثيق"
+                          title={tr('السجلات والتوثيق', lang)}
+                          aria-label={tr('كتاب للسجلات والتوثيق', lang)}
                         >
                           <BookOpen className="w-4 h-4" strokeWidth={1.85} />
                         </div>
                         <div
                           className="w-9 h-9 rounded-xl bg-white/90 border border-amber-200/80 text-amber-700 flex items-center justify-center shadow-2xs"
-                          title="تدوين الحسابات وتسجيل البيانات"
-                          aria-label="قلم لتدوين الحسابات وتسجيل البيانات"
+                          title={tr('تدوين الحسابات وتسجيل البيانات', lang)}
+                          aria-label={tr('قلم لتدوين الحسابات وتسجيل البيانات', lang)}
                         >
                           <PenTool className="w-4 h-4" strokeWidth={1.85} />
                         </div>
                       </div>
                       <span
                         aria-hidden="true"
-                        className="h-px flex-1 bg-gradient-to-l from-amber-300/60 via-emerald-300/40 to-transparent"
+                        className={`h-px flex-1 ${
+                          lang === 'ar'
+                            ? 'bg-gradient-to-l from-amber-300/60 via-emerald-300/40 to-transparent'
+                            : 'bg-gradient-to-r from-amber-300/60 via-emerald-300/40 to-transparent'
+                        }`}
                       />
                     </div>
 
                     {/* Clear, Legible Institutional Headings over New Background */}
                     <div className="relative z-10 space-y-1.5">
                       <h4 className="text-sm sm:text-base font-black text-slate-900 leading-snug tracking-tight">
-                        سجل الشفافية والحكامة المالية
+                        {tr('سجل الشفافية والحكامة المالية', lang)}
                       </h4>
                       <p className="text-xs sm:text-[13px] font-bold text-emerald-900/90 leading-relaxed">
-                        تعرف على المداخيل والمصاريف
+                        {tr('تعرف على المداخيل والمصاريف', lang)}
                       </p>
                     </div>
                   </div>
@@ -918,14 +935,14 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     style={{ backgroundColor: settings.themeColors?.buttonColor || settings.themeColors?.primaryColor || '#059669' }}
                     className="w-full py-2.5 px-4 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-xs btn-store-primary"
                   >
-                    <span>الدخول إلى سجل الشفافية المباشر</span>
+                    <span>{tr('الدخول إلى سجل الشفافية المباشر', lang)}</span>
                     {lang === 'ar' ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Gateway 3: سجل المنخرطين والمشتركين */}
+            {/* Gateway 3 */}
             {isVisible('gateway_members') && (
               <div 
                 className="p-6 rounded-2xl bg-white border border-slate-200 hover:border-emerald-500 shadow-xs hover:shadow-md transition-all flex flex-col justify-between group store-card"
@@ -957,14 +974,14 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     style={{ backgroundColor: settings.themeColors?.buttonColor || settings.themeColors?.primaryColor || '#4338ca' }}
                     className="w-full py-2.5 px-4 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-xs btn-store-primary"
                   >
-                    <span>الدخول إلى سجل المنخرطين</span>
+                    <span>{tr('الدخول إلى سجل المنخرطين', lang)}</span>
                     {lang === 'ar' ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Gateway 4: الهيئة التنفيذية والتدبيرية – أعضاء مكتب الجمعية */}
+            {/* Gateway 4 */}
             {isBoardGatewayEnabled && (
               <div 
                 className="p-6 rounded-2xl text-white border shadow-md hover:shadow-lg transition-all flex flex-col justify-between group relative overflow-hidden"
@@ -979,7 +996,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                       <Award className="w-6 h-6" />
                     </div>
                     <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[11px] font-mono font-bold border border-white/20">
-                      {canViewBoardMembers ? `${boardMembers.length} أعضاء` : 'للمنخرطين فقط'}
+                      {canViewBoardMembers ? `${boardMembers.length} ${tr('أعضاء', lang)}` : tr('للمنخرطين فقط', lang)}
                     </span>
                   </div>
                   <div>
@@ -1000,7 +1017,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     className="w-full py-2.5 px-4 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-xs cursor-pointer btn-store-primary"
                   >
                     <Award className="w-4 h-4 text-emerald-200" />
-                    <span>الدخول إلى صفحة أعضاء مكتب الجمعية</span>
+                    <span>{tr('الدخول إلى صفحة أعضاء مكتب الجمعية', lang)}</span>
                     {lang === 'ar' ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
                   </button>
                 </div>

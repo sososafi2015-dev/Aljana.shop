@@ -49,6 +49,9 @@ import {
   normalizeReceiptFileName,
   formatFileSize 
 } from '../utils/receiptPicker';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
+import { getLocalizedAssociationName } from '../utils/languageEngine';
 
 interface PaymentMethodModalProps {
   isOpen: boolean;
@@ -79,6 +82,8 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
   customCurrency,
   adCampaignData,
 }) => {
+  const { lang, dir } = useLanguage();
+  const localizedTenantName = getLocalizedAssociationName(tenant, lang);
   const isRenewal = mode === 'renewal';
   const isAdCampaign = mode === 'ad_campaign';
 
@@ -205,7 +210,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     const validation = validateReceiptFile(file);
     if (!validation.valid) {
       setErrorMessage(
-        validation.error || 'صيغة الملف غير مدعومة. يرجى اختيار صورة لوصل الدفع (JPG, JPEG, PNG, WebP) أو ملف PDF من جهازك.'
+        validation.error || tr('صيغة الملف غير مدعومة. يرجى اختيار صورة لوصل الدفع (JPG, JPEG, PNG, WebP) أو ملف PDF من جهازك.', lang)
       );
       return;
     }
@@ -224,7 +229,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       setUploadProgress(0);
     };
     reader.onerror = () => {
-      setErrorMessage('تعذر قراءة ملف الوصل المختار من جهازك.');
+      setErrorMessage(tr('تعذر قراءة ملف الوصل المختار من جهازك.', lang));
     };
     reader.readAsDataURL(file);
   };
@@ -254,7 +259,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
   };
 
   const handleFillSandboxCard = () => {
-    setCardHolder(tenant.ownerName || 'محمد العلمي');
+    setCardHolder(tenant.ownerName || (lang === 'ar' ? 'محمد العلمي' : 'Mohamed Alami'));
     setCardNumber('4242 •••• •••• 4242');
     setCardExpiry('12/28');
     setCardCvv('888');
@@ -277,7 +282,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       const isCustomRequiringProof = selectedCustomMethod && selectedCustomMethod.requiresReceipt !== false;
 
       if ((isBankOrCash || isCustomRequiringProof) && !proofFile) {
-        setErrorMessage('يرجى اختيار صورة وصل الدفع من معرض الهاتف أو الجهاز للمتابعة.');
+        setErrorMessage(tr('يرجى اختيار صورة وصل الدفع من معرض الهاتف أو الجهاز للمتابعة.', lang));
         setIsSubmitting(false);
         return;
       }
@@ -304,7 +309,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
           setUploadProgress(95);
         } catch (uploadErr: any) {
           console.error('[PaymentMethodModal] Permanent upload failed:', uploadErr);
-          setErrorMessage('تعذر رفع صورة الوصل إلى التخزين الدائم. يرجى التحقق من جودة الاتصال والمحاولة مجدداً.');
+          setErrorMessage(tr('تعذر رفع صورة الوصل إلى التخزين الدائم. يرجى التحقق من جودة الاتصال والمحاولة مجدداً.', lang));
           setIsSubmitting(false);
           return;
         }
@@ -312,7 +317,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
       if (selectedMethod === 'credit_card') {
         if (!cardHolder.trim() || !cardNumber.trim() || !cardExpiry.trim() || !cardCvv.trim()) {
-          setErrorMessage('يرجى إكمال جميع بيانات البطاقة البنكية للمتابعة.');
+          setErrorMessage(tr('يرجى إكمال جميع بيانات البطاقة البنكية للمتابعة.', lang));
           setIsSubmitting(false);
           return;
         }
@@ -363,7 +368,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       });
 
       if (!result.success || !result.payment) {
-        setErrorMessage(result.error || 'تعذر إرسال طلب الدفع.');
+        setErrorMessage(result.error || tr('تعذر إرسال طلب الدفع.', lang));
         setIsSubmitting(false);
         return;
       }
@@ -434,7 +439,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       onPaymentSubmitted();
     } catch (err: any) {
       console.error('Error submitting payment:', err);
-      setErrorMessage('حدث خطأ أثناء معالجة طلب الدفع وحفظ الوصل. يرجى المحاولة لاحقاً.');
+      setErrorMessage(tr('حدث خطأ أثناء معالجة طلب الدفع وحفظ الوصل. يرجى المحاولة لاحقاً.', lang));
     } finally {
       setIsSubmitting(false);
     }
@@ -448,15 +453,15 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     enabledCustomMethods.length > 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm overflow-y-auto animate-fade-in" dir="rtl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm overflow-y-auto animate-fade-in" dir={dir}>
       <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden my-6">
         
         {/* Modal Header */}
         <div className="bg-gradient-to-l from-indigo-700 via-indigo-800 to-slate-900 text-white p-6 relative">
           <button
             onClick={onClose}
-            className="absolute top-5 left-5 text-white/70 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors cursor-pointer"
-            title="إغلاق"
+            className="absolute top-5 end-5 text-white/70 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors cursor-pointer"
+            title={tr('إغلاق', lang)}
           >
             <X className="w-5 h-5" />
           </button>
@@ -467,19 +472,23 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
             </div>
             <div>
               <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/30 text-indigo-100 border border-indigo-400/30">
-                {isAdCampaign ? 'حملة إعلانية مميزة بالصفحة الأولى' : isRenewal ? 'تجديد الاشتراك السنوي' : 'تفعيل المنصة الرسمية'}
+                {isAdCampaign
+                  ? tr('حملة إعلانية مميزة بالصفحة الأولى', lang)
+                  : isRenewal
+                  ? tr('تجديد الاشتراك السنوي', lang)
+                  : tr('تفعيل المنصة الرسمية', lang)}
               </span>
               <h2 className="text-xl font-bold text-white mt-0.5">
-                {step === 'select' && (isAdCampaign ? 'طرق الدفع المعتمدة لتسديد رسوم الإعلان' : isRenewal ? 'اختر طريقة أداء واجب التجديد' : 'اختر طريقة الدفع')}
-                {step === 'details' && (isAdCampaign ? 'إتمام عملية دفع الإعلان وتأكيد الطلب' : isRenewal ? 'إتمام عملية أداء واجب التجديد السنوي' : 'إتمام عملية الدفع والتفعيل')}
-                {step === 'success' && (isAdCampaign ? 'تم إرسال طلب تدشين الإعلان بنجاح' : isRenewal ? 'تم إرسال طلب تجديد الاشتراك' : 'تم إرسال طلب الدفع')}
+                {step === 'select' && (isAdCampaign ? tr('طرق الدفع المعتمدة لتسديد رسوم الإعلان', lang) : isRenewal ? tr('اختر طريقة أداء واجب التجديد', lang) : tr('اختر طريقة الدفع', lang))}
+                {step === 'details' && (isAdCampaign ? tr('إتمام عملية دفع الإعلان وتأكيد الطلب', lang) : isRenewal ? tr('إتمام عملية أداء واجب التجديد السنوي', lang) : tr('إتمام عملية الدفع والتفعيل', lang))}
+                {step === 'success' && (isAdCampaign ? tr('تم إرسال طلب تدشين الإعلان بنجاح', lang) : isRenewal ? tr('تم إرسال طلب تجديد الاشتراك', lang) : tr('تم إرسال طلب الدفع', lang))}
               </h2>
             </div>
           </div>
 
           <p className="text-indigo-100 text-sm leading-relaxed mt-1">
-            منصة: <strong>«{tenant.name}»</strong> • {isAdCampaign ? `المبلغ الإجمالي المستحق (${adCampaignData?.monthsCount || 1} أشهر): ` : isRenewal ? 'واجب التجديد السنوي (سنة كاملة): ' : 'رسوم التفعيل المطلوبة: '}
-            <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-400/30 font-mono mr-1">
+            {tr('منصة:', lang)} <strong>«{localizedTenantName}»</strong> • {isAdCampaign ? tr('المبلغ الإجمالي المستحق ({count} أشهر):', lang, { count: adCampaignData?.monthsCount || 1 }) : isRenewal ? tr('واجب التجديد السنوي (سنة كاملة):', lang) : tr('رسوم التفعيل المطلوبة:', lang)}{' '}
+            <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-400/30 font-mono ms-1">
               {formattedFee}
             </span>
           </p>
@@ -492,7 +501,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
             <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 flex items-start gap-3 text-rose-800 text-sm animate-fade-in">
               <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold mb-0.5">تنبيه:</p>
+                <p className="font-bold mb-0.5">{tr('تنبيه:', lang)}</p>
                 <p>{errorMessage}</p>
               </div>
             </div>
@@ -501,24 +510,24 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
           {/* STEP 1: METHOD SELECTION */}
           {step === 'select' && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <p className="text-sm text-slate-700 font-bold">
                   {isAdCampaign 
-                    ? 'حدد طريقة الدفع المناسبة لجمعيتكم لأداء رسوم الحملة الإعلانية:' 
-                    : 'يرجى تحديد طريقة الدفع المناسبة لكم:'}
+                    ? tr('حدد طريقة الدفع المناسبة لجمعيتكم لأداء رسوم الحملة الإعلانية:', lang) 
+                    : tr('يرجى تحديد طريقة الدفع المناسبة لكم:', lang)}
                 </p>
                 <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-full border border-indigo-200 flex items-center gap-1">
                   <Sparkles className="w-3 h-3 text-indigo-600" />
-                  <span>طرق دفع موحدة مع إدارة المنصة</span>
+                  <span>{tr('طرق دفع موحدة مع إدارة المنصة', lang)}</span>
                 </span>
               </div>
 
               {!hasAnyMethodEnabled ? (
                 <div className="p-8 text-center bg-slate-50 rounded-2xl border border-slate-200">
                   <AlertCircle className="w-8 h-8 text-amber-500 mx-auto mb-2" />
-                  <p className="text-sm font-bold text-slate-800">لا توجد طرق دفع مفعلة حالياً</p>
+                  <p className="text-sm font-bold text-slate-800">{tr('لا توجد طرق دفع مفعلة حالياً', lang)}</p>
                   <p className="text-xs text-slate-500 mt-1">
-                    يرجى التواصل مع الإدارة العامة لتفعيل طرق الدفع المعتمدة.
+                    {tr('يرجى التواصل مع الإدارة العامة لتفعيل طرق الدفع المعتمدة.', lang)}
                   </p>
                 </div>
               ) : (
@@ -529,20 +538,20 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSelectMethod('bank_transfer')}
-                      className="group relative p-5 rounded-2xl border-2 text-right transition-all duration-200 border-slate-200 hover:border-indigo-500 hover:shadow-md bg-white hover:bg-indigo-50/20 flex flex-col justify-between cursor-pointer"
+                      className="group relative p-5 rounded-2xl border-2 text-start transition-all duration-200 border-slate-200 hover:border-indigo-500 hover:shadow-md bg-white hover:bg-indigo-50/20 flex flex-col justify-between cursor-pointer"
                     >
                       <div>
                         <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                           <Building2 className="w-6 h-6" />
                         </div>
-                        <h3 className="font-bold text-slate-800 text-base mb-1">حساب بنكي (Virement)</h3>
+                        <h3 className="font-bold text-slate-800 text-base mb-1">{tr('حساب بنكي (Virement)', lang)}</h3>
                         <p className="text-xs text-slate-500 leading-relaxed">
-                          تحويل بنكي مباشر إلى الحساب البنكي الرسمي مع إرفاق الوصل.
+                          {tr('تحويل بنكي مباشر إلى الحساب البنكي الرسمي مع إرفاق الوصل.', lang)}
                         </p>
                       </div>
                       <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-indigo-600 font-bold">
-                        <span>عرض بيانات الحساب البنكي</span>
-                        <ArrowRight className="w-4 h-4 rotate-180 group-hover:-translate-x-1 transition-transform" />
+                        <span>{tr('عرض بيانات الحساب البنكي', lang)}</span>
+                        <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
                       </div>
                     </button>
                   )}
@@ -552,20 +561,20 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSelectMethod('cash_plus')}
-                      className="group relative p-5 rounded-2xl border-2 text-right transition-all duration-200 border-slate-200 hover:border-amber-500 hover:shadow-md bg-white hover:bg-amber-50/20 flex flex-col justify-between cursor-pointer"
+                      className="group relative p-5 rounded-2xl border-2 text-start transition-all duration-200 border-slate-200 hover:border-amber-500 hover:shadow-md bg-white hover:bg-amber-50/20 flex flex-col justify-between cursor-pointer"
                     >
                       <div>
                         <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                           <Wallet className="w-6 h-6" />
                         </div>
-                        <h3 className="font-bold text-slate-800 text-base mb-1">Cash Plus / كاش بليس</h3>
+                        <h3 className="font-bold text-slate-800 text-base mb-1">{tr('Cash Plus / كاش بليس', lang)}</h3>
                         <p className="text-xs text-slate-500 leading-relaxed">
-                          الدفع نقداً في أي وكالة كاش بليس بالمغرب عبر رقم المرجع أو الهاتف.
+                          {tr('الدفع نقداً في أي وكالة كاش بليس بالمغرب عبر رقم المرجع أو الهاتف.', lang)}
                         </p>
                       </div>
                       <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-amber-600 font-bold">
-                        <span>عرض بيانات كاش بليس</span>
-                        <ArrowRight className="w-4 h-4 rotate-180 group-hover:-translate-x-1 transition-transform" />
+                        <span>{tr('عرض بيانات كاش بليس', lang)}</span>
+                        <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
                       </div>
                     </button>
                   )}
@@ -575,25 +584,25 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSelectMethod('credit_card')}
-                      className="group relative p-5 rounded-2xl border-2 text-right transition-all duration-200 border-slate-200 hover:border-emerald-500 hover:shadow-md bg-white hover:bg-emerald-50/20 flex flex-col justify-between cursor-pointer"
+                      className="group relative p-5 rounded-2xl border-2 text-start transition-all duration-200 border-slate-200 hover:border-emerald-500 hover:shadow-md bg-white hover:bg-emerald-50/20 flex flex-col justify-between cursor-pointer"
                     >
                       <div>
                         <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                           <CreditCard className="w-6 h-6" />
                         </div>
                         <div className="flex items-center gap-1.5 mb-1">
-                          <h3 className="font-bold text-slate-800 text-base">بطاقة بنكية</h3>
+                          <h3 className="font-bold text-slate-800 text-base">{tr('بطاقة بنكية', lang)}</h3>
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
-                            فوري
+                            {tr('فوري', lang)}
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 leading-relaxed">
-                          دفع آمن بالبطاقة البنكية المغربية والدولية (Visa / Mastercard / CMI).
+                          {tr('دفع آمن بالبطاقة البنكية المغربية والدولية (Visa / Mastercard / CMI).', lang)}
                         </p>
                       </div>
                       <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-emerald-600 font-bold">
-                        <span>إدخال بيانات البطاقة</span>
-                        <ArrowRight className="w-4 h-4 rotate-180 group-hover:-translate-x-1 transition-transform" />
+                        <span>{tr('إدخال بيانات البطاقة', lang)}</span>
+                        <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
                       </div>
                     </button>
                   )}
@@ -603,25 +612,25 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSelectMethod('paypal')}
-                      className="group relative p-5 rounded-2xl border-2 text-right transition-all duration-200 border-slate-200 hover:border-sky-500 hover:shadow-md bg-white hover:bg-sky-50/20 flex flex-col justify-between cursor-pointer"
+                      className="group relative p-5 rounded-2xl border-2 text-start transition-all duration-200 border-slate-200 hover:border-sky-500 hover:shadow-md bg-white hover:bg-sky-50/20 flex flex-col justify-between cursor-pointer"
                     >
                       <div>
                         <div className="w-12 h-12 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                           <DollarSign className="w-6 h-6" />
                         </div>
                         <div className="flex items-center gap-1.5 mb-1">
-                          <h3 className="font-bold text-slate-800 text-base">PayPal & بطاقات دولية</h3>
+                          <h3 className="font-bold text-slate-800 text-base">{tr('PayPal & بطاقات دولية', lang)}</h3>
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold">
-                            {settings.paypal.mode === 'live' ? 'بوابة حية' : 'تكامل ذكي'}
+                            {settings.paypal.mode === 'live' ? tr('بوابة حية', lang) : tr('تكامل ذكي', lang)}
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 leading-relaxed">
-                          دفع إلكتروني آمن وفوري عبر حساب PayPal أو البطاقات الدولية المعتمدة.
+                          {tr('دفع إلكتروني آمن وفوري عبر حساب PayPal أو البطاقات الدولية المعتمدة.', lang)}
                         </p>
                       </div>
                       <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-sky-600 font-bold">
-                        <span>المتابعة والدفع عبر PayPal</span>
-                        <ArrowRight className="w-4 h-4 rotate-180 group-hover:-translate-x-1 transition-transform" />
+                        <span>{tr('المتابعة والدفع عبر PayPal', lang)}</span>
+                        <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
                       </div>
                     </button>
                   )}
@@ -632,7 +641,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       key={cm.id}
                       type="button"
                       onClick={() => handleSelectMethod(cm.id)}
-                      className="group relative p-5 rounded-2xl border-2 text-right transition-all duration-200 border-slate-200 hover:border-purple-500 hover:shadow-md bg-white hover:bg-purple-50/20 flex flex-col justify-between cursor-pointer"
+                      className="group relative p-5 rounded-2xl border-2 text-start transition-all duration-200 border-slate-200 hover:border-purple-500 hover:shadow-md bg-white hover:bg-purple-50/20 flex flex-col justify-between cursor-pointer"
                     >
                       <div>
                         <div className="w-12 h-12 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
@@ -644,12 +653,12 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         </div>
                         <h3 className="font-bold text-slate-800 text-base mb-1">{cm.name}</h3>
                         <p className="text-xs text-slate-500 leading-relaxed line-clamp-2">
-                          {cm.instructions || 'طريقة دفع معتمدة من إدارة المنصة.'}
+                          {cm.instructions || tr('طريقة دفع معتمدة من إدارة المنصة.', lang)}
                         </p>
                       </div>
                       <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-purple-600 font-bold">
-                        <span>عرض التفاصيل والدفع</span>
-                        <ArrowRight className="w-4 h-4 rotate-180 group-hover:-translate-x-1 transition-transform" />
+                        <span>{tr('عرض التفاصيل والدفع', lang)}</span>
+                        <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
                       </div>
                     </button>
                   ))}
@@ -660,7 +669,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center gap-3 text-xs text-slate-600">
                 <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
                 <span>
-                  جميع طرق الدفع موحدة ومؤمنة بالكامل مع الإدارة المركزية. يتم تدقيق العمليات وتفعيل الإعلانات والخدمات فور التأكيد.
+                  {tr('جميع طرق الدفع موحدة ومؤمنة بالكامل مع الإدارة المركزية. يتم تدقيق العمليات وتفعيل الإعلانات والخدمات فور التأكيد.', lang)}
                 </span>
               </div>
             </div>
@@ -676,11 +685,11 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   onClick={() => setStep('select')}
                   className="flex items-center gap-1.5 text-xs text-indigo-600 hover:text-indigo-800 font-bold transition-colors cursor-pointer"
                 >
-                  <ArrowRight className="w-4 h-4" />
-                  <span>تغيير طريقة الدفع</span>
+                  <ArrowRight className={`w-4 h-4 ${lang === 'ar' ? '' : 'rotate-180'}`} />
+                  <span>{tr('تغيير طريقة الدفع', lang)}</span>
                 </button>
                 <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
-                  المبلغ المطلوب: <strong className="text-indigo-600">{formattedFee}</strong>
+                  {tr('المبلغ المطلوب:', lang)} <strong className="text-indigo-600">{formattedFee}</strong>
                 </span>
               </div>
 
@@ -690,16 +699,16 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
                     <h4 className="font-bold text-slate-800 text-sm flex items-center gap-2">
                       <Building2 className="w-4 h-4 text-blue-600" />
-                      معلومات الحساب البنكي للإدارة
+                      {tr('معلومات الحساب البنكي للإدارة', lang)}
                     </h4>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div className="p-3 bg-white rounded-xl border border-slate-200">
-                        <span className="text-slate-400 block mb-0.5">صاحب الحساب:</span>
+                        <span className="text-slate-400 block mb-0.5">{tr('صاحب الحساب:', lang)}</span>
                         <span className="font-bold text-slate-800">{settings.bankAccount.accountHolder}</span>
                       </div>
                       <div className="p-3 bg-white rounded-xl border border-slate-200">
-                        <span className="text-slate-400 block mb-0.5">اسم البنك:</span>
+                        <span className="text-slate-400 block mb-0.5">{tr('اسم البنك:', lang)}</span>
                         <span className="font-bold text-slate-800">{settings.bankAccount.bankName}</span>
                       </div>
                     </div>
@@ -707,7 +716,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     {/* RIB */}
                     <div className="p-3 bg-white rounded-xl border border-slate-200 flex items-center justify-between gap-2">
                       <div>
-                        <span className="text-slate-400 text-xs block mb-0.5">رقم الحساب / RIB (24 رقماً):</span>
+                        <span className="text-slate-400 text-xs block mb-0.5">{tr('رقم الحساب / RIB (24 رقماً):', lang)}</span>
                         <span className="font-mono font-bold text-slate-900 text-sm tracking-wide" dir="ltr">
                           {settings.bankAccount.rib}
                         </span>
@@ -718,7 +727,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
                       >
                         {copiedKey === 'rib' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        {copiedKey === 'rib' ? 'تم النسخ!' : 'نسخ RIB'}
+                        {copiedKey === 'rib' ? tr('تم النسخ!', lang) : tr('نسخ RIB', lang)}
                       </button>
                     </div>
 
@@ -736,24 +745,24 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
                       >
                         {copiedKey === 'iban' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        {copiedKey === 'iban' ? 'تم النسخ!' : 'نسخ IBAN'}
+                        {copiedKey === 'iban' ? tr('تم النسخ!', lang) : tr('نسخ IBAN', lang)}
                       </button>
                     </div>
 
                     <p className="text-xs text-slate-500 italic bg-amber-50/70 p-3 rounded-xl border border-amber-200/60 text-amber-900">
-                      📌 <strong>ملاحظة:</strong> {settings.bankAccount.additionalInstructions}
+                      📌 <strong>{tr('ملاحظة:', lang)}</strong> {settings.bankAccount.additionalInstructions}
                     </p>
                   </div>
 
                   {/* Proof Upload (Bank Transfer) */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
                       <label className="block text-xs font-bold text-slate-700">
-                        إثبات التحويل البنكي (صورة الوصل من معرض الهاتف أو الجهاز) <span className="text-rose-500">*</span>
+                        {tr('إثبات التحويل البنكي (صورة الوصل من معرض الهاتف أو الجهاز)', lang)} <span className="text-rose-500">*</span>
                       </label>
                       <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full flex items-center gap-1">
                         <ImageIcon className="w-3 h-3" />
-                        <span>مدير الملفات والمعرض فقط (بدون كاميرا)</span>
+                        <span>{tr('مدير الملفات والمعرض فقط (بدون كاميرا)', lang)}</span>
                       </span>
                     </div>
 
@@ -778,10 +787,10 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                           <div className="flex items-center gap-2">
                             <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping" />
-                            <span className="text-xs font-bold text-slate-800">معاينة وصل التحويل البنكي</span>
+                            <span className="text-xs font-bold text-slate-800">{tr('معاينة وصل التحويل البنكي', lang)}</span>
                           </div>
                           <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                            جاهز للإرسال والمراجعة ✓
+                            {tr('جاهز للإرسال والمراجعة ✓', lang)}
                           </span>
                         </div>
 
@@ -791,24 +800,24 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                             <div className="py-10 px-6 text-center text-white space-y-2">
                               <ImageIcon className="w-10 h-10 text-indigo-400 mx-auto" />
                               <p className="text-xs font-bold">{proofFile.name}</p>
-                              <p className="text-[11px] text-slate-300">ملف وصل الدفع جاهز للإرسال ({proofFile.size})</p>
+                              <p className="text-[11px] text-slate-300">{tr('ملف وصل الدفع جاهز للإرسال ({size})', lang, { size: proofFile.size })}</p>
                             </div>
                           ) : (
                             <>
                               <img
                                 src={proofFile.url}
-                                alt="معاينة وصل التحويل البنكي"
+                                alt={tr('معاينة وصل التحويل البنكي', lang)}
                                 className="max-h-60 w-auto object-contain cursor-pointer transition-transform group-hover:scale-[1.02]"
                                 onClick={() => setPreviewModalOpen(true)}
                               />
                               <button
                                 type="button"
                                 onClick={() => setPreviewModalOpen(true)}
-                                className="absolute bottom-2.5 left-2.5 px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-colors cursor-pointer shadow-md"
-                                title="تكبير ومعاينة الوصل بالحجم الكامل"
+                                className="absolute bottom-2.5 end-2.5 px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-colors cursor-pointer shadow-md"
+                                title={tr('تكبير ومعاينة الوصل بالحجم الكامل', lang)}
                               >
                                 <ZoomIn className="w-3.5 h-3.5 text-indigo-300" />
-                                <span>معاينة بالحجم الكامل</span>
+                                <span>{tr('معاينة بالحجم الكامل', lang)}</span>
                               </button>
                             </>
                           )}
@@ -827,7 +836,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         {isSubmitting && (
                           <div className="p-3 bg-indigo-50/80 rounded-xl border border-indigo-100 space-y-1.5 animate-fade-in">
                             <div className="flex items-center justify-between text-xs font-bold text-indigo-900">
-                              <span>جاري رفع الوصل إلى التخزين الدائم وحفظ السجل...</span>
+                              <span>{tr('جاري رفع الوصل إلى التخزين الدائم وحفظ السجل...', lang)}</span>
                               <span className="font-mono">{uploadProgress}%</span>
                             </div>
                             <div className="w-full bg-indigo-200/60 rounded-full h-2.5 overflow-hidden">
@@ -849,7 +858,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                             className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-indigo-600" />
-                            <span>تغيير الصورة</span>
+                            <span>{tr('تغيير الصورة', lang)}</span>
                           </button>
 
                           {/* Button 2: حذف الصورة */}
@@ -860,7 +869,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                             className="w-full px-3 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
                           >
                             <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                            <span>حذف الصورة</span>
+                            <span>{tr('حذف الصورة', lang)}</span>
                           </button>
 
                           {/* Button 3: إرسال الوصل */}
@@ -873,12 +882,12 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                             {isSubmitting ? (
                               <>
                                 <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                <span>جاري الإرسال...</span>
+                                <span>{tr('جاري الإرسال...', lang)}</span>
                               </>
                             ) : (
                               <>
                                 <Send className="w-3.5 h-3.5" />
-                                <span>إرسال الوصل</span>
+                                <span>{tr('إرسال الوصل', lang)}</span>
                               </>
                             )}
                           </button>
@@ -904,14 +913,14 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all inline-flex items-center gap-2 active:scale-95 cursor-pointer"
                         >
                           <Upload className="w-4 h-4" />
-                          <span>رفع صورة الوصل من معرض الهاتف أو الجهاز</span>
+                          <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
                         </button>
                         <p className="text-xs text-slate-500 mt-2 font-medium">
-                          اختر صورة الوصل أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)
+                          {tr('اختر صورة الوصل أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)', lang)}
                         </p>
                         <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-white border border-slate-200 text-slate-600 shadow-2xs">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>يفتح مدير الملفات الأصلي للهاتف أو الحاسوب أو اللوحي مباشرة (دون تشغيل الكاميرا)</span>
+                          <span>{tr('يفتح مدير الملفات الأصلي للهاتف أو الحاسوب أو اللوحي مباشرة (دون تشغيل الكاميرا)', lang)}</span>
                         </div>
                       </div>
                     )}
@@ -925,16 +934,16 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   <div className="bg-amber-50/50 p-5 rounded-2xl border border-amber-200 space-y-3">
                     <h4 className="font-bold text-slate-800 text-sm flex items-center gap-2">
                       <Wallet className="w-4 h-4 text-amber-600" />
-                      معلومات التحويل والدفع عبر كاش بليس (Cash Plus)
+                      {tr('معلومات التحويل والدفع عبر كاش بليس (Cash Plus)', lang)}
                     </h4>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div className="p-3 bg-white rounded-xl border border-amber-200/80">
-                        <span className="text-slate-400 block mb-0.5">اسم المستفيد:</span>
+                        <span className="text-slate-400 block mb-0.5">{tr('اسم المستفيد:', lang)}</span>
                         <span className="font-bold text-slate-800">{settings.cashPlus.beneficiaryName}</span>
                       </div>
                       <div className="p-3 bg-white rounded-xl border border-amber-200/80">
-                        <span className="text-slate-400 block mb-0.5">رقم الهاتف:</span>
+                        <span className="text-slate-400 block mb-0.5">{tr('رقم الهاتف:', lang)}</span>
                         <span className="font-bold text-slate-800 font-mono" dir="ltr">{settings.cashPlus.phone}</span>
                       </div>
                     </div>
@@ -942,7 +951,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     {/* Account / Reference */}
                     <div className="p-3 bg-white rounded-xl border border-amber-200/80 flex items-center justify-between gap-2">
                       <div>
-                        <span className="text-slate-400 text-xs block mb-0.5">رقم الحساب / المرجع:</span>
+                        <span className="text-slate-400 text-xs block mb-0.5">{tr('رقم الحساب / المرجع:', lang)}</span>
                         <span className="font-mono font-bold text-amber-800 text-sm tracking-wide" dir="ltr">
                           {settings.cashPlus.accountOrRef}
                         </span>
@@ -953,31 +962,31 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         className="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-bold flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
                       >
                         {copiedKey === 'cpRef' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        {copiedKey === 'cpRef' ? 'تم النسخ!' : 'نسخ المرجع'}
+                        {copiedKey === 'cpRef' ? tr('تم النسخ!', lang) : tr('نسخ المرجع', lang)}
                       </button>
                     </div>
 
                     {settings.cashPlus.instructions && (
                       <p className="text-xs text-amber-900 bg-amber-100/60 p-3 rounded-xl border border-amber-200">
-                        💡 <strong>تعليمات:</strong> {settings.cashPlus.instructions}
+                        💡 <strong>{tr('تعليمات:', lang)}</strong> {settings.cashPlus.instructions}
                       </p>
                     )}
 
-                    {/* حقل «الدفع السريع عبر QR Code» (يظهر مباشرةً أسفل حقول معلومات التحويل والدفع عبر كاش بليس) */}
+                    {/* QR Code */}
                     {Boolean(settings.cashPlus?.qrCodeEnabled && settings.cashPlus?.qrCodeUrl) && (
                       <div className="flex flex-col sm:flex-row items-center gap-3.5 p-3.5 bg-white rounded-xl border-2 border-amber-300 shadow-2xs">
                         <img
                           src={settings.cashPlus.qrCodeUrl}
-                          alt="رمز QR Code كاش بليس"
+                          alt="QR Code Cash Plus"
                           className="w-28 h-28 object-contain rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xs shrink-0"
                         />
-                        <div className="flex-1 space-y-1.5 text-right w-full sm:w-auto">
+                        <div className="flex-1 space-y-1.5 text-start w-full sm:w-auto">
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
                             <QrCode className="w-3 h-3 text-amber-700" />
-                            <span>الدفع السريع عبر QR Code</span>
+                            <span>{tr('الدفع السريع عبر QR Code', lang)}</span>
                           </span>
                           <p className="text-xs text-slate-700 leading-relaxed font-medium">
-                            {settings.cashPlus.qrCodeInstructions || 'امسح رمز الاستجابة السريعة (QR Code) عبر تطبيق كاش بليس في هاتفك لإتمام التحويل والدفع فوراً.'}
+                            {settings.cashPlus.qrCodeInstructions || tr('امسح رمز الاستجابة السريعة (QR Code) عبر تطبيق كاش بليس في هاتفك لإتمام التحويل والدفع فوراً.', lang)}
                           </p>
                           <div className="pt-1 flex items-center gap-2 flex-wrap">
                             <a
@@ -987,7 +996,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold transition-colors"
                             >
                               <Eye className="w-3 h-3" />
-                              <span>عرض الرمز بالحجم الكامل</span>
+                              <span>{tr('عرض الرمز بالحجم الكامل', lang)}</span>
                             </a>
                             <a
                               href={settings.cashPlus.qrCodeUrl}
@@ -995,7 +1004,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold transition-colors"
                             >
                               <Download className="w-3 h-3" />
-                              <span>تحميل الرمز</span>
+                              <span>{tr('تحميل الرمز', lang)}</span>
                             </a>
                           </div>
                         </div>
@@ -1005,13 +1014,13 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
                   {/* Proof Upload (Cash Plus) */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
                       <label className="block text-xs font-bold text-slate-700">
-                        إثبات وصل كاش بليس (صورة الوصل من معرض الهاتف أو الجهاز) <span className="text-rose-500">*</span>
+                        {tr('إثبات وصل كاش بليس (صورة الوصل من معرض الهاتف أو الجهاز)', lang)} <span className="text-rose-500">*</span>
                       </label>
                       <span className="text-[10px] font-semibold text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full flex items-center gap-1">
                         <ImageIcon className="w-3 h-3 text-amber-700" />
-                        <span>مدير الملفات والمعرض فقط (بدون كاميرا)</span>
+                        <span>{tr('مدير الملفات والمعرض فقط (بدون كاميرا)', lang)}</span>
                       </span>
                     </div>
 
@@ -1036,10 +1045,10 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         <div className="flex items-center justify-between border-b border-amber-100 pb-2">
                           <div className="flex items-center gap-2">
                             <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping" />
-                            <span className="text-xs font-bold text-slate-800">معاينة وصل كاش بليس (Cash Plus)</span>
+                            <span className="text-xs font-bold text-slate-800">{tr('معاينة وصل كاش بليس (Cash Plus)', lang)}</span>
                           </div>
                           <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                            جاهز للإرسال والمراجعة ✓
+                            {tr('جاهز للإرسال والمراجعة ✓', lang)}
                           </span>
                         </div>
 
@@ -1049,24 +1058,24 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                             <div className="py-10 px-6 text-center text-white space-y-2">
                               <ImageIcon className="w-10 h-10 text-amber-400 mx-auto" />
                               <p className="text-xs font-bold">{proofFile.name}</p>
-                              <p className="text-[11px] text-slate-300">ملف وصل الدفع جاهز للإرسال ({proofFile.size})</p>
+                              <p className="text-[11px] text-slate-300">{tr('ملف وصل الدفع جاهز للإرسال ({size})', lang, { size: proofFile.size })}</p>
                             </div>
                           ) : (
                             <>
                               <img
                                 src={proofFile.url}
-                                alt="معاينة وصل كاش بليس"
+                                alt={tr('معاينة وصل كاش بليس (Cash Plus)', lang)}
                                 className="max-h-60 w-auto object-contain cursor-pointer transition-transform group-hover:scale-[1.02]"
                                 onClick={() => setPreviewModalOpen(true)}
                               />
                               <button
                                 type="button"
                                 onClick={() => setPreviewModalOpen(true)}
-                                className="absolute bottom-2.5 left-2.5 px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-colors cursor-pointer shadow-md"
-                                title="تكبير ومعاينة الوصل بالحجم الكامل"
+                                className="absolute bottom-2.5 end-2.5 px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-colors cursor-pointer shadow-md"
+                                title={tr('تكبير ومعاينة الوصل بالحجم الكامل', lang)}
                               >
                                 <ZoomIn className="w-3.5 h-3.5 text-amber-300" />
-                                <span>معاينة بالحجم الكامل</span>
+                                <span>{tr('معاينة بالحجم الكامل', lang)}</span>
                               </button>
                             </>
                           )}
@@ -1085,7 +1094,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         {isSubmitting && (
                           <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 space-y-1.5 animate-fade-in">
                             <div className="flex items-center justify-between text-xs font-bold text-amber-950">
-                              <span>جاري رفع الوصل إلى التخزين الدائم وحفظ السجل...</span>
+                              <span>{tr('جاري رفع الوصل إلى التخزين الدائم وحفظ السجل...', lang)}</span>
                               <span className="font-mono">{uploadProgress}%</span>
                             </div>
                             <div className="w-full bg-amber-200 rounded-full h-2.5 overflow-hidden">
@@ -1099,7 +1108,6 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
                         {/* The 3 Required Action Buttons */}
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-                          {/* Button 1: تغيير الصورة */}
                           <button
                             type="button"
                             onClick={() => openNativeReceiptPicker(cashPlusFileInputRef.current, processSelectedReceiptFile)}
@@ -1107,10 +1115,9 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                             className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-amber-700" />
-                            <span>تغيير الصورة</span>
+                            <span>{tr('تغيير الصورة', lang)}</span>
                           </button>
 
-                          {/* Button 2: حذف الصورة */}
                           <button
                             type="button"
                             onClick={handleRemoveReceipt}
@@ -1118,10 +1125,9 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                             className="w-full px-3 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
                           >
                             <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                            <span>حذف الصورة</span>
+                            <span>{tr('حذف الصورة', lang)}</span>
                           </button>
 
-                          {/* Button 3: إرسال الوصل */}
                           <button
                             type="button"
                             onClick={handleSubmitPayment}
@@ -1131,19 +1137,18 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                             {isSubmitting ? (
                               <>
                                 <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                <span>جاري الإرسال...</span>
+                                <span>{tr('جاري الإرسال...', lang)}</span>
                               </>
                             ) : (
                               <>
                                 <Send className="w-3.5 h-3.5" />
-                                <span>إرسال الوصل</span>
+                                <span>{tr('إرسال الوصل', lang)}</span>
                               </>
                             )}
                           </button>
                         </div>
                       </div>
                     ) : (
-                      /* Pick receipt from phone gallery or device file manager button */
                       <div
                         onDragOver={(e) => e.preventDefault()}
                         onDrop={handleReceiptDrop}
@@ -1162,14 +1167,14 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           className="px-6 py-3 rounded-2xl bg-gradient-to-l from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all inline-flex items-center gap-2 active:scale-95 cursor-pointer"
                         >
                           <Upload className="w-4 h-4" />
-                          <span>رفع صورة الوصل من معرض الهاتف أو الجهاز</span>
+                          <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
                         </button>
                         <p className="text-xs text-slate-500 mt-2 font-medium">
-                          اختر صورة وصل الإيداع أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)
+                          {tr('اختر صورة وصل الإيداع أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)', lang)}
                         </p>
                         <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-white border border-amber-200 text-amber-900 shadow-2xs">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>يفتح مدير الملفات الأصلي للهاتف أو الحاسوب أو اللوحي مباشرة (دون تشغيل الكاميرا)</span>
+                          <span>{tr('يفتح مدير الملفات الأصلي للهاتف أو الحاسوب أو اللوحي مباشرة (دون تشغيل الكاميرا)', lang)}</span>
                         </div>
                       </div>
                     )}
@@ -1181,12 +1186,12 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
               {selectedMethod === 'credit_card' && (
                 <div className="space-y-4">
                   <div className="bg-gradient-to-br from-slate-900 to-indigo-950 p-5 rounded-2xl text-white shadow-lg relative overflow-hidden">
-                    <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-500/10 rounded-full blur-2xl" />
+                    <div className="absolute top-0 end-0 w-32 h-32 bg-indigo-500/10 rounded-full blur-2xl" />
                     
                     <div className="flex justify-between items-center mb-6">
                       <div className="flex items-center gap-2">
                         <Lock className="w-4 h-4 text-emerald-400" />
-                        <span className="text-xs text-indigo-200 font-semibold">بوابة الدفع الآمنة (3D-Secure)</span>
+                        <span className="text-xs text-indigo-200 font-semibold">{tr('بوابة الدفع الآمنة (3D-Secure)', lang)}</span>
                       </div>
                       <span className="text-xs font-mono font-bold bg-white/10 px-2 py-0.5 rounded text-indigo-100">
                         CMI / VISA / MC
@@ -1199,11 +1204,11 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
                     <div className="flex justify-between items-end text-xs">
                       <div>
-                        <span className="text-[10px] text-indigo-300 block mb-0.5">اسم صاحب البطاقة</span>
+                        <span className="text-[10px] text-indigo-300 block mb-0.5">{tr('اسم صاحب البطاقة', lang)}</span>
                         <span className="font-bold tracking-wide">{cardHolder || 'CARDHOLDER NAME'}</span>
                       </div>
                       <div>
-                        <span className="text-[10px] text-indigo-300 block mb-0.5">تاريخ الانتهاء</span>
+                        <span className="text-[10px] text-indigo-300 block mb-0.5">{tr('تاريخ الانتهاء', lang)}</span>
                         <span className="font-mono font-bold">{cardExpiry || 'MM/YY'}</span>
                       </div>
                     </div>
@@ -1215,25 +1220,25 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       onClick={handleFillSandboxCard}
                       className="text-xs text-indigo-600 hover:text-indigo-800 font-bold underline cursor-pointer"
                     >
-                      ⚡ تجربة سريعة (ملء بطاقة اختبار)
+                      {tr('⚡ تجربة سريعة (ملء بطاقة اختبار)', lang)}
                     </button>
                   </div>
 
                   {/* Card Form */}
                   <div className="space-y-3 text-xs">
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1">اسم صاحب البطاقة</label>
+                      <label className="block font-bold text-slate-700 mb-1">{tr('اسم صاحب البطاقة', lang)}</label>
                       <input
                         type="text"
                         value={cardHolder}
                         onChange={(e) => setCardHolder(e.target.value)}
-                        placeholder="الاسم كما هو مدون على البطاقة"
+                        placeholder={tr('الاسم كما هو مدون على البطاقة', lang)}
                         className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                       />
                     </div>
 
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1">رقم البطاقة البنكية (16 رقماً)</label>
+                      <label className="block font-bold text-slate-700 mb-1">{tr('رقم البطاقة البنكية (16 رقماً)', lang)}</label>
                       <input
                         type="text"
                         value={cardNumber}
@@ -1247,7 +1252,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">تاريخ الانتهاء</label>
+                        <label className="block font-bold text-slate-700 mb-1">{tr('تاريخ الانتهاء', lang)}</label>
                         <input
                           type="text"
                           value={cardExpiry}
@@ -1259,7 +1264,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">رمز الأمان (CVV)</label>
+                        <label className="block font-bold text-slate-700 mb-1">{tr('رمز الأمان (CVV)', lang)}</label>
                         <input
                           type="password"
                           value={cardCvv}
@@ -1275,7 +1280,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
                   <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center gap-2 text-xs text-emerald-800">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>حماية مصرفية مشفرة: لا نقوم إطلاقاً بتخزين أرقام بطاقتك أو رمز الأمان على خوادمنا.</span>
+                    <span>{tr('حماية مصرفية مشفرة: لا نقوم إطلاقاً بتخزين أرقام بطاقتك أو رمز الأمان على خوادمنا.', lang)}</span>
                   </div>
                 </div>
               )}
@@ -1284,24 +1289,24 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
               {selectedMethod === 'paypal' && (
                 <div className="space-y-4">
                   <div className="bg-sky-50/70 p-5 rounded-2xl border border-sky-200 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <h4 className="font-bold text-slate-800 text-sm flex items-center gap-2">
                         <DollarSign className="w-4 h-4 text-sky-600" />
-                        الدفع المباشر والآمن عبر PayPal أو البطاقات الدولية
+                        {tr('الدفع المباشر والآمن عبر PayPal أو البطاقات الدولية', lang)}
                       </h4>
                       <span className="text-[10px] px-2.5 py-0.5 rounded-full font-bold bg-sky-100 text-sky-800 border border-sky-200">
-                        {settings.paypal.mode === 'live' ? 'وضع حقيقي Live' : 'وضع تجريبي Sandbox'}
+                        {settings.paypal.mode === 'live' ? tr('وضع حقيقي Live', lang) : tr('وضع تجريبي Sandbox', lang)}
                       </span>
                     </div>
 
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      {settings.paypal.instructions || 'يمكنكم إتمام عملية الدفع مباشرة وبشكل آمن عبر حسابكم على PayPal أو بواسطة البطاقات البنكية الدولية Visa و Mastercard.'}
+                      {settings.paypal.instructions || tr('يمكنكم إتمام عملية الدفع مباشرة وبشكل آمن عبر حسابكم على PayPal أو بواسطة البطاقات البنكية الدولية Visa و Mastercard.', lang)}
                     </p>
 
                     {settings.paypal.email && (
-                      <div className="p-3 bg-white rounded-xl border border-sky-200 flex items-center justify-between">
+                      <div className="p-3 bg-white rounded-xl border border-sky-200 flex items-center justify-between gap-2">
                         <div>
-                          <span className="text-slate-400 text-xs block mb-0.5">حساب PayPal الرسمي:</span>
+                          <span className="text-slate-400 text-xs block mb-0.5">{tr('حساب PayPal الرسمي:', lang)}</span>
                           <span className="font-mono font-bold text-sky-800 text-sm" dir="ltr">
                             {settings.paypal.email}
                           </span>
@@ -1312,7 +1317,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           className="px-3 py-1.5 rounded-lg bg-sky-100 hover:bg-sky-200 text-sky-800 text-xs font-bold flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
                         >
                           {copiedKey === 'ppEmail' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                          {copiedKey === 'ppEmail' ? 'تم النسخ!' : 'نسخ الإيميل'}
+                          {copiedKey === 'ppEmail' ? tr('تم النسخ!', lang) : tr('نسخ الإيميل', lang)}
                         </button>
                       </div>
                     )}
@@ -1320,11 +1325,11 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
                   {/* Real PayPal Smart Buttons */}
                   <div className="bg-white p-5 rounded-2xl border border-sky-200/90 shadow-sm space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-800">بوابة الدفع الفورية (PayPal Smart Buttons):</span>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-slate-800">{tr('بوابة الدفع الفورية (PayPal Smart Buttons):', lang)}</span>
                       <span className="text-[11px] text-emerald-600 font-bold flex items-center gap-1">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>تأكيد فوري وآلي</span>
+                        <span>{tr('تأكيد فوري وآلي', lang)}</span>
                       </span>
                     </div>
 
@@ -1353,7 +1358,6 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         const periodStart = details.periodStart || new Date().toISOString();
                         const periodEnd = details.periodEnd || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
-                        // 1. Update allTenants locally so active status is reflected immediately
                         const allTenants = getAllTenants();
                         const tIdx = allTenants.findIndex((t) => t.id === tenant.id);
                         if (tIdx !== -1) {
@@ -1388,14 +1392,12 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           };
                           saveAllTenants(allTenants);
 
-                          // Sync with Firestore if initialized
                           try {
                             const tenantDocRef = doc(db, 'tenants', tenant.id);
                             setDoc(tenantDocRef, allTenants[tIdx], { merge: true }).catch(() => {});
                           } catch {}
                         }
 
-                        // 2. Record confirmed payment record locally
                         const allPayments = getAllTenantPayments();
                         const confirmedPayment: TenantPaymentRecord = {
                           id: details.id || `pay_pp_${Date.now()}`,
@@ -1445,7 +1447,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         onPaymentSubmitted();
                       }}
                       onError={(err) => {
-                        setErrorMessage(err || 'حدث خطأ أثناء معالجة الدفع عبر PayPal.');
+                        setErrorMessage(err || tr('حدث خطأ أثناء معالجة الدفع عبر PayPal.', lang));
                       }}
                     />
                   </div>
@@ -1453,13 +1455,13 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   {/* Fallback Manual Transaction Ref */}
                   <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-2">
                     <label className="block font-bold text-slate-700">
-                      أو أدخل رقم المعاملة يدوياً في حال قمت بالتحويل المسبق خارج المنصة عبر PayPal:
+                      {tr('أو أدخل رقم المعاملة يدوياً في حال قمت بالتحويل المسبق خارج المنصة عبر PayPal:', lang)}
                     </label>
                     <input
                       type="text"
                       value={txnRef}
                       onChange={(e) => setTxnRef(e.target.value)}
-                      placeholder="مثال: 9AB12345CD67890"
+                      placeholder={tr('مثال: 9AB12345CD67890', lang)}
                       dir="ltr"
                       className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-sm bg-white"
                     />
@@ -1486,22 +1488,22 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                         {selectedCustomMethod.accountName && (
                           <div className="p-3 bg-white rounded-xl border border-purple-100">
-                            <span className="text-slate-400 block mb-0.5">اسم المستفيد / الحساب:</span>
+                            <span className="text-slate-400 block mb-0.5">{tr('اسم المستفيد / الحساب:', lang)}</span>
                             <span className="font-bold text-slate-800">{selectedCustomMethod.accountName}</span>
                           </div>
                         )}
                         {selectedCustomMethod.accountNumber && (
-                          <div className="p-3 bg-white rounded-xl border border-purple-100 flex items-center justify-between">
+                          <div className="p-3 bg-white rounded-xl border border-purple-100 flex items-center justify-between gap-2">
                             <div>
-                              <span className="text-slate-400 block mb-0.5">الرقم / المعرف / الهاتف:</span>
+                              <span className="text-slate-400 block mb-0.5">{tr('الرقم / المعرف / الهاتف:', lang)}</span>
                               <span className="font-mono font-bold text-purple-900" dir="ltr">{selectedCustomMethod.accountNumber}</span>
                             </div>
                             <button
                               type="button"
                               onClick={() => handleCopy(selectedCustomMethod.accountNumber!, 'customRef')}
-                              className="px-2.5 py-1 rounded-lg bg-purple-100 text-purple-800 text-xs font-bold cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg bg-purple-100 text-purple-800 text-xs font-bold cursor-pointer shrink-0"
                             >
-                              {copiedKey === 'customRef' ? 'تم النسخ' : 'نسخ'}
+                              {copiedKey === 'customRef' ? tr('تم النسخ', lang) : tr('نسخ', lang)}
                             </button>
                           </div>
                         )}
@@ -1517,7 +1519,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition-colors shadow-sm"
                         >
                           <ExternalLink className="w-4 h-4" />
-                          <span>فتح رابط الدفع المباشر ({selectedCustomMethod.name})</span>
+                          <span>{tr('فتح رابط الدفع المباشر ({name})', lang, { name: selectedCustomMethod.name })}</span>
                         </a>
                       </div>
                     )}
@@ -1526,17 +1528,16 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   {/* Proof Upload if Required (Custom Method) */}
                   {selectedCustomMethod.requiresReceipt !== false && (
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
                         <label className="block text-xs font-bold text-slate-700">
-                          إرفاق صورة الوصل أو الإشعار من معرض الهاتف أو الجهاز <span className="text-rose-500">*</span>
+                          {tr('إرفاق صورة الوصل أو الإشعار من معرض الهاتف أو الجهاز', lang)} <span className="text-rose-500">*</span>
                         </label>
                         <span className="text-[10px] font-semibold text-purple-800 bg-purple-100 border border-purple-200 px-2 py-0.5 rounded-full flex items-center gap-1">
                           <ImageIcon className="w-3 h-3 text-purple-700" />
-                          <span>مدير الملفات والمعرض فقط (بدون كاميرا)</span>
+                          <span>{tr('مدير الملفات والمعرض فقط (بدون كاميرا)', lang)}</span>
                         </span>
                       </div>
 
-                      {/* Hidden Native File Input: Opens native file manager directly across Android, iPhone, Tablet, PC without camera */}
                       <input
                         ref={customFileInputRef}
                         type="file"
@@ -1554,9 +1555,9 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       {proofFile ? (
                         <div className="bg-white rounded-2xl border-2 border-purple-200 shadow-sm p-4 space-y-3.5">
                           <div className="flex items-center justify-between border-b border-purple-100 pb-2">
-                            <span className="text-xs font-bold text-slate-800">معاينة وصل الدفع</span>
+                            <span className="text-xs font-bold text-slate-800">{tr('معاينة وصل الدفع', lang)}</span>
                             <span className="text-[11px] font-bold text-purple-800 bg-purple-50 border border-purple-200 px-2.5 py-0.5 rounded-full">
-                              جاهز للإرسال ✓
+                              {tr('جاهز للإرسال ✓', lang)}
                             </span>
                           </div>
 
@@ -1565,23 +1566,23 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                               <div className="py-10 px-6 text-center text-white space-y-2">
                                 <ImageIcon className="w-10 h-10 text-purple-400 mx-auto" />
                                 <p className="text-xs font-bold">{proofFile.name}</p>
-                                <p className="text-[11px] text-slate-300">ملف وصل الدفع جاهز للإرسال ({proofFile.size})</p>
+                                <p className="text-[11px] text-slate-300">{tr('ملف وصل الدفع جاهز للإرسال ({size})', lang, { size: proofFile.size })}</p>
                               </div>
                             ) : (
                               <>
                                 <img
                                   src={proofFile.url}
-                                  alt="معاينة الوصل"
+                                  alt={tr('معاينة وصل الدفع', lang)}
                                   className="max-h-60 w-auto object-contain cursor-pointer transition-transform group-hover:scale-[1.02]"
                                   onClick={() => setPreviewModalOpen(true)}
                                 />
                                 <button
                                   type="button"
                                   onClick={() => setPreviewModalOpen(true)}
-                                  className="absolute bottom-2.5 left-2.5 px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-colors cursor-pointer shadow-md"
+                                  className="absolute bottom-2.5 end-2.5 px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-colors cursor-pointer shadow-md"
                                 >
                                   <ZoomIn className="w-3.5 h-3.5 text-purple-300" />
-                                  <span>معاينة بالحجم الكامل</span>
+                                  <span>{tr('معاينة بالحجم الكامل', lang)}</span>
                                 </button>
                               </>
                             )}
@@ -1595,7 +1596,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           {isSubmitting && (
                             <div className="p-3 bg-purple-50 rounded-xl border border-purple-100 space-y-1.5 animate-fade-in">
                               <div className="flex items-center justify-between text-xs font-bold text-purple-900">
-                                <span>جاري رفع الوصل إلى التخزين الدائم...</span>
+                                <span>{tr('جاري رفع الوصل إلى التخزين الدائم...', lang)}</span>
                                 <span className="font-mono">{uploadProgress}%</span>
                               </div>
                               <div className="w-full bg-purple-200 rounded-full h-2.5 overflow-hidden">
@@ -1615,7 +1616,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                               className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                             >
                               <RefreshCw className="w-3.5 h-3.5 text-purple-700" />
-                              <span>تغيير الصورة</span>
+                              <span>{tr('تغيير الصورة', lang)}</span>
                             </button>
                             <button
                               type="button"
@@ -1624,7 +1625,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                               className="w-full px-3 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                              <span>حذف الصورة</span>
+                              <span>{tr('حذف الصورة', lang)}</span>
                             </button>
                             <button
                               type="button"
@@ -1635,12 +1636,12 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                               {isSubmitting ? (
                                 <>
                                   <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                  <span>جاري الإرسال...</span>
+                                  <span>{tr('جاري الإرسال...', lang)}</span>
                                 </>
                               ) : (
                                 <>
                                   <Send className="w-3.5 h-3.5" />
-                                  <span>إرسال الوصل</span>
+                                  <span>{tr('إرسال الوصل', lang)}</span>
                                 </>
                               )}
                             </button>
@@ -1662,10 +1663,10 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                             className="px-6 py-3 rounded-2xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer"
                           >
                             <Upload className="w-4 h-4" />
-                            <span>رفع صورة الوصل من معرض الهاتف أو الجهاز</span>
+                            <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
                           </button>
                           <p className="text-xs text-slate-500 mt-2 font-medium">
-                            اختر صورة وصل الإيداع أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)
+                            {tr('اختر صورة وصل الإيداع أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)', lang)}
                           </p>
                         </div>
                       )}
@@ -1681,11 +1682,11 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   onClick={() => setStep('select')}
                   className="px-5 py-3 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-xs transition-colors cursor-pointer"
                 >
-                  رجوع
+                  {tr('رجوع', lang)}
                 </button>
                 {selectedMethod === 'paypal' && !txnRef.trim() ? (
                   <div className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-6 py-3 rounded-xl bg-sky-50 text-sky-800 font-bold text-xs border border-sky-200 text-center">
-                    <span>✓ يرجى الضغط على زر PayPal أو البطاقة أعلاه لإتمام الدفع وتفعيل المنصة آلياً</span>
+                    <span>{tr('✓ يرجى الضغط على زر PayPal أو البطاقة أعلاه لإتمام الدفع وتفعيل المنصة آلياً', lang)}</span>
                   </div>
                 ) : (
                   <button
@@ -1697,13 +1698,15 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     {isSubmitting ? (
                       <>
                         <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                        <span>جاري الرفع والمعالجة الآمنة...</span>
+                        <span>{tr('جاري الرفع والمعالجة الآمنة...', lang)}</span>
                       </>
                     ) : (
                       <>
                         <CheckCircle2 className="w-4 h-4" />
                         <span>
-                          {isAdCampaign ? `تأكيد طلب تدشين الإعلان (${formattedFee})` : `تأكيد إرسال الدفع (${formattedFee})`}
+                          {isAdCampaign
+                            ? tr('تأكيد طلب تدشين الإعلان ({fee})', lang, { fee: formattedFee })
+                            : tr('تأكيد إرسال الدفع ({fee})', lang, { fee: formattedFee })}
                         </span>
                       </>
                     )}
@@ -1726,40 +1729,40 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   <div className="space-y-2 max-w-md mx-auto">
                     <h3 className="text-xl font-black text-slate-900">
                       {isAdCampaign
-                        ? 'تم تأكيد دفع رسوم الإعلان بنجاح عبر PayPal!'
+                        ? tr('تم تأكيد دفع رسوم الإعلان بنجاح عبر PayPal!', lang)
                         : isRenewal
-                        ? 'تم تجديد اشتراك الجمعية بنجاح عبر PayPal!'
-                        : 'تم تأكيد الدفع وتفعيل المنصة بنجاح عبر PayPal!'}
+                        ? tr('تم تجديد اشتراك الجمعية بنجاح عبر PayPal!', lang)
+                        : tr('تم تأكيد الدفع وتفعيل المنصة بنجاح عبر PayPal!', lang)}
                     </h3>
                     <p className="text-sm text-slate-600 leading-relaxed font-medium">
                       {isAdCampaign
-                        ? 'تم التحقق من نجاح المعاملة من خوادم PayPal وتفعيل الحملة الإعلانية بنجاح.'
-                        : 'تم التحقق من نجاح المعاملة رسمياً من خوادم PayPal، وتحديث حالة الاشتراك إلى «نشط ومفعّل» بشكل دائم.'}
+                        ? tr('تم التحقق من نجاح المعاملة من خوادم PayPal وتفعيل الحملة الإعلانية بنجاح.', lang)
+                        : tr('تم التحقق من نجاح المعاملة رسمياً من خوادم PayPal، وتحديث حالة الاشتراك إلى «نشط ومفعّل» بشكل دائم.', lang)}
                     </p>
                   </div>
 
-                  <div className="p-4 rounded-2xl bg-emerald-50/90 border-2 border-emerald-300 max-w-md mx-auto space-y-2.5 text-right">
+                  <div className="p-4 rounded-2xl bg-emerald-50/90 border-2 border-emerald-300 max-w-md mx-auto space-y-2.5 text-start">
                     <div className="flex items-center justify-between text-xs font-bold text-emerald-950">
-                      <span>حالة المنظمة والاشتراك:</span>
+                      <span>{tr('حالة المنظمة والاشتراك:', lang)}</span>
                       <span className="px-3 py-1 rounded-full bg-emerald-200 text-emerald-900 font-black border border-emerald-400">
-                        اشتراك مفعّل ونشط ✓
+                        {tr('اشتراك مفعّل ونشط ✓', lang)}
                       </span>
                     </div>
                     {confirmedPeriodInfo?.periodEnd && (
                       <div className="pt-2 border-t border-emerald-200 flex items-center justify-between text-xs text-emerald-900">
-                        <span>صلاحية الاشتراك الجديد:</span>
+                        <span>{tr('صلاحية الاشتراك الجديد:', lang)}</span>
                         <span className="font-bold font-mono">
-                          إلى غاية {confirmedPeriodInfo.periodEnd.split('T')[0]}
+                          {tr('إلى غاية', lang)} {confirmedPeriodInfo.periodEnd.split('T')[0]}
                         </span>
                       </div>
                     )}
                     <div className="pt-2 border-t border-emerald-200 flex items-center justify-between text-xs text-emerald-900">
-                      <span>المبلغ المؤكد:</span>
+                      <span>{tr('المبلغ المؤكد:', lang)}</span>
                       <span className="font-bold font-mono">{formattedFee}</span>
                     </div>
                     {confirmedPeriodInfo?.ref && (
                       <div className="pt-2 border-t border-emerald-200 flex items-center justify-between text-xs text-emerald-800">
-                        <span>معرّف عملية PayPal:</span>
+                        <span>{tr('معرّف عملية PayPal:', lang)}</span>
                         <span className="font-mono text-[11px] font-bold" dir="ltr">
                           {confirmedPeriodInfo.ref}
                         </span>
@@ -1773,7 +1776,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       onClick={onClose}
                       className="px-8 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-colors cursor-pointer"
                     >
-                      متابعة والدخول إلى المنصة
+                      {tr('متابعة والدخول إلى المنصة', lang)}
                     </button>
                   </div>
                 </>
@@ -1785,36 +1788,36 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
                   <div className="space-y-2 max-w-md mx-auto">
                     <h3 className="text-xl font-bold text-slate-900">
-                      {isAdCampaign ? 'تم إرسال طلب تدشين الإعلان بنجاح' : isRenewal ? 'تم إرسال طلب تجديد الاشتراك بنجاح' : 'تم استلام وصل الدفع بنجاح'}
+                      {isAdCampaign ? tr('تم إرسال طلب تدشين الإعلان بنجاح', lang) : isRenewal ? tr('تم إرسال طلب تجديد الاشتراك بنجاح', lang) : tr('تم استلام وصل الدفع بنجاح', lang)}
                     </h3>
                     <p className="text-sm text-slate-600 leading-relaxed font-medium">
                       {isAdCampaign
-                        ? 'شكراً لكم. تم حفظ إشعار الدفع في التخزين الدائم، وسيتم تدقيقه من قبل الإدارة العامة لتفعيل ظهور جمعيتكم في الصفحة الأولى.'
+                        ? tr('شكراً لكم. تم حفظ إشعار الدفع في التخزين الدائم، وسيتم تدقيقه من قبل الإدارة العامة لتفعيل ظهور جمعيتكم في الصفحة الأولى.', lang)
                         : isRenewal
-                        ? 'شكراً لكم. تم رفع وحفظ وصل التجديد بنجاح، وستقوم الإدارة العامة بمراجعته وتحديث صلاحية الاشتراك.'
-                        : 'شكراً لك. تم رفع وصل الدفع بنجاح إلى التخزين السحابي الدائم وحفظه في النظام، وحالة طلبك الآن «قيد مراجعة الدفع». لا يمكن تفعيل المنصة إلا بعد تدقيق الوصل وموافقة الإدارة العامة.'}
+                        ? tr('شكراً لكم. تم رفع وحفظ وصل التجديد بنجاح، وستقوم الإدارة العامة بمراجعته وتحديث صلاحية الاشتراك.', lang)
+                        : tr('شكراً لك. تم رفع وصل الدفع بنجاح إلى التخزين السحابي الدائم وحفظه في النظام، وحالة طلبك الآن «قيد مراجعة الدفع». لا يمكن تفعيل المنصة إلا بعد تدقيق الوصل وموافقة الإدارة العامة.', lang)}
                     </p>
                   </div>
 
                   <div className="p-4 rounded-2xl bg-amber-50/90 border-2 border-amber-300 max-w-md mx-auto space-y-2">
                     <div className="flex items-center justify-between text-xs font-bold text-amber-950">
-                      <span>حالة الطلب الحالية:</span>
+                      <span>{tr('حالة الطلب الحالية:', lang)}</span>
                       <span className="px-3 py-1 rounded-full bg-amber-200 text-amber-950 font-black border border-amber-400">
-                        قيد مراجعة الدفع ⏳
+                        {tr('قيد مراجعة الدفع ⏳', lang)}
                       </span>
                     </div>
                     {isAdCampaign && adCampaignData && (
                       <div className="pt-2 border-t border-amber-200/60 flex items-center justify-between text-xs text-amber-800">
-                        <span>مدة الحملة:</span>
-                        <span className="font-bold">{adCampaignData.monthsCount} شهر / أشهر</span>
+                        <span>{tr('مدة الحملة:', lang)}</span>
+                        <span className="font-bold">{adCampaignData.monthsCount} {tr('شهر / أشهر', lang)}</span>
                       </div>
                     )}
                     <div className="pt-2 border-t border-amber-200/60 flex items-center justify-between text-xs text-amber-800">
-                      <span>المبلغ المسجل:</span>
+                      <span>{tr('المبلغ المسجل:', lang)}</span>
                       <span className="font-bold font-mono">{formattedFee}</span>
                     </div>
-                    <div className="pt-2 border-t border-amber-200/60 text-right text-[11px] text-amber-900 leading-relaxed font-semibold">
-                      🔒 تنبيه أمني: تظل المنصة مقفلة ولا يمكن الدخول إلى لوحة إدارتها حتى تتم مطابقة الوصل والموافقة الرسمية من الإدارة العامة.
+                    <div className="pt-2 border-t border-amber-200/60 text-start text-[11px] text-amber-900 leading-relaxed font-semibold">
+                      {tr('🔒 تنبيه أمني: تظل المنصة مقفلة ولا يمكن الدخول إلى لوحة إدارتها حتى تتم مطابقة الوصل والموافقة الرسمية من الإدارة العامة.', lang)}
                     </div>
                   </div>
 
@@ -1824,7 +1827,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       onClick={onClose}
                       className="px-8 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm shadow-md transition-colors cursor-pointer"
                     >
-                      فهمت، العودة لشاشة الحالة
+                      {tr('فهمت، العودة لشاشة الحالة', lang)}
                     </button>
                   </div>
                 </>
@@ -1852,7 +1855,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     type="button"
                     onClick={() => setPreviewModalOpen(false)}
                     className="p-1 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-                    title="إغلاق المعاينة"
+                    title={tr('إغلاق المعاينة', lang)}
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -1860,7 +1863,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                 <div className="p-3 flex items-center justify-center overflow-auto max-h-[75vh]">
                   <img
                     src={proofFile.url}
-                    alt="معاينة كاملة لوصل الدفع"
+                    alt={tr('معاينة وصل الدفع', lang)}
                     className="max-h-[70vh] max-w-full object-contain rounded-xl shadow-lg"
                   />
                 </div>
