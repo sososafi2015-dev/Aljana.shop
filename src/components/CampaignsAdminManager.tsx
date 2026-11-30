@@ -390,7 +390,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
   const handleToggleStatus = async (camp: DonationCampaign) => {
     const nextStatus: CampaignStatus = camp.status === 'active' ? 'paused' : 'active';
-    const targetTenantId = (settings as any)?.id || currentSession?.tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+    const targetTenantId = resolveActiveCampaignTenantId();
     const res = await apiToggleCampaignStatus(camp.id, nextStatus, currentSession, targetTenantId);
     if (res.success && res.campaign) {
       const updated = campaigns.map((c) => (c.id === camp.id ? res.campaign! : c));
@@ -407,7 +407,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
   const handleToggleVisibility = async (camp: DonationCampaign, explicitVisibility?: boolean) => {
     const isCurrentlyVisible = camp.isVisibleOnStore !== false;
     const nextVisibility = explicitVisibility !== undefined ? explicitVisibility : !isCurrentlyVisible;
-    const targetTenantId = (settings as any)?.id || currentSession?.tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+    const targetTenantId = resolveActiveCampaignTenantId();
 
     setIsTogglingVisibility((prev) => ({ ...prev, [camp.id]: true }));
     try {

@@ -58,6 +58,7 @@ export interface Member {
   membershipPaymentMethod?: PaymentMethodType; // Chosen method for membership fee: 'bank_transfer' | 'cash' | 'check'
   proofImageUrl?: string; // رابط صورة إثبات الدفع (التحويل البنكي)
   receiptUrl?: string; // رابط إيصال أو صورة إثبات الدفع
+  tenantId?: string; // معرف الجمعية التي ينتمي إليها المنخرط
 }
 
 export type ContributionStatus = 'completed' | 'pending' | 'approved' | 'unpaid' | 'rejected';

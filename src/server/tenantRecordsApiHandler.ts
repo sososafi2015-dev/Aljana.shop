@@ -139,13 +139,23 @@ function resolveTenantRecordsAccess(
   }
 
   if (payload.role === 'member') {
-    if (tokenTenant !== targetTenant) {
+    if (
+      !tokenTenant ||
+      tokenTenant === 'portal' ||
+      tokenTenant === '*' ||
+      tokenTenant !== targetTenant ||
+      (payload.loginOrigin && payload.loginOrigin !== 'association_member')
+    ) {
       return visitor;
     }
     const liveMember = (Array.isArray(db.members) ? db.members : []).find(
       (m: any) => m && m.id === payload.subjectId
     );
-    if (!liveMember || liveMember.status !== 'active') {
+    if (
+      !liveMember ||
+      liveMember.status !== 'active' ||
+      (liveMember.tenantId && liveMember.tenantId !== targetTenant)
+    ) {
       return visitor;
     }
     return {

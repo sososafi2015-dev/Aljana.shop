@@ -1,6 +1,39 @@
 {
   "polls": [
     {
+      "id": "poll-2025-02",
+      "title": "إحداث ورشة تطوعية أسبوعية لتشجير وتزيين الفضاءات العامة",
+      "description": "مشروع بيئي تشاركي لغرس 300 شجرة زيتون وخروب وتأهيل المساحات المحاذية للمسجد والمدرسة بدعم من منخرطي وشباب الجمعية.",
+      "createdAt": "2025-01-25T12:00:00.000Z",
+      "status": "active",
+      "isVisibleInApp": true,
+      "allowVoteChange": false,
+      "votes": [
+        {
+          "memberCode": "ACH-001",
+          "memberName": "محمد بن عبد الله الشايفي",
+          "votedAt": "2025-01-26T10:00:00.000Z",
+          "choice": "for",
+          "memberId": "m1"
+        },
+        {
+          "memberCode": "ACH-002",
+          "memberName": "فاطمة الزهراء الإدريسي",
+          "memberId": "m2",
+          "choice": "for",
+          "votedAt": "2025-01-26T11:20:00.000Z"
+        },
+        {
+          "memberId": "m4",
+          "votedAt": "2025-01-26T15:10:00.000Z",
+          "memberCode": "ACH-004",
+          "choice": "for",
+          "memberName": "سعاد البقالي"
+        }
+      ],
+      "createdBy": "لجنة البيئة والتنمية المستدامة"
+    },
+    {
       "id": "poll-medical-caravan",
       "title": "المصادقة على برنامج القافلة الطبية الشاملة",
       "description": "المصادقة الرسمية للمكتب المسير والجمع العام على تنظيم القافلة الطبية الشاملة وتقديم الفحوصات والاستشارات الطبية المتخصصة وتوزيع الأدوية المجانية لفائدة ساكنة المنطقة والأسر المستفيدة.",
@@ -10,18 +43,18 @@
       "allowVoteChange": true,
       "votes": [
         {
+          "choice": "for",
           "memberId": "m1",
           "memberCode": "ACH-001",
-          "memberName": "محمد بن عبد الله الشايفي",
-          "choice": "for",
-          "votedAt": "2025-01-21T14:30:00.000Z"
+          "votedAt": "2025-01-21T14:30:00.000Z",
+          "memberName": "محمد بن عبد الله الشايفي"
         },
         {
-          "memberId": "m2",
+          "votedAt": "2025-01-22T09:15:00.000Z",
           "memberCode": "ACH-002",
           "memberName": "فاطمة الزهراء الإدريسي",
-          "choice": "for",
-          "votedAt": "2025-01-22T09:15:00.000Z"
+          "memberId": "m2",
+          "choice": "for"
         },
         {
           "memberId": "m3",
@@ -31,11 +64,11 @@
           "votedAt": "2025-01-22T11:40:00.000Z"
         },
         {
-          "memberId": "m5",
-          "memberCode": "ACH-005",
           "memberName": "يوسف العثماني",
-          "choice": "for",
-          "votedAt": "2025-01-23T16:00:00.000Z"
+          "votedAt": "2025-01-23T16:00:00.000Z",
+          "memberCode": "ACH-005",
+          "memberId": "m5",
+          "choice": "for"
         }
       ],
       "createdBy": "المكتب التنفيذي للجمعية"
@@ -50,70 +83,37 @@
       "allowVoteChange": true,
       "votes": [
         {
-          "memberId": "m1",
-          "memberCode": "ACH-001",
           "memberName": "محمد بن عبد الله الشايفي",
-          "choice": "for",
-          "votedAt": "2025-01-22T14:00:00.000Z"
+          "memberId": "m1",
+          "votedAt": "2025-01-22T14:00:00.000Z",
+          "memberCode": "ACH-001",
+          "choice": "for"
         },
         {
           "memberId": "m2",
-          "memberCode": "ACH-002",
+          "votedAt": "2025-01-22T15:30:00.000Z",
           "memberName": "فاطمة الزهراء الإدريسي",
           "choice": "for",
-          "votedAt": "2025-01-22T15:30:00.000Z"
+          "memberCode": "ACH-002"
         },
         {
-          "memberId": "m4",
-          "memberCode": "ACH-004",
-          "memberName": "سعاد البقالي",
+          "votedAt": "2025-01-23T10:15:00.000Z",
           "choice": "for",
-          "votedAt": "2025-01-23T10:15:00.000Z"
+          "memberCode": "ACH-004",
+          "memberId": "m4",
+          "memberName": "سعاد البقالي"
         },
         {
+          "memberName": "يوسف العثماني",
           "memberId": "m5",
           "memberCode": "ACH-005",
-          "memberName": "يوسف العثماني",
           "choice": "for",
           "votedAt": "2025-01-23T17:20:00.000Z"
         }
       ],
       "createdBy": "المكتب التنفيذي للجمعية"
-    },
-    {
-      "id": "poll-2025-02",
-      "title": "إحداث ورشة تطوعية أسبوعية لتشجير وتزيين الفضاءات العامة",
-      "description": "مشروع بيئي تشاركي لغرس 300 شجرة زيتون وخروب وتأهيل المساحات المحاذية للمسجد والمدرسة بدعم من منخرطي وشباب الجمعية.",
-      "createdAt": "2025-01-25T12:00:00.000Z",
-      "status": "active",
-      "isVisibleInApp": true,
-      "allowVoteChange": false,
-      "votes": [
-        {
-          "memberId": "m1",
-          "memberCode": "ACH-001",
-          "memberName": "محمد بن عبد الله الشايفي",
-          "choice": "for",
-          "votedAt": "2025-01-26T10:00:00.000Z"
-        },
-        {
-          "memberId": "m2",
-          "memberCode": "ACH-002",
-          "memberName": "فاطمة الزهراء الإدريسي",
-          "choice": "for",
-          "votedAt": "2025-01-26T11:20:00.000Z"
-        },
-        {
-          "memberId": "m4",
-          "memberCode": "ACH-004",
-          "memberName": "سعاد البقالي",
-          "choice": "for",
-          "votedAt": "2025-01-26T15:10:00.000Z"
-        }
-      ],
-      "createdBy": "لجنة البيئة والتنمية المستدامة"
     }
   ],
-  "lastUpdated": "2026-11-20T15:23:18.044Z",
+  "lastUpdated": "2026-11-30T10:00:45.372Z",
   "initializedFromMaster": true
 }

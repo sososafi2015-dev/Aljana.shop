@@ -4,14 +4,17 @@ const MASTER_TOKEN_KEY = 'chayef_master_auth_token_v1';
 const memoryTenantTokens = new Map<string, string>();
 let memoryMasterToken: string | null = null;
 
-function normalizeClientTenant(tenantId?: string | null): string {
-  if (!tenantId || tenantId === 'portal') return 'tenant_nour';
-  return tenantId.trim();
+function normalizeClientTenant(tenantId?: string | null): string | null {
+  if (!tenantId) return null;
+  const trimmed = tenantId.trim();
+  if (!trimmed || trimmed === 'portal') return null;
+  return trimmed;
 }
 
 export function setTenantAuthToken(tenantId: string | undefined | null, token?: string | null): void {
   if (!token || typeof token !== 'string' || !token.trim()) return;
   const clean = normalizeClientTenant(tenantId);
+  if (!clean) return;
   const trimmed = token.trim();
   memoryTenantTokens.set(clean, trimmed);
   if (typeof window !== 'undefined') {
@@ -26,6 +29,7 @@ export function setTenantAuthToken(tenantId: string | undefined | null, token?: 
 
 export function getTenantAuthToken(tenantId?: string | null): string | null {
   const clean = normalizeClientTenant(tenantId);
+  if (!clean) return null;
   const mem = memoryTenantTokens.get(clean);
   if (mem) return mem;
   if (typeof window !== 'undefined') {
@@ -53,6 +57,7 @@ export function getTenantAuthToken(tenantId?: string | null): string | null {
 
 export function clearTenantAuthToken(tenantId?: string | null): void {
   const clean = normalizeClientTenant(tenantId);
+  if (!clean) return;
   memoryTenantTokens.delete(clean);
   if (typeof window !== 'undefined') {
     try {

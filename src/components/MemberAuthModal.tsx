@@ -16,11 +16,9 @@ import {
   UserCheck,
   UserPlus
 } from 'lucide-react';
-import { Member, Language, AssociationTenant, SubAdmin, CurrentAdminSession } from '../types';
+import { Member, Language, AssociationTenant } from '../types';
 import { translations } from '../translations';
-import { authenticateMember, authenticateSubAdmin, AuthResult } from '../security';
 import { authenticatePlatformAccount } from '../tenantStorage';
-import { getStoredSubAdmins } from '../storage';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 
@@ -28,9 +26,7 @@ interface MemberAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLoginSuccess: (member: Member, targetTenant?: AssociationTenant) => void;
-  onAdminLoginSuccess?: (session: CurrentAdminSession, targetTenant?: AssociationTenant) => void;
   members: Member[];
-  subAdmins?: SubAdmin[];
   lang: Language;
   activeTenantId?: string;
   onOpenRegisterModal?: () => void;
@@ -40,9 +36,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
   isOpen,
   onClose,
   onLoginSuccess,
-  onAdminLoginSuccess,
   members,
-  subAdmins = [],
   lang,
   activeTenantId,
   onOpenRegisterModal,
@@ -90,109 +84,53 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
       return;
     }
 
+    const cleanTenant = (activeTenantId || '').trim();
+    if (!cleanTenant || cleanTenant === 'portal') {
+      setErrorMessage(
+        tr(
+          'عذراً، لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية. يرجى الدخول إلى واجهة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».',
+          activeLang
+        )
+      );
+      setErrorCode('MEMBER_PORTAL_LOGIN_BLOCKED');
+      return;
+    }
+
     setIsLoading(true);
 
     try {
-      // 1. Authoritative server-side login first so server Bearer authToken is issued
-      const cleanTenant =
-        activeTenantId && activeTenantId !== 'portal' ? activeTenantId : 'tenant_nour';
+      // Strictly authenticate member against the currently active association only
       const platformRes = await authenticatePlatformAccount(
         cleanIdentifier,
         cleanPass,
-        cleanTenant
+        cleanTenant,
+        { loginContext: 'association_member' }
       );
 
-      if (platformRes.success) {
-        if (platformRes.role === 'member' && platformRes.member) {
-          onLoginSuccess(platformRes.member, platformRes.tenant);
-          onClose();
+      if (platformRes.success && platformRes.role === 'member' && platformRes.member) {
+        if (platformRes.tenant && platformRes.tenant.id !== cleanTenant) {
+          setErrorMessage(
+            tr(
+              'عذراً، هذا الحساب مسجل لدى جمعية أخرى ولا يمكنك تسجيل الدخول إلا عبر واجهة الجمعية التي انخرطت فيها.',
+              activeLang
+            )
+          );
+          setErrorCode('TENANT_MISMATCH');
           return;
         }
-        if (platformRes.role === 'admin' && platformRes.session && onAdminLoginSuccess) {
-          onAdminLoginSuccess(platformRes.session, platformRes.tenant);
-          onClose();
-          return;
-        }
-      }
-
-      if (platformRes.errorCode === 'INACTIVE' || platformRes.errorCode === 'WRONG_PASSWORD') {
-        setErrorMessage(tr(platformRes.error || 'فشل تسجيل الدخول.', activeLang));
-        setErrorCode(platformRes.errorCode);
-        return;
-      }
-
-      // 2. If user belongs to another association on the platform, check globally
-      if (platformRes.errorCode === 'TENANT_MISMATCH' || platformRes.errorCode === 'USER_NOT_FOUND') {
-        const crossTenantRes = await authenticatePlatformAccount(cleanIdentifier, cleanPass);
-        if (crossTenantRes.success) {
-          if (crossTenantRes.role === 'member' && crossTenantRes.member) {
-            onLoginSuccess(crossTenantRes.member, crossTenantRes.tenant);
-            onClose();
-            return;
-          }
-          if (crossTenantRes.role === 'admin' && crossTenantRes.session && onAdminLoginSuccess) {
-            onAdminLoginSuccess(crossTenantRes.session, crossTenantRes.tenant);
-            onClose();
-            return;
-          }
-        }
-        if (crossTenantRes.errorCode === 'INACTIVE' || crossTenantRes.errorCode === 'WRONG_PASSWORD') {
-          setErrorMessage(tr(crossTenantRes.error || 'فشل تسجيل الدخول.', activeLang));
-          setErrorCode(crossTenantRes.errorCode);
-          return;
-        }
-      }
-
-      // 3. Offline / unsynced fallback ONLY if server was unreachable or user not synced yet
-      const storedSubs = getStoredSubAdmins();
-      const subMap = new Map<string, SubAdmin>();
-      for (const item of [...storedSubs, ...(subAdmins || [])]) {
-        if (item && item.id) {
-          subMap.set(item.id, { ...(subMap.get(item.id) || {}), ...item });
-        }
-      }
-      const effectiveSubAdmins = Array.from(subMap.values());
-      const subRes = await authenticateSubAdmin(cleanIdentifier, cleanPass, effectiveSubAdmins);
-
-      if (subRes.success && subRes.subAdmin && onAdminLoginSuccess) {
-        const session: CurrentAdminSession = {
-          type: 'sub_admin',
-          role: 'secondary_admin',
-          id: subRes.subAdmin.id,
-          username: subRes.subAdmin.username || cleanIdentifier,
-          fullName: subRes.subAdmin.fullName,
-          phone: subRes.subAdmin.phone,
-          isMasterPlatformAdmin: false,
-          subAdmin: subRes.subAdmin,
-        };
-        onAdminLoginSuccess(session);
-        onClose();
-        return;
-      }
-
-      if (subRes.errorCode === 'INACTIVE' || subRes.errorCode === 'WRONG_PASSWORD') {
-        setErrorMessage(tr(subRes.error || 'فشل تسجيل الدخول.', activeLang));
-        setErrorCode(subRes.errorCode);
-        return;
-      }
-
-      const result: AuthResult = await authenticateMember(cleanIdentifier, cleanPass, members);
-
-      if (result.success && result.member) {
-        onLoginSuccess(result.member);
+        onLoginSuccess(platformRes.member, platformRes.tenant);
         onClose();
         return;
       }
 
       setErrorMessage(
         tr(
-          result.error ||
-            platformRes.error ||
-            'فشل تسجيل الدخول. يرجى التحقق من صحة اسم المستخدم وكلمة المرور.',
+          platformRes.error ||
+            'فشل تسجيل الدخول. يرجى التحقق من اسم المستخدم وكلمة المرور الخاصة بحسابك في هذه الجمعية.',
           activeLang
         )
       );
-      setErrorCode(result.errorCode || platformRes.errorCode || 'UNKNOWN');
+      setErrorCode(platformRes.errorCode || 'UNKNOWN');
     } catch (err) {
       setErrorMessage(tr('حدث خطأ غير متوقع أثناء التحقق. يرجى المحاولة لاحقًا.', activeLang));
     } finally {
@@ -235,7 +173,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
               </div>
               <div>
                 <h3 className="text-xl font-bold text-white tracking-tight">
-                  {t.memberLoginTitle || tr('تسجيل دخول المنخرطين', activeLang)}
+                  {t.memberLoginTitle || tr('تسجيل الدخول كمنخرط', activeLang)}
                 </h3>
                 <p className="text-xs text-emerald-100 mt-0.5">
                   {t.memberLoginDesc || tr('فضاء المنخرط لإدارة الحساب ومتابعة الانخراط', activeLang)}
@@ -387,7 +325,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
                 ) : (
                   <>
                     <LogIn className="w-4 h-4" />
-                    <span>{t.loginButton || tr('تسجيل الدخول', activeLang)}</span>
+                    <span>{t.memberLogin || tr('تسجيل الدخول كمنخرط', activeLang)}</span>
                   </>
                 )}
               </button>

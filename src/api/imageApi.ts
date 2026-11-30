@@ -97,12 +97,27 @@ export async function uploadImageToServer(
 
   // 2. Fallback to permanent server endpoint
   try {
+    const tenantId = resolveCurrentTenantId(options?.tenantId);
+    const userInfo = resolveCurrentUserIdentifier();
+    const category = options?.category || 'images';
+    const storagePath = buildStructuredStoragePath({
+      fileName: file.name || 'thumbnail.jpg',
+      tenantId,
+      category,
+      userId: userInfo.uid,
+    });
     options?.onProgress?.(35, Math.round(file.size * 0.35), file.size);
     const res = await fetch('/api/images/upload', {
       method: 'POST',
       headers: {
         'x-image-filename': encodeURIComponent(file.name || 'thumbnail.jpg'),
         'x-image-mimetype': file.type || 'image/jpeg',
+        'x-tenant-id': encodeURIComponent(tenantId),
+        'x-storage-category': encodeURIComponent(category),
+        'x-storage-path': encodeURIComponent(storagePath),
+        ...(options?.recordId ? { 'x-record-id': encodeURIComponent(options.recordId) } : {}),
+        'x-uploaded-by': encodeURIComponent(userInfo.email),
+        'x-uploaded-by-uid': encodeURIComponent(userInfo.uid),
       },
       body: file,
     });
@@ -168,12 +183,23 @@ export async function uploadBase64ImageToServer(
 
   // 2. Fallback to permanent server endpoint
   try {
+    const tenantId = resolveCurrentTenantId(options?.tenantId);
+    const userInfo = resolveCurrentUserIdentifier();
     const res = await fetch('/api/images/base64', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ dataUrl, filename: cleanName }),
+      body: JSON.stringify({
+        dataUrl,
+        filename: cleanName,
+        fileName: cleanName,
+        tenantId,
+        category,
+        recordId: options?.recordId,
+        uploadedBy: userInfo.email,
+        uploadedByUid: userInfo.uid,
+      }),
     });
 
     if (res.ok) {

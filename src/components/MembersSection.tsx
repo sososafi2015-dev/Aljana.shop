@@ -274,10 +274,10 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                 <button
                   onClick={onRequestMemberLogin}
                   className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-300 font-bold text-xs sm:text-sm transition-colors shadow-xs cursor-pointer"
-                  title={tr('تسجيل دخول المنخرطين', lang)}
+                  title={tr('تسجيل الدخول كمنخرط', lang)}
                 >
                   <UserCheck className="w-4 h-4 text-emerald-400" />
-                  <span>{t.memberLogin || tr('تسجيل دخول المنخرطين', lang)}</span>
+                  <span>{t.memberLogin || tr('تسجيل الدخول كمنخرط', lang)}</span>
                 </button>
               )}
             </div>

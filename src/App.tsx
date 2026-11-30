@@ -219,9 +219,14 @@ export default function App() {
   // Global Unified Language Context
   const { lang, setLang, dir, tr, applyAssociationDefaultLanguageIfAuto } = useLanguage();
   const [role, setRole] = useState<UserRole>(() => {
-    const activeMemberId = getStoredLoggedInMemberId();
-    if (activeMemberId) {
-      return 'member';
+    const initialTenant = resolveTenantIdFromUrl();
+    if (initialTenant && initialTenant !== 'portal') {
+      const activeMemberId = getStoredLoggedInMemberId(initialTenant);
+      if (activeMemberId) {
+        return 'member';
+      }
+      const session = getStoredCurrentAdminSession(initialTenant);
+      return isValidAdminSessionForTenant(session, 'admin', initialTenant) ? 'admin' : 'member';
     }
     const session = getStoredCurrentAdminSession();
     return isValidAdminSessionForTenant(session, 'admin', getActiveTenantId()) ? 'admin' : 'member';
@@ -229,11 +234,16 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       try {
+        const initialTenant = resolveTenantIdFromUrl();
         const params = new URLSearchParams(window.location.search);
         const tab = params.get('tab');
         if (tab) {
+          if (tab === 'my-account' && (!initialTenant || initialTenant === 'portal')) {
+            return 'home';
+          }
           if (tab === 'admin') {
-            const activeMemberId = getStoredLoggedInMemberId();
+            const activeMemberId =
+              initialTenant && initialTenant !== 'portal' ? getStoredLoggedInMemberId(initialTenant) : null;
             const session = getStoredCurrentAdminSession();
             if (activeMemberId || !isValidAdminSessionForTenant(session, 'admin', getActiveTenantId())) {
               return 'home';
@@ -465,14 +475,34 @@ export default function App() {
         let remoteContribsOk = false;
         let remoteTypesOk = false;
 
-        const [remoteCampaigns, remoteContribs, remoteTypes, firestoreCampaigns] = await Promise.all([
+        const [remoteCampaigns, remoteContribs, remoteTypes, firestoreCampaigns, firestoreContribs] = await Promise.all([
           campaignsApi.getCampaigns(currentActive).then((r) => { remoteCampaignsOk = true; return r; }).catch(() => []),
           campaignsApi.getContributions(undefined, currentActive).then((r) => { remoteContribsOk = true; return r; }).catch(() => []),
           campaignsApi.getContributionTypes(currentActive).then((r) => { remoteTypesOk = true; return r; }).catch(() => []),
           firestoreSyncService.fetchCampaignsFromFirestore(currentActive).catch(() => []),
+          firestoreSyncService.fetchCampaignContributionsFromFirestore(currentActive).catch(() => []),
         ]);
 
         if (!isMounted) return;
+
+        const contribById = new Map<string, CampaignContribution>();
+        for (const rc of Array.isArray(remoteContribs) ? remoteContribs : []) {
+          if (rc && rc.id) contribById.set(rc.id, rc);
+        }
+        for (const fc of Array.isArray(firestoreContribs) ? firestoreContribs : []) {
+          if (!fc || !fc.id) continue;
+          const existingC = contribById.get(fc.id);
+          if (!existingC) {
+            contribById.set(fc.id, fc);
+          } else {
+            const eTs = new Date((existingC as any).updatedAt || existingC.createdAt || 0).getTime() || 0;
+            const fTs = new Date((fc as any).updatedAt || fc.createdAt || 0).getTime() || 0;
+            if (fTs > eTs || (fc.status === 'unpaid' && existingC.status === 'pending')) {
+              contribById.set(fc.id, { ...existingC, ...fc });
+            }
+          }
+        }
+        const mergedContribs = Array.from(contribById.values());
 
         const byId = new Map<string, DonationCampaign>();
         for (const c of Array.isArray(remoteCampaigns) ? remoteCampaigns : []) {
@@ -487,17 +517,25 @@ export default function App() {
         }
 
         let finalCampaigns = Array.from(byId.values());
-        if (Array.isArray(remoteContribs) && finalCampaigns.length > 0) {
-          finalCampaigns = recalculateCampaignsFromContributions(finalCampaigns, remoteContribs);
+        let needsCloudBackfill = false;
+        if (finalCampaigns.length === 0 && deletedIds.size === 0) {
+          finalCampaigns = getStoredCampaigns(currentActive);
+          needsCloudBackfill = finalCampaigns.length > 0;
+        }
+        if (finalCampaigns.length > 0) {
+          finalCampaigns = recalculateCampaignsFromContributions(finalCampaigns, mergedContribs, false);
         }
 
-        if (remoteCampaignsOk || (firestoreCampaigns && firestoreCampaigns.length > 0)) {
+        if (remoteCampaignsOk || (firestoreCampaigns && firestoreCampaigns.length > 0) || finalCampaigns.length > 0) {
           setCampaigns(finalCampaigns);
           saveCampaigns(finalCampaigns, currentActive, false);
+          if (needsCloudBackfill) {
+            campaignsApi.saveCampaigns(finalCampaigns, currentActive).catch(() => {});
+          }
         }
-        if (remoteContribsOk) {
-          setCampaignContributions(remoteContribs);
-          saveCampaignContributions(remoteContribs, currentActive);
+        if (remoteContribsOk || mergedContribs.length > 0) {
+          setCampaignContributions(mergedContribs);
+          saveCampaignContributions(mergedContribs, currentActive);
         }
         if (remoteTypesOk && remoteTypes.length > 0) {
           setContributionTypes(remoteTypes);
@@ -627,9 +665,23 @@ export default function App() {
         }
         if (remoteCampaignContribs && Array.isArray(remoteCampaignContribs)) {
           setCampaignContributions(remoteCampaignContribs);
+          saveCampaignContributions(remoteCampaignContribs, currentActive);
         }
         if (remoteCampaigns && Array.isArray(remoteCampaigns)) {
-          setCampaigns(remoteCampaigns);
+          const deletedSet = new Set(getDeletedCampaignIds(currentActive));
+          let nextCamps = remoteCampaigns.filter((c) => c && c.id && !deletedSet.has(c.id));
+          if (nextCamps.length === 0 && deletedSet.size === 0) {
+            nextCamps = getStoredCampaigns(currentActive);
+          }
+          if (nextCamps.length > 0 || deletedSet.size > 0) {
+            const contribsToApply =
+              Array.isArray(remoteCampaignContribs) && remoteCampaignContribs.length > 0
+                ? remoteCampaignContribs
+                : getStoredCampaignContributions(currentActive);
+            const recalculated = recalculateCampaignsFromContributions(nextCamps, contribsToApply, false);
+            saveCampaigns(recalculated, currentActive, false);
+            setCampaigns(recalculated);
+          }
         }
       });
     };
@@ -1369,6 +1421,13 @@ export default function App() {
     setActiveTenantIdState(newTenantId);
     setTenantsVersion((v) => v + 1);
     setIsMasterAdminOpen(false);
+    setIsMemberAuthOpen(false);
+    setIsMemberRegistrationOpen(false);
+
+    if (newTenantId === 'portal') {
+      setLoggedInMember(null);
+      setActiveTab('home');
+    }
 
     // Reload all tenant-isolated data into React state (syncBackend = false so local cache doesn't overwrite server before loadTenantRecordsAndPolls completes)
     const tenantMembers = getStoredMembers(newTenantId);
@@ -1447,29 +1506,49 @@ export default function App() {
     campaignsApi.getCampaigns(newTenantId).then(async (camps) => {
       const deletedIds = new Set(getDeletedCampaignIds(newTenantId));
       let finalCamps = (camps || []).filter((c) => c && c.id && !deletedIds.has(c.id));
-      try {
-        const fsCamps = await firestoreSyncService.fetchCampaignsFromFirestore(newTenantId);
-        if (fsCamps && fsCamps.length > 0) {
-          const byId = new Map<string, DonationCampaign>();
-          for (const c of finalCamps) byId.set(c.id, c);
-          for (const fc of fsCamps) {
-            if (!fc || !fc.id || deletedIds.has(fc.id)) continue;
-            const existing = byId.get(fc.id);
-            if (!existing) {
-              byId.set(fc.id, fc);
-            } else {
-              const eTime = existing.updatedAt ? Date.parse(existing.updatedAt) || 0 : 0;
-              const fTime = fc.updatedAt ? Date.parse(fc.updatedAt) || 0 : 0;
-              byId.set(fc.id, fTime >= eTime ? { ...existing, ...fc } : { ...fc, ...existing });
-            }
+      const [fsCamps, fsContribs] = await Promise.all([
+        firestoreSyncService.fetchCampaignsFromFirestore(newTenantId).catch(() => []),
+        firestoreSyncService.fetchCampaignContributionsFromFirestore(newTenantId).catch(() => []),
+      ]);
+      if (fsCamps && fsCamps.length > 0) {
+        const byId = new Map<string, DonationCampaign>();
+        for (const c of finalCamps) byId.set(c.id, c);
+        for (const fc of fsCamps) {
+          if (!fc || !fc.id || deletedIds.has(fc.id)) continue;
+          const existing = byId.get(fc.id);
+          if (!existing) {
+            byId.set(fc.id, fc);
+          } else {
+            const eTime = existing.updatedAt ? Date.parse(existing.updatedAt) || 0 : 0;
+            const fTime = fc.updatedAt ? Date.parse(fc.updatedAt) || 0 : 0;
+            const primary = fTime >= eTime ? fc : existing;
+            const secondary = fTime >= eTime ? existing : fc;
+            byId.set(fc.id, {
+              ...secondary,
+              ...primary,
+              coverImage: primary.coverImage || secondary.coverImage || '',
+              videoUrl: primary.videoUrl || (eTime === fTime ? secondary.videoUrl : undefined),
+            });
           }
-          finalCamps = Array.from(byId.values());
         }
-      } catch {}
+        finalCamps = Array.from(byId.values());
+      }
       if (getActiveTenantId() !== newTenantId) return;
-      if (Array.isArray(camps)) {
-        setCampaigns(finalCamps);
-        saveCampaigns(finalCamps, newTenantId, false);
+      if (finalCamps.length === 0 && deletedIds.size === 0) {
+        finalCamps = getStoredCampaigns(newTenantId);
+      }
+      const contribsToUse =
+        fsContribs && fsContribs.length > 0
+          ? fsContribs
+          : getStoredCampaignContributions(newTenantId);
+      if (fsContribs && fsContribs.length > 0) {
+        setCampaignContributions(fsContribs);
+        saveCampaignContributions(fsContribs, newTenantId);
+      }
+      if (finalCamps.length > 0 || deletedIds.size > 0) {
+        const recalculated = recalculateCampaignsFromContributions(finalCamps, contribsToUse, false);
+        setCampaigns(recalculated);
+        saveCampaigns(recalculated, newTenantId, false);
       }
     }).catch(() => {});
 
@@ -1500,6 +1579,10 @@ export default function App() {
         assoc?.country || newSettings.country
       );
       addToast('success', `تم الدخول إلى لوحة تحكم «${assocName}» بصلاحيات الأدمن الرئيسي بنجاح.`);
+    } else if (newTenantId === 'portal') {
+      setLoggedInMember(null);
+      setActiveTab('home');
+      setRole('member');
     } else {
       const all = getAllTenants();
       const assoc = all.find((t) => t.id === newTenantId) || targetTenant;
@@ -1514,7 +1597,13 @@ export default function App() {
       let resolvedMember: Member | null = null;
       if (storedMemberId) {
         const mems = getStoredMembers(newTenantId);
-        resolvedMember = mems.find((x) => x.id === storedMemberId && x.status === 'active') || null;
+        resolvedMember =
+          mems.find(
+            (x) =>
+              x.id === storedMemberId &&
+              x.status === 'active' &&
+              (!x.tenantId || x.tenantId === newTenantId)
+          ) || null;
       }
 
       if (resolvedMember) {
@@ -1652,6 +1741,10 @@ export default function App() {
     } catch {}
     setActiveTenantId('portal');
     setActiveTenantIdState('portal');
+    setLoggedInMember(null);
+    setIsMemberAuthOpen(false);
+    setIsMemberRegistrationOpen(false);
+    setActiveTab('home');
     setIsDonationsPageOpenInPortal(true);
     setIsMasterAdminOpen(false);
     setReturnToDonations(true);
@@ -1671,6 +1764,10 @@ export default function App() {
     } catch {}
     setActiveTenantId('portal');
     setActiveTenantIdState('portal');
+    setLoggedInMember(null);
+    setIsMemberAuthOpen(false);
+    setIsMemberRegistrationOpen(false);
+    setActiveTab('home');
     setIsDonationsPageOpenInPortal(false);
     setIsMasterAdminOpen(false);
     setIsMasterAdminAuthModalOpen(false);
@@ -1699,44 +1796,17 @@ export default function App() {
       return;
     }
 
-    // 1. If authenticated as a Member (منخرط): direct strictly to the public interface of their association without any admin privileges
+    // 1. Block member login attempts via Main Portal / AssociationLoginModal
     if (userRole === 'member' || (!session && member)) {
-      clearCurrentAdminSession(freshTenant.id);
-      saveTenantData(TENANT_DATA_KEYS.CURRENT_ADMIN_SESSION, null, freshTenant.id);
-      setCurrentAdminSession(null);
-      setRole('member');
-      saveData(KEYS.ROLE, 'member');
-
-      if (member) {
-        saveLoggedInMemberId(member.id, freshTenant.id);
-        const existingMems = getStoredMembers(freshTenant.id);
-        const nextMems = existingMems.some((m) => m.id === member.id)
-          ? existingMems.map((m) => (m.id === member.id ? member : m))
-          : [member, ...existingMems];
-        saveMembers(nextMems, freshTenant.id, false);
+      if (freshTenant?.id) {
+        clearLoggedInMemberId(freshTenant.id);
+        clearTenantAuthToken(freshTenant.id);
       }
-
-      switchTenant(freshTenant.id, false, freshTenant);
-      if (member) {
-        setLoggedInMember(member);
-      }
-      setCurrentAdminSession(null);
-      setRole('member');
-      setActiveTab('home');
-
-      if (member) {
-        const updatedLogs = addAuditLog(
-          'login',
-          'member',
-          `تسجيل دخول المنخرط إلى واجهة الجمعية: ${member.fullName} (${member.memberCode})`,
-          member.fullName,
-          undefined,
-          undefined,
-          freshTenant.id
-        );
-        setAuditLogs(updatedLogs);
-        addToast('success', `مرحبًا بك يا ${member.fullName}! تم توجيهك إلى الواجهة العامة لـ «${freshTenant.name}».`);
-      }
+      setLoggedInMember(null);
+      addToast(
+        'error',
+        'عذراً، لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية. يرجى الدخول إلى واجهة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».'
+      );
       return;
     }
 
@@ -1812,10 +1882,17 @@ export default function App() {
   }, [isMemberRegistrationOpen, activeTenantId]);
 
   const [loggedInMember, setLoggedInMember] = useState<Member | null>(() => {
-    const storedId = getStoredLoggedInMemberId();
+    const initialTenant = resolveTenantIdFromUrl();
+    if (!initialTenant || initialTenant === 'portal') return null;
+    const storedId = getStoredLoggedInMemberId(initialTenant);
     if (!storedId) return null;
-    const initialMembers = getStoredMembers();
-    const found = initialMembers.find((m) => m.id === storedId && m.status === 'active');
+    const initialMembers = getStoredMembers(initialTenant);
+    const found = initialMembers.find(
+      (m) =>
+        m.id === storedId &&
+        m.status === 'active' &&
+        (!m.tenantId || m.tenantId === initialTenant)
+    );
     return found || null;
   });
 
@@ -1824,15 +1901,36 @@ export default function App() {
     (loggedInMember && loggedInMember.status === 'active')
   );
 
-  // Keep loggedInMember synced with members list updates
+  // Keep loggedInMember synced with members list updates & enforce strict portal/tenant isolation
   useEffect(() => {
-    const cleanTenant =
-      !activeTenantId || activeTenantId === 'portal'
-        ? MASTER_TEMPLATE_TENANT_ID
-        : activeTenantId;
+    if (!activeTenantId || activeTenantId === 'portal') {
+      if (loggedInMember) {
+        setLoggedInMember(null);
+      }
+      if (isMemberAuthOpen) {
+        setIsMemberAuthOpen(false);
+      }
+      if (activeTab === 'my-account') {
+        setActiveTab('home');
+      }
+      return;
+    }
+
+    const cleanTenant = activeTenantId;
 
     if (loggedInMember) {
-      const refreshed = members.find((m) => m.id === loggedInMember.id);
+      if (loggedInMember.tenantId && loggedInMember.tenantId !== cleanTenant) {
+        setLoggedInMember(null);
+        clearLoggedInMemberId(cleanTenant);
+        clearTenantAuthToken(cleanTenant);
+        if (activeTab === 'my-account') {
+          setActiveTab('home');
+        }
+        return;
+      }
+      const refreshed = members.find(
+        (m) => m.id === loggedInMember.id && (!m.tenantId || m.tenantId === cleanTenant)
+      );
       if (refreshed && refreshed.status === 'active') {
         setLoggedInMember(refreshed);
       } else if (refreshed && refreshed.status !== 'active') {
@@ -1849,7 +1947,12 @@ export default function App() {
     } else if (!currentAdminSession && members.length > 0) {
       const storedId = getStoredLoggedInMemberId(cleanTenant);
       if (storedId) {
-        const found = members.find((m) => m.id === storedId && m.status === 'active');
+        const found = members.find(
+          (m) =>
+            m.id === storedId &&
+            m.status === 'active' &&
+            (!m.tenantId || m.tenantId === cleanTenant)
+        );
         if (found) {
           setLoggedInMember(found);
         }
@@ -1858,7 +1961,8 @@ export default function App() {
   }, [members, activeTenantId]);
 
   // System-level Authorization & Direct-URL Guard:
-  // Strictly prevent any Member or non-admin from accessing the Admin Control Panel via direct URL (?tab=admin, ?admin=true, #admin) or state
+  // Strictly prevent any Member or non-admin from accessing the Admin Control Panel,
+  // and prevent accessing member-only routes/modals on the Main Platform Portal.
   useEffect(() => {
     const cleanUrlAdminParams = () => {
       if (typeof window === 'undefined') return;
@@ -1882,6 +1986,36 @@ export default function App() {
         }
       } catch {}
     };
+
+    const cleanPortalMemberParams = () => {
+      if (typeof window === 'undefined') return;
+      try {
+        const url = new URL(window.location.href);
+        let modified = false;
+        if (url.searchParams.get('tab') === 'my-account') {
+          url.searchParams.delete('tab');
+          modified = true;
+        }
+        if (url.searchParams.has('memberLogin')) {
+          url.searchParams.delete('memberLogin');
+          modified = true;
+        }
+        if (url.hash && url.hash.toLowerCase().includes('my-account')) {
+          url.hash = '';
+          modified = true;
+        }
+        if (modified) {
+          window.history.replaceState({}, '', url.toString());
+        }
+      } catch {}
+    };
+
+    if (!activeTenantId || activeTenantId === 'portal') {
+      if (loggedInMember) setLoggedInMember(null);
+      if (isMemberAuthOpen) setIsMemberAuthOpen(false);
+      if (activeTab === 'my-account') setActiveTab('home');
+      cleanPortalMemberParams();
+    }
 
     const hasValidAdminAccess =
       !loggedInMember &&
@@ -1913,10 +2047,18 @@ export default function App() {
 
         // Sync active route with browser Back / Forward navigation
         const targetTenantFromUrl = resolveTenantIdFromUrl();
+        if (targetTenantFromUrl === 'portal' && requestedTab === 'my-account') {
+          cleanPortalMemberParams();
+          setActiveTab('home');
+        }
         if (targetTenantFromUrl !== activeTenantId) {
           if (targetTenantFromUrl === 'portal') {
             setActiveTenantId('portal');
             setActiveTenantIdState('portal');
+            setLoggedInMember(null);
+            setIsMemberAuthOpen(false);
+            setIsMemberRegistrationOpen(false);
+            setActiveTab('home');
             setIsMasterAdminOpen(false);
             setIsDonationsPageOpenInPortal(params.get('donations') === 'true');
           } else {
@@ -1932,7 +2074,7 @@ export default function App() {
       window.removeEventListener('popstate', handlePopStateOrHashChange);
       window.removeEventListener('hashchange', handlePopStateOrHashChange);
     };
-  }, [activeTab, role, currentAdminSession, loggedInMember, activeTenantId, subAdmins]);
+  }, [activeTab, role, currentAdminSession, loggedInMember, activeTenantId, subAdmins, isMemberAuthOpen]);
 
   // Keep browser tab title accurately synced with SYOMAX official brand and active view
   useEffect(() => {
@@ -1947,6 +2089,10 @@ export default function App() {
   }, [activeTenantId, currentTenant?.name]);
 
   const handleSelectTab = (tab: string) => {
+    if (tab === 'my-account' && (!activeTenantId || activeTenantId === 'portal')) {
+      setActiveTab('home');
+      return;
+    }
     const hasValidAdminAccess =
       !loggedInMember &&
       isValidAdminSessionForTenant(currentAdminSession, role, activeTenantId, subAdmins);
@@ -2040,8 +2186,13 @@ export default function App() {
         setActivities(liveActivities);
       },
       onCampaigns: (liveCampaigns) => {
-        saveData(getScopedKey(KEYS.CAMPAIGNS, cleanTenant), liveCampaigns);
-        setCampaigns(liveCampaigns);
+        const deletedIds = new Set(getDeletedCampaignIds(cleanTenant));
+        const filtered = (liveCampaigns || []).filter((c) => c && c.id && !deletedIds.has(c.id));
+        if (filtered.length === 0 && deletedIds.size === 0) return;
+        const contribs = getStoredCampaignContributions(cleanTenant);
+        const recalculated = recalculateCampaignsFromContributions(filtered, contribs, false);
+        saveCampaigns(recalculated, cleanTenant, false);
+        setCampaigns(recalculated);
       },
       onMembers: (liveMembers) => {
         saveData(getScopedKey(KEYS.MEMBERS, cleanTenant), liveMembers);
@@ -3260,8 +3411,26 @@ export default function App() {
 
   // ---------------- MEMBER ACCOUNT & AUTH HANDLERS ----------------
   const handleMemberLogin = (member: Member, targetTenant?: AssociationTenant) => {
-    const targetTenantId =
-      targetTenant?.id || (activeTenantId && activeTenantId !== 'portal' ? activeTenantId : MASTER_TEMPLATE_TENANT_ID);
+    if (!activeTenantId || activeTenantId === 'portal') {
+      addToast(
+        'error',
+        'عذراً، لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية. يرجى الدخول إلى واجهة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».'
+      );
+      return;
+    }
+
+    if (
+      (targetTenant?.id && targetTenant.id !== activeTenantId) ||
+      (member.tenantId && member.tenantId !== activeTenantId)
+    ) {
+      addToast(
+        'error',
+        'عذراً، هذا الحساب مسجل لدى جمعية أخرى ولا يمكنك تسجيل الدخول إلا عبر واجهة الجمعية التي انخرطت فيها.'
+      );
+      return;
+    }
+
+    const targetTenantId = activeTenantId;
 
     // 1. Strictly revoke/clear any admin session or admin role so a member never gets admin privileges
     clearCurrentAdminSession(targetTenantId);
@@ -3270,22 +3439,18 @@ export default function App() {
     setRole('member');
     saveData(KEYS.ROLE, 'member');
 
-    // 2. Update member record and save member session for their association
-    const targetMembersList =
-      targetTenantId === activeTenantId ? members : getStoredMembers(targetTenantId);
-    const updatedMembers = targetMembersList.some((m) => m.id === member.id)
-      ? targetMembersList.map((m) => (m.id === member.id ? member : m))
-      : [member, ...targetMembersList];
+    // 2. Update member record and save member session strictly for the current association
+    const scopedMember: Member = {
+      ...member,
+      tenantId: member.tenantId || targetTenantId,
+    };
+    const updatedMembers = members.some((m) => m.id === scopedMember.id)
+      ? members.map((m) => (m.id === scopedMember.id ? scopedMember : m))
+      : [scopedMember, ...members];
     saveMembers(updatedMembers, targetTenantId, false);
-    saveLoggedInMemberId(member.id, targetTenantId);
-
-    if (targetTenant && targetTenant.id !== activeTenantId) {
-      switchTenant(targetTenant.id, false, targetTenant);
-    } else {
-      setMembers(updatedMembers);
-    }
-
-    setLoggedInMember(member);
+    saveLoggedInMemberId(scopedMember.id, targetTenantId);
+    setMembers(updatedMembers);
+    setLoggedInMember(scopedMember);
     setIsMemberAuthOpen(false);
     // Direct the member to the general public interface of the association they belong to
     setActiveTab('home');
@@ -3293,15 +3458,13 @@ export default function App() {
     const updatedLogs = addAuditLog(
       'login',
       'member',
-      `تسجيل دخول المنخرط: ${member.fullName} (${member.memberCode})`,
-      member.fullName,
+      `تسجيل دخول المنخرط: ${scopedMember.fullName} (${scopedMember.memberCode})`,
+      scopedMember.fullName,
       undefined,
       undefined,
       targetTenantId
     );
-    if (targetTenantId === activeTenantId) {
-      setAuditLogs(updatedLogs);
-    }
+    setAuditLogs(updatedLogs);
 
     try {
       confetti({
@@ -3312,7 +3475,7 @@ export default function App() {
     } catch (e) {}
 
     const assocName = targetTenant?.name || currentTenant.name;
-    addToast('success', `مرحبًا بك يا ${member.fullName} في واجهة «${assocName}»!`);
+    addToast('success', `مرحبًا بك يا ${scopedMember.fullName} في واجهة «${assocName}»!`);
   };
 
   const handleMemberRegistrationSuccess = async (newMember: Member, plainPassword?: string) => {
@@ -3400,7 +3563,9 @@ export default function App() {
     if (newMember.status === 'active') {
       const loginIdentifier = newMember.username || newMember.phone || newMember.memberCode;
       if (loginIdentifier && plainPassword) {
-        await authenticatePlatformAccount(loginIdentifier, plainPassword, cleanTenant).catch(() => null);
+        await authenticatePlatformAccount(loginIdentifier, plainPassword, cleanTenant, {
+          loginContext: 'association_member',
+        }).catch(() => null);
       }
 
       // Log the approved active member in and direct to the association's general public interface
@@ -4788,7 +4953,7 @@ export default function App() {
                   className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-all shadow-sm flex items-center gap-2 cursor-pointer"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>{tr('تسجيل دخول المنخرطين')}</span>
+                  <span>{tr('تسجيل الدخول كمنخرط')}</span>
                 </button>
                 <button
                   onClick={() => {
@@ -4878,7 +5043,7 @@ export default function App() {
                       className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-all shadow-sm flex items-center gap-2 cursor-pointer"
                     >
                       <UserCheck className="w-4 h-4" />
-                      <span>{tr('تسجيل دخول المنخرطين')}</span>
+                      <span>{tr('تسجيل الدخول كمنخرط')}</span>
                     </button>
                     <button
                       onClick={() => {
@@ -4953,7 +5118,7 @@ export default function App() {
                   className="px-5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-sm transition-all flex items-center gap-2 cursor-pointer"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>{tr('تسجيل دخول المنخرطين')}</span>
+                  <span>{tr('تسجيل الدخول كمنخرط')}</span>
                 </button>
                 <button
                   onClick={() => {
@@ -4999,7 +5164,7 @@ export default function App() {
                   className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-all shadow-sm flex items-center gap-2 cursor-pointer"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>{tr('تسجيل دخول المنخرطين')}</span>
+                  <span>{tr('تسجيل الدخول كمنخرط')}</span>
                 </button>
                 <button
                   onClick={() => {
@@ -5207,7 +5372,7 @@ export default function App() {
                 onClick={() => setIsMemberAuthOpen(true)}
                 className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-all cursor-pointer"
               >
-                {tr('تسجيل دخول المنخرط')}
+                {tr('تسجيل الدخول كمنخرط')}
               </button>
               <button
                 onClick={() => setIsMemberRegistrationOpen(true)}
@@ -5434,74 +5599,12 @@ export default function App() {
 
       {/* Member Authentication & Login Modal */}
       <MemberAuthModal
-        isOpen={isMemberAuthOpen}
+        isOpen={isMemberAuthOpen && activeTenantId !== 'portal'}
         onClose={() => setIsMemberAuthOpen(false)}
         onLoginSuccess={handleMemberLogin}
-        onAdminLoginSuccess={(session, targetTenant) => {
-          if (targetTenant && targetTenant.id && targetTenant.id !== currentTenant.id) {
-            handleAssociationLoginSuccess(targetTenant, session, 'admin');
-            return;
-          }
-          const effectiveTenantId =
-            !activeTenantId || activeTenantId === 'portal'
-              ? currentTenant?.id || 'tenant_nour'
-              : activeTenantId;
-          setLoggedInMember(null);
-          clearLoggedInMemberId(effectiveTenantId);
-          setRole('admin');
-          saveData(KEYS.ROLE, 'admin');
-          const isSecondary = session?.type === 'sub_admin' || session?.role === 'secondary_admin';
-          const adminSess: CurrentAdminSession = {
-            ...session,
-            type: isSecondary ? 'sub_admin' : 'super_admin',
-            role: isSecondary ? 'secondary_admin' : 'main_admin',
-            tenantId: session.tenantId || effectiveTenantId,
-            isMasterPlatformAdmin: false,
-          };
-
-          if (isSecondary && (adminSess.id || adminSess.subAdmin)) {
-            const currentStored = getStoredSubAdmins(effectiveTenantId);
-            const baseList = currentStored.length >= subAdmins.length ? currentStored : subAdmins;
-            const hasMatch = baseList.some((a) => a.id === adminSess.id);
-            const updatedAdmins = hasMatch
-              ? baseList.map((a) =>
-                  a.id === adminSess.id
-                    ? { ...a, ...(adminSess.subAdmin || {}), lastLoginAt: new Date().toISOString() }
-                    : a
-                )
-              : adminSess.subAdmin
-                ? [{ ...adminSess.subAdmin, lastLoginAt: new Date().toISOString() }, ...baseList]
-                : baseList;
-            setSubAdmins(updatedAdmins);
-            saveSubAdmins(updatedAdmins, false, effectiveTenantId);
-          }
-
-          setCurrentAdminSession(adminSess);
-          saveCurrentAdminSession(adminSess, effectiveTenantId);
-          saveTenantData(TENANT_DATA_KEYS.CURRENT_ADMIN_SESSION, adminSess, effectiveTenantId);
-          setIsMemberAuthOpen(false);
-          setActiveTab('admin');
-
-          const updatedLogs = addAuditLog(
-            'login',
-            'auth',
-            `تسجيل الدخول إلى لوحة التحكم الإدارية: ${adminSess.fullName} (${isSecondary ? 'أدمن من الدرجة الثانية' : 'الأدمن الرئيسي'})`,
-            adminSess.fullName,
-            adminSess.type,
-            adminSess.phone
-          );
-          setAuditLogs(updatedLogs);
-
-          if (isSecondary) {
-            addToast('success', `مرحبًا بك يا ${adminSess.fullName}! تم تسجيل الدخول كأدمن من الدرجة الثانية.`);
-          } else {
-            addToast('success', 'مرحبًا بك! تم تسجيل الدخول كأدمن رئيسي (Super Admin) بصلاحيات كاملة.');
-          }
-        }}
         members={members}
-        subAdmins={subAdmins}
         lang={lang}
-        activeTenantId={!activeTenantId || activeTenantId === 'portal' ? (currentTenant?.id || MASTER_TEMPLATE_TENANT_ID) : activeTenantId}
+        activeTenantId={activeTenantId}
         onOpenRegisterModal={() => setIsMemberRegistrationOpen(true)}
       />
 

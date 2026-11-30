@@ -1,5 +1,26 @@
 {
-  "campaigns": [],
+  "campaigns": [
+    {
+      "associationId": "tenant_atlas",
+      "tenantId": "tenant_atlas",
+      "coverImage": "https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=1200&q=80",
+      "collectedAmount": 0,
+      "id": "camp-1793707576484-bj5v",
+      "isVisibleOnStore": true,
+      "status": "active",
+      "updatedAt": "2026-11-03T12:06:16.484Z",
+      "title": "حملة أطلس لدعم الأرامل",
+      "endDate": "",
+      "targetProject": "كفالة الأرامل والأيتام",
+      "description": "",
+      "progressPercentage": 0,
+      "targetAmount": 40000,
+      "allowOverfunding": true,
+      "createdAt": "2026-11-03T12:06:16.484Z",
+      "startDate": "2026-11-03",
+      "videoUrl": "https://vimeo.com/76979871"
+    }
+  ],
   "contributions": [],
   "contributionTypes": [
     {
@@ -83,5 +104,6 @@
     15000,
     20000
   ],
-  "lastUpdated": "2026-11-03T12:06:27.416Z"
+  "deletedCampaignIds": [],
+  "lastUpdated": "2026-11-30T11:12:03.407Z"
 }

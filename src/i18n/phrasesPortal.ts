@@ -73,9 +73,9 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Accéder à votre plateforme',
     en: 'Sign In to Your Platform',
   },
-  'تصفح واجهة التطبيق (النموذج المعتمد)': {
-    fr: 'Explorer l’interface (Modèle certifié)',
-    en: 'Explore App Interface (Certified Model)',
+  'تصفح واجهة القالب (النموذج المعتمد)': {
+    fr: 'Explorer l’interface du modèle (Modèle certifié)',
+    en: 'Explore Template Interface (Certified Model)',
   },
   'نظام مستقل لكل جمعية • Multi-Tenant & Multi-User Architecture': {
     fr: 'Système indépendant par association • Architecture Multi-Tenant & Multi-User',
@@ -215,9 +215,9 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Faire un don',
     en: 'Donate Now',
   },
-  'زيارة وتصفح المنصة (النموذج المعتمد)': {
-    fr: 'Visiter la plateforme (Modèle certifié)',
-    en: 'Visit Platform (Certified Model)',
+  'زيارة وتصفح القالب (النموذج المعتمد)': {
+    fr: 'Visiter et parcourir le modèle (Modèle certifié)',
+    en: 'Visit & Browse Template (Certified Model)',
   },
   'زيارة وتصفح المنصة': {
     fr: 'Visiter la plateforme',
@@ -851,6 +851,14 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Cet espace est réservé aux membres de l’association. Veuillez vous connecter ou soumettre une demande d’adhésion.',
     en: 'This space is reserved for association members. Please sign in or submit a new membership application.',
   },
+  'تسجيل الدخول كمنخرط': {
+    fr: 'Connexion Adhérent',
+    en: 'Member Login',
+  },
+  'دخول كمنخرط': {
+    fr: 'Adhérent',
+    en: 'Member Login',
+  },
   'تسجيل دخول المنخرط': {
     fr: 'Connexion Membre',
     en: 'Member Sign In',
@@ -858,6 +866,34 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
   'تسجيل دخول المنخرطين': {
     fr: 'Connexion Membres',
     en: 'Member Login',
+  },
+  '(خاص بمسؤولي وإدارة الجمعية فقط)': {
+    fr: '(Réservé aux administrateurs de l’association uniquement)',
+    en: '(Association administrators & management only)',
+  },
+  'أدخل اسم المستخدم وكلمة المرور الخاصين بحساب مدير الجمعية أو الإدارة للدخول إلى لوحة التحكم. (دخول المنخرطين يتم حصرياً من داخل صفحة جمعيتهم عبر زر «تسجيل الدخول كمنخرط»).': {
+    fr: 'Entrez l’identifiant et le mot de passe du compte administrateur de l’association. (Les adhérents doivent se connecter depuis la page de leur association via « Connexion Adhérent »).',
+    en: 'Enter your association administrator username and password to access the dashboard. (Members must sign in inside their association page via "Member Login").',
+  },
+  'عذراً، لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية. يرجى الدخول إلى صفحة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».': {
+    fr: 'Désolé, les adhérents ne peuvent pas se connecter depuis le portail principal. Veuillez ouvrir la page de votre association et cliquer sur « Connexion Adhérent ».',
+    en: 'Sorry, members cannot log in from the main platform portal. Please open your association page and click "Member Login".',
+  },
+  'عذراً، لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية. يرجى الدخول إلى واجهة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».': {
+    fr: 'Désolé, les adhérents ne peuvent pas se connecter depuis le portail principal. Veuillez ouvrir la page de votre association et cliquer sur « Connexion Adhérent ».',
+    en: 'Sorry, members cannot log in from the main platform portal. Please open your association page and click "Member Login".',
+  },
+  'عذراً، هذا المدخل مخصص للإدارة فقط. لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية؛ يرجى الدخول إلى واجهة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».': {
+    fr: 'Désolé, cet accès est réservé à l’administration. Les adhérents doivent se connecter uniquement depuis leur association via « Connexion Adhérent ».',
+    en: 'Sorry, this portal login is for administration only. Members must log in exclusively inside their association via "Member Login".',
+  },
+  'عذراً، هذا الحساب مسجل لدى جمعية أخرى ولا يمكنك تسجيل الدخول إلا عبر واجهة الجمعية التي انخرطت فيها.': {
+    fr: 'Désolé, ce compte appartient à une autre association. Vous ne pouvez vous connecter que depuis l’interface de votre association.',
+    en: 'Sorry, this account is registered with another association. You can only log in from your own association interface.',
+  },
+  'عذراً، هذا الحساب غير تابع لهذه الجمعية أو غير مخصص لدخول المنخرطين هنا.': {
+    fr: 'Désolé, ce compte n’appartient pas à cette association ou n’est pas autorisé ici.',
+    en: 'Sorry, this account does not belong to this association or is not authorized for member login here.',
   },
   'تسجيل منخرط جديد': {
     fr: 'Nouvelle adhésion',

@@ -238,11 +238,13 @@ export function sanitizePublicOwner<T extends Record<string, any>>(owner: T): T 
 }
 
 export type AuthTokenRole = 'member' | 'admin' | 'sub_admin' | 'master_super_admin';
+export type AuthLoginOrigin = 'association_member' | 'association_admin' | 'main_portal_admin';
 
 export interface AuthSessionPayload {
   role: AuthTokenRole;
   tenantId: string;
   subjectId: string;
+  loginOrigin?: AuthLoginOrigin;
   iat: number;
   exp: number;
 }
@@ -270,7 +272,7 @@ function fromBase64Url(b64u: string): Buffer {
 }
 
 export function signAuthSessionToken(
-  claims: { role: AuthTokenRole; tenantId: string; subjectId: string },
+  claims: { role: AuthTokenRole; tenantId: string; subjectId: string; loginOrigin?: AuthLoginOrigin },
   ttlMs: number = 7 * 24 * 60 * 60 * 1000
 ): string {
   const now = Date.now();
@@ -278,6 +280,7 @@ export function signAuthSessionToken(
     role: claims.role,
     tenantId: String(claims.tenantId || '*').trim() || '*',
     subjectId: String(claims.subjectId || '').trim(),
+    ...(claims.loginOrigin ? { loginOrigin: claims.loginOrigin } : {}),
     iat: now,
     exp: now + ttlMs,
   };
@@ -319,6 +322,15 @@ export function verifyAuthSessionToken(token?: string | null): AuthSessionPayloa
       decoded.role !== 'master_super_admin'
     ) {
       return null;
+    }
+    if (decoded.role === 'member') {
+      const cleanTenant = String(decoded.tenantId || '').trim();
+      if (!cleanTenant || cleanTenant === '*' || cleanTenant === 'portal') {
+        return null;
+      }
+      if (decoded.loginOrigin && decoded.loginOrigin !== 'association_member') {
+        return null;
+      }
     }
     return decoded;
   } catch {

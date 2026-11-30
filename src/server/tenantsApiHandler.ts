@@ -970,7 +970,26 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       const identifier = String(body.loginIdentifier || body.identifier || body.username || '').trim();
       const password = String(body.password || '').trim();
       const expectedTenantId = String(body.tenantId || '').trim();
+      const loginContext = String(body.loginContext || '').trim();
       const isPinOnly = Boolean(body.pinOnly) && !identifier && Boolean(expectedTenantId);
+
+      const isMemberLoginPath = loginContext === 'association_member';
+      const isMainPortalOrAdminOnly =
+        Boolean(body.adminOnly) ||
+        loginContext === 'main_portal' ||
+        loginContext === 'association_admin' ||
+        !expectedTenantId ||
+        expectedTenantId === 'portal';
+
+      // Block member login attempts from Main Portal or without an explicit association tenantId
+      if (isMemberLoginPath && (!expectedTenantId || expectedTenantId === 'portal')) {
+        return sendJson(res, 403, {
+          success: false,
+          errorCode: 'MEMBER_PORTAL_LOGIN_BLOCKED',
+          error:
+            'عذراً، لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية. يرجى الدخول إلى صفحة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».',
+        });
+      }
 
       if ((!identifier && !isPinOnly) || !password) {
         return sendJson(res, 400, {
@@ -1027,8 +1046,11 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         }
       };
 
+      const adminLoginOrigin =
+        expectedTenantId && expectedTenantId !== 'portal' ? 'association_admin' : 'main_portal_admin';
+
       // Mode A: Password/PIN-only login scoped strictly to an active association (AdminAuthModal without username)
-      if (isPinOnly && expectedTenantId) {
+      if (!isMemberLoginPath && isPinOnly && expectedTenantId && expectedTenantId !== 'portal') {
         const targetTenant = tenants.find((t) => t && t.id === expectedTenantId);
         if (!targetTenant) {
           return sendJson(res, 404, {
@@ -1087,6 +1109,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           role: 'admin',
           tenantId: safeTenant.id,
           subjectId: safeOwner.id,
+          loginOrigin: 'association_admin',
         });
         const session = {
           type: 'super_admin',
@@ -1113,259 +1136,257 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
       const isPhoneQuery = /\d{5,}/.test(identifier.replace(/[\s\-\(\)\.]/g, ''));
       const normUsernameQuery = normalizeOwnerUsername(identifier);
+      const scopedAdminTenantId =
+        expectedTenantId && expectedTenantId !== 'portal' ? expectedTenantId : '';
 
-      // 1. Search Association Owners strictly against their authoritative username
-      // CRITICAL: If tenant.ownerUsername exists, it is the single source of truth — stale owner.username is NEVER matched!
       interface CandidatePair {
         owner: any;
         tenant: any;
         exactUsernameMatch: boolean;
       }
       const candidates: CandidatePair[] = [];
-      const seenTenantIds = new Set<string>();
-
-      for (const t of tenants) {
-        if (!t || !t.id) continue;
-        const linkedOwner = owners.find(
-          (o) => o && (o.id === t.ownerId || o.tenantId === t.id)
-        );
-        const authoritativeUsername =
-          (typeof t.ownerUsername === 'string' && t.ownerUsername.trim()) ||
-          (typeof linkedOwner?.username === 'string' && linkedOwner.username.trim()) ||
-          '';
-
-        if (normUsernameQuery && authoritativeUsername && normalizeOwnerUsername(authoritativeUsername) === normUsernameQuery) {
-          seenTenantIds.add(t.id);
-          const effectiveOwner = linkedOwner
-            ? { ...linkedOwner, username: authoritativeUsername }
-            : {
-                id: t.ownerId || `owner_${t.id}`,
-                username: authoritativeUsername,
-                fullName: t.ownerName || 'مدير الجمعية',
-                phone: t.ownerPhone || '',
-                passwordHash: t.passwordHash || t.ownerPasswordHash || '',
-                passwordSalt: t.passwordSalt || t.ownerPasswordSalt || '',
-                hasCustomPassword: Boolean(t.hasCustomPassword || t.passwordHash || authoritativeUsername),
-                tenantId: t.id,
-                status: 'active',
-                createdAt: t.createdAt || new Date().toISOString(),
-              };
-          candidates.push({
-            owner: effectiveOwner,
-            tenant: t,
-            exactUsernameMatch: true,
-          });
-        }
-      }
-
-      if (candidates.length > 0) {
-        // Prioritize active/expected tenant first, then newest updatedAt
-        candidates.sort((a, b) => {
-          if (expectedTenantId) {
-            const aMatch = a.tenant.id === expectedTenantId;
-            const bMatch = b.tenant.id === expectedTenantId;
-            if (aMatch !== bMatch) return aMatch ? -1 : 1;
-          }
-          const timeA = new Date(a.tenant.updatedAt || a.tenant.createdAt || 0).getTime();
-          const timeB = new Date(b.tenant.updatedAt || b.tenant.createdAt || 0).getTime();
-          return timeB - timeA;
-        });
-
-        let verifiedCandidate: CandidatePair | undefined;
-        let verifiedNeedsUpgrade = false;
-
-        for (const c of candidates) {
-          const check = verifyOwnerPasswordServer(password, c.owner, c.tenant);
-          if (check.valid) {
-            verifiedCandidate = c;
-            verifiedNeedsUpgrade = check.needsUpgrade || !c.tenant.passwordHash;
-            break;
-          }
-        }
-
-        // Legacy one-time migration ONLY if candidate has NO hash in Cloud Firestore or disk yet
-        if (!verifiedCandidate) {
-          for (const c of candidates) {
-            const hasAnyHash = Boolean(
-              c.tenant.passwordHash || c.tenant.ownerPasswordHash || c.owner.passwordHash
-            );
-            if (!hasAnyHash) {
-              try {
-                const cloudSettings = await getDocFromFirebaseServer<any>('settings', c.tenant.id);
-                const cloudPin = String(cloudSettings?.adminPin || '').trim();
-                if (cloudPin && password === cloudPin) {
-                  verifiedCandidate = c;
-                  verifiedNeedsUpgrade = true;
-                  break;
-                }
-              } catch {}
-            }
-          }
-        }
-
-        if (verifiedCandidate) {
-          const { owner: matchedOwner, tenant } = verifiedCandidate;
-
-          // Strict tenant isolation when logging in from inside a specific association's page
-          if (expectedTenantId && tenant.id !== expectedTenantId) {
-            return sendJson(res, 403, {
-              success: false,
-              errorCode: 'TENANT_MISMATCH',
-              error: `عذراً، هذا الحساب مرتبط بـ «${tenant.name}» ولا يُسمح له بالدخول إلى لوحة تحكم جمعية أخرى.`,
-            });
-          }
-
-          if (matchedOwner.status === 'inactive') {
-            return sendJson(res, 403, {
-              success: false,
-              errorCode: 'INACTIVE',
-              error: 'هذا الحساب الإداري معطل حالياً. يرجى التواصل مع إدارة المنصة.',
-            });
-          }
-
-          if (verifiedNeedsUpgrade) {
-            await persistUpgradedScryptCredentials(tenant, matchedOwner, password);
-          }
-
-          const safeTenant = sanitizePublicTenant(tenant);
-          const safeOwner = sanitizePublicOwner(matchedOwner);
-
-          const authToken = signAuthSessionToken({
-            role: 'admin',
-            tenantId: safeTenant.id,
-            subjectId: safeOwner.id,
-          });
-          const session = {
-            type: 'super_admin',
-            role: 'main_admin',
-            id: safeOwner.id,
-            ...(safeTenant.ownerUsername || safeOwner.username
-              ? { username: safeTenant.ownerUsername || safeOwner.username }
-              : {}),
-            fullName: safeOwner.fullName,
-            phone: safeOwner.phone,
-            tenantId: safeTenant.id,
-            isMasterPlatformAdmin: false,
-            token: authToken,
-          };
-
-          return sendJson(res, 200, {
-            success: true,
-            role: 'admin',
-            owner: safeOwner,
-            tenant: safeTenant,
-            session,
-            authToken,
-            message: `مرحباً بك مجدداً يا ${safeOwner.fullName}! جاري توجيهك إلى منصة «${safeTenant.name}»...`,
-          });
-        }
-      }
-
-      // 2. Search Sub-Admins in subadmins_database.json, per-tenant records, and Cloud Firestore
       let hadSubAdminIdentifierMatch = false;
-      const collectAllSubAdmins = (): Array<{ sub: any; tenantId: string }> => {
-        const list: Array<{ sub: any; tenantId: string }> = [];
-        try {
-          const subDb = loadSubAdminsDatabase();
-          const subAdminsList = Array.isArray(subDb?.subAdmins) ? subDb.subAdmins : [];
-          for (const s of subAdminsList) {
-            if (s && s.id) {
-              list.push({ sub: s, tenantId: s.tenantId || 'tenant_nour' });
-            }
-          }
-        } catch {}
+
+      // 1 & 2: Admin / Owner / Sub-Admin login is ONLY permitted via Main Portal or Admin login paths (never via Member login modal)
+      if (!isMemberLoginPath) {
         for (const t of tenants) {
           if (!t || !t.id) continue;
-          try {
-            const rec = readTenantRecordsFromDisk(t.id);
-            if (Array.isArray(rec.subAdmins)) {
-              for (const s of rec.subAdmins) {
-                if (s && s.id && !list.some((item) => item.sub.id === s.id)) {
-                  list.push({ sub: s, tenantId: s.tenantId || t.id });
-                }
+          const linkedOwner = owners.find(
+            (o) => o && (o.id === t.ownerId || o.tenantId === t.id)
+          );
+          const authoritativeUsername =
+            (typeof t.ownerUsername === 'string' && t.ownerUsername.trim()) ||
+            (typeof linkedOwner?.username === 'string' && linkedOwner.username.trim()) ||
+            '';
+
+          if (normUsernameQuery && authoritativeUsername && normalizeOwnerUsername(authoritativeUsername) === normUsernameQuery) {
+            const effectiveOwner = linkedOwner
+              ? { ...linkedOwner, username: authoritativeUsername }
+              : {
+                  id: t.ownerId || `owner_${t.id}`,
+                  username: authoritativeUsername,
+                  fullName: t.ownerName || 'مدير الجمعية',
+                  phone: t.ownerPhone || '',
+                  passwordHash: t.passwordHash || t.ownerPasswordHash || '',
+                  passwordSalt: t.passwordSalt || t.ownerPasswordSalt || '',
+                  hasCustomPassword: Boolean(t.hasCustomPassword || t.passwordHash || authoritativeUsername),
+                  tenantId: t.id,
+                  status: 'active',
+                  createdAt: t.createdAt || new Date().toISOString(),
+                };
+            candidates.push({
+              owner: effectiveOwner,
+              tenant: t,
+              exactUsernameMatch: true,
+            });
+          }
+        }
+
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => {
+            if (scopedAdminTenantId) {
+              const aMatch = a.tenant.id === scopedAdminTenantId;
+              const bMatch = b.tenant.id === scopedAdminTenantId;
+              if (aMatch !== bMatch) return aMatch ? -1 : 1;
+            }
+            const timeA = new Date(a.tenant.updatedAt || a.tenant.createdAt || 0).getTime();
+            const timeB = new Date(b.tenant.updatedAt || b.tenant.createdAt || 0).getTime();
+            return timeB - timeA;
+          });
+
+          let verifiedCandidate: CandidatePair | undefined;
+          let verifiedNeedsUpgrade = false;
+
+          for (const c of candidates) {
+            const check = verifyOwnerPasswordServer(password, c.owner, c.tenant);
+            if (check.valid) {
+              verifiedCandidate = c;
+              verifiedNeedsUpgrade = check.needsUpgrade || !c.tenant.passwordHash;
+              break;
+            }
+          }
+
+          // Legacy one-time migration ONLY if candidate has NO hash in Cloud Firestore or disk yet
+          if (!verifiedCandidate) {
+            for (const c of candidates) {
+              const hasAnyHash = Boolean(
+                c.tenant.passwordHash || c.tenant.ownerPasswordHash || c.owner.passwordHash
+              );
+              if (!hasAnyHash) {
+                try {
+                  const cloudSettings = await getDocFromFirebaseServer<any>('settings', c.tenant.id);
+                  const cloudPin = String(cloudSettings?.adminPin || '').trim();
+                  if (cloudPin && password === cloudPin) {
+                    verifiedCandidate = c;
+                    verifiedNeedsUpgrade = true;
+                    break;
+                  }
+                } catch {}
               }
             }
-          } catch {}
-        }
-        return list;
-      };
+          }
 
-      const doesSubAdminMatchIdentifier = (sub: any): boolean => {
-        if (!sub) return false;
-        if (normUsernameQuery && sub.username && normalizeOwnerUsername(sub.username) === normUsernameQuery) {
-          return true;
-        }
-        if (isPhoneQuery && sub.phone && phonesMatch(sub.phone, identifier)) {
-          return true;
-        }
-        return false;
-      };
+          if (verifiedCandidate) {
+            const { owner: matchedOwner, tenant } = verifiedCandidate;
 
-      let allSubAdminsToSearch = collectAllSubAdmins();
-      if (!allSubAdminsToSearch.some(({ sub }) => doesSubAdminMatchIdentifier(sub))) {
-        await hydrateSubAdminsFromFirestore().catch(() => {});
-        allSubAdminsToSearch = collectAllSubAdmins();
-      }
-
-      for (const { sub: matchedSubAdmin, tenantId: subTenantId } of allSubAdminsToSearch) {
-        if (doesSubAdminMatchIdentifier(matchedSubAdmin)) {
-          hadSubAdminIdentifierMatch = true;
-          const subCheck = verifyOwnerPasswordServer(password, matchedSubAdmin);
-          if (subCheck.valid) {
-            if (expectedTenantId && subTenantId && subTenantId !== expectedTenantId) {
+            // Strict tenant isolation when logging in from inside a specific association's page
+            if (scopedAdminTenantId && tenant.id !== scopedAdminTenantId) {
               return sendJson(res, 403, {
                 success: false,
                 errorCode: 'TENANT_MISMATCH',
-                error: 'عذراً، هذا الحساب الإداري مرتبط بجمعية أخرى مستقلة.',
+                error: `عذراً، هذا الحساب مرتبط بـ «${tenant.name}» ولا يُسمح له بالدخول إلى لوحة تحكم جمعية أخرى.`,
               });
             }
-            if (matchedSubAdmin.status !== 'active') {
+
+            if (matchedOwner.status === 'inactive') {
               return sendJson(res, 403, {
                 success: false,
                 errorCode: 'INACTIVE',
-                error: 'تم تعطيل هذا الحساب الإداري من طرف الأدمن الرئيسي. لا يمكنك تسجيل الدخول.',
+                error: 'هذا الحساب الإداري معطل حالياً. يرجى التواصل مع إدارة المنصة.',
               });
             }
-            const tenant = tenants.find((t) => t.id === subTenantId) || tenants[0];
+
+            if (verifiedNeedsUpgrade) {
+              await persistUpgradedScryptCredentials(tenant, matchedOwner, password);
+            }
+
+            const safeTenant = sanitizePublicTenant(tenant);
+            const safeOwner = sanitizePublicOwner(matchedOwner);
+
             const authToken = signAuthSessionToken({
-              role: 'sub_admin',
-              tenantId: tenant?.id || subTenantId,
-              subjectId: matchedSubAdmin.id,
+              role: 'admin',
+              tenantId: safeTenant.id,
+              subjectId: safeOwner.id,
+              loginOrigin: adminLoginOrigin,
             });
+            const session = {
+              type: 'super_admin',
+              role: 'main_admin',
+              id: safeOwner.id,
+              ...(safeTenant.ownerUsername || safeOwner.username
+                ? { username: safeTenant.ownerUsername || safeOwner.username }
+                : {}),
+              fullName: safeOwner.fullName,
+              phone: safeOwner.phone,
+              tenantId: safeTenant.id,
+              isMasterPlatformAdmin: false,
+              token: authToken,
+            };
+
             return sendJson(res, 200, {
               success: true,
               role: 'admin',
-              subAdmin: matchedSubAdmin,
-              tenant: sanitizePublicTenant(tenant),
+              owner: safeOwner,
+              tenant: safeTenant,
+              session,
               authToken,
-              session: {
-                type: 'sub_admin',
-                role: 'secondary_admin',
-                id: matchedSubAdmin.id,
-                username: matchedSubAdmin.username,
-                fullName: matchedSubAdmin.fullName,
-                phone: matchedSubAdmin.phone,
-                tenantId: tenant?.id,
-                subAdmin: matchedSubAdmin,
-                token: authToken,
-              },
+              message: `مرحباً بك مجدداً يا ${safeOwner.fullName}! جاري توجيهك إلى منصة «${safeTenant.name}»...`,
             });
+          }
+        }
+
+        // 2. Search Sub-Admins in subadmins_database.json, per-tenant records, and Cloud Firestore
+        const collectAllSubAdmins = (): Array<{ sub: any; tenantId: string }> => {
+          const list: Array<{ sub: any; tenantId: string }> = [];
+          try {
+            const subDb = loadSubAdminsDatabase();
+            const subAdminsList = Array.isArray(subDb?.subAdmins) ? subDb.subAdmins : [];
+            for (const s of subAdminsList) {
+              if (s && s.id) {
+                list.push({ sub: s, tenantId: s.tenantId || 'tenant_nour' });
+              }
+            }
+          } catch {}
+          for (const t of tenants) {
+            if (!t || !t.id) continue;
+            try {
+              const rec = readTenantRecordsFromDisk(t.id);
+              if (Array.isArray(rec.subAdmins)) {
+                for (const s of rec.subAdmins) {
+                  if (s && s.id && !list.some((item) => item.sub.id === s.id)) {
+                    list.push({ sub: s, tenantId: s.tenantId || t.id });
+                  }
+                }
+              }
+            } catch {}
+          }
+          return list;
+        };
+
+        const doesSubAdminMatchIdentifier = (sub: any): boolean => {
+          if (!sub) return false;
+          if (normUsernameQuery && sub.username && normalizeOwnerUsername(sub.username) === normUsernameQuery) {
+            return true;
+          }
+          if (isPhoneQuery && sub.phone && phonesMatch(sub.phone, identifier)) {
+            return true;
+          }
+          return false;
+        };
+
+        let allSubAdminsToSearch = collectAllSubAdmins();
+        if (!allSubAdminsToSearch.some(({ sub }) => doesSubAdminMatchIdentifier(sub))) {
+          await hydrateSubAdminsFromFirestore().catch(() => {});
+          allSubAdminsToSearch = collectAllSubAdmins();
+        }
+
+        for (const { sub: matchedSubAdmin, tenantId: subTenantId } of allSubAdminsToSearch) {
+          if (doesSubAdminMatchIdentifier(matchedSubAdmin)) {
+            hadSubAdminIdentifierMatch = true;
+            const subCheck = verifyOwnerPasswordServer(password, matchedSubAdmin);
+            if (subCheck.valid) {
+              if (scopedAdminTenantId && subTenantId && subTenantId !== scopedAdminTenantId) {
+                return sendJson(res, 403, {
+                  success: false,
+                  errorCode: 'TENANT_MISMATCH',
+                  error: 'عذراً، هذا الحساب الإداري مرتبط بجمعية أخرى مستقلة.',
+                });
+              }
+              if (matchedSubAdmin.status !== 'active') {
+                return sendJson(res, 403, {
+                  success: false,
+                  errorCode: 'INACTIVE',
+                  error: 'تم تعطيل هذا الحساب الإداري من طرف الأدمن الرئيسي. لا يمكنك تسجيل الدخول.',
+                });
+              }
+              const tenant = tenants.find((t) => t.id === subTenantId) || tenants[0];
+              const authToken = signAuthSessionToken({
+                role: 'sub_admin',
+                tenantId: tenant?.id || subTenantId,
+                subjectId: matchedSubAdmin.id,
+                loginOrigin: adminLoginOrigin,
+              });
+              return sendJson(res, 200, {
+                success: true,
+                role: 'admin',
+                subAdmin: matchedSubAdmin,
+                tenant: sanitizePublicTenant(tenant),
+                authToken,
+                session: {
+                  type: 'sub_admin',
+                  role: 'secondary_admin',
+                  id: matchedSubAdmin.id,
+                  username: matchedSubAdmin.username,
+                  fullName: matchedSubAdmin.fullName,
+                  phone: matchedSubAdmin.phone,
+                  tenantId: tenant?.id,
+                  subAdmin: matchedSubAdmin,
+                  token: authToken,
+                },
+              });
+            }
           }
         }
       }
 
-      // 3. Search Association Members across all tenants (strictly when not an admin-only modal login)
-      if (!body.adminOnly) {
-        interface MemberCandidate {
-          member: any;
-          tenant: any;
-        }
-        const memberCandidates: MemberCandidate[] = [];
-        const cleanIdLower = identifier.toLowerCase();
-
-        for (const t of tenants) {
-          if (!t || !t.id) continue;
-          if (expectedTenantId && t.id !== expectedTenantId) continue;
+      // 3. Association Member Authentication:
+      //    - Strictly requires loginContext === 'association_member' AND a concrete non-portal expectedTenantId.
+      //    - Main Portal / admin-only logins NEVER authenticate members; if a member tries from Main Portal, return 403 MEMBER_PORTAL_LOGIN_BLOCKED.
+      const cleanIdLower = identifier.toLowerCase();
+      const findMembersMatchingIdentifier = async (tenantList: any[]) => {
+        const list: Array<{ member: any; tenant: any }> = [];
+        for (const t of tenantList) {
+          if (!t || !t.id || t.id === 'portal') continue;
           try {
             let rec = readTenantRecordsFromDisk(t.id);
             let membersList = Array.isArray(rec.members) ? rec.members : [];
@@ -1388,28 +1409,67 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                   (Boolean(normUsernameQuery) && normalizeOwnerUsername(m.username) === normUsernameQuery));
 
               if (matchByUsername) {
-                memberCandidates.push({ member: m, tenant: t });
+                list.push({ member: m, tenant: t });
               }
             }
           } catch {}
         }
+        return list;
+      };
 
-        if (memberCandidates.length > 0) {
-          const verifiedMemberCand = memberCandidates.find((mc) => verifyMemberPasswordServer(password, mc.member));
+      if (isMainPortalOrAdminOnly && !isMemberLoginPath) {
+        if (candidates.length === 0 && !hadSubAdminIdentifierMatch) {
+          const portalBlockedMemberMatches = await findMembersMatchingIdentifier(tenants);
+          if (portalBlockedMemberMatches.length > 0) {
+            return sendJson(res, 403, {
+              success: false,
+              errorCode: 'MEMBER_PORTAL_LOGIN_BLOCKED',
+              error:
+                'عذراً، هذا المدخل مخصص للإدارة فقط. لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية؛ يرجى الدخول إلى واجهة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».',
+            });
+          }
+        }
+      } else if (isMemberLoginPath && expectedTenantId && expectedTenantId !== 'portal') {
+        const targetTenant = tenants.find((t) => t && t.id === expectedTenantId);
+        if (!targetTenant) {
+          return sendJson(res, 404, {
+            success: false,
+            errorCode: 'USER_NOT_FOUND',
+            error: 'لم يتم العثور على الجمعية المطلوبة.',
+          });
+        }
+
+        const scopedMemberCandidates = await findMembersMatchingIdentifier([targetTenant]);
+        if (scopedMemberCandidates.length > 0) {
+          const verifiedMemberCand = scopedMemberCandidates.find((mc) =>
+            verifyMemberPasswordServer(password, mc.member)
+          );
 
           if (verifiedMemberCand) {
             const { member: matchedMember, tenant: memberTenant } = verifiedMemberCand;
+
+            // Enforce strict binding between member record and the association being accessed
+            if (matchedMember.tenantId && matchedMember.tenantId !== memberTenant.id) {
+              return sendJson(res, 403, {
+                success: false,
+                errorCode: 'TENANT_MISMATCH',
+                error:
+                  'عذراً، هذا الحساب مسجل لدى جمعية أخرى ولا يمكنك تسجيل الدخول إلا عبر واجهة الجمعية التي انخرطت فيها.',
+              });
+            }
 
             if (matchedMember.status !== 'active') {
               return sendJson(res, 403, {
                 success: false,
                 errorCode: 'INACTIVE',
-                error: 'حسابك غير مفعل حالياً من طرف إدارة الجمعية (حساب معطل أو قيد المراجعة). يرجى مراجعة إدارة الجمعية لتفعيل العضوية.',
+                error:
+                  'حسابك غير مفعل حالياً من طرف إدارة الجمعية (حساب معطل أو قيد المراجعة). يرجى مراجعة إدارة الجمعية لتفعيل العضوية.',
               });
             }
 
             const finalMember = {
               ...matchedMember,
+              tenantId: matchedMember.tenantId || memberTenant.id,
               lastLoginDate: new Date().toISOString(),
             };
             if (!finalMember.passwordHash || !finalMember.passwordSalt) {
@@ -1430,6 +1490,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               role: 'member',
               tenantId: memberTenant.id,
               subjectId: finalMember.id,
+              loginOrigin: 'association_member',
             });
             return sendJson(res, 200, {
               success: true,
@@ -1446,6 +1507,18 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
             success: false,
             errorCode: 'WRONG_PASSWORD',
             error: 'كلمة المرور غير صحيحة. يرجى التحقق وإعادة المحاولة.',
+          });
+        }
+
+        // Not found in the current association: check other associations solely to return a clear TENANT_MISMATCH block
+        const otherTenants = tenants.filter((t) => t && t.id && t.id !== expectedTenantId && t.id !== 'portal');
+        const crossTenantCandidates = await findMembersMatchingIdentifier(otherTenants);
+        if (crossTenantCandidates.some((mc) => verifyMemberPasswordServer(password, mc.member))) {
+          return sendJson(res, 403, {
+            success: false,
+            errorCode: 'TENANT_MISMATCH',
+            error:
+              'عذراً، هذا الحساب مسجل لدى جمعية أخرى ولا يمكنك تسجيل الدخول إلا عبر واجهة الجمعية التي انخرطت فيها.',
           });
         }
       }

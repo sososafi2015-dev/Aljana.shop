@@ -112,10 +112,10 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               <button
                 onClick={onRequestMemberLogin}
                 className="flex flex-col items-center justify-center py-1 px-1.5 rounded-xl transition-all font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
-                title={tr('تسجيل الدخول', lang)}
+                title={tr('تسجيل الدخول كمنخرط', lang)}
               >
                 <UserCheck className="w-5 h-5 text-slate-600" />
-                <span className="text-[10px] mt-0.5 whitespace-nowrap">{tr('دخول', lang)}</span>
+                <span className="text-[10px] mt-0.5 whitespace-nowrap">{tr('دخول كمنخرط', lang)}</span>
               </button>
             )}
           </div>

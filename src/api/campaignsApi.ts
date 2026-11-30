@@ -58,6 +58,7 @@ export async function apiFetchCampaigns(tenantId?: string): Promise<{
   contributionTypes: ContributionTypeConfig[];
 }> {
   const currentTenant = normalizeCampaignTenant(tenantId || getActiveTenantIdFromStorage());
+  const deletedIds = getDeletedCampaignIds(currentTenant);
   try {
     const res = await fetch(`/api/campaigns?tenantId=${encodeURIComponent(currentTenant)}&_t=${Date.now()}`, {
       cache: 'no-store',
@@ -70,25 +71,40 @@ export async function apiFetchCampaigns(tenantId?: string): Promise<{
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.campaigns)) {
-        const deletedIds = getDeletedCampaignIds(currentTenant);
         const cleanCampaigns = data.campaigns.filter((c: any) => c && c.id && !deletedIds.includes(c.id));
-        // Cache locally WITHOUT triggering a Firestore write on a read operation
-        saveCampaigns(cleanCampaigns, currentTenant, false);
-        if (Array.isArray(data.contributionTypes)) {
-          const activeOnly = data.contributionTypes.filter((t: any) => !t.isDeleted);
-          saveContributionTypes(activeOnly, currentTenant);
+        if (cleanCampaigns.length > 0) {
+          // Cache locally WITHOUT triggering a Firestore write on a read operation
+          saveCampaigns(cleanCampaigns, currentTenant, false);
+          if (Array.isArray(data.contributionTypes)) {
+            const activeOnly = data.contributionTypes.filter((t: any) => !t.isDeleted);
+            saveContributionTypes(activeOnly, currentTenant);
+          }
+          const activeTypes = Array.isArray(data.contributionTypes)
+            ? data.contributionTypes.filter((t: any) => !t.isDeleted)
+            : getStoredContributionTypes(currentTenant);
+          return {
+            campaigns: cleanCampaigns,
+            contributionTypes: activeTypes,
+          };
         }
-        const activeTypes = Array.isArray(data.contributionTypes)
-          ? data.contributionTypes.filter((t: any) => !t.isDeleted)
-          : getStoredContributionTypes(currentTenant);
-        return {
-          campaigns: cleanCampaigns,
-          contributionTypes: activeTypes,
-        };
       }
     }
   } catch (err) {
-    console.warn('[CampaignsAPI] Server fetch failed, falling back to local data:', err);
+    console.warn('[CampaignsAPI] Server fetch failed, checking Firestore fallback:', err);
+  }
+
+  try {
+    const fsCampaigns = await firestoreSyncService.fetchCampaignsFromFirestore(currentTenant);
+    const cleanFs = (fsCampaigns || []).filter((c: any) => c && c.id && !deletedIds.includes(c.id));
+    if (cleanFs.length > 0) {
+      saveCampaigns(cleanFs, currentTenant, false);
+      return {
+        campaigns: cleanFs,
+        contributionTypes: getStoredContributionTypes(currentTenant),
+      };
+    }
+  } catch (fsErr) {
+    console.warn('[CampaignsAPI] Firestore fetch fallback notice:', fsErr);
   }
 
   return {
@@ -454,10 +470,16 @@ export async function apiFetchContributions(params?: {
       }
     }
   } catch (err) {
-    console.warn('[CampaignsAPI] Fallback fetching contributions locally:', err);
+    console.warn('[CampaignsAPI] Server fetch contributions failed, checking Firestore fallback:', err);
   }
 
-  let local = getStoredCampaignContributions(activeTenant);
+  let local: CampaignContribution[] = [];
+  try {
+    local = await firestoreSyncService.fetchCampaignContributionsFromFirestore(activeTenant);
+  } catch {}
+  if (!local || local.length === 0) {
+    local = getStoredCampaignContributions(activeTenant);
+  }
   if (params?.campaignId && params.campaignId !== 'all') {
     local = local.filter((c) => c.campaignId === params.campaignId);
   }
@@ -672,8 +694,9 @@ export async function apiDeleteContribution(
   contributionId: string,
   session: CurrentAdminSession | null
 ): Promise<{ success: boolean; error?: string }> {
+  const activeTenant = normalizeCampaignTenant((session as any)?.tenantId || getActiveTenantIdFromStorage());
   try {
-    const res = await fetch(`/api/campaigns/contributions/${contributionId}`, {
+    const res = await fetch(`/api/campaigns/contributions/${contributionId}?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'DELETE',
       headers: {
         ...getAdminHeader(session),
@@ -681,24 +704,26 @@ export async function apiDeleteContribution(
     });
     const data = await res.json();
     if (data.success) {
-      const current = getStoredCampaignContributions();
+      const current = getStoredCampaignContributions(activeTenant);
       const updated = current.map((c) =>
         c.id === contributionId
           ? { ...c, status: 'unpaid' as const, isNegative: true, amountSign: '-' as const }
           : c
       );
-      saveCampaignContributions(updated);
+      saveCampaignContributions(updated, activeTenant, true);
+      firestoreSyncService.syncCampaignContributionsToFirestore(activeTenant, updated).catch(() => {});
       return { success: true };
     }
     return { success: false, error: data.error || 'فشل تحديث حالة المساهمة' };
   } catch (err) {
-    const current = getStoredCampaignContributions();
+    const current = getStoredCampaignContributions(activeTenant);
     const updated = current.map((c) =>
       c.id === contributionId
         ? { ...c, status: 'unpaid' as const, isNegative: true, amountSign: '-' as const }
         : c
     );
-    saveCampaignContributions(updated);
+    saveCampaignContributions(updated, activeTenant, true);
+    firestoreSyncService.syncCampaignContributionsToFirestore(activeTenant, updated).catch(() => {});
     return { success: true };
   }
 }
@@ -1048,6 +1073,9 @@ export const campaignsApi = {
     } catch (e) {
       console.warn('[CampaignsAPI] Failed to sync contributions to server:', e);
     }
+    await firestoreSyncService.syncCampaignContributionsToFirestore(activeTenant, contributions).catch((fsErr) => {
+      console.warn('[CampaignsAPI] Firestore background contributions sync notice:', fsErr);
+    });
   },
   saveContributionTypes: async (types: ContributionTypeConfig[], tenantId?: string) => {
     const activeTenant = normalizeCampaignTenant(tenantId || getActiveTenantIdFromStorage());

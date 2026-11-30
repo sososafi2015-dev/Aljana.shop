@@ -26,10 +26,6 @@ import {
   Wallet,
   Link2,
   ExternalLink,
-  Globe,
-  MapPin,
-  Search,
-  ChevronDown,
   QrCode,
   Download
 } from 'lucide-react';
@@ -51,14 +47,11 @@ import {
   formatFileSize,
 } from '../utils/receiptPicker';
 import {
-  SUPPORTED_PAYMENT_COUNTRIES,
   isPaymentMethodAllowedInCountry,
-  getCountryFlagEmoji
 } from '../data/countriesData';
 import { useCurrency } from '../context/CurrencyContext';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
-import { getLocalizedCountryName } from '../utils/languageEngine';
 import { SmartAmount } from './SmartAmount';
 
 export const PLATFORM_SUPPORT_PRESET_AMOUNTS_MAD: number[] = [
@@ -93,15 +86,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
   const { visitorCountryCode, visitorCountryNameAr, visitorCurrency } = useCurrency();
   const { lang, dir } = useLanguage();
   const [settings, setSettings] = useState<PlatformSupportSettings>(() => getPlatformSupportSettings());
-  const [country, setCountry] = useState<string>(() => {
-    try {
-      return visitorCountryNameAr || localStorage.getItem('aljana_user_country') || 'المغرب';
-    } catch {
-      return visitorCountryNameAr || 'المغرب';
-    }
-  });
-  const [showCountryPicker, setShowCountryPicker] = useState<boolean>(false);
-  const [countrySearchTerm, setCountrySearchTerm] = useState<string>('');
+  const [country, setCountry] = useState<string>(() => visitorCountryNameAr || 'المغرب');
   const [previewQrModal, setPreviewQrModal] = useState<string | null>(null);
   const [currency, setCurrency] = useState<'MAD' | 'USD'>(() =>
     visitorCurrency.code === 'MAD' ? 'MAD' : 'USD'
@@ -204,21 +189,6 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     return list;
   }, [settings, country, lang]);
 
-  // Filter full country list by search term
-  const filteredCountriesList = React.useMemo(() => {
-    if (!countrySearchTerm.trim()) {
-      return SUPPORTED_PAYMENT_COUNTRIES;
-    }
-    const q = countrySearchTerm.trim().toLowerCase();
-    return SUPPORTED_PAYMENT_COUNTRIES.filter(
-      (c) =>
-        c.nameAr.toLowerCase().includes(q) ||
-        c.nameEn.toLowerCase().includes(q) ||
-        getLocalizedCountryName(c.nameAr, 'fr').toLowerCase().includes(q) ||
-        c.id.toLowerCase().includes(q)
-    );
-  }, [countrySearchTerm]);
-
   // Synchronize selectedMethod when availableMethods change
   useEffect(() => {
     if (availableMethods.length > 0) {
@@ -228,22 +198,6 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       }
     }
   }, [availableMethods, selectedMethod]);
-
-  const handleCountryChange = (newCountry: string) => {
-    setCountry(newCountry);
-    try {
-      localStorage.setItem('aljana_user_country', newCountry);
-    } catch (e) {
-      // Ignore localStorage errors
-    }
-    if (newCountry === 'المغرب') {
-      setCurrency('MAD');
-    } else if (currency === 'MAD') {
-      setCurrency('USD');
-    }
-    setShowCountryPicker(false);
-    setCountrySearchTerm('');
-  };
 
   // Listen to live settings changes dispatched from Admin
   useEffect(() => {
@@ -265,11 +219,12 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     setCurrency(visitorCurrency.code === 'MAD' ? 'MAD' : 'USD');
   }, [visitorCountryCode, visitorCountryNameAr, visitorCurrency.code]);
 
-  // Load latest settings whenever modal opens
+  // Load latest settings whenever modal opens and keep detected country synced
   useEffect(() => {
     if (isOpen) {
       const freshSettings = getPlatformSupportSettings();
       setSettings(freshSettings);
+      setCountry(visitorCountryNameAr || 'المغرب');
       setErrorMessage(null);
       setCompletedDonation(null);
 
@@ -282,7 +237,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
         setSelectedAmount(validPresets[0] || 100);
       }
     }
-  }, [isOpen, currency]);
+  }, [isOpen, currency, visitorCountryNameAr]);
 
   if (!isOpen) return null;
 
@@ -534,7 +489,6 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
   };
 
   const currencyShort = currency === 'MAD' ? (lang === 'ar' ? 'درهم' : 'MAD') : 'USD';
-  const activeCountryDisplay = getLocalizedCountryName(country, lang);
 
   return (
     <div
@@ -843,150 +797,19 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                 />
               </div>
 
-              {/* 3. Country Selection & Filtered Payment Methods */}
+              {/* 3. Auto-Filtered Payment Methods by Visitor Country */}
               <div className="space-y-3.5 p-4 rounded-2xl bg-gradient-to-b from-slate-50 to-orange-50/20 border border-slate-200">
-                {/* Country Header & Active Badge */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-200">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
-                      <MapPin className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-black text-slate-900">{tr('تحديد دولتك / بلد الإقامة:', lang)}</span>
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-white border border-orange-300 text-orange-950 shadow-2xs">
-                          <span className="text-sm">{getCountryFlagEmoji(country)}</span>
-                          <span>{activeCountryDisplay}</span>
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {tr('يتم تحديث وعرض طرق الدفع المتاحة في دولتك تلقائياً وفق إعدادات الإدارة', lang)}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 self-start sm:self-auto">
-                    <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold border ${
-                      availableMethods.length > 0 
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200' 
-                        : 'bg-amber-50 text-amber-800 border-amber-200'
-                    }`}>
-                      {availableMethods.length > 0 ? (
-                        <>
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>
-                            {lang === 'fr'
-                              ? `${availableMethods.length} moyens dispos`
-                              : lang === 'en'
-                                ? `${availableMethods.length} methods available`
-                                : `${availableMethods.length} طرق دفع متاحة`}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                          <span>
-                            {lang === 'fr'
-                              ? '0 moyen dispo'
-                              : lang === 'en'
-                                ? '0 methods available'
-                                : '0 طرق دفع متاحة'}
-                          </span>
-                        </>
-                      )}
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowCountryPicker(prev => !prev)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold bg-white hover:bg-orange-50 text-slate-700 hover:text-orange-600 border border-slate-300 cursor-pointer transition-colors shadow-2xs"
-                    >
-                      <Globe className="w-3.5 h-3.5 text-orange-600" />
-                      <span>{showCountryPicker ? tr('إغلاق القائمة', lang) : tr('تغيير الدولة...', lang)}</span>
-                      <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showCountryPicker ? 'rotate-180' : ''}`} />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Popular countries quick chips */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-bold text-slate-600">{tr('اختر دولتك بنقرة واحدة:', lang)}</span>
-                    {country !== 'المغرب' && (
-                      <button
-                        type="button"
-                        onClick={() => handleCountryChange('المغرب')}
-                        className="text-orange-600 hover:underline font-bold cursor-pointer"
-                      >
-                        {tr('العودة إلى المغرب 🇲🇦', lang)}
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {POPULAR_SUPPORT_COUNTRIES.map((c) => {
-                      const isSelected = country === c.nameAr || (country === 'أمريكا' && c.nameAr === 'أمريكا') || (country === 'الولايات المتحدة' && c.nameAr === 'أمريكا');
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => handleCountryChange(c.nameAr)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                            isSelected
-                              ? 'bg-orange-600 text-white shadow-sm ring-2 ring-orange-400/40'
-                              : 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-200'
-                          }`}
-                        >
-                          <span>{c.flag}</span>
-                          <span>{getLocalizedCountryName(c.nameAr, lang)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Full Country Search Dropdown */}
-                {showCountryPicker && (
-                  <div className="p-3 bg-white rounded-2xl border border-orange-200 shadow-md space-y-2.5 animate-fade-in">
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-slate-400 absolute start-3 top-2.5" />
-                      <input
-                        type="text"
-                        placeholder={tr('ابحث بالاسم العربي أو الإنجليزي للدولة...', lang)}
-                        value={countrySearchTerm}
-                        onChange={(e) => setCountrySearchTerm(e.target.value)}
-                        className="w-full ps-9 pe-3 py-1.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-orange-500 bg-slate-50 focus:bg-white"
-                        autoFocus
-                      />
-                    </div>
-                    <div className="max-h-48 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-1 border border-slate-100 rounded-xl">
-                      {filteredCountriesList.map((c) => {
-                        const isSelected = country === c.nameAr;
-                        return (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => handleCountryChange(c.nameAr)}
-                            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs text-start cursor-pointer transition-colors ${
-                              isSelected
-                                ? 'bg-orange-500 text-white font-bold'
-                                : 'bg-slate-50 hover:bg-orange-50 text-slate-700 hover:text-orange-900 border border-slate-100'
-                            }`}
-                          >
-                            <span className="text-sm shrink-0">{c.flag}</span>
-                            <span className="truncate flex-1">{getLocalizedCountryName(c.nameAr, lang)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
                 {/* Methods Grid for Active Country */}
-                <div className="space-y-2 pt-2 border-t border-slate-200">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between flex-wrap gap-1">
                     <label className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                      <span>{tr('طرق الدفع المعتمدة والمتاحة في دولة', lang)}</span>
-                      <span className="text-orange-600 font-bold">{activeCountryDisplay}:</span>
+                      <span>
+                        {lang === 'fr'
+                          ? 'Moyens de paiement disponibles :'
+                          : lang === 'en'
+                            ? 'Available payment methods:'
+                            : 'طرق الدفع المعتمدة والمتاحة:'}
+                      </span>
                     </label>
                     <span className="text-[10px] text-slate-500">
                       {tr('(اختر وسيلة الدفع المناسبة لك)', lang)}
@@ -1000,34 +823,18 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                       </div>
                       <p className="text-xs font-bold text-amber-900">
                         {lang === 'fr'
-                          ? `Aucun moyen de paiement activé pour « ${activeCountryDisplay} » actuellement`
+                          ? 'Aucun moyen de paiement activé actuellement'
                           : lang === 'en'
-                            ? `No payment methods are currently available for "${activeCountryDisplay}"`
-                            : `لا تتوفر طرق دفع مخصصة ومفعلة لدولة «${country}» حالياً`}
+                            ? 'No payment methods are currently available'
+                            : 'لا تتوفر طرق دفع مفعلة حالياً'}
                       </p>
                       <p className="text-[11px] text-slate-600 max-w-md mx-auto">
                         {lang === 'fr'
-                          ? 'L’administrateur configure les moyens selon le pays. Vous pouvez sélectionner un autre pays ou contacter le support.'
+                          ? 'Veuillez réessayer ultérieurement ou contacter le support de la plateforme.'
                           : lang === 'en'
-                            ? 'Payment methods are configured by country. Please try selecting another country or contact platform support.'
-                            : 'قام مسؤول المنصة بتخصيص ظهور طرق الدفع حسب الدولة. يمكنك التبديل إلى دولة أخرى أو التواصل مع إدارة المنصة.'}
+                            ? 'Please try again later or contact platform support.'
+                            : 'يرجى المحاولة لاحقاً أو التواصل مع إدارة المنصة.'}
                       </p>
-                      <div className="pt-1 flex items-center justify-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleCountryChange('المغرب')}
-                          className="px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold cursor-pointer shadow-2xs"
-                        >
-                          {tr('التبديل إلى المغرب 🇲🇦', lang)}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowCountryPicker(true)}
-                          className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold cursor-pointer"
-                        >
-                          {tr('اختيار دولة أخرى 🌍', lang)}
-                        </button>
-                      </div>
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">

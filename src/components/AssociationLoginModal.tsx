@@ -111,21 +111,17 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
     setIsLoading(true);
 
     try {
-      const result = await authenticatePlatformAccount(cleanId, cleanPass);
+      const result = await authenticatePlatformAccount(cleanId, cleanPass, undefined, {
+        adminOnly: true,
+        loginContext: 'main_portal',
+      });
 
-      if (result.success && result.tenant) {
-        if (result.role === 'member' && result.member) {
-          onLoginSuccess(result.tenant, null, 'member', result.member);
-          onClose();
-          return;
-        }
-        if (result.session) {
-          const localizedTenantName = getLocalizedAssociationName(result.tenant, lang);
-          onShowToast(tr(`تم تسجيل الدخول بنجاح! جاري تحويلك لمنصة «${localizedTenantName}»`, lang), 'success');
-          onLoginSuccess(result.tenant, result.session, result.role || 'admin');
-          onClose();
-          return;
-        }
+      if (result.success && result.tenant && result.role !== 'member' && result.session) {
+        const localizedTenantName = getLocalizedAssociationName(result.tenant, lang);
+        onShowToast(tr(`تم تسجيل الدخول بنجاح! جاري تحويلك لمنصة «${localizedTenantName}»`, lang), 'success');
+        onLoginSuccess(result.tenant, result.session, result.role || 'admin');
+        onClose();
+        return;
       }
       setErrorMessage(tr(result.error || 'فشل تسجيل الدخول. يرجى التحقق من صحة البيانات.', lang));
     } catch (err) {
@@ -252,7 +248,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
 
           <p className="text-xs sm:text-sm text-emerald-100/90 mt-3 leading-relaxed relative z-10">
             {mode === 'login'
-              ? tr('أدخل اسم المستخدم وكلمة المرور اللذين حددتهما أثناء إنشاء المنصة للدخول مباشرة إلى حساب مدير الجمعية الخاص بك (أو بيانات المنخرط).', lang)
+              ? tr('أدخل اسم المستخدم وكلمة المرور الخاصين بحساب مدير الجمعية أو الإدارة للدخول إلى لوحة التحكم. (دخول المنخرطين يتم حصرياً من داخل صفحة جمعيتهم عبر زر «تسجيل الدخول كمنخرط»).', lang)
               : tr('أدخل اسم المستخدم أو رقم الهاتف أو الاسم المسجل لجمعيتك لاسترجاع الحساب وتعيين كلمة مرور جديدة.', lang)}
           </p>
         </div>
@@ -281,7 +277,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                     {tr('إدخال اسم المستخدم', lang)}
                   </span>
                   <span className="text-[10px] text-slate-500 font-normal">
-                    {tr('(مدير الجمعية أو المنخرط)', lang)}
+                    {tr('(خاص بمسؤولي وإدارة الجمعية فقط)', lang)}
                   </span>
                 </label>
                 <div className="relative">

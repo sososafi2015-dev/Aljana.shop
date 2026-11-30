@@ -2718,12 +2718,25 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
 
 export const getStoredLoggedInMemberId = (tenantId?: string): string | null => {
   const current = tenantId || getActiveTenantIdFromStorage();
+  if (!current || current === 'portal') {
+    return null;
+  }
   return loadData<string | null>(getScopedKey(KEYS.LOGGED_IN_MEMBER_ID, current), null);
 };
-export const saveLoggedInMemberId = (memberId: string | null, tenantId?: string) => 
-  saveData(getScopedKey(KEYS.LOGGED_IN_MEMBER_ID, tenantId), memberId);
-export const clearLoggedInMemberId = (tenantId?: string) => 
-  localStorage.removeItem(getScopedKey(KEYS.LOGGED_IN_MEMBER_ID, tenantId));
+export const saveLoggedInMemberId = (memberId: string | null, tenantId?: string) => {
+  const current = tenantId || getActiveTenantIdFromStorage();
+  if (!current || current === 'portal') {
+    return;
+  }
+  saveData(getScopedKey(KEYS.LOGGED_IN_MEMBER_ID, current), memberId);
+};
+export const clearLoggedInMemberId = (tenantId?: string) => {
+  const current = tenantId || getActiveTenantIdFromStorage();
+  if (!current || current === 'portal') {
+    return;
+  }
+  localStorage.removeItem(getScopedKey(KEYS.LOGGED_IN_MEMBER_ID, current));
+};
 
 export const getSubAdminsTimestamp = (): number => {
   try {
@@ -2845,31 +2858,40 @@ export const clearCurrentAdminSession = (tenantId?: string) => {
 
 export const recalculateCampaignsFromContributions = (
   campaigns: DonationCampaign[],
-  contributions: CampaignContribution[]
+  contributions: CampaignContribution[],
+  forceZeroIfNoContributions = false
 ): DonationCampaign[] => {
-  return campaigns.map((camp) => {
-    // Filter contributions for this campaign that are financial and actually paid & completed (exclude unpaid, approved/unpaid, pending, rejected, negative)
-    const campContribs = contributions.filter(
-      (c) =>
-        c.campaignId === camp.id &&
-        c.isFinancial &&
-        c.status === 'completed' &&
-        c.isPaid !== false &&
-        c.paymentStatus !== 'unpaid' &&
-        !c.isNegative &&
-        c.amountSign !== '-'
-    );
-    const collected = campContribs.reduce(
-      (sum, c) => sum + (Number(c.amount) || 0),
-      0
-    );
+  const contribsList = Array.isArray(contributions) ? contributions : [];
+  return (campaigns || []).map((camp) => {
+    const hasRecordsForCamp = contribsList.some((c) => c && c.campaignId === camp.id);
+    let collected: number;
+    if (hasRecordsForCamp || forceZeroIfNoContributions) {
+      // Filter contributions for this campaign that are financial and actually paid & completed (exclude unpaid, approved/unpaid, pending, rejected, negative)
+      const campContribs = contribsList.filter(
+        (c) =>
+          c &&
+          c.campaignId === camp.id &&
+          c.isFinancial &&
+          c.status === 'completed' &&
+          c.isPaid !== false &&
+          c.paymentStatus !== 'unpaid' &&
+          !c.isNegative &&
+          c.amountSign !== '-'
+      );
+      collected = campContribs.reduce(
+        (sum, c) => sum + (Number(c.amount) || 0),
+        0
+      );
+    } else {
+      collected = Number(camp.collectedAmount) || 0;
+    }
     const rawPct = camp.targetAmount > 0 ? (collected / camp.targetAmount) * 100 : 0;
     // Calculate progress percentage precisely (rounded to 1 decimal place)
     const progressPercentage = Math.round(rawPct * 10) / 10;
 
     // Automatic status update if completed and not allowed overfunding
     let status = camp.status;
-    if (status === 'active' && collected >= camp.targetAmount && !camp.allowOverfunding) {
+    if (status === 'active' && camp.targetAmount > 0 && collected >= camp.targetAmount && !camp.allowOverfunding) {
       status = 'completed';
     }
 
@@ -2939,14 +2961,22 @@ export const getStoredCampaignContributions = (tenantId?: string): CampaignContr
   });
 };
 
-export const saveCampaignContributions = (contributions: CampaignContribution[], tenantId?: string) => {
+export const saveCampaignContributions = (
+  contributions: CampaignContribution[],
+  tenantId?: string,
+  forceZeroIfNoContributions = false
+) => {
   const rawTenant = tenantId || getActiveTenantIdFromStorage();
   const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
   saveData(getScopedKey(KEYS.CAMPAIGN_CONTRIBUTIONS, current), contributions);
   // Auto-sync campaigns amounts when contributions change without losing custom coverImage/videoUrl
   const isMaster = !current || current === 'tenant_nour' || current === 'portal';
   const currentCampaigns = loadData<DonationCampaign[]>(getScopedKey(KEYS.CAMPAIGNS, current), isMaster ? initialCampaigns : []);
-  const updatedCampaigns = recalculateCampaignsFromContributions(currentCampaigns, contributions);
+  const updatedCampaigns = recalculateCampaignsFromContributions(
+    currentCampaigns,
+    contributions,
+    forceZeroIfNoContributions
+  );
   saveData(getScopedKey(KEYS.CAMPAIGNS, current), updatedCampaigns);
 };
 
@@ -2955,7 +2985,13 @@ export const getStoredCampaigns = (tenantId?: string): DonationCampaign[] => {
   const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
   const isMaster = !current || current === 'tenant_nour' || current === 'portal';
   const initKey = `chayef_tenant_${current}_campaigns_initialized`;
+  const explicitEmptyKey = `chayef_tenant_${current}_campaigns_explicit_empty`;
   const key = getScopedKey(KEYS.CAMPAIGNS, current);
+  const deletedIds = getDeletedCampaignIds(current);
+  const isExplicitlyEmpty =
+    typeof window !== 'undefined' &&
+    localStorage.getItem(explicitEmptyKey) === 'true' &&
+    deletedIds.length > 0;
 
   let loaded: DonationCampaign[] | null = null;
   if (memoryStorageFallback[key]) {
@@ -2981,7 +3017,7 @@ export const getStoredCampaigns = (tenantId?: string): DonationCampaign[] => {
     }
   }
 
-  if (loaded === null || (Array.isArray(loaded) && loaded.length === 0)) {
+  if (loaded === null || (Array.isArray(loaded) && loaded.length === 0 && deletedIds.length === 0 && !isExplicitlyEmpty)) {
     let tenantMeta: any = null;
     if (current && current !== 'tenant_nour' && current !== 'portal') {
       try {
@@ -2996,47 +3032,18 @@ export const getStoredCampaigns = (tenantId?: string): DonationCampaign[] => {
     }
 
     const fallback: DonationCampaign[] = isMaster
-      ? initialCampaigns
-      : [
-          {
-            id: `camp_${current}_1`,
-            title: tenantMeta ? `دعم ومساندة مشاريع ${tenantMeta.name}` : 'مشروع كفالة الأيتام والرعاية الاجتماعية',
-            description: tenantMeta ? `المساهمة في تمويل المشاريع الخيرية والتنموية والأنشطة الإنسانية لـ ${tenantMeta.name}.` : 'مشروع خيري وتنموي يستهدف تقديم الرعاية الاجتماعية والدعم للمستفيدين.',
-            targetProject: 'مشاريع وأنشطة الجمعية الخيرية',
-            targetAmount: 50000,
-            collectedAmount: 0,
-            progressPercentage: 0,
-            coverImage: tenantMeta?.logoUrl || tenantMeta?.bannerImageUrl || 'https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=1200&q=80',
-            startDate: new Date().toISOString().slice(0, 10),
-            endDate: '',
-            status: 'active',
-            allowOverfunding: true,
-            isVisibleOnStore: true,
-            createdAt: new Date().toISOString(),
-            tenantId: current,
-            associationId: current,
-            associationName: tenantMeta?.name || 'الجمعية',
-          },
-          {
-            id: `camp_${current}_2`,
-            title: tenantMeta ? `مبادرة القوافل الإنسانية والإغاثية لـ ${tenantMeta.name}` : 'مبادرة القوافل التضامنية',
-            description: 'توفير المساعدات العاجلة والسلال الغذائية والدعم الميداني للأسر المعوزة والمحتاجين.',
-            targetProject: 'مشاريع القوافل التضامنية والتنموية',
-            targetAmount: 30000,
-            collectedAmount: 0,
-            progressPercentage: 0,
-            coverImage: 'https://images.unsplash.com/photo-1541544741938-0af808871cc0?auto=format&fit=crop&w=1200&q=80',
-            startDate: new Date().toISOString().slice(0, 10),
-            endDate: '',
-            status: 'active',
-            allowOverfunding: true,
-            isVisibleOnStore: true,
-            createdAt: new Date().toISOString(),
-            tenantId: current,
-            associationId: current,
-            associationName: tenantMeta?.name || 'الجمعية',
-          }
-        ];
+      ? [...initialCampaigns]
+      : initialCampaigns.map((camp, idx) => ({
+          ...camp,
+          id: `camp_${current}_${idx + 1}`,
+          collectedAmount: 0,
+          progressPercentage: 0,
+          status: 'active',
+          isVisibleOnStore: true,
+          tenantId: current,
+          associationId: current,
+          associationName: tenantMeta?.name || 'الجمعية',
+        }));
     saveData(key, fallback);
     loaded = fallback;
     if (typeof window !== 'undefined') {
@@ -3046,24 +3053,18 @@ export const getStoredCampaigns = (tenantId?: string): DonationCampaign[] => {
     }
   }
 
-  const deletedIds = getDeletedCampaignIds(current);
   const filtered = (loaded || []).filter((c) => c && c.id && !deletedIds.includes(c.id)).map((c) => ({
     ...c,
     tenantId: c.tenantId && c.tenantId !== 'portal' ? c.tenantId : current,
     associationId: c.associationId && c.associationId !== 'portal' ? c.associationId : current,
   }));
   const contributions = getStoredCampaignContributions(current);
-  return recalculateCampaignsFromContributions(filtered, contributions);
+  return recalculateCampaignsFromContributions(filtered, contributions, false);
 };
 
 export const saveCampaigns = (campaigns: DonationCampaign[], tenantId?: string, syncFirestore = false) => {
   const rawTenant = tenantId || getActiveTenantIdFromStorage();
   const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(`chayef_tenant_${current}_campaigns_initialized`, 'true');
-    } catch {}
-  }
   const deletedIds = getDeletedCampaignIds(current);
   const cleanList = (campaigns || []).filter((c) => c && c.id && !deletedIds.includes(c.id)).map((c) => ({
     ...c,
@@ -3071,7 +3072,18 @@ export const saveCampaigns = (campaigns: DonationCampaign[], tenantId?: string, 
     associationId: current,
   }));
   const contributions = getStoredCampaignContributions(current);
-  const recalculated = recalculateCampaignsFromContributions(cleanList, contributions);
+  const recalculated = recalculateCampaignsFromContributions(cleanList, contributions, false);
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(`chayef_tenant_${current}_campaigns_initialized`, 'true');
+      const explicitEmptyKey = `chayef_tenant_${current}_campaigns_explicit_empty`;
+      if (recalculated.length === 0 && deletedIds.length > 0) {
+        localStorage.setItem(explicitEmptyKey, 'true');
+      } else {
+        localStorage.removeItem(explicitEmptyKey);
+      }
+    } catch {}
+  }
   saveData(getScopedKey(KEYS.CAMPAIGNS, current), recalculated);
   if (syncFirestore) {
     firestoreSyncService.syncCampaignsToFirestore(current, recalculated, deletedIds).catch((err) => {

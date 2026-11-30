@@ -18,6 +18,7 @@ import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
 } from './firebaseServerStorage';
+import { extractBearerTokenFromHeaders, verifyAuthSessionToken } from './authCrypto';
 
 const pollsCloudReconcileCache = new Map<string, number>();
 const POLLS_RECONCILE_TTL_MS = 2000;
@@ -376,6 +377,15 @@ export async function handlePollsApi(
   const voteMatch = cleanPath.match(/^\/api\/polls\/([^/]+)\/vote$/);
   if (method === 'POST' && (voteMatch || cleanPath === '/api/polls/vote')) {
     try {
+      const rawRequestedTenant = String(headerTenant || queryTenant || '').trim();
+      if (rawRequestedTenant === 'portal') {
+        sendJson(res, 403, {
+          success: false,
+          error: 'لا يمكن التصويت من واجهة المنصة الرئيسية. يرجى الدخول إلى الجمعية أولاً.',
+        });
+        return true;
+      }
+
       const body = await readLargeJsonBody(req);
       const pollId = voteMatch ? decodeURIComponent(voteMatch[1]).trim() : String(body?.pollId || '').trim();
       const memberId = String(body?.memberId || body?.voterSession?.memberId || '').trim();
@@ -383,6 +393,34 @@ export async function handlePollsApi(
       const memberName = String(body?.memberName || body?.voterSession?.memberName || 'منخرط').trim();
       const rawChoice = body?.choice || body?.optionId;
       const choice: VoteChoice = rawChoice === 'against' ? 'against' : 'for';
+
+      const rawToken = extractBearerTokenFromHeaders(req.headers);
+      if (rawToken) {
+        const tokenPayload = verifyAuthSessionToken(rawToken);
+        if (!tokenPayload) {
+          sendJson(res, 401, { success: false, error: 'انتهت صلاحية الجلسة. يرجى إعادة تسجيل الدخول.' });
+          return true;
+        }
+        if (tokenPayload.role === 'member') {
+          if (
+            tokenPayload.tenantId !== tenantId ||
+            tokenPayload.subjectId !== memberId ||
+            (tokenPayload.loginOrigin && tokenPayload.loginOrigin !== 'association_member')
+          ) {
+            sendJson(res, 403, {
+              success: false,
+              error: 'غير مصرح لك بالتصويت نيابةً عن عضو آخر أو خارج الجمعية المسجل بها.',
+            });
+            return true;
+          }
+        } else if (tokenPayload.role !== 'master_super_admin' && tokenPayload.tenantId !== tenantId) {
+          sendJson(res, 403, {
+            success: false,
+            error: 'غير مصرح بالتصويت خارج نطاق الجمعية.',
+          });
+          return true;
+        }
+      }
 
       if (!pollId || !memberId) {
         sendJson(res, 400, { success: false, error: 'بيانات التصويت غير مكتملة.' });

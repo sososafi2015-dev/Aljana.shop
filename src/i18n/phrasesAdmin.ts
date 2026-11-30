@@ -237,6 +237,7 @@ export const PHRASES_ADMIN: Record<string, PhraseEntry> = {
     en: 'This section is available only to association members. Please register or sign in to view board members.',
   },
   'انخرط الآن': { fr: 'Adhérer maintenant', en: 'Join Now' },
+  'تسجيل الدخول كمنخرط': { fr: 'Connexion Adhérent', en: 'Member Login' },
   'تسجيل دخول المنخرطين': { fr: 'Connexion Adhérent', en: 'Member Login' },
   'العودة للواجهة الرئيسية': { fr: 'Retour à l’accueil', en: 'Back to Home' },
   'الهيئة التنفيذية والتدبيرية': { fr: 'Organe exécutif et de direction', en: 'Executive & Management Board' },

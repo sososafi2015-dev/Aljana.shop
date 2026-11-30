@@ -37,7 +37,8 @@ import {
   Poll,
   UIElementConfig,
   SubAdmin,
-  MemberContribution
+  MemberContribution,
+  CampaignContribution
 } from '../types';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
 
@@ -941,6 +942,38 @@ class FirestoreSyncService {
       }
     } catch (err) {
       console.warn('[Firestore] Delete campaign notice:', err);
+    }
+  }
+
+  public async syncCampaignContributionsToFirestore(
+    tenantId: string,
+    contributions: CampaignContribution[]
+  ): Promise<boolean> {
+    return this.syncTenantCollectionWithDeletions('campaign_contributions', tenantId, contributions);
+  }
+
+  public async fetchCampaignContributionsFromFirestore(tenantId: string): Promise<CampaignContribution[]> {
+    try {
+      const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
+      const col = collection(db, 'campaign_contributions');
+      const q = query(col, where('tenantId', '==', cleanTenant));
+      const snap = await getDocs(q);
+      const list: CampaignContribution[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as CampaignContribution;
+        if (data && data.id) {
+          list.push(data);
+        }
+      });
+      list.sort(
+        (a, b) =>
+          new Date(b.createdAt || b.date || 0).getTime() -
+          new Date(a.createdAt || a.date || 0).getTime()
+      );
+      return list;
+    } catch (err) {
+      console.warn('[Firestore] Fetch campaign_contributions error:', err);
+      return [];
     }
   }
 

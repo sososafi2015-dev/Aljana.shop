@@ -27,7 +27,8 @@ import {
   Eye,
   Calculator,
   BookOpen,
-  PenTool
+  PenTool,
+  Briefcase
 } from 'lucide-react';
 import { ActivityItem, Member, FinancialOperation, AssociationSettings, Language, UserRole, UIElementConfig, Poll, PollVote, BoardMember, DonationCampaign, CurrentAdminSession } from '../types';
 import { translations } from '../translations';
@@ -37,6 +38,7 @@ import { CampaignsSection } from './CampaignsSection';
 import { isSectionVisibleForUser, isProofPreviewVisibleForUser } from '../utils/visibilityRules';
 import { DynamicUIElementsSection } from './DynamicUIElements';
 import { FinancialAuditorBackdropSvg } from './FinancialAuditorBackdropSvg';
+import { ExecutiveBoardBackdropSvg } from './ExecutiveBoardBackdropSvg';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
@@ -981,42 +983,118 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
               </div>
             )}
 
-            {/* Gateway 4 */}
+            {/* Gateway 4: أعضاء مكتب الجمعية (الهيئة التنفيذية) */}
             {isBoardGatewayEnabled && (
               <div 
-                className="p-6 rounded-2xl text-white border shadow-md hover:shadow-lg transition-all flex flex-col justify-between group relative overflow-hidden"
-                style={{
-                  background: `linear-gradient(135deg, ${settings.themeColors?.secondaryColor || '#0f172a'} 0%, ${settings.themeColors?.primaryColor || '#047857'} 100%)`,
-                  borderColor: `${settings.themeColors?.primaryColor || '#059669'}50`
-                }}
+                className="p-6 rounded-2xl bg-white border border-slate-200 hover:border-emerald-500 shadow-xs hover:shadow-md transition-all flex flex-col justify-between group store-card"
+                style={{ backgroundColor: settings.themeColors?.cardColor || '#ffffff' }}
               >
-                <div className="space-y-3 relative z-10">
-                  <div className="flex items-center justify-between">
-                    <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/20 text-white flex items-center justify-center group-hover:scale-110 transition-transform">
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div 
+                      className="w-12 h-12 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform"
+                      style={{
+                        backgroundColor: `${settings.themeColors?.primaryColor || '#059669'}20`,
+                        color: settings.themeColors?.primaryColor || '#047857'
+                      }}
+                    >
                       <Award className="w-6 h-6" />
                     </div>
-                    <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[11px] font-mono font-bold border border-white/20">
+                    <span className="text-[11px] font-bold text-emerald-800/90 tabular-nums">
                       {canViewBoardMembers ? `${boardMembers.length} ${tr('أعضاء', lang)}` : tr('للمنخرطين فقط', lang)}
                     </span>
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-white group-hover:text-emerald-200 transition-colors keep-white">
+                    <h3 className="text-base font-bold text-slate-900 group-hover:text-emerald-700 transition-colors store-heading">
                       {getElementTitle('board_members', 'الهيئة التنفيذية والتدبيرية – أعضاء مكتب الجمعية')}
                     </h3>
-                    <p className="text-xs text-slate-200 mt-1 leading-relaxed">
-                      {getElementDesc('board_members', 'الاطلاع على تشكيلة وأعضاء المكتب المسير للجمعية وتوزيع المهام والمسؤوليات الإدارية المنوطة بكل عضو.')}
-                    </p>
+                  </div>
+
+                  {/* Serene Institutional Cover Panel matching Live Transparency Portal Gateway */}
+                  <div className="relative overflow-hidden rounded-2xl border border-emerald-200/75 bg-gradient-to-br from-white via-emerald-50/50 to-orange-50/45 p-4 sm:p-5 min-h-[192px] sm:min-h-[205px] flex flex-col justify-between gap-4 shadow-2xs">
+                    <img
+                      src={transparencyBackdropUrl}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none transition-transform duration-500 group-hover:scale-[1.02]"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-br from-white/75 via-emerald-50/55 to-orange-50/45 pointer-events-none"
+                    />
+                    {/* Integrated Background Illustration: Executive Board & Governance */}
+                    <ExecutiveBoardBackdropSvg
+                      className="absolute bottom-0 end-0 sm:end-1.5 z-[1] w-[168px] h-[138px] sm:w-[200px] sm:h-[164px] md:w-[155px] md:h-[128px] lg:w-[200px] lg:h-[164px] opacity-90 pointer-events-none select-none transition-transform duration-500 group-hover:scale-[1.03]"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className={`absolute inset-0 z-[2] pointer-events-none ${
+                        lang === 'ar'
+                          ? 'bg-gradient-to-l from-white/90 via-white/50 to-transparent'
+                          : 'bg-gradient-to-r from-white/90 via-white/50 to-transparent'
+                      }`}
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-x-0 top-0 z-[3] h-[2px] bg-gradient-to-r from-emerald-500/45 via-orange-400/55 to-emerald-500/40 pointer-events-none"
+                    />
+
+                    {/* Visual Symbols Row: Executive Award, Management Briefcase, Statute Check */}
+                    <div className="relative z-10 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className="w-9 h-9 rounded-xl bg-white/90 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shadow-2xs"
+                          title={tr('الهيئة التنفيذية والتدبيرية', lang)}
+                          aria-label={tr('الهيئة التنفيذية والتدبيرية', lang)}
+                        >
+                          <Award className="w-4 h-4" strokeWidth={1.85} />
+                        </div>
+                        <div
+                          className="w-9 h-9 rounded-xl bg-white/90 border border-sky-200/80 text-sky-700 flex items-center justify-center shadow-2xs"
+                          title={tr('توزيع المهام والمسؤوليات', lang)}
+                          aria-label={tr('توزيع المهام والمسؤوليات', lang)}
+                        >
+                          <Briefcase className="w-4 h-4" strokeWidth={1.85} />
+                        </div>
+                        <div
+                          className="w-9 h-9 rounded-xl bg-white/90 border border-amber-200/80 text-amber-700 flex items-center justify-center shadow-2xs"
+                          title={tr('القانون الأساسي ومحاضر الجموع', lang)}
+                          aria-label={tr('القانون الأساسي ومحاضر الجموع', lang)}
+                        >
+                          <FileCheck className="w-4 h-4" strokeWidth={1.85} />
+                        </div>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={`h-px flex-1 ${
+                          lang === 'ar'
+                            ? 'bg-gradient-to-l from-amber-300/60 via-emerald-300/40 to-transparent'
+                            : 'bg-gradient-to-r from-amber-300/60 via-emerald-300/40 to-transparent'
+                        }`}
+                      />
+                    </div>
+
+                    {/* Clear, Legible Institutional Headings over Cover Background */}
+                    <div className="relative z-10 space-y-1.5">
+                      <h4 className="text-sm sm:text-base font-black text-slate-900 leading-snug tracking-tight">
+                        {tr('أعضاء مكتب الجمعية (الهيئة التنفيذية)', lang)}
+                      </h4>
+                      <p className="text-xs sm:text-[13px] font-bold text-emerald-900/90 leading-relaxed line-clamp-2">
+                        {getElementDesc('board_members', 'الاطلاع على تشكيلة وأعضاء المكتب المسير للجمعية وتوزيع المهام والمسؤوليات الإدارية المنوطة بكل عضو.')}
+                      </p>
+                    </div>
                   </div>
                 </div>
 
-                <div className="pt-4 mt-4 border-t border-white/10 relative z-10">
+                <div className="pt-4 mt-4 border-t border-slate-100">
                   <button
                     onClick={() => setActiveTab('board-members')}
                     id="open-board-members-page-btn"
                     style={{ backgroundColor: settings.themeColors?.buttonColor || settings.themeColors?.primaryColor || '#059669' }}
                     className="w-full py-2.5 px-4 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-xs cursor-pointer btn-store-primary"
                   >
-                    <Award className="w-4 h-4 text-emerald-200" />
                     <span>{tr('الدخول إلى صفحة أعضاء مكتب الجمعية', lang)}</span>
                     {lang === 'ar' ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
                   </button>

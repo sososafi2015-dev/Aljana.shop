@@ -263,12 +263,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
       {visibility.announcementBar && (
         <div className="bg-slate-900 text-slate-300 text-xs py-2 px-4 border-b border-slate-800">
           <div className="max-w-7xl mx-auto flex items-center justify-between">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center">
               <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                 {tr(texts.announcementBadge || 'SaaS Multi-Tenant', lang)}
-              </span>
-              <span className="hidden sm:inline text-slate-300 font-medium">
-                {tr(texts.announcementText || 'المنصة السحابية الموحدة لإدارة الجمعيات بنظام استقلال البيانات التام والصلاحيات المتعددة', lang)}
               </span>
             </div>
 
@@ -498,7 +495,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   className="w-full sm:w-auto px-7 py-4 bg-emerald-600 hover:bg-emerald-500 text-white border-2 border-emerald-400/80 font-black text-sm sm:text-base rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-600/30 active:scale-95"
                 >
                   <LayoutDashboard className="w-5 h-5 text-emerald-200" />
-                  <span>{tr('تصفح واجهة التطبيق (النموذج المعتمد)', lang)}</span>
+                  <span>{tr('تصفح واجهة القالب (النموذج المعتمد)', lang)}</span>
                   <ArrowLeft className="w-4 h-4 ltr:rotate-180" />
                 </button>
               )}
@@ -698,10 +695,6 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     <div className="space-y-3">
                       {/* Pill tags */}
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-300 flex items-center gap-1.5">
-                          <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                          <span>{tr('باقة المنصة: PRO السحابية', lang)}</span>
-                        </span>
                         <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1.5">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
                           <span>{tr('عزل تام لقواعد البيانات', lang)}</span>
@@ -796,18 +789,20 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     </div>
 
                     {/* Prominent CTA Actions */}
-                    <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-                      {/* Back to Platform Home Button */}
-                      <button
-                        type="button"
-                        id="btn-back-to-home-master-card"
-                        onClick={handleScrollToHome}
-                        className="w-full sm:w-auto px-6 py-4 bg-slate-100 hover:bg-emerald-50 active:bg-emerald-100 text-slate-700 hover:text-emerald-800 border border-slate-200 hover:border-emerald-300 font-black text-xs sm:text-sm rounded-2xl transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-xs hover:shadow active:scale-95 group order-2 sm:order-1"
-                        title={tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}
-                      >
-                        <ArrowRight className="w-4 h-4 text-emerald-600 rtl:group-hover:translate-x-0.5 ltr:rotate-180 ltr:group-hover:-translate-x-0.5 transition-transform shrink-0" />
-                        <span>{tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}</span>
-                      </button>
+                    <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-4">
+                      {/* Back to Platform Home Button (مخفي في الواجهة الرئيسية للمنصة فقط دون حذفه من الكود) */}
+                      {false && (
+                        <button
+                          type="button"
+                          id="btn-back-to-home-master-card"
+                          onClick={handleScrollToHome}
+                          className="w-full sm:w-auto px-6 py-4 bg-slate-100 hover:bg-emerald-50 active:bg-emerald-100 text-slate-700 hover:text-emerald-800 border border-slate-200 hover:border-emerald-300 font-black text-xs sm:text-sm rounded-2xl transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-xs hover:shadow active:scale-95 group order-2 sm:order-1"
+                          title={tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}
+                        >
+                          <ArrowRight className="w-4 h-4 text-emerald-600 rtl:group-hover:translate-x-0.5 ltr:rotate-180 ltr:group-hover:-translate-x-0.5 transition-transform shrink-0" />
+                          <span>{tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}</span>
+                        </button>
+                      )}
 
                       {/* Visit & Donate Actions */}
                       <div className="flex flex-col items-stretch sm:items-end gap-1.5 w-full sm:w-auto order-1 sm:order-2">
@@ -827,10 +822,10 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                             type="button"
                             id="btn-visit-master-template-card"
                             onClick={() => onSelectTenant(assoc.id)}
-                            className="w-full sm:w-auto px-8 py-4 bg-gradient-to-r from-amber-600 via-amber-700 to-amber-800 hover:from-amber-500 hover:to-amber-700 text-white font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-amber-700/25 hover:shadow-2xl hover:scale-[1.01] transition-all flex items-center justify-center gap-3 cursor-pointer active:scale-95 group/btn border border-amber-400/40"
+                            className="w-full sm:w-auto px-8 py-4 bg-[#43A047] hover:bg-[#3b8f3f] text-white font-black text-sm sm:text-base rounded-2xl shadow-lg shadow-[#43A047]/25 hover:shadow-xl hover:scale-[1.01] transition-all flex items-center justify-center gap-3 cursor-pointer active:scale-95 group/btn border border-[#43A047]"
                           >
-                            <span>{tr('زيارة وتصفح المنصة (النموذج المعتمد)', lang)}</span>
-                            <ArrowLeft className="w-5 h-5 text-amber-200 rtl:group-hover/btn:-translate-x-1.5 ltr:rotate-180 ltr:group-hover/btn:translate-x-1.5 transition-transform" />
+                            <span>{tr('زيارة وتصفح القالب (النموذج المعتمد)', lang)}</span>
+                            <ArrowLeft className="w-5 h-5 text-white rtl:group-hover/btn:-translate-x-1.5 ltr:rotate-180 ltr:group-hover/btn:translate-x-1.5 transition-transform" />
                           </button>
                         </div>
                         <span className="text-[11px] text-slate-400 text-center sm:text-end font-medium">

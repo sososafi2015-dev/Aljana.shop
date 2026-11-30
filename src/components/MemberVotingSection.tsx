@@ -372,7 +372,7 @@ export const MemberVotingSection: React.FC<MemberVotingSectionProps> = ({
                     className="flex-1 py-2 px-3 rounded-lg bg-white hover:bg-emerald-50 text-emerald-950 font-bold text-[11px] flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
                   >
                     <LogIn className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>{tr('تسجيل دخول الأعضاء', lang)}</span>
+                    <span>{tr('تسجيل الدخول كمنخرط', lang)}</span>
                   </button>
                 )}
                 {onRequestRegisterMember && (

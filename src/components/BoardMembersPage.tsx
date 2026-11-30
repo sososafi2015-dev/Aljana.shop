@@ -24,7 +24,12 @@ import { BoardMember, Member, AssociationSettings, Language, UserRole } from '..
 import { translations } from '../translations';
 import { BackToHomeButton } from './BackToHomeButton';
 import { tr } from '../i18n/tr';
-import { formatLocalizedDate } from '../utils/languageEngine';
+import { formatLocalizedDate, getLocalizedAssociationName } from '../utils/languageEngine';
+
+const transparencyPortalBgUrl = new URL(
+  '../assets/images/transparency_portal_bg_1795520656509.jpg',
+  import.meta.url
+).href;
 
 interface BoardMembersPageProps {
   boardMembers: BoardMember[];
@@ -110,7 +115,7 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
                 className="px-5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-sm transition-all flex items-center gap-2 cursor-pointer"
               >
                 <UserCheck className="w-4 h-4" />
-                <span>{tr('تسجيل دخول المنخرطين', lang)}</span>
+                <span>{tr('تسجيل الدخول كمنخرط', lang)}</span>
               </button>
             )}
             <button
@@ -135,33 +140,52 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
         id="back-to-home-from-board-btn"
       />
 
-      {/* Hero / Header Card */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 text-white p-6 sm:p-8 lg:p-10 shadow-xl">
-        {/* Subtle background glow decorative elements */}
-        <div className="absolute top-0 end-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 start-0 w-80 h-80 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
+      {/* Hero / Header Card matching Live Transparency Portal cover */}
+      <div className="relative overflow-hidden bg-gradient-to-br from-white via-emerald-50/30 to-white p-5 sm:p-7 rounded-3xl border border-slate-200/90 shadow-sm">
+        <img
+          src={transparencyPortalBgUrl}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-br from-white/78 via-emerald-50/68 to-white/75 backdrop-blur-[1px] pointer-events-none"
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-emerald-500/45 via-orange-400/55 to-emerald-500/40 pointer-events-none"
+        />
 
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-3 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-bold">
-              <Award className="w-4 h-4" />
-              <span>{tr('الهيئة التنفيذية والتدبيرية', lang)}</span>
+        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-5">
+          <div className="flex items-start gap-4 max-w-2xl">
+            <div className="p-3.5 rounded-2xl bg-emerald-600 text-white shadow-md shadow-emerald-600/25 flex-shrink-0">
+              <Award className="w-7 h-7" />
             </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-emerald-800 mb-1">
+                <span>{getLocalizedAssociationName(settings, lang) || settings.name}</span>
+                <span aria-hidden="true" className="text-emerald-400">·</span>
+                <span>{tr('الهيئة التنفيذية والتدبيرية', lang)}</span>
+                <span aria-hidden="true" className="text-emerald-400">·</span>
+                <span className="tabular-nums text-slate-600">
+                  {boardMembers.length} {tr('أعضاء مسيرين', lang)}
+                </span>
+              </div>
 
-            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-white flex flex-wrap items-center gap-3">
-              <span>{t.boardMembersTitle || tr('أعضاء مكتب الجمعية', lang)}</span>
-              <span className="text-xs sm:text-sm font-bold px-3 py-1 rounded-xl bg-emerald-500/30 text-emerald-200 border border-emerald-400/30 font-mono">
-                {boardMembers.length} {tr('أعضاء مسيرين', lang)}
-              </span>
-            </h1>
+              <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-slate-900">
+                {t.boardMembersTitle || tr('أعضاء مكتب الجمعية', lang)}
+              </h1>
 
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              {t.boardMembersDesc || tr('تشكيلة المكتب المسير للجمعية وتوزيع المهام والمسؤوليات الإدارية والتنفيذية وفق مقتضيات القانون الأساسي ومحاضر الجموع العامة.', lang)}
-            </p>
+              <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
+                {t.boardMembersDesc || tr('تشكيلة المكتب المسير للجمعية وتوزيع المهام والمسؤوليات الإدارية والتنفيذية وفق مقتضيات القانون الأساسي ومحاضر الجموع العامة.', lang)}
+              </p>
+            </div>
           </div>
 
           {/* Quick Search */}
-          <div className="w-full md:w-80">
+          <div className="w-full md:w-80 shrink-0">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute top-3.5 start-3.5 pointer-events-none" />
               <input
@@ -169,11 +193,11 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={tr('ابحث بالاسم أو المنصب...', lang)}
-                className="w-full bg-white/10 hover:bg-white/15 focus:bg-white text-white focus:text-slate-900 placeholder-slate-400 rounded-2xl py-2.5 px-10 text-xs sm:text-sm border border-white/20 focus:border-emerald-500 outline-hidden transition-all backdrop-blur-xs"
+                className="w-full bg-white/90 hover:bg-white focus:bg-white text-slate-900 placeholder-slate-400 rounded-2xl py-2.5 px-10 text-xs sm:text-sm border border-slate-200 focus:border-emerald-500 outline-hidden transition-all shadow-2xs"
               />
             </div>
             {searchQuery && (
-              <p className="text-[11px] text-slate-300 mt-1.5 px-1">
+              <p className="text-[11px] text-slate-600 font-medium mt-1.5 px-1 tabular-nums">
                 {tr('نتائج البحث:', lang)} {sortedBoardMembers.length} {tr('من أصل', lang)} {boardMembers.length}
               </p>
             )}

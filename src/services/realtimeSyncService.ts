@@ -300,32 +300,112 @@ export function subscribeTenantRealtime(
   if (handlers.onCampaigns) {
     const path = `campaigns[tenantId=${cleanTenant}]`;
     const q = query(collection(db, 'campaigns'), where('tenantId', '==', cleanTenant));
+    const bundleRef = doc(db, 'settings', `${cleanTenant}_campaigns_bundle`);
+
+    let latestCollectionDocs: DonationCampaign[] = [];
+    let latestBundleCampaigns: DonationCampaign[] = [];
+    let latestBundleRemovedIds: string[] = [];
+
+    const seedCovers = new Set([
+      'https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1541544741938-0af808871cc0?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1469571486292-0ba58a3f068b?auto=format&fit=crop&w=1200&q=80',
+    ]);
+
+    const emitMergedCampaigns = () => {
+      const deletedIds = new Set([
+        ...getDeletedCampaignIds(cleanTenant),
+        ...latestBundleRemovedIds,
+      ]);
+      const byId = new Map<string, DonationCampaign>();
+
+      const mergeCandidate = (raw: DonationCampaign) => {
+        if (!raw || !raw.id || deletedIds.has(raw.id)) return;
+        const incoming: DonationCampaign = {
+          ...raw,
+          coverImage: raw.coverImage ? String(raw.coverImage).trim() : '',
+          videoUrl: raw.videoUrl && String(raw.videoUrl).trim() ? String(raw.videoUrl).trim() : undefined,
+          tenantId: cleanTenant,
+          associationId: cleanTenant,
+        };
+        const existing = byId.get(incoming.id);
+        if (!existing) {
+          byId.set(incoming.id, incoming);
+          return;
+        }
+        const exTs = new Date(existing.updatedAt || existing.createdAt || 0).getTime() || 0;
+        const inTs = new Date(incoming.updatedAt || incoming.createdAt || 0).getTime() || 0;
+        const primary = inTs >= exTs ? incoming : existing;
+        const secondary = inTs >= exTs ? existing : incoming;
+        let resolvedCover = primary.coverImage || secondary.coverImage;
+        if (
+          (!resolvedCover || seedCovers.has(resolvedCover)) &&
+          secondary.coverImage &&
+          !seedCovers.has(secondary.coverImage)
+        ) {
+          resolvedCover = secondary.coverImage;
+        }
+        byId.set(incoming.id, {
+          ...secondary,
+          ...primary,
+          coverImage: resolvedCover,
+          videoUrl: primary.videoUrl || (exTs === inTs ? secondary.videoUrl : undefined),
+        });
+      };
+
+      for (const c of latestBundleCampaigns) mergeCandidate(c);
+      for (const c of latestCollectionDocs) mergeCandidate(c);
+
+      const list = Array.from(byId.values());
+      if (list.length > 0) {
+        sawNonEmpty.add(path);
+      } else if (!sawNonEmpty.has(path) || deletedIds.size === 0) {
+        return;
+      }
+
+      list.sort(
+        (a, b) =>
+          new Date(b.createdAt || 0).getTime() -
+          new Date(a.createdAt || 0).getTime()
+      );
+      if (!shouldEmit(path, list)) return;
+      handlers.onCampaigns?.(list);
+    };
+
     unsubscribers.push(
       onSnapshot(
         q,
         (snap) => {
-          const deletedIds = new Set(getDeletedCampaignIds(cleanTenant));
-          const list: DonationCampaign[] = [];
+          const docs: DonationCampaign[] = [];
           snap.forEach((docSnap) => {
             const data = docSnap.data() as DonationCampaign;
-            if (data && data.id && !deletedIds.has(data.id)) {
-              list.push(data);
+            if (data && data.id) {
+              docs.push(data);
             }
           });
-          if (list.length > 0) {
-            sawNonEmpty.add(path);
-          } else if (!sawNonEmpty.has(path)) {
-            return;
-          }
-          list.sort(
-            (a, b) =>
-              new Date(b.createdAt || 0).getTime() -
-              new Date(a.createdAt || 0).getTime()
-          );
-          if (!shouldEmit(path, list)) return;
-          handlers.onCampaigns?.(list);
+          latestCollectionDocs = docs;
+          emitMergedCampaigns();
         },
         (error) => reportListenerError(error, path)
+      )
+    );
+
+    unsubscribers.push(
+      onSnapshot(
+        bundleRef,
+        (snap) => {
+          if (!snap.exists()) {
+            latestBundleCampaigns = [];
+            return;
+          }
+          const bData = snap.data() as { campaigns?: DonationCampaign[]; removedIds?: string[] };
+          latestBundleCampaigns = Array.isArray(bData?.campaigns) ? bData.campaigns : [];
+          latestBundleRemovedIds = Array.isArray(bData?.removedIds)
+            ? bData.removedIds.filter(Boolean).map(String)
+            : [];
+          emitMergedCampaigns();
+        },
+        (error) => reportListenerError(error, `${path}_bundle`)
       )
     );
   }

@@ -469,28 +469,85 @@ function saveGlobalPresetsToDisk(presets: number[]): void {
   }
 }
 
+function getMasterCampaignsOnServer(): DonationCampaign[] {
+  try {
+    ensureStorageDirectories();
+    const masterFile = path.join(DATA_DIR, 'campaigns_database.json');
+    if (fs.existsSync(masterFile)) {
+      const parsed = readJsonFileSync<any>(masterFile, null);
+      if (parsed && Array.isArray(parsed.campaigns) && parsed.campaigns.length > 0) {
+        const deletedSet = new Set<string>(
+          Array.isArray(parsed.deletedCampaignIds) ? parsed.deletedCampaignIds : []
+        );
+        const filtered = parsed.campaigns.filter((c: any) => c && c.id && !deletedSet.has(c.id));
+        if (filtered.length > 0) {
+          return filtered.map((c: DonationCampaign) => offloadEmbeddedMediaDeep({ ...c }, 'campaign_tenant_nour'));
+        }
+      }
+    }
+  } catch {}
+  return [...initialCampaigns];
+}
+
+export function cloneReferenceCampaignsForServerTenant(tenantId: string): DonationCampaign[] {
+  const cleanTenant = normalizeTenantId(tenantId);
+  const masterCampaigns = getMasterCampaignsOnServer();
+  const nowIso = new Date().toISOString();
+  const today = nowIso.slice(0, 10);
+
+  return masterCampaigns.map((camp, idx) => ({
+    ...camp,
+    id: `camp_${cleanTenant}_${idx + 1}`,
+    collectedAmount: 0,
+    progressPercentage: 0,
+    status: 'active' as CampaignStatus,
+    isVisibleOnStore: true,
+    startDate: camp.startDate || today,
+    tenantId: cleanTenant,
+    associationId: cleanTenant,
+    createdAt: camp.createdAt || nowIso,
+    updatedAt: nowIso,
+  }));
+}
+
 function recalculateCampaignTotals(
   campaigns: DonationCampaign[],
-  contributions: CampaignContribution[]
+  contributions: CampaignContribution[],
+  forceZeroIfNoContributions = false
 ): DonationCampaign[] {
+  const contribsList = Array.isArray(contributions) ? contributions : [];
   return (campaigns || []).map((camp) => {
-    const campContribs = (contributions || []).filter(
-      (c) =>
-        c.campaignId === camp.id &&
-        c.isFinancial !== false &&
-        c.status === 'completed' &&
-        (c as any).isPaid !== false &&
-        (c as any).paymentStatus !== 'unpaid' &&
-        !c.isNegative &&
-        c.amountSign !== '-'
-    );
-    const collected = campContribs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+    const hasRecordsForCamp = contribsList.some((c) => c && c.campaignId === camp.id);
+    let collected: number;
+    if (hasRecordsForCamp || forceZeroIfNoContributions) {
+      const campContribs = contribsList.filter(
+        (c) =>
+          c &&
+          c.campaignId === camp.id &&
+          c.isFinancial !== false &&
+          c.status === 'completed' &&
+          (c as any).isPaid !== false &&
+          (c as any).paymentStatus !== 'unpaid' &&
+          !c.isNegative &&
+          c.amountSign !== '-'
+      );
+      collected = campContribs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+    } else {
+      collected = Number(camp.collectedAmount) || 0;
+    }
     const target = Number(camp.targetAmount) || 0;
-    const progress = target > 0 ? Math.min(100, Math.round((collected / target) * 100)) : 0;
+    const rawPct = target > 0 ? (collected / target) * 100 : 0;
+    const progress = Math.round(rawPct * 10) / 10;
+    let status = camp.status;
+    if (status === 'active' && target > 0 && collected >= target && !camp.allowOverfunding) {
+      status = 'completed';
+    }
     return {
       ...camp,
+      isVisibleOnStore: camp.isVisibleOnStore !== false,
       collectedAmount: collected,
       progressPercentage: progress,
+      status,
     };
   });
 }
@@ -531,14 +588,19 @@ export function loadCampaignsDatabase(tenantId?: string | null): CampaignsDataba
             : initialContributionTypes.map((t, i) => normalizeContributionType(t, i)),
         presets: Array.isArray(parsed.presets) ? parsed.presets : getGlobalPresetsFromDisk(),
         deletedCampaignIds: Array.from(deletedSet),
-        lastUpdated: parsed.lastUpdated || new Date().toISOString(),
+        lastUpdated: parsed.lastUpdated || '1970-01-01T00:00:00.000Z',
       };
     }
   }
 
   const clonedTypes = getMasterContributionTypes();
+  const initialTenantCampaigns =
+    cleanTenant === 'tenant_nour'
+      ? getMasterCampaignsOnServer()
+      : cloneReferenceCampaignsForServerTenant(cleanTenant);
+
   const defaultDb: CampaignsDatabase = {
-    campaigns: cleanTenant === 'tenant_nour' ? [...initialCampaigns] : [],
+    campaigns: initialTenantCampaigns,
     contributions: cleanTenant === 'tenant_nour' ? [...initialCampaignContributions] : [],
     contributionTypes: clonedTypes,
     presets: getGlobalPresetsFromDisk(),
@@ -594,24 +656,63 @@ async function ensureCampaignsHydratedFromCloud(
   const now = Date.now();
   const lastHydrated = lastCloudHydrationByTenant.get(cleanTenant) || 0;
 
-  // Hydrate immediately on cold start, force=true, or every 2 seconds
-  if (!force && !isColdLocal && now - lastHydrated < 2000 && localDb.campaigns.length > 0) {
+  // Hydrate immediately on cold start, empty campaigns list, force=true, or every 2 seconds
+  if (!force && !isColdLocal && localDb.campaigns.length > 0 && now - lastHydrated < 2000) {
     return localDb;
   }
   lastCloudHydrationByTenant.set(cleanTenant, now);
 
   try {
-    const [bundleDoc, cloudDocs] = await Promise.all([
+    const [bundleDoc, cloudDocs, cloudContribs] = await Promise.all([
       getDocFromFirebaseServer<any>('settings', `${cleanTenant}_campaigns_bundle`).catch(() => null),
       fetchTenantCollectionFromFirebaseServer<DonationCampaign>('campaigns', cleanTenant).catch(() => []),
+      fetchTenantCollectionFromFirebaseServer<CampaignContribution>('campaign_contributions', cleanTenant).catch(() => []),
     ]);
 
     const deletedSet = new Set<string>(localDb.deletedCampaignIds || []);
+    let deletedGrew = false;
     if (bundleDoc && Array.isArray(bundleDoc.removedIds)) {
       for (const remId of bundleDoc.removedIds) {
-        if (remId) deletedSet.add(String(remId));
+        if (remId && !deletedSet.has(String(remId))) {
+          deletedSet.add(String(remId));
+          deletedGrew = true;
+        }
       }
     }
+
+    // Merge local and cloud campaign contributions cleanly by ID
+    const contribById = new Map<string, CampaignContribution>();
+    for (const lc of localDb.contributions || []) {
+      if (lc && lc.id) contribById.set(lc.id, lc);
+    }
+    let contribsChanged = false;
+    for (const fc of Array.isArray(cloudContribs) ? cloudContribs : []) {
+      if (!fc || !fc.id) continue;
+      const existingC = contribById.get(fc.id);
+      if (!existingC) {
+        contribById.set(fc.id, {
+          ...fc,
+          tenantId: cleanTenant,
+          associationId: cleanTenant,
+        });
+        contribsChanged = true;
+      } else {
+        const exCTs = new Date((existingC as any).updatedAt || (existingC as any)._updatedAt || existingC.createdAt || 0).getTime() || 0;
+        const fcCTs = new Date((fc as any).updatedAt || (fc as any)._updatedAt || fc.createdAt || 0).getTime() || 0;
+        if (fcCTs > exCTs || (fc.status === 'unpaid' && existingC.status === 'pending')) {
+          contribById.set(fc.id, {
+            ...existingC,
+            ...fc,
+            tenantId: cleanTenant,
+            associationId: cleanTenant,
+          });
+          contribsChanged = true;
+        }
+      }
+    }
+    const mergedContribs = Array.from(contribById.values()).sort(
+      (a, b) => new Date(b.createdAt || b.date || 0).getTime() - new Date(a.createdAt || a.date || 0).getTime()
+    );
 
     const byId = new Map<string, DonationCampaign>();
     for (const c of localDb.campaigns || []) {
@@ -628,7 +729,7 @@ async function ensureCampaignsHydratedFromCloud(
       incomingCloudList.push(...cloudDocs);
     }
 
-    let didChange = false;
+    let didChange = deletedGrew || contribsChanged;
     for (const fc of incomingCloudList) {
       if (!fc || !fc.id || deletedSet.has(fc.id)) continue;
       const normalizedFc: DonationCampaign = {
@@ -649,8 +750,14 @@ async function ensureCampaignsHydratedFromCloud(
           (merged.videoUrl || '') !== (existing.videoUrl || '') ||
           merged.title !== existing.title ||
           merged.description !== existing.description ||
-          merged.targetAmount !== existing.targetAmount ||
+          merged.targetProject !== existing.targetProject ||
+          Number(merged.targetAmount) !== Number(existing.targetAmount) ||
+          Number(merged.collectedAmount) !== Number(existing.collectedAmount) ||
+          Number(merged.progressPercentage) !== Number(existing.progressPercentage) ||
+          merged.startDate !== existing.startDate ||
+          (merged.endDate || '') !== (existing.endDate || '') ||
           merged.status !== existing.status ||
+          merged.allowOverfunding !== existing.allowOverfunding ||
           merged.isVisibleOnStore !== existing.isVisibleOnStore
         ) {
           didChange = true;
@@ -659,12 +766,39 @@ async function ensureCampaignsHydratedFromCloud(
       }
     }
 
-    if (didChange) {
-      localDb.campaigns = recalculateCampaignTotals(Array.from(byId.values()), localDb.contributions || []);
+    // Restore template campaigns for any tenant whose campaigns vanished without explicit deletions
+    let seededMissingCampaigns = false;
+    if (byId.size === 0 && deletedSet.size === 0) {
+      const restoredList =
+        cleanTenant === 'tenant_nour'
+          ? getMasterCampaignsOnServer()
+          : cloneReferenceCampaignsForServerTenant(cleanTenant);
+      for (const rc of restoredList) {
+        if (rc && rc.id) {
+          byId.set(rc.id, rc);
+        }
+      }
+      if (byId.size > 0) {
+        didChange = true;
+        seededMissingCampaigns = true;
+      }
+    }
+
+    if (didChange || isColdLocal) {
+      localDb.contributions = mergedContribs;
+      localDb.campaigns = recalculateCampaignTotals(Array.from(byId.values()), mergedContribs, false);
       localDb.deletedCampaignIds = Array.from(deletedSet);
       localDb.lastUpdated = new Date().toISOString();
       const dbFile = getTenantCampaignsFile(cleanTenant);
       writeJsonFileAtomicSync(dbFile, localDb, `campaign_${cleanTenant}`);
+      if (seededMissingCampaigns || (isColdLocal && localDb.campaigns.length > 0 && incomingCloudList.length === 0)) {
+        syncTenantCollectionToFirebaseServer(
+          'campaigns',
+          cleanTenant,
+          localDb.campaigns,
+          localDb.deletedCampaignIds
+        ).catch(() => {});
+      }
     }
   } catch (err) {
     console.warn(`[CampaignsDB] Cloud hydration notice for ${cleanTenant}:`, err);
@@ -675,7 +809,16 @@ async function ensureCampaignsHydratedFromCloud(
 
 export function initializeTenantCampaigns(tenantId: string): CampaignsDatabase {
   const cleanTenant = normalizeTenantId(tenantId);
-  return loadCampaignsDatabase(cleanTenant);
+  const db = loadCampaignsDatabase(cleanTenant);
+  if (db.campaigns.length > 0) {
+    syncTenantCollectionToFirebaseServer(
+      'campaigns',
+      cleanTenant,
+      db.campaigns,
+      db.deletedCampaignIds || []
+    ).catch(() => {});
+  }
+  return db;
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: any) {
@@ -903,14 +1046,22 @@ export async function handleCampaignsApi(
         const targetTenant = normalizeTenantId(rawCamp.tenantId || rawCamp.associationId || headerTenant || queryTenant || tenantId);
         const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant);
         const nowIso = new Date().toISOString();
+        const initTarget = Number(rawCamp.targetAmount) || 0;
+        const initCollected = Number(rawCamp.collectedAmount) || 0;
+        const initProgress =
+          rawCamp.progressPercentage !== undefined
+            ? Number(rawCamp.progressPercentage) || 0
+            : initTarget > 0
+            ? Math.round((initCollected / initTarget) * 1000) / 10
+            : 0;
         const newCamp: DonationCampaign = {
           id: rawCamp.id || `camp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           title: String(rawCamp.title || '').trim(),
           description: String(rawCamp.description || '').trim(),
           targetProject: String(rawCamp.targetProject || '').trim(),
-          targetAmount: Number(rawCamp.targetAmount) || 0,
-          collectedAmount: Number(rawCamp.collectedAmount) || 0,
-          progressPercentage: Number(rawCamp.progressPercentage) || 0,
+          targetAmount: initTarget,
+          collectedAmount: initCollected,
+          progressPercentage: initProgress,
           coverImage:
             rawCamp.coverImage && String(rawCamp.coverImage).trim()
               ? String(rawCamp.coverImage).trim()
@@ -933,7 +1084,7 @@ export async function handleCampaignsApi(
         targetDb.deletedCampaignIds = (targetDb.deletedCampaignIds || []).filter((id) => id !== newCamp.id);
         targetDb.campaigns = [newCamp, ...targetDb.campaigns.filter((c) => c.id !== newCamp.id)];
         targetDb.lastUpdated = nowIso;
-        saveCampaignsDatabase(targetDb, targetTenant);
+        saveCampaignsDatabase(targetDb, targetTenant, false);
         await syncTenantCollectionToFirebaseServer(
           'campaigns',
           targetTenant,
@@ -1014,15 +1165,22 @@ export async function handleCampaignsApi(
         saveGlobalContributionTypesToDisk(sanitizedTypes);
       }
       targetDb.deletedCampaignIds = Array.from(deletedSet);
-      targetDb.campaigns = recalculateCampaignTotals(targetDb.campaigns || [], targetDb.contributions || []);
+      targetDb.campaigns = recalculateCampaignTotals(targetDb.campaigns || [], targetDb.contributions || [], false);
       targetDb.lastUpdated = new Date().toISOString();
-      saveCampaignsDatabase(targetDb, targetTenant);
-      await syncTenantCollectionToFirebaseServer(
-        'campaigns',
-        targetTenant,
-        targetDb.campaigns,
-        targetDb.deletedCampaignIds
-      );
+      saveCampaignsDatabase(targetDb, targetTenant, false);
+      await Promise.all([
+        syncTenantCollectionToFirebaseServer(
+          'campaigns',
+          targetTenant,
+          targetDb.campaigns,
+          targetDb.deletedCampaignIds
+        ),
+        syncTenantCollectionToFirebaseServer(
+          'campaign_contributions',
+          targetTenant,
+          targetDb.contributions || []
+        ),
+      ]);
 
       sendJson(res, 200, {
         success: true,
@@ -1079,11 +1237,11 @@ export async function handleCampaignsApi(
       try {
         const body = await readLargeJsonBody(req);
         const targetTenant = normalizeTenantId(body?.tenantId || body?.associationId || tenantId);
-        const targetDb = loadCampaignsDatabase(targetTenant);
+        const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant, true);
 
         let campaign = targetDb.campaigns.find((c) => c.id === body?.campaignId);
         if (!campaign) {
-          const nourDb = loadCampaignsDatabase('tenant_nour');
+          const nourDb = await ensureCampaignsHydratedFromCloud('tenant_nour');
           campaign = nourDb.campaigns.find((c) => c.id === body?.campaignId);
         }
 
@@ -1262,9 +1420,13 @@ export async function handleCampaignsApi(
           }
         : c
     );
-    db.campaigns = recalculateCampaignTotals(db.campaigns, db.contributions);
+    db.campaigns = recalculateCampaignTotals(db.campaigns, db.contributions, true);
     db.lastUpdated = new Date().toISOString();
-    saveCampaignsDatabase(db, tenantId);
+    saveCampaignsDatabase(db, tenantId, false);
+    await Promise.all([
+      syncTenantCollectionToFirebaseServer('campaign_contributions', tenantId, db.contributions),
+      syncTenantCollectionToFirebaseServer('campaigns', tenantId, db.campaigns, db.deletedCampaignIds || []),
+    ]);
 
     // Also update linked record in tenant_records_database so both stay in sync
     try {
@@ -1401,14 +1563,23 @@ export async function handleCampaignsApi(
             : currentCamp.coverImage;
 
         const nowIso = new Date().toISOString();
+        const nextTarget = incoming.targetAmount !== undefined ? Number(incoming.targetAmount) : currentCamp.targetAmount;
+        const nextCollected = incoming.collectedAmount !== undefined ? Number(incoming.collectedAmount) : currentCamp.collectedAmount;
+        const computedPct = nextTarget > 0 ? Math.round((nextCollected / nextTarget) * 1000) / 10 : 0;
+        const nextProgress =
+          incoming.progressPercentage !== undefined &&
+          incoming.targetAmount === undefined &&
+          incoming.collectedAmount === undefined
+            ? Number(incoming.progressPercentage)
+            : computedPct;
         const updatedRecord: DonationCampaign = {
           ...currentCamp,
           ...incoming,
           coverImage: resolvedCoverImage,
           videoUrl: resolvedVideoUrl,
-          collectedAmount: incoming.collectedAmount !== undefined ? Number(incoming.collectedAmount) : currentCamp.collectedAmount,
-          progressPercentage: incoming.progressPercentage !== undefined ? Number(incoming.progressPercentage) : currentCamp.progressPercentage,
-          targetAmount: incoming.targetAmount !== undefined ? Number(incoming.targetAmount) : currentCamp.targetAmount,
+          collectedAmount: nextCollected,
+          progressPercentage: nextProgress,
+          targetAmount: nextTarget,
           id: campaignId,
           tenantId: targetTenant,
           associationId: targetTenant,
@@ -1418,7 +1589,7 @@ export async function handleCampaignsApi(
 
         targetDb.campaigns[idx] = updatedRecord;
         targetDb.lastUpdated = nowIso;
-        saveCampaignsDatabase(targetDb, targetTenant);
+        saveCampaignsDatabase(targetDb, targetTenant, false);
         await syncTenantCollectionToFirebaseServer(
           'campaigns',
           targetTenant,
@@ -1441,20 +1612,27 @@ export async function handleCampaignsApi(
 
     if (method === 'DELETE') {
       const targetTenant = normalizeTenantId(headerTenant || queryTenant || tenantId);
-      const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant);
+      const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant, true);
       targetDb.campaigns = targetDb.campaigns.filter((c) => c.id !== campaignId);
       targetDb.contributions = targetDb.contributions.filter((c) => c.campaignId !== campaignId);
       const deletedSet = new Set<string>(targetDb.deletedCampaignIds || []);
       deletedSet.add(campaignId);
       targetDb.deletedCampaignIds = Array.from(deletedSet);
       targetDb.lastUpdated = new Date().toISOString();
-      saveCampaignsDatabase(targetDb, targetTenant);
-      await syncTenantCollectionToFirebaseServer(
-        'campaigns',
-        targetTenant,
-        targetDb.campaigns,
-        targetDb.deletedCampaignIds
-      );
+      saveCampaignsDatabase(targetDb, targetTenant, false);
+      await Promise.all([
+        syncTenantCollectionToFirebaseServer(
+          'campaigns',
+          targetTenant,
+          targetDb.campaigns,
+          targetDb.deletedCampaignIds
+        ),
+        syncTenantCollectionToFirebaseServer(
+          'campaign_contributions',
+          targetTenant,
+          targetDb.contributions
+        ),
+      ]);
       sendJson(res, 200, {
         success: true,
         campaigns: targetDb.campaigns,

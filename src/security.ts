@@ -735,12 +735,14 @@ export async function authenticateUnifiedAdmin(
             password: cleanPass,
             tenantId: resolvedTenantId,
             adminOnly: true,
+            loginContext: 'association_admin',
           }
         : {
             password: cleanPass,
             tenantId: resolvedTenantId,
             pinOnly: true,
             adminOnly: true,
+            loginContext: 'association_admin',
           };
 
       const res = await fetch('/api/tenants/login', {

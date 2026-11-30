@@ -38,10 +38,11 @@ import {
   defaultStoreThemeColors
 } from './initialData';
 import { hashPasswordSync, generateSalt, verifyPasswordAnyFormat, authenticateMember } from './security';
-import { loadData, saveData, saveActivities, saveSettings, getStoredContributionTypes, getStoredUIElements, KEYS, saveCurrentAdminSession, clearCurrentAdminSession, getStoredMembers, saveMembers, saveBoardMembers, getStoredSubAdmins, saveSubAdmins, saveRegistrationFields, saveUIElements, saveAuditLogs, saveLoggedInMemberId, clearLoggedInMemberId, clonePollsFromMasterForTenant, savePolls, getStoredActivities, getStoredOperations, getStoredContributions, getStoredCampaignContributions, getStoredCampaigns } from './storage';
+import { loadData, saveData, saveActivities, saveCampaigns, saveSettings, getStoredContributionTypes, getStoredUIElements, KEYS, saveCurrentAdminSession, clearCurrentAdminSession, getStoredMembers, saveMembers, saveBoardMembers, getStoredSubAdmins, saveSubAdmins, saveRegistrationFields, saveUIElements, saveAuditLogs, saveLoggedInMemberId, clearLoggedInMemberId, clonePollsFromMasterForTenant, savePolls, getStoredActivities, getStoredOperations, getStoredContributions, getStoredCampaignContributions, getStoredCampaigns } from './storage';
 import { cloneReferenceActivitiesForNewTenant } from './utils/referenceContentVersioning';
 import { calculateUnifiedAssociationFinancials } from './utils/transparencyUtils';
 import { firestoreSyncService } from './services/firestoreSyncService';
+import { campaignsApi } from './api/campaignsApi';
 import { db } from './firebase';
 import { doc, setDoc } from 'firebase/firestore';
 import { ensurePermanentImageUrl } from './api/imageApi';
@@ -1171,6 +1172,7 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
 
   // Clone Donation Campaigns: copy targets, titles, descriptions, cover images
   // Reset collected amount and progress percentage strictly to 0
+  const nowCampIso = new Date().toISOString();
   const clonedCampaigns: DonationCampaign[] = initialCampaigns.map((camp, idx) => ({
     ...camp,
     id: `camp_${newTenantId}_${idx + 1}`,
@@ -1178,8 +1180,15 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
     progressPercentage: 0, // Starts at 0%
     status: 'active',
     isVisibleOnStore: true,
+    tenantId: newTenantId,
+    associationId: newTenantId,
+    associationName: cleanAssocName,
+    createdAt: camp.createdAt || nowCampIso,
+    updatedAt: nowCampIso,
   }));
+  saveCampaigns(clonedCampaigns, newTenantId, true);
   saveData(`chayef_tenant_${newTenantId}_campaigns`, clonedCampaigns);
+  campaignsApi.saveCampaigns(clonedCampaigns, newTenantId).catch(() => {});
 
   // Clone Polls and Resolutions from the approved model (جمعية النور للتنمية والتضامن)
   const clonedPolls = clonePollsFromMasterForTenant(newTenantId, cleanAssocName);
@@ -2028,7 +2037,13 @@ export interface PlatformAuthResult {
     | 'WRONG_PASSWORD'
     | 'INACTIVE'
     | 'TENANT_MISMATCH'
+    | 'MEMBER_PORTAL_LOGIN_BLOCKED'
     | 'SERVER_ERROR';
+}
+
+export interface PlatformLoginOptions {
+  adminOnly?: boolean;
+  loginContext?: 'main_portal' | 'association_member' | 'association_admin';
 }
 
 /**
@@ -2039,16 +2054,29 @@ export interface PlatformAuthResult {
 export async function authenticatePlatformAccount(
   identifier: string,
   password: string,
-  expectedTenantId?: string
+  expectedTenantId?: string,
+  options?: PlatformLoginOptions
 ): Promise<PlatformAuthResult> {
   const cleanId = identifier.trim();
   const cleanPass = password.trim();
+  const cleanExpectedTenant = expectedTenantId?.trim() || undefined;
+  const loginContext = options?.loginContext;
+  const adminOnly = Boolean(options?.adminOnly) || loginContext === 'main_portal';
 
   if (!cleanId || !cleanPass) {
     return {
       success: false,
       errorCode: 'EMPTY_FIELDS',
       error: 'يرجى إدخال اسم المستخدم وكلمة المرور.',
+    };
+  }
+
+  if (loginContext === 'association_member' && (!cleanExpectedTenant || cleanExpectedTenant === 'portal')) {
+    return {
+      success: false,
+      errorCode: 'MEMBER_PORTAL_LOGIN_BLOCKED',
+      error:
+        'عذراً، لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية. يرجى الدخول إلى واجهة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».',
     };
   }
 
@@ -2063,13 +2091,40 @@ export async function authenticatePlatformAccount(
       body: JSON.stringify({
         loginIdentifier: cleanId,
         password: cleanPass,
-        ...(expectedTenantId ? { tenantId: expectedTenantId } : {}),
+        ...(cleanExpectedTenant ? { tenantId: cleanExpectedTenant } : {}),
+        ...(adminOnly ? { adminOnly: true } : {}),
+        ...(loginContext ? { loginContext } : {}),
       }),
     });
 
     if (res.ok) {
       const data = await res.json();
       if (data.success && data.tenant) {
+        // Strict context invariants before persisting any token or session
+        if (
+          (adminOnly || !cleanExpectedTenant || cleanExpectedTenant === 'portal') &&
+          (data.role === 'member' || data.member)
+        ) {
+          return {
+            success: false,
+            errorCode: 'MEMBER_PORTAL_LOGIN_BLOCKED',
+            error:
+              'عذراً، هذا المدخل مخصص للإدارة فقط. لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية؛ يرجى الدخول إلى واجهة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».',
+          };
+        }
+
+        if (
+          loginContext === 'association_member' &&
+          (data.role !== 'member' || !data.member || (cleanExpectedTenant && data.tenant.id !== cleanExpectedTenant))
+        ) {
+          return {
+            success: false,
+            errorCode: 'TENANT_MISMATCH',
+            error:
+              'عذراً، هذا الحساب غير تابع لهذه الجمعية أو غير مخصص لدخول المنخرطين هنا.',
+          };
+        }
+
         // Merge authoritative tenant into local cache so UI reflects latest ownerUsername & status immediately
         const all = getAllTenants();
         const existingIdx = all.findIndex((t) => t.id === data.tenant.id);
@@ -2161,6 +2216,15 @@ export async function authenticatePlatformAccount(
       // Authoritative server rejection: NEVER fall back to stale localStorage!
       const errData = await res.json().catch(() => ({}));
       const code = errData.errorCode as PlatformAuthResult['errorCode'] | undefined;
+      if (code === 'MEMBER_PORTAL_LOGIN_BLOCKED') {
+        return {
+          success: false,
+          errorCode: 'MEMBER_PORTAL_LOGIN_BLOCKED',
+          error:
+            errData.error ||
+            'عذراً، هذا المدخل مخصص للإدارة فقط. لا يمكن للمنخرطين تسجيل الدخول من واجهة المنصة الرئيسية؛ يرجى الدخول إلى واجهة جمعيتك والضغط على زر «تسجيل الدخول كمنخرط».',
+        };
+      }
       if (code === 'INACTIVE') {
         return {
           success: false,

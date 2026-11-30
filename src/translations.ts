@@ -444,8 +444,8 @@ export const translations = {
     // Member Authentication & My Account
     registerNewMember: 'تسجيل منخرط جديد',
     registerNewMemberDesc: 'انضم إلى الجمعية وأنشئ حسابك الرسمي لمتابعة الشفافية والمشاركة في الأنشطة',
-    memberLogin: 'تسجيل دخول المنخرطين',
-    memberLoginTitle: 'تسجيل دخول فضاء المنخرطين',
+    memberLogin: 'تسجيل الدخول كمنخرط',
+    memberLoginTitle: 'تسجيل الدخول كمنخرط',
     memberLoginDesc: 'أدخل الاسم الكامل وكلمة المرور للوصول إلى حسابك الشخصي وإدارة معلوماتك',
     loginButton: 'تسجيل الدخول',
     myAccount: 'حسابي',

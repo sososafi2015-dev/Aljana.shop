@@ -8,6 +8,7 @@ import {
   getStoredBoardMembers,
   VOTING_RESTRICTED_MESSAGE,
 } from '../storage';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 import type { Poll, PollVote, PollStatus, CurrentAdminSession, VoteChoice } from '../types';
 
 function getAdminHeader(session: CurrentAdminSession | null | undefined): Record<string, string> {
@@ -255,7 +256,13 @@ export async function apiVotePoll(
   tenantId?: string
 ): Promise<{ success: boolean; message?: string; poll?: Poll; polls?: Poll[]; error?: string }> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage();
-  const cleanTenant = !activeTenant || activeTenant === 'portal' ? 'tenant_nour' : activeTenant;
+  if (!activeTenant || activeTenant === 'portal') {
+    return {
+      success: false,
+      error: VOTING_RESTRICTED_MESSAGE,
+    };
+  }
+  const cleanTenant = activeTenant;
 
   const loggedInMemberId = getStoredLoggedInMemberId(cleanTenant);
   const members = getStoredMembers(cleanTenant);
@@ -287,6 +294,7 @@ export async function apiVotePoll(
     voterType: isBoardVoter ? 'board_member' : 'member',
     verifiedMemberSnapshot: matchedMember || undefined,
   };
+  const authToken = getEffectiveAuthTokenForTenant(cleanTenant);
 
   try {
     const res = await fetch(`/api/polls/${encodeURIComponent(pollId)}/vote?tenantId=${encodeURIComponent(cleanTenant)}`, {
@@ -295,6 +303,7 @@ export async function apiVotePoll(
         'Content-Type': 'application/json',
         'x-tenant-id': cleanTenant,
         'x-voter-session': encodeURIComponent(JSON.stringify(voterSessionPayload)),
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       },
       body: JSON.stringify({
         ...vote,
