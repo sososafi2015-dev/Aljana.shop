@@ -38,7 +38,6 @@ import { CampaignsSection } from './CampaignsSection';
 import { isSectionVisibleForUser, isProofPreviewVisibleForUser } from '../utils/visibilityRules';
 import { DynamicUIElementsSection } from './DynamicUIElements';
 import { FinancialAuditorBackdropSvg } from './FinancialAuditorBackdropSvg';
-import { ExecutiveBoardBackdropSvg } from './ExecutiveBoardBackdropSvg';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
@@ -1023,10 +1022,6 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                     <div
                       aria-hidden="true"
                       className="absolute inset-0 bg-gradient-to-br from-white/75 via-emerald-50/55 to-orange-50/45 pointer-events-none"
-                    />
-                    {/* Integrated Background Illustration: Executive Board & Governance */}
-                    <ExecutiveBoardBackdropSvg
-                      className="absolute bottom-0 end-0 sm:end-1.5 z-[1] w-[168px] h-[138px] sm:w-[200px] sm:h-[164px] md:w-[155px] md:h-[128px] lg:w-[200px] lg:h-[164px] opacity-90 pointer-events-none select-none transition-transform duration-500 group-hover:scale-[1.03]"
                     />
                     <div
                       aria-hidden="true"
