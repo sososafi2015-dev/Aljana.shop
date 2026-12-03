@@ -1,11 +1,12 @@
 import { PlatformPaymentSettings, TenantPaymentRecord, PaymentMethod, PaymentStatus, PaymentType, AssociationTenant, PlatformAdCampaign, SupportedCurrency } from './types';
 export type { PlatformPaymentSettings, TenantPaymentRecord, PaymentMethod, PaymentStatus, PaymentType };
 import { loadData, saveData } from './storage';
-import { getAllTenants, saveAllTenants, getTenantById } from './tenantStorage';
+import { getAllTenants, saveAllTenants, getTenantById, getActiveTenantId } from './tenantStorage';
 import { saveAdCampaign, createOrUpdateAdCampaignRequest } from './adCampaignStorage';
 import { getPlatformSupportSettings, savePlatformSupportSettings, submitPlatformSupportDonation, confirmPlatformSupportDonation } from './platformSupportStorage';
 import { db } from './firebase';
 import { doc, getDoc, setDoc, collection, getDocs, deleteDoc } from 'firebase/firestore';
+import { getMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
 
 export const PAYMENT_STORAGE_KEYS = {
   SETTINGS: 'chayef_platform_payment_settings_v1',
@@ -180,12 +181,18 @@ export function savePlatformPaymentSettings(settings: PlatformPaymentSettings): 
     console.error('Error syncing support settings from platform payment settings:', err);
   }
 
-  // Sync with backend API asynchronously
-  fetch('/api/platform-payments/settings', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(updated),
-  }).catch(() => {});
+  // Sync with backend API asynchronously (Master Admin only)
+  const masterToken = getMasterAuthToken();
+  if (masterToken) {
+    fetch('/api/platform-payments/settings', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${masterToken}`,
+      },
+      body: JSON.stringify(updated),
+    }).catch(() => {});
+  }
 }
 
 /**
@@ -306,11 +313,17 @@ export async function updatePlatformActivationNoticeText(
   savePlatformPaymentSettings(updated);
 
   try {
-    await fetch('/api/platform-payments/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updated),
-    });
+    const masterToken = getMasterAuthToken();
+    if (masterToken) {
+      await fetch('/api/platform-payments/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify(updated),
+      });
+    }
   } catch (err) {
     console.warn('[paymentStorage] updatePlatformActivationNoticeText backend sync warning:', err);
   }
@@ -344,11 +357,17 @@ export async function updatePlatformActivationFee(
 
   // Await the backend post to guarantee persistence on disk
   try {
-    await fetch('/api/platform-payments/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updated),
-    });
+    const masterToken = getMasterAuthToken();
+    if (masterToken) {
+      await fetch('/api/platform-payments/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify(updated),
+      });
+    }
   } catch (err) {
     console.warn('[paymentStorage] updatePlatformActivationFee backend sync warning:', err);
   }
@@ -385,24 +404,33 @@ export async function updateAdCreationFee(
   }
 
   // Await the backend post to guarantee persistence on disk
-  try {
-    await fetch('/api/platform-payments/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updated),
-    });
-  } catch (err) {
-    console.warn('[paymentStorage] updateAdCreationFee backend sync warning:', err);
-  }
+  const masterToken = getMasterAuthToken();
+  if (masterToken) {
+    try {
+      await fetch('/api/platform-payments/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify(updated),
+      });
+    } catch (err) {
+      console.warn('[paymentStorage] updateAdCreationFee backend sync warning:', err);
+    }
 
-  // Also sync with ad-campaigns/settings endpoint for multi-path redundancy
-  try {
-    await fetch('/api/ad-campaigns/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updated),
-    });
-  } catch {}
+    // Also sync with ad-campaigns/settings endpoint for multi-path redundancy
+    try {
+      await fetch('/api/ad-campaigns/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify(updated),
+      });
+    } catch {}
+  }
 
   return updated;
 }
@@ -482,12 +510,18 @@ export function saveAllTenantPayments(payments: TenantPaymentRecord[]): void {
     window.dispatchEvent(new CustomEvent('chayef-payments-changed', { detail: optimized }));
   }
 
-  // Sync with backend API asynchronously
-  fetch('/api/platform-payments/sync', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ payments: optimized }),
-  }).catch(() => {});
+  // Sync with backend API asynchronously (Master Admin only)
+  const masterToken = getMasterAuthToken();
+  if (masterToken) {
+    fetch('/api/platform-payments/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${masterToken}`,
+      },
+      body: JSON.stringify({ payments: optimized }),
+    }).catch(() => {});
+  }
 }
 
 /**
@@ -523,15 +557,28 @@ export async function syncPaymentsFromBackend(force = false): Promise<TenantPaym
     upsertRecord(p, false);
   }
 
-  // 1. Fetch from server backend (which reconciles disk + Cloud Firestore)
+  // 1. Fetch from server backend when authenticated (Master Admin or active tenant)
   try {
-    const queryStr = force ? `?force=true&_t=${Date.now()}` : `?_t=${Date.now()}`;
-    const res = await fetch(`/api/platform-payments${queryStr}`, { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      if (data && Array.isArray(data.payments)) {
-        for (const p of data.payments) {
-          upsertRecord(p, true);
+    const activeTenant = getActiveTenantId();
+    const authToken = getMasterAuthToken() || getEffectiveAuthTokenForTenant(activeTenant);
+    if (authToken) {
+      const queryStr = force ? `?force=true&_t=${Date.now()}` : `?_t=${Date.now()}`;
+      const fetchHeaders: Record<string, string> = {
+        'Authorization': `Bearer ${authToken}`,
+      };
+      if (activeTenant && activeTenant !== 'portal') {
+        fetchHeaders['x-tenant-id'] = activeTenant;
+      }
+      const res = await fetch(`/api/platform-payments${queryStr}`, {
+        cache: 'no-store',
+        headers: fetchHeaders,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && Array.isArray(data.payments)) {
+          for (const p of data.payments) {
+            upsertRecord(p, true);
+          }
         }
       }
     }
@@ -1192,9 +1239,17 @@ export function submitTenantPayment(input: CreatePaymentInput): { success: boole
   }
 
   try {
+    const submitHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-tenant-id': input.tenantId,
+    };
+    const tok = getEffectiveAuthTokenForTenant(input.tenantId) || getMasterAuthToken();
+    if (tok) {
+      submitHeaders['Authorization'] = `Bearer ${tok}`;
+    }
     fetch('/api/platform-payments/submit', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: submitHeaders,
       body: JSON.stringify(newPayment),
     }).catch(() => {});
   } catch {}
@@ -1396,11 +1451,17 @@ export function confirmPaymentAndActivateTenant(paymentId: string, adminName: st
 
   // Also call server backend API endpoint and persist directly to Cloud Firestore
   try {
-    fetch(`/api/platform-payments/${paymentId}/confirm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ adminName, periodStart, periodEnd, tenantId: payment.tenantId }),
-    }).catch(() => {});
+    const masterToken = getMasterAuthToken();
+    if (masterToken) {
+      fetch(`/api/platform-payments/${paymentId}/confirm`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify({ adminName, periodStart, periodEnd, tenantId: payment.tenantId }),
+      }).catch(() => {});
+    }
   } catch {}
 
   try {
@@ -1475,9 +1536,13 @@ export async function activatePendingTenantPlatform(input: {
   let serverTenant: AssociationTenant | undefined;
   let serverPayment: TenantPaymentRecord | undefined;
   try {
+    const masterToken = getMasterAuthToken();
     const res = await fetch('/api/platform-payments/activate-tenant', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(masterToken ? { 'Authorization': `Bearer ${masterToken}` } : {}),
+      },
       body: JSON.stringify({
         tenantId: input.tenantId,
         paymentId: input.paymentId,
@@ -1606,11 +1671,17 @@ export function verifyTenantPayment(
   }
 
   try {
-    fetch(`/api/platform-payments/${paymentId}/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ adminName, note: noteText }),
-    }).catch(() => {});
+    const masterToken = getMasterAuthToken();
+    if (masterToken) {
+      fetch(`/api/platform-payments/${paymentId}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify({ adminName, note: noteText }),
+      }).catch(() => {});
+    }
   } catch {}
 
   try {
@@ -1685,17 +1756,23 @@ export function confirmAdCampaignPayment(
 
   // Also call server backend API endpoint
   try {
-    fetch(`/api/platform-payments/${paymentId}/confirm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        adminName,
-        periodStart: startDate,
-        periodEnd: endDate,
-        adCampaignId: campaign.id,
-        type: 'ad_campaign',
-      }),
-    }).catch(() => {});
+    const masterToken = getMasterAuthToken();
+    if (masterToken) {
+      fetch(`/api/platform-payments/${paymentId}/confirm`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify({
+          adminName,
+          periodStart: startDate,
+          periodEnd: endDate,
+          adCampaignId: campaign.id,
+          type: 'ad_campaign',
+        }),
+      }).catch(() => {});
+    }
   } catch {}
 
   return { success: true, campaign };
@@ -1788,11 +1865,17 @@ export function rejectTenantPayment(paymentId: string, adminName: string = 'ال
 
   // Also call server backend API endpoint & persist directly to Cloud Firestore
   try {
-    fetch(`/api/platform-payments/${paymentId}/reject`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ adminName, reason: finalReason }),
-    }).catch(() => {});
+    const masterToken = getMasterAuthToken();
+    if (masterToken) {
+      fetch(`/api/platform-payments/${paymentId}/reject`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify({ adminName, reason: finalReason }),
+      }).catch(() => {});
+    }
   } catch {}
 
   try {
@@ -1858,9 +1941,17 @@ export function cancelTenantPayment(paymentId: string): { success: boolean; erro
   }
 
   try {
+    const cancelHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-tenant-id': payment.tenantId,
+    };
+    const tok = getEffectiveAuthTokenForTenant(payment.tenantId) || getMasterAuthToken();
+    if (tok) {
+      cancelHeaders['Authorization'] = `Bearer ${tok}`;
+    }
     fetch(`/api/platform-payments/${paymentId}/cancel`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: cancelHeaders,
     }).catch(() => {});
   } catch {}
 
@@ -1978,17 +2069,24 @@ export function recordDirectSubscriptionRenewal(
 
   // Sync to server
   try {
-    fetch(`/api/tenants/${tenantId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        status: 'active',
-        subscriptionStartedAt: periodStart,
-        subscriptionExpiresAt: periodEnd,
-        lastRenewalPaymentId: newPaymentId,
-        lastRenewalDate: now,
-      }),
-    }).catch(() => {});
+    const tok = getMasterAuthToken() || getEffectiveAuthTokenForTenant(tenantId);
+    if (tok) {
+      fetch(`/api/tenants/${tenantId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${tok}`,
+          'x-tenant-id': tenantId,
+        },
+        body: JSON.stringify({
+          status: 'active',
+          subscriptionStartedAt: periodStart,
+          subscriptionExpiresAt: periodEnd,
+          lastRenewalPaymentId: newPaymentId,
+          lastRenewalDate: now,
+        }),
+      }).catch(() => {});
+    }
   } catch {}
 
   return {
@@ -2031,15 +2129,22 @@ export function updateTenantSubscriptionDates(
 
   // Sync to server
   try {
-    fetch(`/api/tenants/${tenantId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        subscriptionStartedAt: startDate,
-        subscriptionExpiresAt: endDate,
-        status: updatedTenant.status,
-      }),
-    }).catch(() => {});
+    const tok = getMasterAuthToken() || getEffectiveAuthTokenForTenant(tenantId);
+    if (tok) {
+      fetch(`/api/tenants/${tenantId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${tok}`,
+          'x-tenant-id': tenantId,
+        },
+        body: JSON.stringify({
+          subscriptionStartedAt: startDate,
+          subscriptionExpiresAt: endDate,
+          status: updatedTenant.status,
+        }),
+      }).catch(() => {});
+    }
   } catch {}
 
   return {

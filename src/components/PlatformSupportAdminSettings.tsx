@@ -49,6 +49,7 @@ import { SupportDonationsTable } from './SupportDonationsTable';
 import { PaymentMethodCountrySelector } from './PaymentMethodCountrySelector';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import { getMasterAuthToken } from '../authSessionClient';
 
 interface PlatformSupportAdminSettingsProps {
   onShowToast: (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -135,7 +136,10 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
 
   const loadPayPalConfig = async () => {
     try {
-      const res = await fetch('/api/paypal/config');
+      const masterToken = getMasterAuthToken();
+      const res = await fetch('/api/paypal/config', {
+        headers: masterToken ? { 'Authorization': `Bearer ${masterToken}` } : undefined,
+      });
       const data = await res.json();
       if (data.success) {
         setPaypalConfig((prev) => ({
@@ -161,9 +165,13 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   };
 
   const loadDonations = async () => {
+    const masterToken = getMasterAuthToken();
+    if (!masterToken) return;
     try {
       setLoadingDonations(true);
-      const res = await fetch('/api/paypal/donations');
+      const res = await fetch('/api/paypal/donations', {
+        headers: { 'Authorization': `Bearer ${masterToken}` },
+      });
       const data = await res.json();
       if (data.success && Array.isArray(data.donations)) {
         setDonations(data.donations);
@@ -188,9 +196,13 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
 
     setIsTestingPayPal(true);
     try {
+      const masterToken = getMasterAuthToken();
       const res = await fetch('/api/paypal/test-connection', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(masterToken ? { 'Authorization': `Bearer ${masterToken}` } : {}),
+        },
         body: JSON.stringify({
           clientId: paypalConfig.clientId,
           clientSecret: newApiSecretInput.trim() || undefined,
@@ -224,9 +236,13 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   const handleRunSandboxVerificationSuite = async () => {
     setIsTestingSandboxFlows(true);
     try {
+      const masterToken = getMasterAuthToken();
       const res = await fetch('/api/paypal/test-sandbox-flows', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(masterToken ? { 'Authorization': `Bearer ${masterToken}` } : {}),
+        },
       });
       const data = await res.json();
       setIsTestingSandboxFlows(false);
@@ -261,9 +277,13 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
 
     setIsSavingPayPal(true);
     try {
+      const masterToken = getMasterAuthToken();
       const res = await fetch('/api/paypal/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(masterToken ? { 'Authorization': `Bearer ${masterToken}` } : {}),
+        },
         body: JSON.stringify({
           clientId: paypalConfig.clientId,
           clientSecret: newApiSecretInput.trim() || undefined,

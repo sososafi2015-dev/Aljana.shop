@@ -3,10 +3,34 @@ import fs from 'fs';
 import path from 'path';
 import type { PlatformSupportSettings, SupportDonationRecord } from '../types';
 import { readPayPalConfig, writePayPalConfig, isOrderConfirmedByPayPal } from './paypalApiHandler';
+import { offloadBase64ToDisk } from './storageEngine';
+import {
+  applyCorsAndSecurityHeaders,
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requirePlatformAdmin,
+  enforceRateLimit,
+  validateSafeUploadedBuffer,
+} from './securityMiddleware';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const SETTINGS_FILE = path.join(DATA_DIR, 'platform_support_settings.json');
 const DONATIONS_FILE = path.join(DATA_DIR, 'platform_support_donations.json');
+
+function validateSupportProofDataUrl(val: any): { ok: true } | { ok: false; error: string } {
+  if (typeof val !== 'string' || !val.startsWith('data:')) return { ok: true };
+  const commaIdx = val.indexOf(',');
+  if (commaIdx === -1) return { ok: false, error: 'صيغة ملف الإثبات المرفق غير صالحة.' };
+  const header = val.slice(5, commaIdx);
+  const declaredMime = header.split(';')[0].trim();
+  if (!header.includes(';base64')) {
+    return { ok: false, error: 'يُمنع رفع مستندات نصية غير مشفرة بـ Base64.' };
+  }
+  const buf = Buffer.from(val.slice(commaIdx + 1), 'base64');
+  const check = validateSafeUploadedBuffer(buf, declaredMime);
+  if (!check.ok) return { ok: false, error: check.error };
+  return { ok: true };
+}
 
 export function readSupportDonationsFromDisk(): SupportDonationRecord[] {
   ensureDataDir();
@@ -153,13 +177,8 @@ export function writeSupportSettingsToDisk(settings: PlatformSupportSettings): v
   }
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any): boolean {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage): boolean {
+  sendSecureJson(req, res, statusCode, data);
   return true;
 }
 
@@ -197,22 +216,23 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
 
   if (method === 'OPTIONS') {
     res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session');
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
     res.end();
     return true;
   }
 
   try {
-    // GET /api/platform-support/settings
+    // GET /api/platform-support/settings (Public support payment methods & preset amounts)
     if (method === 'GET' && (url === '/api/platform-support/settings' || url.startsWith('/api/platform-support/settings?'))) {
       const settings = readSupportSettingsFromDisk();
-      return sendJson(res, 200, { success: true, settings });
+      return sendJson(res, 200, { success: true, settings }, req);
     }
 
-    // POST /api/platform-support/settings
+    // POST /api/platform-support/settings (Platform Admin ONLY)
     if (method === 'POST' && url === '/api/platform-support/settings') {
+      const caller = requirePlatformAdmin(req, res, ['donations_manage', 'payments_manage', 'platform_support_manage']);
+      if (!caller) return true;
+
       const body = await readBody(req);
       const current = readSupportSettingsFromDisk();
       const updated: PlatformSupportSettings = {
@@ -236,12 +256,11 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         },
         customMethods: Array.isArray(body.customMethods) ? body.customMethods : current.customMethods,
         lastUpdated: new Date().toISOString(),
-        updatedBy: body.updatedBy || 'الإدارة العامة',
+        updatedBy: caller.displayName || 'الإدارة العامة للمنصة',
       };
 
       writeSupportSettingsToDisk(updated);
 
-      // If paypal credentials were provided in body, keep paypal_config in sync
       if (body.paypal) {
         const ppConfig = readPayPalConfig();
         if (body.paypal.clientId) ppConfig.clientId = body.paypal.clientId;
@@ -250,47 +269,95 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         writePayPalConfig(ppConfig);
       }
 
-      return sendJson(res, 200, { success: true, settings: updated });
+      return sendJson(res, 200, { success: true, settings: updated }, req);
     }
 
     // ==================== PLATFORM SUPPORT DONATIONS ENDPOINTS ====================
     // 1. GET /api/platform-support/donations
     if (method === 'GET' && (url === '/api/platform-support/donations' || url.startsWith('/api/platform-support/donations?'))) {
       const donations = readSupportDonationsFromDisk();
+      const caller = resolveVerifiedCaller(req);
+      const isPlatformAdmin = Boolean(
+        caller &&
+          (caller.role === 'master_super_admin' ||
+            (caller.role === 'platform_sub_admin' &&
+              (caller.platformPermissions?.donations_manage ||
+                caller.platformPermissions?.payments_manage ||
+                caller.platformPermissions?.platform_support_manage ||
+                caller.platformPermissions?.reports_view)))
+      );
+
+      if (isPlatformAdmin) {
+        return sendJson(res, 200, {
+          success: true,
+          donations,
+          total: donations.length,
+        }, req);
+      }
+
+      // Sanitize supporter PII & payment proof/card details for non-platform callers
+      const sanitizedDonations = donations.map((d) => {
+        const clone: Record<string, any> = { ...d };
+        delete clone.donorPhone;
+        delete clone.proofDocumentUrl;
+        delete clone.proofFileName;
+        delete clone.cardLast4;
+        delete clone.transactionReference;
+        delete clone.rejectionReason;
+        return clone;
+      });
+
       return sendJson(res, 200, {
         success: true,
-        donations,
-        total: donations.length,
-      });
+        donations: sanitizedDonations,
+        total: sanitizedDonations.length,
+      }, req);
     }
 
-    // 2. POST /api/platform-support/donations (Submit new platform support donation)
+    // 2. POST /api/platform-support/donations (Public support donation submission with rate limit & server status gate)
     if (method === 'POST' && (url === '/api/platform-support/donations' || url === '/api/platform-support/donations/submit')) {
+      if (!enforceRateLimit(req, res, 'platform_support_donations', 15, 15 * 60 * 1000)) return true;
+
       const body = await readBody(req);
+      const numAmount = Number(body.amount);
+      if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 500000) {
+        return sendJson(res, 400, { success: false, error: 'مبلغ المساهمة غير صالح.' }, req);
+      }
+
+      const proofCheck = validateSupportProofDataUrl(body.proofDocumentUrl);
+      if (!proofCheck.ok) {
+        return sendJson(res, 400, { success: false, error: (proofCheck as any).error }, req);
+      }
+
+      let safeProofUrl = body.proofDocumentUrl;
+      if (typeof safeProofUrl === 'string' && safeProofUrl.startsWith('data:')) {
+        safeProofUrl = offloadBase64ToDisk(safeProofUrl, 'platform_support') || '';
+      }
+
       const donations = readSupportDonationsFromDisk();
       const now = new Date().toISOString();
       const isVerifiedByPayPal = Boolean(body.paypalOrderId && isOrderConfirmedByPayPal(body.paypalOrderId));
 
       const newDonation: SupportDonationRecord = {
-        id: body.id || `sup_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        id: `sup_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         type: 'platform_support',
-        donorName: (body.donorName && body.donorName.trim()) || (body.supporterName && body.supporterName.trim()) || 'فاعل خير / داعم للمنصة',
-        donorPhone: (body.donorPhone && body.donorPhone.trim()) || (body.supporterPhone && body.supporterPhone.trim()) || undefined,
+        donorName: (body.donorName && String(body.donorName).trim()) || (body.supporterName && String(body.supporterName).trim()) || 'فاعل خير / داعم للمنصة',
+        donorPhone: (body.donorPhone && String(body.donorPhone).trim()) || (body.supporterPhone && String(body.supporterPhone).trim()) || undefined,
         donorNote: body.donorNote || body.notes || undefined,
-        amount: Number(body.amount) || 0,
+        amount: numAmount,
         currency: body.currency || 'MAD',
-        paidAmount: body.paidAmount ? Number(body.paidAmount) : Number(body.amount) || 0,
+        paidAmount: body.paidAmount ? Number(body.paidAmount) : numAmount,
         paidCurrency: body.paidCurrency || body.currency || 'MAD',
         paymentMethod: body.paymentMethod || 'other',
         paypalOrderId: body.paypalOrderId,
         transactionId: body.transactionId,
         status: isVerifiedByPayPal ? 'confirmed' : 'pending',
         mode: body.mode || 'sandbox',
-        createdAt: body.createdAt || now,
-        submittedAt: body.submittedAt || now,
+        createdAt: now,
+        submittedAt: now,
         reviewedAt: isVerifiedByPayPal ? now : undefined,
         reviewedBy: isVerifiedByPayPal ? 'PayPal Verified Gateway' : undefined,
-        proofDocumentUrl: body.proofDocumentUrl,
+        proofDocumentUrl: safeProofUrl,
         proofFileName: body.proofFileName,
         cardLast4: body.cardLast4,
         transactionReference: body.transactionReference || `SUP-${Date.now().toString().slice(-6)}`,
@@ -304,21 +371,23 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         success: true,
         message: 'تم تسجيل مساهمة دعم المنصة بنجاح في حساب دعم المنصة.',
         donation: newDonation,
-      });
+      }, req);
     }
 
-    // 3. POST /api/platform-support/donations/:id/confirm (Confirm platform support donation)
+    // 3. POST /api/platform-support/donations/:id/confirm (Platform Admin ONLY)
     if (method === 'POST' && url.includes('/confirm') && url.startsWith('/api/platform-support/donations/')) {
+      const caller = requirePlatformAdmin(req, res, ['donations_manage', 'payments_manage', 'platform_support_manage']);
+      if (!caller) return true;
+
       const donationId = url.replace('/api/platform-support/donations/', '').replace('/confirm', '').split('?')[0];
-      const body = await readBody(req).catch(() => ({}));
-      const adminName = body?.adminName || 'الإدارة العامة للمنصة';
+      const adminName = caller.displayName || 'الإدارة العامة للمنصة';
       const now = new Date().toISOString();
 
       const donations = readSupportDonationsFromDisk();
       const idx = donations.findIndex((d) => d.id === donationId);
 
       if (idx === -1) {
-        return sendJson(res, 404, { success: false, error: 'سجل عملية الدعم غير موجود.' });
+        return sendJson(res, 404, { success: false, error: 'سجل عملية الدعم غير موجود.' }, req);
       }
 
       donations[idx] = {
@@ -334,14 +403,17 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         success: true,
         message: 'تم تأكيد استلام دعم المنصة بنجاح وتوثيقه في حساب دعم المنصة.',
         donation: donations[idx],
-      });
+      }, req);
     }
 
-    // 4. POST /api/platform-support/donations/:id/reject (Reject platform support donation)
+    // 4. POST /api/platform-support/donations/:id/reject (Platform Admin ONLY)
     if (method === 'POST' && url.includes('/reject') && url.startsWith('/api/platform-support/donations/')) {
+      const caller = requirePlatformAdmin(req, res, ['donations_manage', 'payments_manage', 'platform_support_manage']);
+      if (!caller) return true;
+
       const donationId = url.replace('/api/platform-support/donations/', '').replace('/reject', '').split('?')[0];
       const body = await readBody(req).catch(() => ({}));
-      const adminName = body?.adminName || 'الإدارة العامة للمنصة';
+      const adminName = caller.displayName || 'الإدارة العامة للمنصة';
       const reason = body?.reason || 'تعذر التحقق من صحة معلومات الدفع أو الإشعار المرفق.';
       const now = new Date().toISOString();
 
@@ -349,7 +421,7 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
       const idx = donations.findIndex((d) => d.id === donationId);
 
       if (idx === -1) {
-        return sendJson(res, 404, { success: false, error: 'سجل عملية الدعم غير موجود.' });
+        return sendJson(res, 404, { success: false, error: 'سجل عملية الدعم غير موجود.' }, req);
       }
 
       donations[idx] = {
@@ -366,21 +438,24 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         success: true,
         message: 'تم رفض عملية الدعم وتوثيق السبب.',
         donation: donations[idx],
-      });
+      }, req);
     }
 
-    // 5. POST /api/platform-support/donations/sync (Sync client donations to server)
+    // 5. POST /api/platform-support/donations/sync (Platform Admin ONLY)
     if (method === 'POST' && url === '/api/platform-support/donations/sync') {
+      if (!requirePlatformAdmin(req, res, ['donations_manage', 'payments_manage', 'platform_support_manage'])) return true;
+
       const body = await readBody(req);
       if (Array.isArray(body.donations)) {
         writeSupportDonationsToDisk(body.donations);
-        return sendJson(res, 200, { success: true, count: body.donations.length });
+        return sendJson(res, 200, { success: true, count: body.donations.length }, req);
       }
+      return sendJson(res, 400, { success: false, error: 'بيانات التبرعات غير صالحة.' }, req);
     }
 
-    return sendJson(res, 404, { success: false, error: 'Endpoint not found' });
+    return sendJson(res, 404, { success: false, error: 'Endpoint not found' }, req);
   } catch (err: any) {
     console.error('[platformSupportApiHandler error]', err);
-    return sendJson(res, 500, { success: false, error: err?.message || 'Internal Server Error' });
+    return sendJson(res, 500, { success: false, error: err?.message || 'Internal Server Error' }, req);
   }
 }

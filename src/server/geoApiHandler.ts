@@ -13,14 +13,10 @@ import {
   getCurrencyForCountry,
 } from '../utils/currencyEngine';
 import { getDefaultLanguageForCountry } from '../utils/languageEngine';
+import { applyCorsAndSecurityHeaders, sendSecureJson } from './securityMiddleware';
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, data);
 }
 
 function detectCountryFromRequestHeaders(req: IncomingMessage): { countryCode: string; source: string } {
@@ -66,10 +62,8 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
 
   // Handle CORS Preflight
   if (req.method === 'OPTIONS') {
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
     res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     res.end();
     return true;
   }
@@ -85,20 +79,25 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
     const geoData = resolveCountryGeoData(countryCode);
     const acceptLangHeader = String(req.headers['accept-language'] || '');
     const defaultLanguage = getDefaultLanguageForCountry(countryCode, acceptLangHeader, true);
-    sendJson(res, 200, {
-      success: true,
-      countryCode,
-      countryNameAr: geoData?.nameAr || getCountryDisplayName(countryCode, 'ar'),
-      countryNameFr: geoData?.nameFr || getCountryDisplayName(countryCode, 'fr'),
-      countryNameEn: geoData?.nameEn || getCountryDisplayName(countryCode, 'en'),
-      flag: geoData?.flag || '🌐',
-      defaultLanguage,
-      currencyCode: currency.code,
-      currencyShortAr: currency.shortAr,
-      currencyShortFr: currency.shortFr,
-      currencyShortEn: currency.shortEn,
-      source,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        countryCode,
+        countryNameAr: geoData?.nameAr || getCountryDisplayName(countryCode, 'ar'),
+        countryNameFr: geoData?.nameFr || getCountryDisplayName(countryCode, 'fr'),
+        countryNameEn: geoData?.nameEn || getCountryDisplayName(countryCode, 'en'),
+        flag: geoData?.flag || '🌐',
+        defaultLanguage,
+        currencyCode: currency.code,
+        currencyShortAr: currency.shortAr,
+        currencyShortFr: currency.shortFr,
+        currencyShortEn: currency.shortEn,
+        source,
+      },
+      req
+    );
     return true;
   }
 
@@ -108,20 +107,30 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
     const queryParam = urlObj.searchParams.get('q') || urlObj.searchParams.get('query') || '';
 
     if (!countryParam.trim()) {
-      sendJson(res, 400, {
-        success: false,
-        error: 'يرجى تحديد اسم أو رمز الدولة (مثال: country=المغرب أو country=MA).',
-      });
+      sendJson(
+        res,
+        400,
+        {
+          success: false,
+          error: 'يرجى تحديد اسم أو رمز الدولة (مثال: country=المغرب أو country=MA).',
+        },
+        req
+      );
       return true;
     }
 
     const geoData = resolveCountryGeoData(countryParam);
     if (!geoData) {
-      sendJson(res, 404, {
-        success: false,
-        error: `عذراً، لم يتم العثور على قاعدة بيانات مدن للدولة المحددة: «${countryParam}».`,
-        cities: [],
-      });
+      sendJson(
+        res,
+        404,
+        {
+          success: false,
+          error: `عذراً، لم يتم العثور على قاعدة بيانات مدن للدولة المحددة: «${countryParam}».`,
+          cities: [],
+        },
+        req
+      );
       return true;
     }
 
@@ -129,14 +138,19 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
       ? searchCitiesInCountry(geoData.id, queryParam.trim())
       : geoData.cities;
 
-    sendJson(res, 200, {
-      success: true,
-      country: geoData.nameAr,
-      countryCode: geoData.id,
-      flag: geoData.flag,
-      total: matchedCities.length,
-      cities: matchedCities,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        country: geoData.nameAr,
+        countryCode: geoData.id,
+        flag: geoData.flag,
+        total: matchedCities.length,
+        cities: matchedCities,
+      },
+      req
+    );
     return true;
   }
 
@@ -146,26 +160,36 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
     const cityParam = urlObj.searchParams.get('city') || '';
 
     if (!countryParam || !cityParam) {
-      sendJson(res, 400, {
-        success: false,
-        error: 'يرجى تزويد الدولة والمدينة للتحقق.',
-      });
+      sendJson(
+        res,
+        400,
+        {
+          success: false,
+          error: 'يرجى تزويد الدولة والمدينة للتحقق.',
+        },
+        req
+      );
       return true;
     }
 
     const isValid = isCityValidForCountry(cityParam, countryParam);
-    sendJson(res, 200, {
-      success: true,
-      isValid,
-      city: cityParam,
-      country: countryParam,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        isValid,
+        city: cityParam,
+        country: countryParam,
+      },
+      req
+    );
     return true;
   }
 
   // 3. GET /api/geo/countries -> returns list of all available countries
   if (method === 'GET' && pathname === '/api/geo/countries') {
-    const countries = Object.values(GEO_DATABASE).map(c => ({
+    const countries = Object.values(GEO_DATABASE).map((c) => ({
       id: c.id,
       nameAr: c.nameAr,
       nameEn: c.nameEn,
@@ -176,11 +200,16 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
       defaultLanguage: getDefaultLanguageForCountry(c.id),
     }));
 
-    sendJson(res, 200, {
-      success: true,
-      total: countries.length,
-      countries,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        total: countries.length,
+        countries,
+      },
+      req
+    );
     return true;
   }
 

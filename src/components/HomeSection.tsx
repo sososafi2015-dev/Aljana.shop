@@ -76,6 +76,7 @@ interface HomeSectionProps {
   onOpenReportModal: () => void;
   onOpenDonationModal?: (campaign: DonationCampaign) => void;
   canViewBoardMembers?: boolean;
+  highlightedCampaignId?: string | null;
 }
 
 export const HomeSection: React.FC<HomeSectionProps> = ({
@@ -101,6 +102,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
   onOpenReportModal,
   onOpenDonationModal,
   canViewBoardMembers: canViewBoardMembersProp,
+  highlightedCampaignId = null,
 }) => {
   const t = translations[lang] as any;
   const activeActivities = activities.filter((a) => a.isActive !== false && (a as any).isActive !== 'false');
@@ -741,6 +743,8 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
           campaigns={campaigns}
           settings={settings}
           lang={lang}
+          activeTenantId={activeTenantId}
+          highlightedCampaignId={highlightedCampaignId}
           customTitle={getElementTitle('campaigns_section', 'حملات التبرع والمشاريع الخيرية المستهدفة')}
           customDescription={getElementDesc('campaigns_section', 'ساهموا معنا في تمويل مشاريعنا الخيرية المستهدفة بشفافية تامة، ومتابعة حية لنسب الإنجاز والمبالغ المحصلة يوماً بيوم.')}
           onOpenDonateModal={(campaign) => {

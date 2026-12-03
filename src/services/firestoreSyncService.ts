@@ -77,8 +77,9 @@ class FirestoreSyncService {
     try {
       const userRef = doc(db, 'users', user.uid);
       const userSnap = await getDoc(userRef);
-      const isSuper = user.email === BOOTSTRAP_ADMIN_EMAIL;
-      const resolvedRole = isSuper ? 'admin' : (extra?.role || 'tenant_admin');
+      const isSuper = user.email === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified;
+      // Non-bootstrap accounts default strictly to 'member'; server/admin must verify privileged grants
+      const resolvedRole = isSuper ? 'admin' : 'member';
       const resolvedName =
         extra?.displayName || user.displayName || user.email?.split('@')[0] || 'User';
 
@@ -99,11 +100,8 @@ class FirestoreSyncService {
         };
         if (isSuper && userSnap.data()?.role !== 'admin') {
           updatePayload.role = 'admin';
-        } else if (extra?.role) {
-          updatePayload.role = extra.role;
         }
         if (extra?.displayName) updatePayload.displayName = extra.displayName;
-        if (extra?.tenantId) updatePayload.tenantId = extra.tenantId;
         if (extra?.username) updatePayload.username = extra.username;
         await setDoc(userRef, updatePayload, { merge: true });
       }
@@ -136,8 +134,8 @@ class FirestoreSyncService {
   }
 
   /**
-   * Synchronizes a platform login/registration (by username & password) with Firebase Authentication
-   * and the Firestore `users` collection so sessions and roles are backed by Firebase Auth.
+   * Synchronizes an already-authenticated platform session with Firebase Authentication
+   * only when explicit user credentials are provided (never falls back to static passwords).
    */
   public async syncPlatformSessionWithFirebaseAuth(params: {
     username: string;
@@ -149,11 +147,12 @@ class FirestoreSyncService {
     if (typeof window === 'undefined') return null;
     try {
       const rawUser = (params.username || '').trim().toLowerCase();
-      if (!rawUser) return null;
+      const rawPass = (params.password || '').trim();
+      if (!rawUser || !rawPass) return null;
       const safeHandle = rawUser.replace(/[^a-z0-9._-]/g, (ch) => `u${ch.charCodeAt(0).toString(16)}`);
       const syntheticEmail = rawUser.includes('@') ? rawUser : `${safeHandle}@users.aljana.org`;
-      const rawPass = (params.password || 'AljanaAuth#2026').trim();
-      const firebasePass = rawPass.length >= 6 ? rawPass : `${rawPass}_aljana26`;
+      const firebasePass = rawPass;
+      if (firebasePass.length < 6) return null;
 
       let user: User | null = null;
       try {
@@ -173,7 +172,7 @@ class FirestoreSyncService {
               await updateProfile(user, { displayName: params.fullName }).catch(() => {});
             }
           } catch {
-            // Account already exists with a previous password or cannot be auto-created
+            // Account already exists with a different password or cannot be auto-created
           }
         }
       }
@@ -181,7 +180,6 @@ class FirestoreSyncService {
       if (user) {
         await this.ensureUserProfile(user, {
           displayName: params.fullName,
-          role: params.role === 'admin' ? 'admin' : params.role,
           tenantId: params.tenantId,
           username: rawUser,
         });

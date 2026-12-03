@@ -203,7 +203,7 @@ export async function fetchPlatformIdentity(): Promise<PlatformIdentitySettings>
     console.warn('[PlatformIdentityApi] Firestore fetch identity notice:', fsErr);
   }
 
-  // 3. Reconcile backend vs Cloud Firestore by timestamp
+  // 3. Reconcile backend vs Cloud Firestore by timestamp (read-only on public client)
   let fresh: PlatformIdentitySettings | null = null;
   if (backendIdentity && firestoreIdentity) {
     const backendTs = new Date(backendIdentity.updatedAt || 0).getTime();
@@ -216,21 +216,9 @@ export async function fetchPlatformIdentity(): Promise<PlatformIdentitySettings>
       };
     } else {
       fresh = backendIdentity;
-      if (backendTs > fsTs) {
-        setDoc(
-          doc(db, 'platform_identity', 'main'),
-          { ...backendIdentity, _updatedAt: backendIdentity.updatedAt || new Date().toISOString() },
-          { merge: true }
-        ).catch(() => {});
-      }
     }
   } else if (backendIdentity) {
     fresh = backendIdentity;
-    setDoc(
-      doc(db, 'platform_identity', 'main'),
-      { ...backendIdentity, _updatedAt: backendIdentity.updatedAt || new Date().toISOString() },
-      { merge: true }
-    ).catch(() => {});
   } else if (firestoreIdentity) {
     fresh = firestoreIdentity;
   }
@@ -281,13 +269,9 @@ export function normalizeArabicDigits(input: string): string {
   return input.replace(/[٠-٩۰-۹]/g, (d) => arabicEasternDigits[d] || d);
 }
 
-export const MASTER_SUPER_ADMIN_PASSWORDS = [
-  'Yo@7412589',
-];
-
 /**
  * Unified Login for Master Platform Admin & Secondary Admins using a single password input.
- * Automatically identifies user role (Super Admin vs. Secondary Admin) and assigns the designated permissions.
+ * Automatically identifies user role (Super Admin vs. Secondary Admin) via authoritative server verification.
  */
 export async function apiUnifiedMasterAdminLogin(password: string): Promise<UnifiedLoginResult> {
   const trimmed = String(password || '').trim();
@@ -307,9 +291,9 @@ export async function apiUnifiedMasterAdminLogin(password: string): Promise<Unif
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
-      return { 
-        success: false, 
-        error: data.error || 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.' 
+      return {
+        success: false,
+        error: data.error || 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.',
       };
     }
 
@@ -326,61 +310,11 @@ export async function apiUnifiedMasterAdminLogin(password: string): Promise<Unif
       admin: data.admin,
       message: data.message,
     };
-  } catch (err: any) {
-    // Master Super Admin offline fallback ONLY for the approved active master password
-    if (trimmed === 'Yo@7412589' || normalized === 'Yo@7412589') {
-      const superSession: MasterAdminSession = {
-        isMaster: true,
-        role: 'super_admin',
-        username: 'Master Super Admin',
-        fullName: 'الأدمين الرئيسي (Super Admin)',
-      };
-      return {
-        success: true,
-        verified: true,
-        role: 'super_admin',
-        session: superSession,
-        message: 'تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح',
-      };
-    }
-
-    if (trimmed === 'admin123' || normalized === 'admin123') {
-      const demoSubSession: MasterAdminSession = {
-        isMaster: false,
-        role: 'secondary_admin',
-        id: 'subadmin-demo-1',
-        fullName: 'يوسف العمراني (مشرف الحملات والترويج)',
-        phone: '0612345678',
-        permissions: {
-          associations_manage: false,
-          associations_view: true,
-          associations_toggle_status: false,
-          tenants_requests_manage: false,
-          subscriptions_renewals_manage: false,
-          ad_campaign_requests_manage: true,
-          ad_campaign_approve: true,
-          ad_campaigns_manage: true,
-          donations_manage: false,
-          contribution_types_manage: false,
-          users_manage: false,
-          content_manage: false,
-          portal_settings_manage: false,
-          media_manage: false,
-          reports_view: true,
-          payments_manage: false,
-          audit_logs_view: true,
-        },
-      };
-      return {
-        success: true,
-        verified: true,
-        role: 'secondary_admin',
-        session: demoSubSession,
-        message: 'مرحباً بك، تم تسجيل دخول الأدمن المساعد بنجاح',
-      };
-    }
-
-    return { success: false, error: 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.' };
+  } catch {
+    return {
+      success: false,
+      error: 'تعذر الاتصال بخادم المصادقة. يرجى التحقق من الاتصال بالإنترنت والمحاولة مرة أخرى.',
+    };
   }
 }
 
@@ -421,25 +355,9 @@ export async function verifyMasterSuperAdminPin(pin: string): Promise<{ success:
   return { success: false, error: res.error || 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.' };
 }
 
-function getAdminAuthHeaders(session?: MasterAdminSession | null): Record<string, string> {
-  const safeSession = session || { isMaster: true, role: 'super_admin' };
+function getAdminAuthHeaders(_session?: MasterAdminSession | null): Record<string, string> {
   const token = getMasterAuthToken();
-  const baseHeaders: Record<string, string> = {};
-  if (token) {
-    baseHeaders['Authorization'] = `Bearer ${token}`;
-  }
-  try {
-    return {
-      ...baseHeaders,
-      'x-admin-session': encodeURIComponent(JSON.stringify(safeSession)),
-    };
-  } catch (err) {
-    console.error('[PlatformIdentityApi] Error serializing session header:', err);
-    return {
-      ...baseHeaders,
-      'x-admin-session': encodeURIComponent(JSON.stringify({ isMaster: true, role: 'super_admin' })),
-    };
-  }
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 /**

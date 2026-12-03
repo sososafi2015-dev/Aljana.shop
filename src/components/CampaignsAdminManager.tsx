@@ -38,6 +38,7 @@ import {
   Film,
 } from 'lucide-react';
 import { VideoPlayer, parseVideoUrl, validateVideoUrl } from '../utils/videoUtils';
+import { VideoUrlInput } from './VideoUrlInput';
 import type {
   DonationCampaign,
   CampaignContribution,
@@ -1543,19 +1544,16 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
                 <div className="flex gap-2">
                   <div className="relative flex-1">
-                    <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-400">
+                    <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-400 z-20">
                       <Film className="w-4 h-4" />
                     </div>
-                    <input
-                      type="text"
+                    <VideoUrlInput
                       value={formData.videoUrl}
-                      onChange={(e) => {
-                        const val = e.target.value;
+                      onValueChange={(val) => {
                         if (val.trim()) setVideoExplicitlyCleared(false);
                         setFormData({ ...formData, videoUrl: val });
                       }}
                       placeholder="https://www.youtube.com/watch?v=... أو https://vimeo.com/... أو رابط فيديو مباشر"
-                      dir="ltr"
                       className="w-full pr-9 pl-9 py-2.5 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-rose-500 focus:border-rose-500 outline-none transition-all placeholder:font-sans placeholder:text-slate-400"
                     />
                     {formData.videoUrl && (
@@ -1565,7 +1563,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           setVideoExplicitlyCleared(true);
                           setFormData({ ...formData, videoUrl: '' });
                         }}
-                        className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 hover:text-rose-500 transition-colors cursor-pointer"
+                        className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 hover:text-rose-500 transition-colors cursor-pointer z-20"
                         title="مسح الحقل"
                       >
                         <X className="w-4 h-4" />

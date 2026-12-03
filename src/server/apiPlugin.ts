@@ -37,21 +37,17 @@ import {
   readLargeJsonBody,
   sendNoCacheJson,
 } from './storageEngine';
+import {
+  applyCorsAndSecurityHeaders,
+  enforceRateLimit,
+  hasTenantSectionPermission,
+  requirePlatformAdmin,
+  requireTenantAdmin,
+  resolveVerifiedCaller,
+} from './securityMiddleware';
 
-function parseAdminSession(req: IncomingMessage): CurrentAdminSession | null {
-  try {
-    const rawHeader = req.headers['x-admin-session'];
-    if (!rawHeader) return null;
-    const headerStr = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-    const decoded = decodeURIComponent(headerStr);
-    return JSON.parse(decoded) as CurrentAdminSession;
-  } catch (e) {
-    return null;
-  }
-}
-
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  sendNoCacheJson(res, statusCode, data);
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendNoCacheJson(res, statusCode, data, req);
 }
 
 /**
@@ -62,32 +58,33 @@ export function associationApiPlugin(): Plugin {
     const url = req.url || '';
 
     if (!url.startsWith('/api/')) {
+      applyCorsAndSecurityHeaders(req, res, { isApi: false });
       return next();
     }
 
-    // Prevent stale CDN / browser caching on all dynamic JSON API routes (immutable media routes override this)
-    if (!url.startsWith('/api/images/') && !url.startsWith('/api/videos/stream/')) {
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, private');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-      res.setHeader('Surrogate-Control', 'no-store');
-    }
+    const isBinaryAsset = url.startsWith('/api/images/') || url.startsWith('/api/videos/stream/');
+    applyCorsAndSecurityHeaders(req, res, { isApi: true, isBinaryAsset });
 
-        try {
-          // Handle CORS Preflight
-          if (req.method === 'OPTIONS') {
-            sendJson(res, 200, { ok: true });
-            return;
-          }
+    try {
+      // Handle CORS Preflight
+      if (req.method === 'OPTIONS') {
+        sendJson(res, 200, { ok: true }, req);
+        return;
+      }
 
-        // Storage Health & Capacity Endpoint (/api/storage/status)
-        if (url === '/api/storage/status' || url.startsWith('/api/storage/status?')) {
-          sendJson(res, 200, {
-            success: true,
-            ...getStorageSystemMetrics(),
-          });
-          return;
-        }
+      if (!isBinaryAsset && !enforceRateLimit(req, res, 'api_global', 400, 60_000)) {
+        return;
+      }
+
+      // Storage Health & Capacity Endpoint (/api/storage/status) — Platform Admin only
+      if (url === '/api/storage/status' || url.startsWith('/api/storage/status?')) {
+        if (!requirePlatformAdmin(req, res)) return;
+        sendJson(res, 200, {
+          success: true,
+          ...getStorageSystemMetrics(),
+        }, req);
+        return;
+      }
 
         // 0. Handle Persistent Image Storage (/api/images/*)
         const handledByImage = await handleImageApi(req, res, url);
@@ -233,29 +230,27 @@ export function associationApiPlugin(): Plugin {
           return;
         }
 
-        const session = parseAdminSession(req);
-        const liveSubAdmins = loadSubAdminsDatabase().subAdmins;
+        const verifiedCaller = resolveVerifiedCaller(req);
         const headerTenant = (req.headers['x-tenant-id'] as string | undefined)?.trim();
-        const tenantId = normalizeTenantId(headerTenant || session?.tenantId);
+        const tenantId = normalizeTenantId(
+          headerTenant || (verifiedCaller?.tenantId && verifiedCaller.tenantId !== '*' ? verifiedCaller.tenantId : '')
+        );
 
         // Route: /api/operations*
         if (url.startsWith('/api/operations')) {
           const section: AdminSectionKey = 'operations';
 
-          // GET /api/operations -> Requires canView AND returns persistent operations
+          // GET /api/operations -> Requires verified admin/sub_admin canView permission
           if (req.method === 'GET') {
-            const check = checkAdminPermission(session, liveSubAdmins, section, 'canView');
-            if (!check.allowed) {
-              sendJson(res, 403, {
-                error: check.reason || 'Access Denied (403 Forbidden): غير مصرح لك بعرض هذا القسم.',
-                statusCode: 403,
-              });
-              return;
-            }
+            const caller = requireTenantAdmin(req, res, tenantId, {
+              section,
+              action: 'canView',
+            });
+            if (!caller) return;
 
-            const canEdit = checkAdminPermission(session, liveSubAdmins, section, 'canEdit').allowed;
-            const canAdd = checkAdminPermission(session, liveSubAdmins, section, 'canAdd').allowed;
-            const canDelete = checkAdminPermission(session, liveSubAdmins, section, 'canDelete').allowed;
+            const canEdit = hasTenantSectionPermission(caller, section, 'canEdit');
+            const canAdd = hasTenantSectionPermission(caller, section, 'canAdd');
+            const canDelete = hasTenantSectionPermission(caller, section, 'canDelete');
             const db = await reconcileTenantRecordsFromCloudFirestore(tenantId, true);
 
             sendJson(res, 200, {
@@ -266,23 +261,19 @@ export function associationApiPlugin(): Plugin {
               canAdd,
               canDelete,
               operations: db.operations,
-            });
+            }, req);
             return;
           }
 
-          // POST /api/operations -> Requires canAdd AND persists operation to disk + Cloud Firestore
+          // POST /api/operations -> Requires verified canAdd permission
           if (req.method === 'POST') {
-            const check = checkAdminPermission(session, liveSubAdmins, section, 'canAdd');
-            if (!check.allowed) {
-              sendJson(res, 403, {
-                error: check.reason || 'Access Denied (403 Forbidden): لا تملك صلاحية إضافة عمليات مالية.',
-                statusCode: 403,
-              });
-              return;
-            }
-
             const body = await readLargeJsonBody(req);
             const resolvedTenant = normalizeTenantId(body?.tenantId || body?.associationId || tenantId);
+            const caller = requireTenantAdmin(req, res, resolvedTenant, {
+              section,
+              action: 'canAdd',
+            });
+            if (!caller) return;
             const sanitizedOp = offloadEmbeddedMediaDeep(body, `op_${resolvedTenant}`);
             const id = sanitizedOp.id || `op-${Date.now()}`;
             const newOperation = {
@@ -312,31 +303,26 @@ export function associationApiPlugin(): Plugin {
             return;
           }
 
-          // PUT or PATCH /api/operations/:id -> Strictly Requires canEdit AND updates disk + Cloud Firestore
+          // PUT or PATCH /api/operations/:id -> Strictly Requires verified canEdit
           if (req.method === 'PUT' || req.method === 'PATCH') {
-            const check = checkAdminPermission(session, liveSubAdmins, section, 'canEdit');
-            if (!check.allowed) {
-              sendJson(res, 403, {
-                error:
-                  check.reason ||
-                  'Access Denied (403 Forbidden): غير مصرح لك بتعديل العمليات المالية. صلاحية العرض لا تمنح صلاحية التعديل.',
-                statusCode: 403,
-              });
-              return;
-            }
-
             const body = await readLargeJsonBody(req);
             if (!body || (!body.id && !body.updatedData)) {
               sendJson(res, 400, {
                 error: 'Bad Request: Missing operation ID or update payload',
                 statusCode: 400,
-              });
+              }, req);
               return;
             }
 
             const resolvedTenant = normalizeTenantId(
               body?.tenantId || body?.updatedData?.tenantId || tenantId
             );
+            const caller = requireTenantAdmin(req, res, resolvedTenant, {
+              section,
+              action: 'canEdit',
+            });
+            if (!caller) return;
+
             const sanitizedUpdates = offloadEmbeddedMediaDeep(body.updatedData || body, `op_${resolvedTenant}`);
             const targetId = body.id || url.replace('/api/operations/', '').split('?')[0];
             const db = await reconcileTenantRecordsFromCloudFirestore(resolvedTenant, true);
@@ -379,20 +365,17 @@ export function associationApiPlugin(): Plugin {
               message: 'In-place operation update authorized and persisted to database',
               id: targetId,
               updatedData: sanitizedUpdates,
-            });
+            }, req);
             return;
           }
 
-          // DELETE /api/operations/:id -> Strictly Requires canDelete AND removes from disk + Cloud Firestore
+          // DELETE /api/operations/:id -> Strictly Requires verified canDelete
           if (req.method === 'DELETE') {
-            const check = checkAdminPermission(session, liveSubAdmins, section, 'canDelete');
-            if (!check.allowed) {
-              sendJson(res, 403, {
-                error: check.reason || 'Access Denied (403 Forbidden): لا تملك صلاحية حذف العمليات المالية.',
-                statusCode: 403,
-              });
-              return;
-            }
+            const caller = requireTenantAdmin(req, res, tenantId, {
+              section,
+              action: 'canDelete',
+            });
+            if (!caller) return;
 
             const targetId = decodeURIComponent(url.replace('/api/operations/', '').split('?')[0]);
             if (targetId) {
@@ -423,34 +406,42 @@ export function associationApiPlugin(): Plugin {
               success: true,
               status: 'ok',
               message: 'Operation deletion authorized and persisted to database',
-            });
+            }, req);
             return;
           }
         }
 
-        // Route: /api/permissions/verify -> General RBAC verification endpoint for any section
+        // Route: /api/permissions/verify -> Verified Bearer RBAC check
         if (url.startsWith('/api/permissions/verify') && req.method === 'POST') {
+          if (!verifiedCaller) {
+            sendJson(res, 401, { allowed: false, error: 'Unauthorized', statusCode: 401 }, req);
+            return;
+          }
           const body = await readLargeJsonBody(req);
           const { section, action } = body;
           if (!section || !action) {
-            sendJson(res, 400, { error: 'Missing section or action' });
+            sendJson(res, 400, { error: 'Missing section or action' }, req);
             return;
           }
 
-          const check = checkAdminPermission(session, liveSubAdmins, section, action);
-          if (!check.allowed) {
+          const allowed = hasTenantSectionPermission(
+            verifiedCaller,
+            section as AdminSectionKey,
+            action as 'canView' | 'canAdd' | 'canEdit' | 'canDelete'
+          );
+          if (!allowed) {
             sendJson(res, 403, {
               allowed: false,
-              error: check.reason,
+              error: 'Access Denied (403 Forbidden): غير مصرح لك بهذا الإجراء.',
               statusCode: 403,
-            });
+            }, req);
             return;
           }
 
           sendJson(res, 200, {
             allowed: true,
             statusCode: 200,
-          });
+          }, req);
           return;
         }
 

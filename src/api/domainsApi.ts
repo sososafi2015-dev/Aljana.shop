@@ -1,5 +1,6 @@
 import { collection, deleteDoc, doc, getDocs, setDoc } from 'firebase/firestore';
 import { db, FirestoreOperationType, handleFirestoreError } from '../firebase';
+import { getMasterAuthToken } from '../authSessionClient';
 import type {
   DnsRecordItem,
   DomainAuditLogEntry,
@@ -22,14 +23,15 @@ function isSuperAdminSession(session?: MasterAdminSession | null): boolean {
   return session.isMaster === true || session.role === 'super_admin';
 }
 
-function getAuthHeaders(session?: MasterAdminSession | null): Record<string, string> {
+function getAuthHeaders(_session?: MasterAdminSession | null): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
     'Cache-Control': 'no-cache, no-store, must-revalidate',
   };
-  if (session) {
-    headers['x-admin-session'] = encodeURIComponent(JSON.stringify(session));
+  const token = getMasterAuthToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
 }

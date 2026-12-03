@@ -122,3 +122,28 @@ export function clearMasterAuthToken(): void {
 export function getEffectiveAuthTokenForTenant(tenantId?: string | null): string | null {
   return getTenantAuthToken(tenantId) || getMasterAuthToken();
 }
+
+export function hasMasterAuthToken(): boolean {
+  return Boolean(getMasterAuthToken());
+}
+
+export function buildBearerAuthHeaders(options?: {
+  tenantId?: string | null;
+  masterOnly?: boolean;
+  includeTenantHeader?: boolean;
+  extra?: Record<string, string>;
+}): Record<string, string> {
+  const headers: Record<string, string> = { ...(options?.extra || {}) };
+  const token = options?.masterOnly
+    ? getMasterAuthToken()
+    : getEffectiveAuthTokenForTenant(options?.tenantId);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  const cleanTenant = normalizeClientTenant(options?.tenantId);
+  if (options?.includeTenantHeader && cleanTenant) {
+    headers['x-tenant-id'] = cleanTenant;
+  }
+  return headers;
+}
+

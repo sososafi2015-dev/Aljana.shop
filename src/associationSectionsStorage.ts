@@ -6,6 +6,7 @@ import {
   AssociationSectionsConfig, 
   AssociationSectionsVisibilityMap 
 } from './types';
+import { getMasterAuthToken } from './authSessionClient';
 
 export const ASSOCIATION_SECTIONS_STORAGE_KEY = 'chayef_assoc_sections_central_config_v1';
 export const ASSOCIATION_SECTIONS_CHANGED_EVENT = 'association-sections-changed';
@@ -467,10 +468,14 @@ export async function syncAssociationSectionsFromServer(force = false): Promise<
         const localVersion = localConfig.version || 1;
         const serverVersion = serverConfig.version || 1;
 
-        if (localRaw && localVersion > serverVersion) {
+        const masterToken = getMasterAuthToken();
+        if (masterToken && localRaw && localVersion > serverVersion) {
           await fetch('/api/association-sections', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${masterToken}`,
+            },
             body: JSON.stringify({ config: localConfig, updatedBy: localConfig.updatedBy }),
           }).catch(() => {});
           return localConfig;
@@ -553,9 +558,13 @@ export async function saveAssociationSectionsConfig(
     );
 
     try {
+      const masterToken = getMasterAuthToken();
       await fetch('/api/association-sections', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+        },
         body: JSON.stringify({ config: payload, updatedBy }),
       });
       lastServerSyncTime = Date.now();
@@ -614,9 +623,13 @@ export async function resetAssociationSectionsConfig(updatedBy: string = 'الإ
     );
 
     try {
+      const masterToken = getMasterAuthToken();
       await fetch('/api/association-sections/reset', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+        },
         body: JSON.stringify({ updatedBy }),
       });
       lastServerSyncTime = Date.now();

@@ -63,6 +63,7 @@ import {
   updateTenantLegalDocumentStatus,
   syncTenantsFromBackend
 } from '../tenantStorage';
+import { clearMasterAuthToken } from '../authSessionClient';
 import { AssociationTenant, AssociationOwner, SubscriptionTier, MasterAdminSession, PlatformPermissionKey } from '../types';
 import { uploadImageToServer, ensurePermanentImageUrl } from '../api/imageApi';
 import { PlatformPortalAdminSettings } from './PlatformPortalAdminSettings';
@@ -312,6 +313,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     setIsAuthenticated(false);
     setCurrentSession(null);
     setMasterAdminSession(null);
+    clearMasterAuthToken();
     setUnifiedPassword('');
     setActiveTab('associations');
     onShowToast('تم تسجيل الخروج من الإدارة العامة للمنصة', 'info');

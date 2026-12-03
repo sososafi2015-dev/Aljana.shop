@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   GraduationCap, 
@@ -58,9 +59,11 @@ import {
   DEFAULT_WATCH_VIDEOS_COLORS,
 } from '../portalSettingsStorage';
 import { WatchVideosColorSettingsPanel } from './WatchVideosColorSettingsPanel';
+import { VideoUrlInput } from './VideoUrlInput';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { getLocalizedAssociationName, formatLocalizedDate } from '../utils/languageEngine';
+import { parseVideoUrl } from '../utils/videoUtils';
 import type { Language } from '../types';
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -91,16 +94,16 @@ interface PlatformTutorialsSectionProps {
   isMainPortalSection?: boolean;
 }
 
-function getYouTubeEmbedUrl(url: string, isShorts: boolean = false): string | null {
+function getYouTubeEmbedUrl(url: string, _isShorts: boolean = false): string | null {
   if (!url) return null;
-  const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/))([\w-]{11})/i);
+  const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i);
   if (!match) return null;
   return `https://www.youtube.com/embed/${match[1]}?rel=0&modestbranding=1&playsinline=1`;
 }
 
 function getYouTubeThumbnailUrl(url: string): string | null {
   if (!url) return null;
-  const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/))([\w-]{11})/i);
+  const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i);
   if (!match) return null;
   return `https://img.youtube.com/vi/${match[1]}/hqdefault.jpg`;
 }
@@ -124,7 +127,140 @@ function getVimeoEmbedUrl(url: string): string | null {
 
 function isUrlYouTubeShorts(url: string): boolean {
   if (!url) return false;
-  return /youtube\.com\/shorts\//i.test(url) || /youtu\.be\/shorts\//i.test(url);
+  return (
+    /youtube\.com\/shorts\//i.test(url) ||
+    /youtu\.be\/shorts\//i.test(url) ||
+    /instagram\.com\/(?:reel|reels)\//i.test(url) ||
+    /tiktok\.com\//i.test(url)
+  );
+}
+
+function isVerticalVideoUrl(url: string): boolean {
+  if (!url) return false;
+  if (isUrlYouTubeShorts(url)) return true;
+  return /[?&_](?:vertical=1|portrait=1|aspect=9:16|9x16)/i.test(url);
+}
+
+function probeDirectVideoDimensions(url: string): Promise<'portrait' | 'landscape' | null> {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || !url) {
+      resolve(null);
+      return;
+    }
+    const videoEl = document.createElement('video');
+    let settled = false;
+    const cleanup = () => {
+      videoEl.onloadedmetadata = null;
+      videoEl.onerror = null;
+      try {
+        videoEl.removeAttribute('src');
+        videoEl.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+    const finish = (result: 'portrait' | 'landscape' | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      resolve(result);
+    };
+    const timer = window.setTimeout(() => finish(null), 8000);
+    videoEl.preload = 'metadata';
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    videoEl.onloadedmetadata = () => {
+      if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        finish(videoEl.videoHeight > videoEl.videoWidth ? 'portrait' : 'landscape');
+      } else {
+        finish(null);
+      }
+    };
+    videoEl.onerror = () => finish(null);
+    videoEl.src = url;
+  });
+}
+
+async function probeVideoUrlOrientation(url: string): Promise<'portrait' | 'landscape' | null> {
+  if (!url || !url.trim()) return null;
+  const trimmed = url.trim();
+  if (isVerticalVideoUrl(trimmed)) return 'portrait';
+  const parsed = parseVideoUrl(trimmed);
+  if (parsed.platform === 'direct') {
+    return probeDirectVideoDimensions(trimmed);
+  }
+  if (parsed.platform === 'youtube' || parsed.platform === 'vimeo') {
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 4500);
+      const endpoint =
+        parsed.platform === 'vimeo'
+          ? `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(trimmed)}`
+          : `https://noembed.com/embed?url=${encodeURIComponent(trimmed)}`;
+      const res = await fetch(endpoint, { signal: controller.signal });
+      window.clearTimeout(timeoutId);
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data?.width === 'number' && typeof data?.height === 'number' && data.width > 0 && data.height > 0) {
+          return data.height > data.width ? 'portrait' : 'landscape';
+        }
+      }
+    } catch {
+      // Ignore oEmbed probe network/CORS failures
+    }
+  }
+  return null;
+}
+
+async function requestFullscreenAndLockOrientation(
+  el: HTMLElement | null,
+  targetOrientation: 'portrait' | 'landscape'
+): Promise<boolean> {
+  let entered = Boolean(document.fullscreenElement);
+  if (el && !entered) {
+    try {
+      const anyEl = el as any;
+      if (typeof anyEl.requestFullscreen === 'function') {
+        await anyEl.requestFullscreen({ navigationUI: 'hide' } as any);
+        entered = Boolean(document.fullscreenElement);
+      } else if (typeof anyEl.webkitRequestFullscreen === 'function') {
+        await anyEl.webkitRequestFullscreen();
+        entered = true;
+      }
+    } catch {
+      // Fullscreen may be declined in sandboxed iframes or iOS Safari; modal viewport still fills 100dvh
+    }
+  }
+  try {
+    const orientationApi = (window.screen as any)?.orientation;
+    if (orientationApi && typeof orientationApi.lock === 'function') {
+      await orientationApi.lock(targetOrientation);
+    }
+  } catch {
+    // Orientation lock unsupported on desktop or iOS Safari
+  }
+  return entered;
+}
+
+function exitFullscreenAndUnlockOrientation(): void {
+  try {
+    const orientationApi = (window.screen as any)?.orientation;
+    if (orientationApi && typeof orientationApi.unlock === 'function') {
+      orientationApi.unlock();
+    }
+  } catch {
+    // Ignore
+  }
+  try {
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      document.exitFullscreen().catch(() => {});
+    } else if ((document as any).webkitFullscreenElement && typeof (document as any).webkitExitFullscreen === 'function') {
+      (document as any).webkitExitFullscreen();
+    }
+  } catch {
+    // Ignore
+  }
 }
 
 function formatDurationSeconds(seconds: number): string {
@@ -144,6 +280,9 @@ interface DirectVideoPlayerProps {
   onOpenShortsModal?: () => void;
   onToggleOrientation?: () => void;
   isInsideShortsModal?: boolean;
+  hideOrientationControls?: boolean;
+  hideFullscreenButton?: boolean;
+  onDetectedDimensions?: (width: number, height: number) => void;
 }
 
 const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
@@ -155,6 +294,9 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
   onOpenShortsModal,
   onToggleOrientation,
   isInsideShortsModal = false,
+  hideOrientationControls = false,
+  hideFullscreenButton = false,
+  onDetectedDimensions,
 }) => {
   const { lang } = useLanguage();
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -164,6 +306,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
+  const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
   const [volume, setVolume] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
@@ -176,6 +319,9 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
     const handleTimeUpdate = () => setCurrentTime(v.currentTime);
     const handleLoadedMetadata = () => {
       setDuration(v.duration || 0);
+      if (v.videoWidth > 0 && v.videoHeight > 0 && onDetectedDimensions) {
+        onDetectedDimensions(v.videoWidth, v.videoHeight);
+      }
     };
     const handlePlay = () => setIsPlaying(true);
     const handlePause = () => setIsPlaying(false);
@@ -188,9 +334,21 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
     v.addEventListener('ended', handleEnded);
 
     if (autoPlay) {
-      v.play().then(() => {
-        setIsPlaying(true);
-      }).catch(() => {});
+      v.muted = false;
+      setIsMuted(false);
+      setAutoplayMutedFallback(false);
+      v.play()
+        .then(() => {
+          setIsPlaying(true);
+        })
+        .catch(() => {
+          v.muted = true;
+          setIsMuted(true);
+          setAutoplayMutedFallback(true);
+          v.play()
+            .then(() => setIsPlaying(true))
+            .catch(() => {});
+        });
     }
 
     return () => {
@@ -220,6 +378,9 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
     const nextMuted = !v.muted;
     v.muted = nextMuted;
     setIsMuted(nextMuted);
+    if (!nextMuted) {
+      setAutoplayMutedFallback(false);
+    }
     if (!nextMuted && v.volume === 0) {
       v.volume = 0.8;
       setVolume(0.8);
@@ -235,6 +396,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
       const muted = val === 0;
       v.muted = muted;
       setIsMuted(muted);
+      if (!muted) setAutoplayMutedFallback(false);
     }
   };
 
@@ -280,17 +442,9 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
       onMouseMove={handleUserActivity}
       onTouchStart={handleUserActivity}
       onClick={togglePlay}
-      className="relative w-full h-full flex items-center justify-center bg-slate-950 overflow-hidden select-none cursor-pointer group"
+      className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden select-none cursor-pointer group"
     >
-      {/* Ambient background blur for vertical portrait videos to avoid stark letterboxes */}
-      {isPortrait && (
-        <div 
-          className="absolute inset-0 z-0 bg-cover bg-center filter blur-xl opacity-30 scale-110 pointer-events-none"
-          style={{ backgroundImage: `url(${poster || src})` }}
-        />
-      )}
-
-      {/* Main Crisp Video Element - 100% Quality, Object Contain to guarantee no distortion or clipping */}
+      {/* Main Crisp Video Element - 100% Original Proportions via object-contain */}
       <video
         ref={videoRef}
         src={src}
@@ -302,7 +456,19 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
         متصفحك لا يدعم تشغيل هذا الفيديو مباشرة.
       </video>
 
-      {/* Center Big Play/Pause Indicator (visible when paused or briefly on tap) */}
+      {/* Tap-to-unmute pill when browser forced muted autoplay */}
+      {autoplayMutedFallback && isMuted && (
+        <button
+          type="button"
+          onClick={toggleMute}
+          className="absolute top-16 start-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-black/75 hover:bg-black/90 text-white text-xs font-bold border border-white/25 backdrop-blur-md flex items-center gap-2 shadow-xl cursor-pointer"
+        >
+          <VolumeX className="w-4 h-4 text-amber-400" />
+          <span>{tr('اضغط لتشغيل الصوت', lang)}</span>
+        </button>
+      )}
+
+      {/* Center Big Play/Pause Indicator */}
       <AnimatePresence>
         {(!isPlaying || showControls) && (
           <motion.div
@@ -324,7 +490,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
       {/* Bottom Controls Bar */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-3 sm:p-4 transition-opacity duration-300 flex flex-col gap-2 ${
+        className={`absolute bottom-0 inset-x-0 z-40 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-3 sm:p-4 transition-opacity duration-300 flex flex-col gap-2 ${
           showControls || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -389,7 +555,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
 
           {/* Right: Orientation indicator, Shorts Mode, Fullscreen */}
           <div className="flex items-center gap-1.5 sm:gap-2">
-            {onToggleOrientation && !isInsideShortsModal && (
+            {onToggleOrientation && !isInsideShortsModal && !hideOrientationControls && (
               <button
                 type="button"
                 onClick={onToggleOrientation}
@@ -410,7 +576,7 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
               </button>
             )}
 
-            {onOpenShortsModal && !isInsideShortsModal && isPortrait && (
+            {onOpenShortsModal && !isInsideShortsModal && !hideOrientationControls && isPortrait && (
               <button
                 type="button"
                 onClick={onOpenShortsModal}
@@ -422,14 +588,16 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              className="p-1.5 sm:p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-all cursor-pointer"
-              title={tr('ملء الشاشة', lang)}
-            >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-            </button>
+            {!hideFullscreenButton && (
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="p-1.5 sm:p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-all cursor-pointer"
+                title={tr('ملء الشاشة', lang)}
+              >
+                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -437,153 +605,416 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
   );
 };
 
-// ==================== FULLSCREEN SHORTS VIEWER MODAL (9:16 VERTICAL EXPERIENCE) ====================
-interface ShortsViewerModalProps {
+// ==================== IMMERSIVE FULLSCREEN VIEWER MODAL (AUTO-LOCKED 9:16 REELS / 16:9 LANDSCAPE) ====================
+interface ImmersiveVideoViewerModalProps {
   video: TutorialVideo;
   allVideos: TutorialVideo[];
+  getOrientation: (v: TutorialVideo) => 'portrait' | 'landscape';
+  onDetectedDimensions?: (videoId: string, width: number, height: number) => void;
   onClose: () => void;
   onSelectVideo: (v: TutorialVideo) => void;
 }
 
-const ShortsViewerModal: React.FC<ShortsViewerModalProps> = ({
+const ImmersiveVideoViewerModal: React.FC<ImmersiveVideoViewerModalProps> = ({
   video,
   allVideos,
+  getOrientation,
+  onDetectedDimensions,
   onClose,
   onSelectVideo,
 }) => {
   const { lang, dir } = useLanguage();
+  const modalRootRef = useRef<HTMLDivElement>(null);
+  const didEnterFullscreenRef = useRef(false);
+  const isClosingRef = useRef(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const orientation = getOrientation(video);
+  const isPortrait = orientation === 'portrait';
+
   const currentIndex = allVideos.findIndex((v) => v.id === video.id);
   const prevVideo = currentIndex > 0 ? allVideos[currentIndex - 1] : null;
-  const nextVideo = currentIndex < allVideos.length - 1 ? allVideos[currentIndex + 1] : null;
+  const nextVideo = currentIndex >= 0 && currentIndex < allVideos.length - 1 ? allVideos[currentIndex + 1] : null;
 
   const [showFullDesc, setShowFullDesc] = useState(false);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    height: typeof window !== 'undefined' ? window.innerHeight : 768,
+  }));
 
-  const youtubeEmbed = getYouTubeEmbedUrl(video.videoUrl, true);
+  const youtubeEmbed = getYouTubeEmbedUrl(video.videoUrl, isPortrait);
   const vimeoEmbed = getVimeoEmbedUrl(video.videoUrl);
+  const isDirectVideo = !youtubeEmbed && !vimeoEmbed;
+
+  const handleClose = () => {
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    exitFullscreenAndUnlockOrientation();
+    onClose();
+  };
+
+  // Track viewport size for mobile portrait/landscape locking fallback
+  useEffect(() => {
+    const updateSize = () => {
+      setViewportSize({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
+    };
+    window.addEventListener('resize', updateSize);
+    window.addEventListener('orientationchange', updateSize);
+    return () => {
+      window.removeEventListener('resize', updateSize);
+      window.removeEventListener('orientationchange', updateSize);
+    };
+  }, []);
+
+  // Lock body scroll & enforce fullscreen + screen orientation lock matching the video's original orientation
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    let active = true;
+    requestFullscreenAndLockOrientation(document.documentElement, orientation).then((entered) => {
+      if (active && entered) {
+        didEnterFullscreenRef.current = true;
+      }
+    });
+
+    const handleFullscreenChange = () => {
+      if (document.fullscreenElement) {
+        didEnterFullscreenRef.current = true;
+      } else if (didEnterFullscreenRef.current && !isClosingRef.current) {
+        isClosingRef.current = true;
+        exitFullscreenAndUnlockOrientation();
+        onClose();
+      }
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      active = false;
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, [orientation]);
+
+  // Unlock orientation and exit fullscreen cleanly when modal unmounts
+  useEffect(() => {
+    return () => {
+      exitFullscreenAndUnlockOrientation();
+    };
+  }, []);
+
+  // Reset expanded description when switching videos
+  useEffect(() => {
+    setShowFullDesc(false);
+  }, [video.id]);
 
   // Close on Escape key, navigate on arrow keys
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-      if (e.key === 'ArrowUp' && prevVideo) onSelectVideo(prevVideo);
-      if (e.key === 'ArrowDown' && nextVideo) onSelectVideo(nextVideo);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        handleClose();
+      }
+      if ((e.key === 'ArrowUp' || (e.key === 'ArrowRight' && !isPortrait)) && prevVideo) {
+        onSelectVideo(prevVideo);
+      }
+      if ((e.key === 'ArrowDown' || (e.key === 'ArrowLeft' && !isPortrait)) && nextVideo) {
+        onSelectVideo(nextVideo);
+      }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [prevVideo, nextVideo, onClose, onSelectVideo]);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [prevVideo, nextVideo, isPortrait, onSelectVideo]);
 
-  return (
-    <div dir={dir} className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-0 sm:p-4 overflow-hidden select-none">
-      {/* Container: Fullscreen on mobile, centered 9:16 container on tablet/desktop */}
-      <div className="relative w-full h-full max-w-[460px] sm:h-[92vh] sm:rounded-3xl bg-black border border-white/10 shadow-2xl overflow-hidden flex flex-col justify-between">
-        
-        {/* Top Floating Controls Bar */}
-        <div className="absolute top-0 inset-x-0 z-40 bg-gradient-to-b from-black/85 via-black/40 to-transparent p-4 flex items-center justify-between text-white pointer-events-auto">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-indigo-600 text-white shadow-sm flex items-center gap-1">
-              <Smartphone className="w-3 h-3" />
-              <span>Shorts 9:16</span>
-            </span>
-            <span className="text-xs text-white/80 font-bold">
-              {currentIndex + 1} {tr('من', lang)} {allVideos.length}
-            </span>
-          </div>
+  // Touch swipe up/down navigation for Instagram Reels / YouTube Shorts experience
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (!isPortrait || e.touches.length !== 1) return;
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  };
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/30 text-white flex items-center justify-center transition-colors cursor-pointer shadow-lg active:scale-95"
-            title={tr('إغلاق', lang)}
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (!isPortrait || !touchStartRef.current || e.changedTouches.length === 0) return;
+    const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
+    const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
+    touchStartRef.current = null;
+    if (Math.abs(dy) > 55 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+      if (dy < 0 && nextVideo) {
+        onSelectVideo(nextVideo);
+      } else if (dy > 0 && prevVideo) {
+        onSelectVideo(prevVideo);
+      }
+    }
+  };
 
-        {/* Video Area (True 9:16 Vertical Ratio) */}
-        <div className="relative w-full h-full flex items-center justify-center overflow-hidden bg-black">
-          {youtubeEmbed ? (
-            <iframe
-              src={`${youtubeEmbed}&autoplay=1`}
-              title={video.title}
-              className="w-full h-full border-0 object-cover"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-            />
-          ) : vimeoEmbed ? (
-            <iframe
-              src={`${vimeoEmbed}&autoplay=1`}
-              title={video.title}
-              className="w-full h-full border-0 object-cover"
-              allow="autoplay; fullscreen; picture-in-picture"
-              allowFullScreen
-            />
-          ) : (
-            <DirectVideoPlayer
-              src={video.videoUrl}
-              title={video.title}
-              isPortrait={true}
-              isInsideShortsModal={true}
-            />
-          )}
+  const isMobileViewport = Math.min(viewportSize.width, viewportSize.height) < 768;
+  const isViewportPortrait = viewportSize.height >= viewportSize.width;
+  // On mobile portrait, if browser/iframe did not rotate into hardware landscape for a 16:9 video, rotate stage 90deg to fill screen horizontally
+  const rotateLandscapeStageOnMobile = !isPortrait && isMobileViewport && isViewportPortrait;
 
-          {/* Right Floating Quick Actions (Shorts & TikTok style) */}
-          <div className="absolute end-3.5 bottom-28 z-40 flex flex-col items-center gap-3 text-white pointer-events-auto">
-            {prevVideo && (
-              <button
-                type="button"
-                onClick={() => onSelectVideo(prevVideo)}
-                className="w-11 h-11 rounded-full bg-black/60 hover:bg-indigo-600 backdrop-blur-md text-white flex items-center justify-center shadow-lg transition-all cursor-pointer"
-                title={prevVideo.title}
-              >
-                <ChevronRight className="w-5 h-5 rotate-90" />
-              </button>
-            )}
-
-            {nextVideo && (
-              <button
-                type="button"
-                onClick={() => onSelectVideo(nextVideo)}
-                className="w-11 h-11 rounded-full bg-black/60 hover:bg-indigo-600 backdrop-blur-md text-white flex items-center justify-center shadow-lg transition-all cursor-pointer"
-                title={nextVideo.title}
-              >
-                <ChevronLeft className="w-5 h-5 -rotate-90" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Bottom Metadata & Caption Area */}
-        <div className="absolute bottom-0 inset-x-0 z-40 bg-gradient-to-t from-black/95 via-black/75 to-transparent p-4 sm:p-5 text-white pointer-events-auto space-y-1.5">
-          <div className="flex items-center gap-2 text-[11px] text-indigo-300 font-bold">
-            <span>{video.addedBy || tr('الإدارة العامة للمنصة', lang)}</span>
-            <span>•</span>
-            <span>{video.duration || tr('فيديو تعليمي', lang)}</span>
-          </div>
-
-          <h3 className="text-sm sm:text-base font-black leading-snug line-clamp-2">
-            {video.title}
-          </h3>
-
-          {video.description && (
-            <div className="text-xs text-slate-300">
-              <p className={showFullDesc ? 'leading-relaxed' : 'line-clamp-2 leading-relaxed'}>
-                {video.description}
-              </p>
-              {video.description.length > 80 && (
-                <button
-                  type="button"
-                  onClick={() => setShowFullDesc(!showFullDesc)}
-                  className="text-indigo-400 font-bold text-[11px] mt-0.5 hover:underline cursor-pointer"
-                >
-                  {showFullDesc ? tr('عرض أقل', lang) : tr('عرض المزيد', lang)}
-                </button>
+  const modalContent = (
+    <div
+      ref={modalRootRef}
+      id="immersive-video-viewer-modal"
+      dir={dir}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      className="fixed inset-0 z-[9999] bg-black flex items-center justify-center overflow-hidden select-none h-[100dvh] w-screen"
+    >
+      {isPortrait ? (
+        /* ==================== PORTRAIT (9:16 REELS / SHORTS LOCKED MODE) ==================== */
+        <div className="relative w-full h-[100dvh] sm:h-[94dvh] aspect-[9/16] max-w-full sm:rounded-3xl bg-black border-0 sm:border sm:border-white/10 shadow-2xl overflow-hidden flex flex-col justify-between">
+          {/* Top Floating Controls Bar (No Landscape Toggle) */}
+          <div className="absolute top-0 inset-x-0 z-40 bg-gradient-to-b from-black/85 via-black/40 to-transparent p-4 flex items-center justify-between text-white pointer-events-auto">
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-indigo-600 text-white shadow-sm flex items-center gap-1">
+                <Smartphone className="w-3 h-3" />
+                <span>Shorts 9:16</span>
+              </span>
+              {allVideos.length > 1 && (
+                <span className="text-xs text-white/85 font-bold">
+                  {currentIndex + 1} {tr('من', lang)} {allVideos.length}
+                </span>
               )}
             </div>
-          )}
+
+            <button
+              type="button"
+              id="btn-close-immersive-video"
+              onClick={handleClose}
+              className="px-3 py-2 rounded-full bg-black/65 hover:bg-white/25 border border-white/25 text-white flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shadow-lg active:scale-95 backdrop-blur-md"
+              title={tr('إغلاق', lang)}
+            >
+              <X className="w-4 h-4" />
+              <span>{tr('إغلاق', lang)}</span>
+            </button>
+          </div>
+
+          {/* Video Area: Strict 9:16 with object-contain so zero cropping, stretching, or distortion */}
+          <div className="relative w-full h-full flex items-center justify-center overflow-hidden bg-black">
+            {youtubeEmbed ? (
+              <iframe
+                key={video.id}
+                src={`${youtubeEmbed}&autoplay=1`}
+                title={video.title}
+                className="w-full h-full border-0"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                allowFullScreen
+              />
+            ) : vimeoEmbed ? (
+              <iframe
+                key={video.id}
+                src={`${vimeoEmbed}&autoplay=1`}
+                title={video.title}
+                className="w-full h-full border-0"
+                allow="autoplay; fullscreen; picture-in-picture"
+                allowFullScreen
+              />
+            ) : (
+              <DirectVideoPlayer
+                key={video.id}
+                src={video.videoUrl}
+                title={video.title}
+                poster={getVideoCoverImageUrl(video)}
+                autoPlay={true}
+                isPortrait={true}
+                isInsideShortsModal={true}
+                hideOrientationControls={true}
+                hideFullscreenButton={true}
+                onDetectedDimensions={(w, h) => onDetectedDimensions?.(video.id, w, h)}
+              />
+            )}
+
+            {/* Floating Quick Prev/Next Video Controls (Reels / Shorts Navigation) */}
+            {allVideos.length > 1 && (
+              <div className="absolute end-3.5 bottom-36 z-40 flex flex-col items-center gap-3 text-white pointer-events-auto">
+                {prevVideo && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectVideo(prevVideo)}
+                    className="w-11 h-11 rounded-full bg-black/65 hover:bg-indigo-600 border border-white/20 backdrop-blur-md text-white flex items-center justify-center shadow-lg transition-all cursor-pointer"
+                    title={prevVideo.title}
+                  >
+                    <ArrowUp className="w-5 h-5" />
+                  </button>
+                )}
+
+                {nextVideo && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectVideo(nextVideo)}
+                    className="w-11 h-11 rounded-full bg-black/65 hover:bg-indigo-600 border border-white/20 backdrop-blur-md text-white flex items-center justify-center shadow-lg transition-all cursor-pointer"
+                    title={nextVideo.title}
+                  >
+                    <ArrowDown className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Metadata & Caption Area (positioned safely clear of bottom player controls) */}
+          <div
+            className={`absolute inset-x-0 z-30 bg-gradient-to-t from-black/90 via-black/65 to-transparent p-4 sm:p-5 text-white pointer-events-none space-y-1.5 ${
+              isDirectVideo ? 'bottom-20 pb-3' : 'bottom-10 pb-3'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-[11px] text-indigo-300 font-bold">
+              <span>{video.addedBy || tr('الإدارة العامة للمنصة', lang)}</span>
+              {video.duration && (
+                <>
+                  <span>•</span>
+                  <span>{video.duration}</span>
+                </>
+              )}
+            </div>
+
+            <h3 className="text-sm sm:text-base font-black leading-snug line-clamp-2 drop-shadow">
+              {video.title}
+            </h3>
+
+            {video.description && (
+              <div className="text-xs text-slate-200 pointer-events-auto">
+                <p className={showFullDesc ? 'leading-relaxed' : 'line-clamp-2 leading-relaxed'}>
+                  {video.description}
+                </p>
+                {video.description.length > 80 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowFullDesc(!showFullDesc)}
+                    className="text-indigo-400 font-bold text-[11px] mt-0.5 hover:underline cursor-pointer"
+                  >
+                    {showFullDesc ? tr('عرض أقل', lang) : tr('عرض المزيد', lang)}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      ) : (
+        /* ==================== LANDSCAPE (16:9 FULLSCREEN LOCKED MODE) ==================== */
+        <div
+          className="relative bg-black flex flex-col items-center justify-center overflow-hidden"
+          style={
+            rotateLandscapeStageOnMobile
+              ? {
+                  width: '100dvh',
+                  height: '100vw',
+                  transform: 'rotate(90deg)',
+                  transformOrigin: 'center center',
+                  flexShrink: 0,
+                }
+              : {
+                  width: '100%',
+                  height: '100dvh',
+                }
+          }
+        >
+          {/* Top Landscape Bar (No Portrait/Shorts Toggle) */}
+          <div className="absolute top-0 inset-x-0 z-40 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-4 py-3 sm:px-6 sm:py-4 flex items-center justify-between gap-3 text-white pointer-events-auto">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-600/90 border border-emerald-400/40 text-white shadow-sm flex items-center gap-1 shrink-0">
+                <Monitor className="w-3 h-3" />
+                <span>{tr('شاشة عريضة 16:9', lang)}</span>
+              </span>
+              <h3 className="text-xs sm:text-sm font-black truncate text-white/95">
+                {video.title}
+              </h3>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {allVideos.length > 1 && (
+                <div className="flex items-center gap-1.5">
+                  {prevVideo && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectVideo(prevVideo)}
+                      className="p-2 rounded-full bg-black/60 hover:bg-indigo-600 border border-white/20 text-white transition-colors cursor-pointer"
+                      title={prevVideo.title}
+                    >
+                      <ChevronRight className="w-4 h-4 ltr:rotate-180" />
+                    </button>
+                  )}
+                  <span className="text-[11px] font-bold text-white/80 px-1">
+                    {currentIndex + 1} / {allVideos.length}
+                  </span>
+                  {nextVideo && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectVideo(nextVideo)}
+                      className="p-2 rounded-full bg-black/60 hover:bg-indigo-600 border border-white/20 text-white transition-colors cursor-pointer"
+                      title={nextVideo.title}
+                    >
+                      <ChevronLeft className="w-4 h-4 ltr:rotate-180" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                id="btn-close-immersive-video"
+                onClick={handleClose}
+                className="px-3.5 py-2 rounded-full bg-black/70 hover:bg-white/25 border border-white/25 text-white flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shadow-lg active:scale-95 backdrop-blur-md"
+                title={tr('إغلاق', lang)}
+              >
+                <X className="w-4 h-4" />
+                <span>{tr('إغلاق', lang)}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Crisp 16:9 Video Stage preserving exact aspect ratio without stretching or cropping */}
+          <div className="relative w-full h-full flex items-center justify-center bg-black p-0 sm:p-4">
+            <div className="relative w-full h-full max-w-full max-h-full aspect-video flex items-center justify-center bg-black">
+              {youtubeEmbed ? (
+                <iframe
+                  key={video.id}
+                  src={`${youtubeEmbed}&autoplay=1`}
+                  title={video.title}
+                  className="w-full h-full border-0"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                  allowFullScreen
+                />
+              ) : vimeoEmbed ? (
+                <iframe
+                  key={video.id}
+                  src={`${vimeoEmbed}&autoplay=1`}
+                  title={video.title}
+                  className="w-full h-full border-0"
+                  allow="autoplay; fullscreen; picture-in-picture"
+                  allowFullScreen
+                />
+              ) : (
+                <DirectVideoPlayer
+                  key={video.id}
+                  src={video.videoUrl}
+                  title={video.title}
+                  poster={getVideoCoverImageUrl(video)}
+                  autoPlay={true}
+                  isPortrait={false}
+                  isInsideShortsModal={true}
+                  hideOrientationControls={true}
+                  hideFullscreenButton={true}
+                  onDetectedDimensions={(w, h) => onDetectedDimensions?.(video.id, w, h)}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };
 
 // ==================== MAIN PLATFORM TUTORIALS SECTION ====================
@@ -607,13 +1038,15 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   const [isReordering, setIsReordering] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   
-  // Dynamic per-video orientation override (portrait vs landscape)
+  // Dynamic per-video orientation override & auto-detected dimensions
   const [videoOrientations, setVideoOrientations] = useState<Record<string, 'portrait' | 'landscape'>>({});
+  const [detectedAspectRatios, setDetectedAspectRatios] = useState<Record<string, 'portrait' | 'landscape'>>({});
+  const probedUrlsRef = useRef<Record<string, string>>({});
 
   // Track which videos have been clicked to start playing (when a custom cover thumbnail is set)
   const [playingVideoIds, setPlayingVideoIds] = useState<Record<string, boolean>>({});
 
-  // Active Shorts Fullscreen Viewer Video
+  // Active Immersive Fullscreen Viewer Video (9:16 Shorts or 16:9 Landscape)
   const [activeShortsVideo, setActiveShortsVideo] = useState<TutorialVideo | null>(null);
 
   // Modal states
@@ -902,6 +1335,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
         resolvedThumb = await ensurePermanentImageUrl(resolvedThumb);
       }
 
+      const autoRatio = (await probeVideoUrlOrientation(cleanUrl)) || (isVerticalVideoUrl(cleanUrl) ? 'portrait' : 'auto');
+
       const created = await createTutorialVideo(
         {
           title: cleanTitle,
@@ -910,7 +1345,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
           videoUrl: cleanUrl,
           thumbnailUrl: resolvedThumb,
           addedBy: activeMasterSession?.fullName || 'الإدارة العامة للمنصة',
-          aspectRatio: isUrlYouTubeShorts(cleanUrl) ? 'portrait' : 'landscape',
+          aspectRatio: autoRatio,
         },
         activeTenantId,
         activeMasterSession
@@ -1001,6 +1436,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
           resolvedThumb = await ensurePermanentImageUrl(resolvedThumb);
         }
 
+        const autoRatio = (await probeVideoUrlOrientation(pendingInlineUrl)) || (isVerticalVideoUrl(pendingInlineUrl) ? 'portrait' : 'auto');
+
         const created = await createTutorialVideo(
           {
             title: pendingInlineTitle,
@@ -1009,7 +1446,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
             videoUrl: pendingInlineUrl,
             thumbnailUrl: resolvedThumb,
             addedBy: activeMasterSession?.fullName || 'الإدارة العامة للمنصة',
-            aspectRatio: isUrlYouTubeShorts(pendingInlineUrl) ? 'portrait' : 'landscape',
+            aspectRatio: autoRatio,
           },
           activeTenantId,
           activeMasterSession
@@ -1034,13 +1471,20 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       }
 
       // Merge any runtime orientation toggles into the tutorials list before saving
-      const mergedTutorials = workingList.map((tut, idx) => ({
-        ...tut,
-        title: tut.title.trim(),
-        videoUrl: tut.videoUrl.trim(),
-        aspectRatio: videoOrientations[tut.id] || tut.aspectRatio || (isUrlYouTubeShorts(tut.videoUrl) ? 'portrait' : 'landscape'),
-        order: idx + 1,
-      }));
+      const mergedTutorials: TutorialVideo[] = workingList.map((tut, idx) => {
+        const resolvedAspectRatio: 'portrait' | 'landscape' | 'auto' =
+          videoOrientations[tut.id] ||
+          (tut.aspectRatio === 'portrait' || tut.aspectRatio === 'landscape'
+            ? tut.aspectRatio
+            : detectedAspectRatios[tut.id] || (isVerticalVideoUrl(tut.videoUrl) ? 'portrait' : 'auto'));
+        return {
+          ...tut,
+          title: tut.title.trim(),
+          videoUrl: tut.videoUrl.trim(),
+          aspectRatio: resolvedAspectRatio,
+          order: idx + 1,
+        };
+      });
 
       const result = await saveAllTutorialVideos(mergedTutorials, activeTenantId, activeMasterSession);
       setTutorials(result.tutorials);
@@ -1078,15 +1522,68 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     return () => window.removeEventListener('trigger-save-all-tutorials', onTriggerSave);
   });
 
-  // Determine orientation for a specific video
+  // Automatically detect original video dimensions & aspect ratio for all current & future videos
+  useEffect(() => {
+    let active = true;
+    const probeAll = async () => {
+      for (const tut of tutorials) {
+        if (!tut.videoUrl) continue;
+        if (probedUrlsRef.current[tut.id] === tut.videoUrl) continue;
+        probedUrlsRef.current[tut.id] = tut.videoUrl;
+
+        const parsed = parseVideoUrl(tut.videoUrl);
+        if (isVerticalVideoUrl(tut.videoUrl)) {
+          if (active) {
+            setDetectedAspectRatios((prev) => (prev[tut.id] === 'portrait' ? prev : { ...prev, [tut.id]: 'portrait' }));
+          }
+          continue;
+        }
+
+        if (parsed.platform === 'direct' || tut.aspectRatio === 'auto' || !tut.aspectRatio) {
+          probeVideoUrlOrientation(tut.videoUrl).then((detected) => {
+            if (active && detected) {
+              setDetectedAspectRatios((prev) => (prev[tut.id] === detected ? prev : { ...prev, [tut.id]: detected }));
+            }
+          });
+        }
+      }
+    };
+    probeAll();
+    return () => {
+      active = false;
+    };
+  }, [tutorials]);
+
+  // Determine orientation for a specific video strictly from its original aspect ratio/dimensions
   const getVideoOrientation = (video: TutorialVideo): 'portrait' | 'landscape' => {
-    if (videoOrientations[video.id]) {
+    if (!isMainPortalSection && videoOrientations[video.id]) {
       return videoOrientations[video.id];
+    }
+    if (isVerticalVideoUrl(video.videoUrl)) {
+      return 'portrait';
+    }
+    const parsed = parseVideoUrl(video.videoUrl);
+    if (parsed.platform === 'direct' && detectedAspectRatios[video.id]) {
+      return detectedAspectRatios[video.id];
     }
     if (video.aspectRatio === 'portrait') return 'portrait';
     if (video.aspectRatio === 'landscape') return 'landscape';
-    if (isUrlYouTubeShorts(video.videoUrl)) return 'portrait';
+    if (detectedAspectRatios[video.id]) {
+      return detectedAspectRatios[video.id];
+    }
     return 'landscape';
+  };
+
+  const handleDetectedVideoDimensions = (videoId: string, width: number, height: number) => {
+    if (!width || !height) return;
+    const detected: 'portrait' | 'landscape' = height > width ? 'portrait' : 'landscape';
+    setDetectedAspectRatios((prev) => (prev[videoId] === detected ? prev : { ...prev, [videoId]: detected }));
+  };
+
+  const openImmersiveVideo = (video: TutorialVideo) => {
+    const targetOrientation = getVideoOrientation(video);
+    requestFullscreenAndLockOrientation(document.documentElement, targetOrientation).catch(() => {});
+    setActiveShortsVideo(video);
   };
 
   const toggleVideoOrientation = (videoId: string, current: 'portrait' | 'landscape') => {
@@ -1299,13 +1796,16 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       return;
     }
 
-    // Determine final aspect ratio
+    // Determine final aspect ratio automatically when set to auto
     let resolvedRatio: 'portrait' | 'landscape' | 'auto' = formAspectRatio;
     if (resolvedRatio === 'auto') {
-      if (isUrlYouTubeShorts(cleanUrl)) {
+      const probed = await probeVideoUrlOrientation(cleanUrl);
+      if (probed) {
+        resolvedRatio = probed;
+      } else if (isVerticalVideoUrl(cleanUrl)) {
         resolvedRatio = 'portrait';
       } else {
-        resolvedRatio = 'landscape';
+        resolvedRatio = parseVideoUrl(cleanUrl).platform === 'direct' ? 'auto' : 'landscape';
       }
     }
 
@@ -1872,11 +2372,10 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                     <LinkIcon className="w-3.5 h-3.5 text-indigo-600" />
                     <span>رابط الفيديو (YouTube / Shorts / Vimeo / MP4) <span className="text-rose-600">*</span></span>
                   </label>
-                  <input
+                  <VideoUrlInput
                     id="inline-tutorial-url-input"
-                    type="url"
                     value={inlineVideoUrl}
-                    onChange={(e) => setInlineVideoUrl(e.target.value)}
+                    onValueChange={(val) => setInlineVideoUrl(val)}
                     placeholder="https://www.youtube.com/watch?v=... أو رابط الفيديو المباشر"
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs sm:text-sm font-mono text-slate-800 ltr transition-all"
                   />
@@ -2124,10 +2623,16 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       : '#022c22',
                   }}
                 >
-                  {!isVideoPlaying ? (
+                  {!( !isMainPortalSection && isVideoPlaying ) ? (
                     <div
                       id={`tutorial-thumbnail-cover-${video.id}`}
-                      onClick={() => setPlayingVideoIds((prev) => ({ ...prev, [video.id]: true }))}
+                      onClick={() => {
+                        if (isMainPortalSection) {
+                          openImmersiveVideo(video);
+                        } else {
+                          setPlayingVideoIds((prev) => ({ ...prev, [video.id]: true }));
+                        }
+                      }}
                       className="relative w-full h-full flex items-center justify-center overflow-hidden select-none cursor-pointer group/cover"
                       style={{
                         background: isWatchVideosSection
@@ -2228,7 +2733,9 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       poster={coverImageUrl}
                       autoPlay={true}
                       isPortrait={isPortrait}
-                      onOpenShortsModal={() => setActiveShortsVideo(video)}
+                      hideOrientationControls={isMainPortalSection}
+                      onDetectedDimensions={(w, h) => handleDetectedVideoDimensions(video.id, w, h)}
+                      onOpenShortsModal={() => openImmersiveVideo(video)}
                       onToggleOrientation={() => toggleVideoOrientation(video.id, orientation)}
                     />
                   )}
@@ -2320,41 +2827,43 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                     )}
                   </div>
 
-                  {/* Quick Toggle Button (Top End) */}
-                  <div className="absolute top-3 end-3 z-20 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => toggleVideoOrientation(video.id, orientation)}
-                      className="px-2.5 py-1 rounded-xl text-white backdrop-blur-md border text-[10px] font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                      style={
-                        isWatchVideosSection
-                          ? {
-                              backgroundColor: hexToRgba(watchColors.cardBgColor || '#022c22', 0.88),
-                              color: watchColors.mainTitleColor || '#ffffff',
-                              borderColor: watchColors.cardBorderColor || '#10b981',
-                            }
-                          : {
-                              backgroundColor: 'rgba(2,44,34,0.85)',
-                              borderColor: 'rgba(16,185,129,0.3)',
-                            }
-                      }
-                      title={isPortrait ? tr('عرض أفقي', activeLang) : tr('نمط Shorts', activeLang)}
-                    >
-                      <RotateCcw className="w-3 h-3" style={{ color: isWatchVideosSection ? watchColors.interactiveAccentColor || '#ff6b00' : '#34d399' }} />
-                      <span>{isPortrait ? tr('عرض أفقي', activeLang) : tr('نمط Shorts', activeLang)}</span>
-                    </button>
-
-                    {isPortrait && (
+                  {/* Quick Toggle Button (Top End) — hidden in Main Platform Portal so orientation stays strictly locked to each video's original ratio */}
+                  {!isMainPortalSection && (
+                    <div className="absolute top-3 end-3 z-20 flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setActiveShortsVideo(video)}
-                        className="p-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-600 text-white backdrop-blur-md border border-emerald-400/40 shadow-sm transition-all cursor-pointer"
-                        title={tr('ملء الشاشة Shorts', activeLang)}
+                        onClick={() => toggleVideoOrientation(video.id, orientation)}
+                        className="px-2.5 py-1 rounded-xl text-white backdrop-blur-md border text-[10px] font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                        style={
+                          isWatchVideosSection
+                            ? {
+                                backgroundColor: hexToRgba(watchColors.cardBgColor || '#022c22', 0.88),
+                                color: watchColors.mainTitleColor || '#ffffff',
+                                borderColor: watchColors.cardBorderColor || '#10b981',
+                              }
+                            : {
+                                backgroundColor: 'rgba(2,44,34,0.85)',
+                                borderColor: 'rgba(16,185,129,0.3)',
+                              }
+                        }
+                        title={isPortrait ? tr('عرض أفقي', activeLang) : tr('نمط Shorts', activeLang)}
                       >
-                        <Maximize2 className="w-3.5 h-3.5" />
+                        <RotateCcw className="w-3 h-3" style={{ color: isWatchVideosSection ? watchColors.interactiveAccentColor || '#ff6b00' : '#34d399' }} />
+                        <span>{isPortrait ? tr('عرض أفقي', activeLang) : tr('نمط Shorts', activeLang)}</span>
                       </button>
-                    )}
-                  </div>
+
+                      {isPortrait && (
+                        <button
+                          type="button"
+                          onClick={() => openImmersiveVideo(video)}
+                          className="p-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-600 text-white backdrop-blur-md border border-emerald-400/40 shadow-sm transition-all cursor-pointer"
+                          title={tr('ملء الشاشة Shorts', activeLang)}
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Video Content & Controls */}
@@ -2362,7 +2871,13 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <h3
-                        onClick={() => setPlayingVideoIds((prev) => ({ ...prev, [video.id]: true }))}
+                        onClick={() => {
+                          if (isMainPortalSection) {
+                            openImmersiveVideo(video);
+                          } else {
+                            setPlayingVideoIds((prev) => ({ ...prev, [video.id]: true }));
+                          }
+                        }}
                         className={`font-black text-base leading-snug ${
                           isWatchVideosSection
                             ? 'px-3 py-1.5 rounded-xl transition-all cursor-pointer keep-white'
@@ -2383,10 +2898,10 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       >
                         {video.title}
                       </h3>
-                      {isPortrait && (
+                      {!isMainPortalSection && isPortrait && (
                         <button
                           type="button"
-                          onClick={() => setActiveShortsVideo(video)}
+                          onClick={() => openImmersiveVideo(video)}
                           className="px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-[11px] border border-emerald-200 flex items-center gap-1 shrink-0 cursor-pointer transition-all"
                           title="Shorts"
                         >
@@ -2424,10 +2939,9 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                           <label className="block text-[11px] font-bold text-slate-600">
                             {tr('رابط الفيديو', activeLang)}:
                           </label>
-                          <input
-                            type="url"
+                          <VideoUrlInput
                             value={video.videoUrl}
-                            onChange={(e) => handleInlineCardFieldChange(video.id, 'videoUrl', e.target.value)}
+                            onValueChange={(val) => handleInlineCardFieldChange(video.id, 'videoUrl', val)}
                             placeholder="https://..."
                             className="w-full px-3 py-1.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-mono text-slate-800 ltr"
                           />
@@ -2551,12 +3065,16 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                         <button
                           type="button"
                           id={`play-tutorial-btn-${video.id}`}
-                          onClick={() =>
-                            setPlayingVideoIds((prev) => ({
-                              ...prev,
-                              [video.id]: !prev[video.id],
-                            }))
-                          }
+                          onClick={() => {
+                            if (isMainPortalSection) {
+                              openImmersiveVideo(video);
+                            } else {
+                              setPlayingVideoIds((prev) => ({
+                                ...prev,
+                                [video.id]: !prev[video.id],
+                              }));
+                            }
+                          }}
                           className={`px-3.5 py-1.5 rounded-xl ${
                             isWatchVideosSection
                               ? 'bg-[#ff6b00] hover:bg-[#f06400] text-white'
@@ -2564,7 +3082,11 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                           } font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer`}
                         >
                           <Play className="w-3.5 h-3.5 fill-white" />
-                          <span>{isVideoPlaying ? tr('إيقاف الفيديو', activeLang) : tr('تشغيل الفيديو', activeLang)}</span>
+                          <span>
+                            {!isMainPortalSection && isVideoPlaying
+                              ? tr('إيقاف الفيديو', activeLang)
+                              : tr('تشغيل الفيديو', activeLang)}
+                          </span>
                         </button>
                       </div>
                     )}
@@ -2576,12 +3098,14 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
         </div>
       )}
 
-      {/* Fullscreen Vertical Shorts Viewer Modal */}
+      {/* Fullscreen Immersive Video Viewer Modal (Locked Portrait 9:16 Reels / Locked Landscape 16:9) */}
       <AnimatePresence>
         {activeShortsVideo && (
-          <ShortsViewerModal
+          <ImmersiveVideoViewerModal
             video={activeShortsVideo}
             allVideos={filteredTutorials}
+            getOrientation={getVideoOrientation}
+            onDetectedDimensions={handleDetectedVideoDimensions}
             onClose={() => setActiveShortsVideo(null)}
             onSelectVideo={(nextVid) => setActiveShortsVideo(nextVid)}
           />
@@ -2709,16 +3233,14 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       <label className="block text-xs font-bold text-slate-700">
                         رابط الفيديو (URL) <span className="text-rose-600 font-black">*</span>
                       </label>
-                      <input
-                        type="url"
+                      <VideoUrlInput
                         id="tutorial-form-url-input"
                         value={formVideoUrl}
-                        onChange={(e) => {
-                          const val = e.target.value;
+                        onValueChange={(val) => {
                           setFormVideoUrl(val);
-                          if (isUrlYouTubeShorts(val)) {
+                          if (isVerticalVideoUrl(val)) {
                             setFormAspectRatio('portrait');
-                            setDetectedNotice('✨ تم اكتشاف رابط YouTube Shorts عمودي (Shorts 9:16).');
+                            setDetectedNotice('✨ تم اكتشاف رابط فيديو عمودي (Shorts 9:16).');
                           }
                         }}
                         placeholder="https://www.youtube.com/shorts/... أو https://www.youtube.com/watch?v=... أو رابط مباشر .mp4"

@@ -21,6 +21,13 @@ import {
   saveDocToFirebaseServer,
 } from './firebaseServerStorage';
 
+import {
+  sendSecureJson,
+  requireMasterSuperAdmin,
+  assertSafeExternalDomainOrUrl,
+  isPrivateOrReservedIp,
+} from './securityMiddleware';
+
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'platform_domains_database.json');
 const FIRESTORE_DOMAINS_COLLECTION = 'platform_domains';
@@ -45,78 +52,8 @@ function ensureDataDir() {
   }
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  sendNoCacheJson(res, statusCode, data);
-}
-
-/**
- * Strictly authorizes ONLY Platform Super Admin (`super_admin` / `isMaster: true`).
- * Rejects secondary admins, association admins, members, and unauthenticated requests.
- */
-function verifySuperAdminAuth(req: IncomingMessage): { isAuthorized: boolean; adminName: string; reason?: string } {
-  try {
-    const rawHeader = req.headers['x-admin-session'] || req.headers['authorization'];
-    if (!rawHeader) {
-      return {
-        isAuthorized: false,
-        adminName: '',
-        reason: 'غير مصرح بالوصول: هذا القسم مخصص للمدير العام (Super Admin) فقط.',
-      };
-    }
-
-    let session: any = null;
-    const rawStr = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-    try {
-      session = JSON.parse(decodeURIComponent(rawStr));
-    } catch {
-      try {
-        session = JSON.parse(rawStr);
-      } catch {
-        session = null;
-      }
-    }
-
-    if (!session || typeof session !== 'object') {
-      return {
-        isAuthorized: false,
-        adminName: '',
-        reason: 'جلسة المسؤول غير صالحة.',
-      };
-    }
-
-    if (session.role === 'secondary_admin') {
-      return {
-        isAuthorized: false,
-        adminName: '',
-        reason: 'غير مصرح للأدمن المساعد بالوصول إلى قسم إدارة الدومينات (مخصص لـ Super Admin فقط).',
-      };
-    }
-
-    const isMasterSuperAdmin =
-      session.isMaster === true ||
-      session.role === 'super_admin' ||
-      session.isMasterPlatformAdmin === true ||
-      session.type === 'master_super_admin';
-
-    if (!isMasterSuperAdmin) {
-      return {
-        isAuthorized: false,
-        adminName: '',
-        reason: 'غير مصرح بالوصول: يتطلب صلاحية المدير العام (Super Admin).',
-      };
-    }
-
-    return {
-      isAuthorized: true,
-      adminName: String(session.fullName || session.username || 'الأدمين الرئيسي (Super Admin)').slice(0, 120),
-    };
-  } catch {
-    return {
-      isAuthorized: false,
-      adminName: '',
-      reason: 'تعذر التحقق من صلاحيات المدير العام.',
-    };
-  }
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, data);
 }
 
 export const OFFICIAL_PLATFORM_DOMAIN = 'syomax.com';
@@ -533,6 +470,27 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     };
   }
 
+  const ssrfDomainCheck = await assertSafeExternalDomainOrUrl(domain, { isDomainOnly: true });
+  if (!ssrfDomainCheck.ok) {
+    return {
+      checkedAt,
+      status: 'dns_error',
+      sslEnabled: false,
+      targetReachable: false,
+      nameserversMatch: false,
+      resolvedNameservers: [],
+      resolvedARecords: [],
+      resolvedAaaaRecords: [],
+      resolvedCnameRecords: [],
+      resolvedTxtRecords: [],
+      resolvedMxRecords: [],
+      targetResolvedARecords: [],
+      httpStatus: null,
+      summaryAr: ssrfDomainCheck.error,
+      issuesAr: [ssrfDomainCheck.error],
+    };
+  }
+
   let dnsFatalError = '';
   const safeResolveNs = async () => {
     try {
@@ -594,8 +552,8 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
         targetHost === 'localhost' ||
         targetHost === '127.0.0.1' ||
         targetHost.endsWith('.local') ||
-        targetHost.startsWith('192.168.') ||
-        targetHost.startsWith('10.');
+        targetHost.endsWith('.internal') ||
+        netIsPrivateHost(targetHost);
     }
   } catch {}
 
@@ -636,7 +594,31 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     resolvedAaaaRecords.length > 0 ||
     resolvedCnameRecords.length > 0;
 
-  // Check alignment with configured A / CNAME records or target URL
+  // SSRF Guard: Refuse TLS/HTTP outbound connections if any resolved IP is private/loopback/link-local/metadata
+  const hasPrivateResolvedIp =
+    resolvedARecords.some((ip) => isPrivateOrReservedIp(ip)) ||
+    resolvedAaaaRecords.some((ip) => isPrivateOrReservedIp(ip));
+
+  if (hasPrivateResolvedIp) {
+    return {
+      checkedAt,
+      status: 'dns_error',
+      sslEnabled: false,
+      targetReachable: false,
+      nameserversMatch,
+      resolvedNameservers,
+      resolvedARecords,
+      resolvedAaaaRecords,
+      resolvedCnameRecords,
+      resolvedTxtRecords,
+      resolvedMxRecords,
+      targetResolvedARecords,
+      httpStatus: null,
+      summaryAr: 'تم حظر فحص الاتصال لأن سجلات DNS للدومين تشير إلى عنوان شبكة داخلية أو محجوزة.',
+      issuesAr: ['تم منع فحص HTTP/TLS لأسباب أمنية (عنوان IP داخلي أو محجوز).'],
+    };
+  }
+
   const configuredARecords = (domainConfig.dnsRecords || [])
     .filter((r) => r.type === 'A' && (r.host === '@' || r.host === domain))
     .map((r) => r.value.trim());
@@ -658,7 +640,6 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     ((targetHost && resolvedCnameRecords.some((c) => c === targetHost || c.endsWith(`.${targetHost}`))) ||
       configuredCnameTargets.some((c) => resolvedCnameRecords.includes(c)));
 
-  // Only probe TLS/HTTP if DNS actually resolves to avoid spurious timeouts
   let tlsCheck: Awaited<ReturnType<typeof probeTlsCertificate>> = {
     sslEnabled: false,
     sslAuthorized: false,
@@ -669,16 +650,14 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     statusCode: null,
   };
 
-  if (hasAnyDnsResolution) {
+  if (hasAnyDnsResolution && !hasPrivateResolvedIp) {
     tlsCheck = await probeTlsCertificate(domain, 5500);
     httpProbe = await probeHttpReachability(domain, tlsCheck.sslEnabled, 5500);
     if (!httpProbe.reachable && tlsCheck.sslEnabled) {
-      // Fallback HTTP check on port 80 if HTTPS HEAD failed
       httpProbe = await probeHttpReachability(domain, false, 4500);
     }
   }
 
-  // Build transparent diagnostics and authentic status
   if (isLocalTarget) {
     issuesAr.push(
       `عنوان الموقع المستهدف (${domainConfig.targetUrl}) هو رابط تطوير محلي؛ لكي يكتمل الربط الحي على الإنترنت يجب استبداله برابط المنصة الفعلي المنشور.`
@@ -718,7 +697,6 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     );
   }
 
-  // Final status classification — strictly honest!
   let status: DomainConnectionStatus = 'pending_dns';
   let summaryAr = '';
 
@@ -783,6 +761,10 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
   };
 }
 
+function netIsPrivateHost(host: string): boolean {
+  return host.startsWith('192.168.') || host.startsWith('10.') || host.startsWith('169.254.') || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+}
+
 export async function handleDomainsApi(
   req: IncomingMessage,
   res: ServerResponse,
@@ -792,16 +774,19 @@ export async function handleDomainsApi(
     return false;
   }
 
-  // Strictly enforce Super Admin authentication on ALL /api/platform-domains routes
-  const auth = verifySuperAdminAuth(req);
-  if (!auth.isAuthorized) {
-    sendJson(res, 403, {
-      success: false,
-      statusCode: 403,
-      error: auth.reason || 'غير مصرح بالوصول إلى إدارة الدومينات (مخصص للمدير العام Super Admin فقط).',
-    });
+  if (req.method === 'OPTIONS') {
+    sendJson(res, 204, {}, req);
     return true;
   }
+
+  // Strictly enforce verified Master Super Admin Bearer JWT on ALL /api/platform-domains routes
+  const masterCaller = requireMasterSuperAdmin(req, res);
+  if (!masterCaller) {
+    return true;
+  }
+  const auth = {
+    adminName: masterCaller.displayName || 'الأدمين الرئيسي (Super Admin)',
+  };
 
   const cleanPath = url.split('?')[0];
 
@@ -813,7 +798,7 @@ export async function handleDomainsApi(
       domains: db.domains,
       auditLogs: db.auditLogs,
       updatedAt: db.updatedAt,
-    });
+    }, req);
     return true;
   }
 
@@ -827,7 +812,13 @@ export async function handleDomainsApi(
       sendJson(res, 400, {
         success: false,
         error: 'يرجى إدخال اسم دومين صحيح مثل syomax.com بدون مسافات أو بروتوكول.',
-      });
+      }, req);
+      return true;
+    }
+
+    const domainSafe = await assertSafeExternalDomainOrUrl(domainName, { isDomainOnly: true });
+    if (!domainSafe.ok) {
+      sendJson(res, 400, { success: false, error: domainSafe.error }, req);
       return true;
     }
 
@@ -835,7 +826,13 @@ export async function handleDomainsApi(
       sendJson(res, 400, {
         success: false,
         error: 'يرجى إدخال عنوان الموقع المستهدف بشكل صحيح (مثال: https://syomax.com).',
-      });
+      }, req);
+      return true;
+    }
+
+    const targetSafe = await assertSafeExternalDomainOrUrl(targetUrl);
+    if (!targetSafe.ok) {
+      sendJson(res, 400, { success: false, error: targetSafe.error }, req);
       return true;
     }
 
@@ -850,7 +847,7 @@ export async function handleDomainsApi(
       sendJson(res, 409, {
         success: false,
         error: `الدومين «${domainName}» مسجل بالفعل في النظام.`,
-      });
+      }, req);
       return true;
     }
 
@@ -859,7 +856,7 @@ export async function handleDomainsApi(
       sendJson(res, 400, {
         success: false,
         error: 'يجب إدخال خادمي DNS على الأقل (Nameserver 1 و Nameserver 2).',
-      });
+      }, req);
       return true;
     }
 
@@ -878,7 +875,6 @@ export async function handleDomainsApi(
       delete: 'حذف الدومين',
     };
 
-    // Never fabricate "connected" on save — if critical routing settings changed, require fresh real verification
     const routingChanged =
       !existingById ||
       existingById.domainName !== domainName ||
@@ -934,7 +930,7 @@ export async function handleDomainsApi(
       message: existingById
         ? 'تم حفظ إعدادات الدومين وسجلات DNS في Firebase Firestore بنجاح.'
         : 'تم إضافة وحفظ الدومين في Firebase Firestore بنجاح.',
-    });
+    }, req);
     return true;
   }
 
@@ -950,7 +946,7 @@ export async function handleDomainsApi(
       sendJson(res, 404, {
         success: false,
         error: 'تعذر العثور على الدومين المطلوب للتحقق.',
-      });
+      }, req);
       return true;
     }
 
@@ -986,7 +982,7 @@ export async function handleDomainsApi(
       verification,
       domains: updatedDb.domains,
       auditLogs: updatedDb.auditLogs,
-    });
+    }, req);
     return true;
   }
 
@@ -994,14 +990,14 @@ export async function handleDomainsApi(
   if (cleanPath.startsWith('/api/platform-domains/') && req.method === 'DELETE') {
     const id = decodeURIComponent(cleanPath.replace('/api/platform-domains/', '')).trim();
     if (!id) {
-      sendJson(res, 400, { success: false, error: 'معرف الدومين مطلوب للحذف.' });
+      sendJson(res, 400, { success: false, error: 'معرف الدومين مطلوب للحذف.' }, req);
       return true;
     }
 
     const db = await syncDomainsFromFirestoreAndDisk();
     const target = db.domains.find((d) => d.id === id);
     if (!target) {
-      sendJson(res, 404, { success: false, error: 'الدومين غير موجود أو تم حذفه مسبقاً.' });
+      sendJson(res, 404, { success: false, error: 'الدومين غير موجود أو تم حذفه مسبقاً.' }, req);
       return true;
     }
 
@@ -1032,7 +1028,7 @@ export async function handleDomainsApi(
       domains: db.domains,
       auditLogs: db.auditLogs,
       message: `تم حذف الدومين «${target.domainName}» بنجاح.`,
-    });
+    }, req);
     return true;
   }
 

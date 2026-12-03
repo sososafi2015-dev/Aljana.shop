@@ -30,6 +30,16 @@ import {
   sanitizePublicOwner,
   signAuthSessionToken,
 } from './authCrypto';
+import {
+  sendSecureJson,
+  applyCorsAndSecurityHeaders,
+  resolveVerifiedCaller,
+  requireMasterSuperAdmin,
+  requirePlatformAdmin,
+  requireTenantAdmin,
+  enforceRateLimit,
+  resolveContainedPath,
+} from './securityMiddleware';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
 import { getCurrencyForCountry, resolveAssociationCurrency } from '../utils/currencyEngine';
 
@@ -477,7 +487,7 @@ function verifyOwnerPasswordServer(
     return verifyPasswordHashServer(cleanPass, effectiveHash, effectiveSalt);
   }
 
-  // Fallback ONLY for legacy unhashed records that still have plainPassword or pre-seeded demo accounts
+  // Legacy fallback ONLY for unhashed migration records that still carry plainPassword
   if (owner?.plainPassword && cleanPass === String(owner.plainPassword).trim()) {
     return { valid: true, needsUpgrade: true };
   }
@@ -485,50 +495,68 @@ function verifyOwnerPasswordServer(
     return { valid: true, needsUpgrade: true };
   }
 
-  // Fallback ONLY for pre-seeded initial sub-admin placeholder or uninitialized demo account without any hash
-  const isSeededSubAdminPlaceholder =
-    owner?.id === 'subadmin-1' &&
-    effectiveHash === 'c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2';
-  if (
-    isSeededSubAdminPlaceholder ||
-    (!effectiveHash && !owner?.hasCustomPassword && !tenant?.hasCustomPassword && !owner?.plainPassword && !tenant?.plainPassword)
-  ) {
-    if (
-      cleanPass === 'admin123' ||
-      cleanPass === '123456' ||
-      (owner?.phone && cleanPass === String(owner.phone).trim())
-    ) {
+  return { valid: false, needsUpgrade: false };
+}
+
+/**
+ * Scrubs sensitive owner/internal fields when serving tenant metadata to unauthenticated visitors
+ * or callers belonging to a different association.
+ */
+function sanitizeTenantForCaller(tenant: any, caller: ReturnType<typeof resolveVerifiedCaller>): any {
+  const base = sanitizePublicTenant(tenant);
+  if (!base || typeof base !== 'object') return base;
+  const isPlatformAdmin =
+    caller?.role === 'master_super_admin' ||
+    (caller?.role === 'platform_sub_admin' &&
+      Boolean(
+        caller.platformPermissions?.associations_view ||
+          caller.platformPermissions?.associations_manage ||
+          caller.platformPermissions?.subscriptions_renewals_manage ||
+          caller.platformPermissions?.payments_manage
+      ));
+  const isOwnTenantAdmin =
+    (caller?.role === 'admin' || caller?.role === 'sub_admin') && caller.tenantId === base.id;
+
+  if (isPlatformAdmin || isOwnTenantAdmin) {
+    return base;
+  }
+
+  const publicCopy: Record<string, any> = { ...base };
+  delete publicCopy.ownerPhone;
+  delete publicCopy.ownerEmail;
+  delete publicCopy.ownerUsername;
+  delete publicCopy.legalDocument;
+  delete publicCopy.monthlyFee;
+  delete publicCopy.subscriptionStatusHistory;
+  delete publicCopy.credentialsUpdatedAt;
+  delete publicCopy.recoveredAccount;
+  return publicCopy;
+}
+
+const PRE_SEEDED_DEMO_MEMBER_IDS = new Set(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']);
+
+/**
+ * Verifies a member's password strictly against stored scrypt / salted SHA-256 / legacy hashes.
+ */
+function verifyMemberPasswordServer(password: string, member: any): { valid: boolean; needsUpgrade: boolean } {
+  if (!password || !member) return { valid: false, needsUpgrade: false };
+  const cleanPass = String(password).trim();
+  const storedHash = String(member.passwordHash || '').trim();
+  const storedSalt = String(member.passwordSalt || '').trim();
+
+  if (storedHash) {
+    return verifyPasswordHashServer(cleanPass, storedHash, storedSalt);
+  }
+
+  // Only pre-seeded template demo members without an initialized hash may initialize via initial credentials
+  if (PRE_SEEDED_DEMO_MEMBER_IDS.has(String(member.id || ''))) {
+    if (member.phone && phonesMatch(member.phone, cleanPass)) return { valid: true, needsUpgrade: true };
+    if (member.memberCode && cleanPass.toUpperCase() === String(member.memberCode).trim().toUpperCase()) {
       return { valid: true, needsUpgrade: true };
     }
   }
 
   return { valid: false, needsUpgrade: false };
-}
-
-/**
- * Verifies a member's password against stored SHA-256 salted hash, legacy DJB2 hash,
- * or initial default credentials if no custom password has been set yet.
- */
-function verifyMemberPasswordServer(password: string, member: any): boolean {
-  if (!password || !member) return false;
-  const cleanPass = password.trim();
-  const storedHash = member.passwordHash || '';
-  const storedSalt = member.passwordSalt || '';
-
-  if (storedHash && storedSalt) {
-    if (hashPasswordSha256(cleanPass, storedSalt) === storedHash) return true;
-    if (legacyClientDjb2Hash(cleanPass, storedSalt) === storedHash) return true;
-    const rawSha = crypto.createHash('sha256').update(cleanPass).digest('hex');
-    if (rawSha === storedHash) return true;
-    return false;
-  }
-
-  // Fallback ONLY for pre-existing initial demo members who haven't set a custom password yet
-  if (cleanPass === '123456') return true;
-  if (member.phone && phonesMatch(member.phone, cleanPass)) return true;
-  if (member.memberCode && cleanPass.toUpperCase() === String(member.memberCode).trim().toUpperCase()) return true;
-  if (member.cin && cleanPass.toUpperCase() === String(member.cin).trim().toUpperCase()) return true;
-  return false;
 }
 
 export function readOwnersFromDisk(): any[] {
@@ -546,14 +574,22 @@ export function readOwnersFromDisk(): any[] {
     }
   }
 
+  const seedPasswordPlain = String(process.env.DEMO_TENANT_INITIAL_PASSWORD || '').trim();
+  const buildSeedCredential = () =>
+    seedPasswordPlain ? hashPasswordScrypt(seedPasswordPlain) : { hash: '', salt: '' };
+  const nourSeed = buildSeedCredential();
+  const amalSeed = buildSeedCredential();
+
   const defaultOwners = [
     {
       id: 'owner_nour_master',
       username: 'nour2024',
       fullName: 'أحمد المنصوري',
       phone: '0661000001',
-      passwordHash: '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918',
-      passwordSalt: 'nour_salt_123',
+      passwordHash: nourSeed.hash,
+      passwordSalt: nourSeed.salt,
+      hasCustomPassword: Boolean(seedPasswordPlain),
+      recoveredAccount: !seedPasswordPlain,
       tenantId: 'tenant_nour',
       status: 'active',
       createdAt: '2024-01-01T00:00:00.000Z',
@@ -563,8 +599,10 @@ export function readOwnersFromDisk(): any[] {
       username: 'amal2024',
       fullName: 'خديجة العلمي',
       phone: '0662000002',
-      passwordHash: '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918',
-      passwordSalt: 'amal_salt_123',
+      passwordHash: amalSeed.hash,
+      passwordSalt: amalSeed.salt,
+      hasCustomPassword: Boolean(seedPasswordPlain),
+      recoveredAccount: !seedPasswordPlain,
       tenantId: 'tenant_amal',
       status: 'active',
       createdAt: '2024-03-15T10:30:00.000Z',
@@ -831,16 +869,8 @@ function isOwnerUsernameTakenServer(
   return false;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any): boolean {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage): boolean {
+  sendSecureJson(req, res, statusCode, data);
   return true;
 }
 
@@ -850,7 +880,6 @@ function readBody(req: IncomingMessage): Promise<any> {
 
 export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const fullUrl = req.url || '';
-  const url = fullUrl;
   const pathname = fullUrl.split('?')[0].replace(/\/$/, '') || '/';
 
   if (!pathname.startsWith('/api/tenants')) {
@@ -860,9 +889,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
   // Preflight CORS
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
     res.end();
     return true;
   }
@@ -872,6 +899,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
    try {
     // 0a. POST /api/tenants/check-username -> Validate username format and uniqueness across associations
     if (method === 'POST' && pathname === '/api/tenants/check-username') {
+      if (!enforceRateLimit(req, res, 'tenants_username_check', 30, 5 * 60_000)) return true;
       const body = await readBody(req);
       const username = (body.username || '').trim();
       const excludeTenantId = (body.excludeTenantId || '').trim() || undefined;
@@ -882,7 +910,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           success: true,
           available: false,
           error: formatResult.error,
-        });
+        }, req);
       }
 
       const tenants = await reconcileTenantsFromCloudFirestore(true);
@@ -894,17 +922,18 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           success: true,
           available: false,
           error: 'اسم المستخدم هذا مستخدم بالفعل لجمعية أخرى. يرجى اختيار اسم مستخدم فريد.',
-        });
+        }, req);
       }
 
       return sendJson(res, 200, {
         success: true,
         available: true,
-      });
+      }, req);
     }
 
     // 0b. POST /api/tenants/check-member-username -> Validate member username format and uniqueness across system
     if (method === 'POST' && pathname === '/api/tenants/check-member-username') {
+      if (!enforceRateLimit(req, res, 'tenants_username_check', 30, 5 * 60_000)) return true;
       const body = await readBody(req);
       const username = (body.username || '').trim();
       const excludeMemberId = (body.excludeMemberId || '').trim() || undefined;
@@ -966,6 +995,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
     // 0. POST /api/tenants/login -> Authoritative Cloud-backed login endpoint for multi-tenant platform
     if (method === 'POST' && pathname === '/api/tenants/login') {
+      if (!enforceRateLimit(req, res, 'tenants_login', 20, 15 * 60_000)) return true;
       const body = await readBody(req);
       const identifier = String(body.loginIdentifier || body.identifier || body.username || '').trim();
       const password = String(body.password || '').trim();
@@ -1441,9 +1471,16 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
         const scopedMemberCandidates = await findMembersMatchingIdentifier([targetTenant]);
         if (scopedMemberCandidates.length > 0) {
-          const verifiedMemberCand = scopedMemberCandidates.find((mc) =>
-            verifyMemberPasswordServer(password, mc.member)
-          );
+          let verifiedMemberCand: { member: any; tenant: any } | undefined;
+          let memberNeedsUpgrade = false;
+          for (const mc of scopedMemberCandidates) {
+            const mCheck = verifyMemberPasswordServer(password, mc.member);
+            if (mCheck.valid) {
+              verifiedMemberCand = mc;
+              memberNeedsUpgrade = mCheck.needsUpgrade || !String(mc.member.passwordHash || '').startsWith('scrypt$');
+              break;
+            }
+          }
 
           if (verifiedMemberCand) {
             const { member: matchedMember, tenant: memberTenant } = verifiedMemberCand;
@@ -1455,7 +1492,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                 errorCode: 'TENANT_MISMATCH',
                 error:
                   'عذراً، هذا الحساب مسجل لدى جمعية أخرى ولا يمكنك تسجيل الدخول إلا عبر واجهة الجمعية التي انخرطت فيها.',
-              });
+              }, req);
             }
 
             if (matchedMember.status !== 'active') {
@@ -1464,7 +1501,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                 errorCode: 'INACTIVE',
                 error:
                   'حسابك غير مفعل حالياً من طرف إدارة الجمعية (حساب معطل أو قيد المراجعة). يرجى مراجعة إدارة الجمعية لتفعيل العضوية.',
-              });
+              }, req);
             }
 
             const finalMember = {
@@ -1472,10 +1509,10 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               tenantId: matchedMember.tenantId || memberTenant.id,
               lastLoginDate: new Date().toISOString(),
             };
-            if (!finalMember.passwordHash || !finalMember.passwordSalt) {
-              const salt = generateSalt(16);
-              finalMember.passwordSalt = salt;
-              finalMember.passwordHash = hashPasswordSha256(password, salt);
+            if (memberNeedsUpgrade || !finalMember.passwordHash || !finalMember.passwordSalt) {
+              const upgraded = hashPasswordScrypt(password);
+              finalMember.passwordSalt = upgraded.salt;
+              finalMember.passwordHash = upgraded.hash;
             }
             delete finalMember.password;
             delete finalMember.confirmPassword;
@@ -1486,6 +1523,11 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               writeTenantRecordsToDisk(rec, memberTenant.id);
             } catch {}
 
+            const safeMemberForClient = { ...finalMember };
+            delete safeMemberForClient.passwordHash;
+            delete safeMemberForClient.passwordSalt;
+            delete safeMemberForClient.plainPassword;
+
             const authToken = signAuthSessionToken({
               role: 'member',
               tenantId: memberTenant.id,
@@ -1495,31 +1537,31 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
             return sendJson(res, 200, {
               success: true,
               role: 'member',
-              member: finalMember,
-              tenant: sanitizePublicTenant(memberTenant),
+              member: safeMemberForClient,
+              tenant: sanitizeTenantForCaller(memberTenant, null),
               session: null,
               authToken,
               message: `مرحباً بك يا ${finalMember.fullName}! جاري توجيهك إلى واجهة «${memberTenant.name}»...`,
-            });
+            }, req);
           }
 
           return sendJson(res, 401, {
             success: false,
             errorCode: 'WRONG_PASSWORD',
             error: 'كلمة المرور غير صحيحة. يرجى التحقق وإعادة المحاولة.',
-          });
+          }, req);
         }
 
         // Not found in the current association: check other associations solely to return a clear TENANT_MISMATCH block
         const otherTenants = tenants.filter((t) => t && t.id && t.id !== expectedTenantId && t.id !== 'portal');
         const crossTenantCandidates = await findMembersMatchingIdentifier(otherTenants);
-        if (crossTenantCandidates.some((mc) => verifyMemberPasswordServer(password, mc.member))) {
+        if (crossTenantCandidates.some((mc) => verifyMemberPasswordServer(password, mc.member).valid)) {
           return sendJson(res, 403, {
             success: false,
             errorCode: 'TENANT_MISMATCH',
             error:
               'عذراً، هذا الحساب مسجل لدى جمعية أخرى ولا يمكنك تسجيل الدخول إلا عبر واجهة الجمعية التي انخرطت فيها.',
-          });
+          }, req);
         }
       }
 
@@ -1538,13 +1580,19 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       });
     }
 
-    // POST /api/tenants/lookup -> Live identification check for "نسيت كلمة المرور؟"
+    // POST /api/tenants/lookup -> Rate-limited, privacy-safe identification check for "نسيت كلمة المرور؟"
     if (method === 'POST' && pathname === '/api/tenants/lookup') {
+      if (!enforceRateLimit(req, res, 'tenants_lookup', 15, 15 * 60_000)) return true;
       const body = await readBody(req);
       const identifier = (body.identifier || '').trim();
       if (!identifier) {
-        return sendJson(res, 400, { success: false, error: 'يرجى إدخال رقم الهاتف أو الاسم للبحث.' });
+        return sendJson(res, 400, { success: false, error: 'يرجى إدخال اسم المستخدم أو اسم الجمعية للبحث.' }, req);
       }
+
+      const caller = resolveVerifiedCaller(req);
+      const isPlatformPrivileged =
+        caller?.role === 'master_super_admin' ||
+        (caller?.role === 'platform_sub_admin' && Boolean(caller.platformPermissions?.associations_manage));
 
       const tenants = await reconcileTenantsFromCloudFirestore(true);
       const owners = readOwnersFromDisk();
@@ -1563,12 +1611,13 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         return sendJson(res, 200, {
           success: true,
           found: true,
-          ownerName: matchedTenant.ownerName,
-          ownerPhone: matchedTenant.ownerPhone,
+          ownerName: isPlatformPrivileged ? matchedTenant.ownerName : undefined,
+          ownerPhone: isPlatformPrivileged ? matchedTenant.ownerPhone : undefined,
           associationName: matchedTenant.name,
           tenantId: matchedTenant.id,
           city: matchedTenant.city,
-        });
+          requiresCurrentPasswordOrSupport: !isPlatformPrivileged,
+        }, req);
       }
 
       const owner = owners.find((o) => {
@@ -1580,7 +1629,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       });
 
       if (!owner) {
-        return sendJson(res, 404, { success: false, found: false, error: 'لم يتم العثور على أي جمعية مسجلة بهذه البيانات.' });
+        return sendJson(res, 404, { success: false, found: false, error: 'لم يتم العثور على أي جمعية مسجلة بهذه البيانات.' }, req);
       }
 
       const tenant = tenants.find((t) => t.id === owner.tenantId);
@@ -1588,27 +1637,30 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       return sendJson(res, 200, {
         success: true,
         found: true,
-        ownerName: owner.fullName,
-        ownerPhone: owner.phone,
+        ownerName: isPlatformPrivileged ? owner.fullName : undefined,
+        ownerPhone: isPlatformPrivileged ? owner.phone : undefined,
         associationName: tenant?.name || 'منصة جمعيتك',
         tenantId: owner.tenantId,
         city: tenant?.city || '',
-      });
+        requiresCurrentPasswordOrSupport: !isPlatformPrivileged,
+      }, req);
     }
 
-    // POST /api/tenants/reset-password -> Reset owner password safely & persist to Cloud Firestore
+    // POST /api/tenants/reset-password -> Authenticated (Platform Admin, Own Tenant Admin, or verified currentPassword)
     if (method === 'POST' && pathname === '/api/tenants/reset-password') {
+      if (!enforceRateLimit(req, res, 'tenants_reset_password', 10, 15 * 60_000)) return true;
       const body = await readBody(req);
       const identifier = (body.identifier || body.phone || '').trim();
       const ownerId = (body.ownerId || '').trim();
       const tenantId = (body.tenantId || '').trim();
       const newPassword = (body.newPassword || '').trim();
+      const currentPassword = String(body.currentPassword || '').trim();
 
-      if ((!identifier && !ownerId && !tenantId) || !newPassword || newPassword.length < 4) {
+      if ((!identifier && !ownerId && !tenantId) || !newPassword || newPassword.length < 6) {
         return sendJson(res, 400, {
           success: false,
-          error: 'يرجى إدخال معرف الحساب وكلمة مرور صالحة (4 أحرف على الأقل).',
-        });
+          error: 'يرجى إدخال معرف الحساب وكلمة مرور جديدة صالحة (6 أحرف على الأقل).',
+        }, req);
       }
 
       const tenants = await reconcileTenantsFromCloudFirestore(true);
@@ -1650,7 +1702,28 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       }
 
       if (index === -1 && targetTenantIdx === -1) {
-        return sendJson(res, 404, { success: false, error: 'لم يتم العثور على الحساب لتحديث كلمة المرور.' });
+        return sendJson(res, 404, { success: false, error: 'لم يتم العثور على الحساب لتحديث كلمة المرور.' }, req);
+      }
+
+      const targetOwner = index >= 0 ? owners[index] : undefined;
+      const targetTenant = targetTenantIdx >= 0 ? tenants[targetTenantIdx] : undefined;
+      const resolvedTenantCheckId = String(targetTenant?.id || targetOwner?.tenantId || tenantId || '').trim();
+
+      const caller = resolveVerifiedCaller(req);
+      const isPlatformAdmin =
+        caller?.role === 'master_super_admin' ||
+        (caller?.role === 'platform_sub_admin' && Boolean(caller.platformPermissions?.associations_manage));
+      const isOwnOwnerAdmin =
+        caller?.role === 'admin' && resolvedTenantCheckId && caller.tenantId === resolvedTenantCheckId;
+      const hasValidCurrentPassword =
+        Boolean(currentPassword) && verifyOwnerPasswordServer(currentPassword, targetOwner, targetTenant).valid;
+
+      if (!isPlatformAdmin && !isOwnOwnerAdmin && !hasValidCurrentPassword) {
+        return sendJson(res, 401, {
+          success: false,
+          error:
+            'لأسباب أمنية، لا يمكن تغيير كلمة المرور بدون التحقق: يرجى إدخال كلمة المرور الحالية أو التواصل مع الإدارة العامة للمنصة لإعادة التعيين.',
+        }, req);
       }
 
       const { hash, salt } = hashPasswordScrypt(newPassword);
@@ -1664,6 +1737,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         owners[index].hasCustomPassword = true;
         delete owners[index].plainPassword;
         owners[index].recoveredAccount = false;
+        owners[index].credentialsUpdatedAt = nowIso;
         owners[index].updatedAt = nowIso;
         resolvedTenantId = owners[index].tenantId;
         resolvedOwnerId = owners[index].id;
@@ -1679,6 +1753,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           hasCustomPassword: true,
           tenantId: foundTenant.id,
           status: 'active',
+          credentialsUpdatedAt: nowIso,
           createdAt: foundTenant.createdAt || nowIso,
           updatedAt: nowIso,
         };
@@ -1709,22 +1784,36 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         }).catch(() => {});
       }
 
+      const refreshedToken =
+        isOwnOwnerAdmin || hasValidCurrentPassword
+          ? signAuthSessionToken({
+              role: 'admin',
+              tenantId: resolvedTenantId,
+              subjectId: resolvedOwnerId || `owner_${resolvedTenantId}`,
+              loginOrigin: 'association_admin',
+            })
+          : undefined;
+
       return sendJson(res, 200, {
         success: true,
-        message: 'تم تحديث كلمة المرور بنجاح وحفظها في قاعدة البيانات السحابية. يمكنك الآن تسجيل الدخول بكلمة المرور الجديدة.',
+        message: 'تم تحديث كلمة المرور بنجاح وحفظها في قاعدة البيانات السحابية.',
         tenantId: resolvedTenantId,
         ownerId: resolvedOwnerId,
-      });
+        ...(refreshedToken ? { authToken: refreshedToken } : {}),
+      }, req);
     }
 
-    // GET /api/tenants/owners -> Get all owners (credentials stripped)
+    // GET /api/tenants/owners -> Get all owners (Platform Admin Only, credentials stripped)
     if (method === 'GET' && pathname === '/api/tenants/owners') {
+      const caller = requirePlatformAdmin(req, res, ['associations_view', 'associations_manage']);
+      if (!caller) return true;
       const owners = readOwnersFromDisk().map((o) => sanitizePublicOwner(o));
-      return sendJson(res, 200, { success: true, owners });
+      return sendJson(res, 200, { success: true, owners }, req);
     }
 
-    // 1. GET /api/tenants -> List all tenants (support publicOnly & force sync, credentials stripped)
+    // 1. GET /api/tenants -> List tenants (PII & private metadata stripped for unauthenticated callers)
     if (method === 'GET' && pathname === '/api/tenants') {
+      const caller = resolveVerifiedCaller(req);
       const isPublicOnly = fullUrl.includes('public=true') || fullUrl.includes('publicOnly=true');
       const forceSync = fullUrl.includes('force=true') || fullUrl.includes('refresh=true');
       const allTenants = await reconcileTenantsFromCloudFirestore(forceSync);
@@ -1733,7 +1822,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         ? allTenants.filter((t) => (t.isTemplate || t.id === 'tenant_nour') && t.isVisibleOnPublicPortal !== false)
         : allTenants;
       const tenants = filteredTenants.map((t) => {
-        const sanitized = sanitizePublicTenant(t);
+        const sanitized = sanitizeTenantForCaller(t, caller);
         let rawDomains = sanitized.associationDomains;
         if (!Array.isArray(rawDomains) || rawDomains.length === 0) {
           try {
@@ -1752,24 +1841,45 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         tenants,
         deletedTenantIds: Array.from(deletedIds),
         total: tenants.length,
-      });
+      }, req);
     }
 
-    // 2. POST /api/tenants -> Create new tenant (or upsert if ID already exists)
+    // 2. POST /api/tenants -> Create new tenant (Public self-signup forces pending_subscription; Platform Admin can pre-activate)
     if (method === 'POST' && pathname === '/api/tenants') {
+      if (!enforceRateLimit(req, res, 'tenants_signup', 10, 15 * 60_000)) return true;
+      const caller = resolveVerifiedCaller(req);
+      const isPlatformAdmin =
+        caller?.role === 'master_super_admin' ||
+        (caller?.role === 'platform_sub_admin' && Boolean(caller.platformPermissions?.associations_manage));
+
       const body = await readBody(req);
       if (!body.name || !body.country || !body.city || !body.ownerName || !body.ownerPhone) {
         return sendJson(res, 400, {
           success: false,
           error: 'بيانات الجمعية غير مكتملة (الاسم، الدولة، المدينة، اسم وصاحب الجمعية).',
-        });
+        }, req);
       }
 
       const existing = await reconcileTenantsFromCloudFirestore(true);
       const owners = readOwnersFromDisk();
-      const isMaster = !!body.isTemplate || body.id === 'tenant_nour';
-      const newTenantId = body.id || `tenant_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-      const newOwnerId = body.ownerId || `owner_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+
+      const requestedId = String(body.id || '').trim();
+      if (!isPlatformAdmin && requestedId && existing.some((t) => t.id === requestedId)) {
+        return sendJson(res, 409, {
+          success: false,
+          error: 'معرف الجمعية مستخدم بالفعل ولا يمكن تعديله عبر مسار التسجيل.',
+        }, req);
+      }
+
+      const isMaster = isPlatformAdmin && (!!body.isTemplate || requestedId === 'tenant_nour');
+      const newTenantId =
+        isPlatformAdmin && requestedId
+          ? requestedId
+          : `tenant_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const newOwnerId =
+        isPlatformAdmin && body.ownerId
+          ? String(body.ownerId).trim()
+          : `owner_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
       const cleanOwnerUsername = (body.ownerUsername || body.username || '').trim();
 
       if (cleanOwnerUsername) {
@@ -1778,30 +1888,43 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           return sendJson(res, 400, {
             success: false,
             error: formatCheck.error,
-          });
+          }, req);
         }
         if (isOwnerUsernameTakenServer(cleanOwnerUsername, owners, existing, newTenantId)) {
           return sendJson(res, 409, {
             success: false,
             error: 'اسم المستخدم هذا مستخدم بالفعل لجمعية أخرى. يرجى اختيار اسم مستخدم فريد.',
-          });
+          }, req);
         }
+      }
+
+      const plainPassword = String(body.plainPassword || body.password || '').trim();
+      if (!isPlatformAdmin && (!plainPassword || plainPassword.length < 4)) {
+        return sendJson(res, 400, {
+          success: false,
+          error: 'يرجى تعيين كلمة مرور لا تقل عن 4 أحرف لحساب مدير الجمعية.',
+        }, req);
       }
 
       removeDeletedTenantIdOnServer(newTenantId);
 
-      // Compute strong scrypt password hash BEFORE persisting tenant so Cloud Firestore holds authoritative credentials
-      const plainPassword = String(body.plainPassword || body.password || '').trim();
       let computedHash = '';
       let computedSalt = '';
       if (plainPassword) {
         const hashed = hashPasswordScrypt(plainPassword);
         computedHash = hashed.hash;
         computedSalt = hashed.salt;
-      } else if (body.passwordHash && String(body.passwordHash).trim()) {
+      } else if (isPlatformAdmin && body.passwordHash && String(body.passwordHash).trim()) {
         computedHash = String(body.passwordHash).trim();
         computedSalt = String(body.passwordSalt || '').trim();
       }
+
+      const enforcedStatus = isPlatformAdmin
+        ? (body.status || (isMaster ? 'active' : 'pending_subscription'))
+        : 'pending_subscription';
+      const enforcedPaymentVerified = isPlatformAdmin
+        ? Boolean(body.paymentVerified ?? (isMaster ? true : false))
+        : false;
 
       const nowIso = new Date().toISOString();
       const rawTenant: Record<string, any> = {
@@ -1828,27 +1951,27 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           : {}),
         ownerName: body.ownerName.trim(),
         ownerPhone: body.ownerPhone.trim(),
-        status: body.status || (isMaster ? 'active' : 'pending_subscription'),
-        paymentVerified: body.paymentVerified ?? (isMaster ? true : false),
-        subscriptionStatusHistory: body.subscriptionStatusHistory || [
+        status: enforcedStatus,
+        paymentVerified: enforcedPaymentVerified,
+        subscriptionStatusHistory: [
           {
-            status: body.status || (isMaster ? 'active' : 'pending_subscription'),
-            label: (body.status || (isMaster ? 'active' : 'pending_subscription')) === 'active' ? 'مفعّلة' : 'في انتظار الدفع',
+            status: enforcedStatus,
+            label: enforcedStatus === 'active' ? 'مفعّلة' : 'في انتظار الدفع',
             timestamp: nowIso,
             actor: body.ownerName.trim(),
             note: 'تم إنشاء المنصة بحالة «في انتظار الدفع» وبانتظار تسديد مبلغ الاشتراك المطلوب وتأكيد التفعيل من الإدارة العامة.',
           },
         ],
-        createdAt: body.createdAt || nowIso,
-        updatedAt: body.updatedAt || nowIso,
+        createdAt: isPlatformAdmin && body.createdAt ? body.createdAt : nowIso,
+        updatedAt: nowIso,
         tier: body.tier || 'pro',
         monthlyFee: Number(body.monthlyFee) || 299,
         isTemplate: isMaster,
         isVisibleOnPublicPortal: isMaster,
-        enablePublicDonations: body.enablePublicDonations !== undefined ? body.enablePublicDonations : true,
+        enablePublicDonations: body.enablePublicDonations !== undefined ? Boolean(body.enablePublicDonations) : true,
         associationDomains: normalizeAssociationDomains(body.associationDomains),
         tagline: body.tagline || `منصة العمل الجمعوي الشفاف والتنمية المستدامة - ${body.city.trim()}`,
-        stats: body.stats || {
+        stats: {
           membersCount: 1,
           activitiesCount: 8,
           totalBalance: 0,
@@ -1870,28 +1993,21 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         _updatedAt: newTenant.updatedAt || nowIso,
       }).catch(() => {});
 
-      // Initialize campaigns database and clone active contribution types from master template
       try {
         initializeTenantCampaigns(newTenantId);
       } catch (campErr) {
         console.warn(`[TenantsAPI] Could not initialize campaigns for ${newTenantId}:`, campErr);
       }
-
-      // Initialize activities database cloned from master template (جمعية النور للتنمية والتضامن)
       try {
         initializeTenantActivities(newTenantId);
       } catch (actErr) {
         console.warn(`[TenantsAPI] Could not initialize activities for ${newTenantId}:`, actErr);
       }
-
-      // Initialize polls & resolutions database cloned from master template (جمعية النور للتنمية والتضامن)
       try {
         initializeTenantPolls(newTenantId, newTenant.name);
       } catch (pollsErr) {
         console.warn(`[TenantsAPI] Could not initialize polls for ${newTenantId}:`, pollsErr);
       }
-
-      // Initialize settings database with the authentic association name & ownerUsername (never storing plaintext password)
       try {
         initializeTenantSettings(newTenant);
       } catch (settingsErr) {
@@ -1931,6 +2047,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         role: 'admin',
         tenantId: newTenantId,
         subjectId: newOwnerId,
+        loginOrigin: 'association_admin',
       });
 
       return sendJson(res, 201, {
@@ -1939,11 +2056,14 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         owner: sanitizePublicOwner(ownerRecord),
         authToken,
         message: 'تم إنشاء منصة الجمعية وحفظها في قاعدة البيانات السحابية بنجاح.',
-      });
+      }, req);
     }
 
-    // 6. POST or PUT /api/tenants/sync -> Non-destructive merge sync
+    // 6. POST or PUT /api/tenants/sync -> Non-destructive merge sync (Platform Admin Only)
     if ((method === 'POST' || method === 'PUT') && pathname === '/api/tenants/sync') {
+      const caller = requirePlatformAdmin(req, res, 'associations_manage');
+      if (!caller) return true;
+
       const body = await readBody(req);
       loadDeletedTenantIdsFromDisk();
       if (Array.isArray(body.deletedTenantIds)) {
@@ -1960,19 +2080,16 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       if (Array.isArray(body.tenants)) {
         const mergedTenantsMap = new Map<string, any>();
 
-        // 1. Start with all existing disk tenants (unless explicitly deleted via DELETE /api/tenants/:id)
         for (const dt of diskTenants) {
           if (dt && dt.id && !explicitlyDeletedTenantIds.has(dt.id)) {
             mergedTenantsMap.set(dt.id, dt);
           }
         }
 
-        // 2. Merge incoming client tenants
         for (const rawCt of body.tenants) {
           if (!rawCt || !rawCt.id || explicitlyDeletedTenantIds.has(rawCt.id)) continue;
           const ct = sanitizeTenantMedia(rawCt);
 
-          // Check if this incoming tenant is a real user-created record matching a recovered placeholder by name
           if (ct.id.startsWith('tenant_17')) {
             for (const [existingId, existingT] of mergedTenantsMap.entries()) {
               if (
@@ -1989,14 +2106,12 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           if (!existing) {
             mergedTenantsMap.set(ct.id, ct);
           } else {
-            // Merge preserving non-empty fields and strictly newer updates
             const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
             const incomingTime = new Date(ct.updatedAt || ct.createdAt || 0).getTime();
             const preferIncoming = incomingTime > existingTime;
             mergedTenantsMap.set(ct.id, {
               ...existing,
               ...(preferIncoming ? sanitizePublicTenant(ct) : {}),
-              // Never allow client sync payload to erase or overwrite authoritative server password hashes
               ...(existing.passwordHash ? { passwordHash: existing.passwordHash, passwordSalt: existing.passwordSalt } : {}),
               ...(existing.credentialsUpdatedAt ? { credentialsUpdatedAt: existing.credentialsUpdatedAt } : {}),
               status: preferIncoming ? (ct.status || existing.status) : (existing.status || ct.status),
@@ -2010,7 +2125,6 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         const finalTenants = Array.from(mergedTenantsMap.values());
         writeTenantsToDisk(finalTenants);
 
-        // Also merge owners if provided in body.owners (preserving server credentials when already set)
         if (Array.isArray(body.owners)) {
           const mergedOwnersMap = new Map<string, any>();
           for (const doItem of diskOwners) {
@@ -2059,29 +2173,59 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           deletedTenantIds: Array.from(explicitlyDeletedTenantIds),
           count: finalTenants.length,
           message: 'تمت مزامنة جميع الجمعيات مع الخادم بنجاح.',
-        });
+        }, req);
       }
+      return sendJson(res, 400, { success: false, error: 'قائمة الجمعيات مطلوبة للمزامنة.' }, req);
     }
 
-    // 3. PUT /api/tenants/:id -> Update tenant (reconciled from Cloud Firestore, never exposing or wiping hashes)
+    // 3. PUT /api/tenants/:id -> Update tenant (Platform Admin or Own Tenant Admin; subscription fields protected)
     if (method === 'PUT' && pathname.startsWith('/api/tenants/') && pathname !== '/api/tenants/sync') {
       const id = decodeURIComponent(pathname.replace('/api/tenants/', '').split('?')[0]);
+      const caller = requireTenantAdmin(req, res, id, {
+        allowPlatformSubAdminPermission: 'associations_manage',
+        section: 'settings',
+        action: 'canEdit',
+      });
+      if (!caller) return true;
+
+      const isPlatformAdmin =
+        caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin';
+      const isSubAdmin = caller.role === 'sub_admin';
+
       const body = await readBody(req);
       const tenants = await reconcileTenantsFromCloudFirestore(true);
       const index = tenants.findIndex((t) => t.id === id);
 
       if (index === -1) {
-        return sendJson(res, 404, { success: false, error: 'الجمعية المطلوبة غير موجودة.' });
+        return sendJson(res, 404, { success: false, error: 'الجمعية المطلوبة غير موجودة.' }, req);
       }
 
       const existingTenant = tenants[index];
       const nowIso = new Date().toISOString();
 
-      // Strip any raw credential fields from body so accidental overwrite is impossible
       const safeBody = sanitizePublicTenant(body);
-      const newPlainPassword = String(body.plainPassword || body.password || '').trim();
+      // Prevent association admins from self-activating unpaid subscriptions or altering billing plans
+      if (!isPlatformAdmin) {
+        delete safeBody.status;
+        delete safeBody.paymentVerified;
+        delete safeBody.paymentVerifiedAt;
+        delete safeBody.paymentVerifiedBy;
+        delete safeBody.isTemplate;
+        delete safeBody.tier;
+        delete safeBody.monthlyFee;
+        delete safeBody.subscriptionStartedAt;
+        delete safeBody.subscriptionExpiresAt;
+        delete safeBody.subscriptionStatusHistory;
+      }
+      if (isSubAdmin) {
+        delete safeBody.ownerUsername;
+        delete safeBody.ownerName;
+        delete safeBody.ownerPhone;
+      }
+
+      const newPlainPassword = isSubAdmin ? '' : String(body.plainPassword || body.password || '').trim();
       const cleanIncomingUsername =
-        typeof body.ownerUsername === 'string' && body.ownerUsername.trim()
+        !isSubAdmin && typeof body.ownerUsername === 'string' && body.ownerUsername.trim()
           ? body.ownerUsername.trim()
           : undefined;
 
@@ -2091,7 +2235,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           return sendJson(res, 409, {
             success: false,
             error: 'اسم المستخدم هذا مستخدم بالفعل لدى جمعية أخرى. يرجى اختيار اسم مستخدم مختلف.',
-          });
+          }, req);
         }
       }
 
@@ -2109,6 +2253,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       const updatedTenant: Record<string, any> = sanitizeTenantMedia({
         ...existingTenant,
         ...safeBody,
+        id: existingTenant.id,
         ...(cleanIncomingUsername ? { ownerUsername: cleanIncomingUsername } : {}),
         ...(nextPasswordHash ? { passwordHash: nextPasswordHash, passwordSalt: nextPasswordSalt, hasCustomPassword: true } : {}),
         ...(credentialsChanged || cleanIncomingUsername ? { credentialsUpdatedAt: nowIso } : {}),
@@ -2124,12 +2269,12 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         _updatedAt: nowIso,
       }).catch(() => {});
 
-      // Synchronize owner details in owners_database.json
       if (
-        body.ownerName !== undefined ||
-        body.ownerPhone !== undefined ||
-        cleanIncomingUsername !== undefined ||
-        credentialsChanged
+        !isSubAdmin &&
+        (body.ownerName !== undefined ||
+          body.ownerPhone !== undefined ||
+          cleanIncomingUsername !== undefined ||
+          credentialsChanged)
       ) {
         try {
           const owners = readOwnersFromDisk();
@@ -2144,6 +2289,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               owners[ownerIdx].passwordSalt = nextPasswordSalt;
               owners[ownerIdx].passwordHash = nextPasswordHash;
               owners[ownerIdx].hasCustomPassword = true;
+              owners[ownerIdx].credentialsUpdatedAt = nowIso;
               delete owners[ownerIdx].plainPassword;
             }
             owners[ownerIdx].updatedAt = nowIso;
@@ -2154,7 +2300,6 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         }
       }
 
-      // Synchronize tenant settings database so changes reflect immediately on the association store
       try {
         const settingsDb = loadSettingsDatabase(id);
         const nextSettings = {
@@ -2170,7 +2315,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           ...(body.city !== undefined || body.country !== undefined ? {
             address: body.address || (body.city && body.country ? `${body.city}، ${body.country}` : settingsDb.settings?.address)
           } : {}),
-          ...(body.ownerPhone !== undefined && body.ownerPhone ? { phone: body.ownerPhone } : {}),
+          ...(body.ownerPhone !== undefined && body.ownerPhone && !isSubAdmin ? { phone: body.ownerPhone } : {}),
           ...(body.phone !== undefined ? { phone: body.phone } : {}),
           ...(body.whatsapp !== undefined ? { whatsapp: body.whatsapp } : {}),
           ...(body.email !== undefined ? { email: body.email } : {}),
@@ -2193,22 +2338,40 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         console.warn('[tenantsApiHandler] Could not sync tenant settings:', settingsSyncErr);
       }
 
+      const refreshedToken =
+        caller.role === 'admin' && (credentialsChanged || cleanIncomingUsername)
+          ? signAuthSessionToken({
+              role: 'admin',
+              tenantId: updatedTenant.id,
+              subjectId: caller.subjectId,
+              loginOrigin: 'association_admin',
+            })
+          : undefined;
+
       return sendJson(res, 200, {
         success: true,
         tenant: sanitizePublicTenant(updatedTenant),
+        ...(refreshedToken ? { authToken: refreshedToken } : {}),
         message: 'تم تحديث بيانات الجمعية وحفظها بشكل دائم في قاعدة البيانات الرئيسية.',
-      });
+      }, req);
     }
 
-    // 4. POST /api/tenants/:id/toggle-status -> Activate or Disable tenant
+    // 4. POST /api/tenants/:id/toggle-status -> Activate or Disable tenant (Platform Admin Only)
     if (method === 'POST' && pathname.includes('/toggle-status')) {
+      const caller = requirePlatformAdmin(req, res, [
+        'associations_manage',
+        'associations_toggle_status',
+        'subscriptions_renewals_manage',
+      ]);
+      if (!caller) return true;
+
       const id = decodeURIComponent(pathname.replace('/api/tenants/', '').replace('/toggle-status', '').split('?')[0]);
       const body = await readBody(req).catch(() => ({}));
       const tenants = readTenantsFromDisk();
       const index = tenants.findIndex((t) => t.id === id);
 
       if (index === -1) {
-        return sendJson(res, 404, { success: false, error: 'الجمعية المطلوبة غير موجودة.' });
+        return sendJson(res, 404, { success: false, error: 'الجمعية المطلوبة غير موجودة.' }, req);
       }
 
       const now = new Date().toISOString();
@@ -2227,7 +2390,6 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         _updatedAt: now,
       }).catch(() => {});
 
-      // If activating a tenant, also mark any pending/verified activation payments for this tenant as confirmed
       if (nextStatus === 'active') {
         try {
           const { reconcilePaymentsFromCloudFirestore, writePaymentsToDisk } = await import('./platformPaymentsApiHandler');
@@ -2241,7 +2403,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                 status: 'confirmed',
                 paymentVerified: true,
                 reviewedAt: now,
-                reviewedBy: body?.adminName || 'الإدارة العامة',
+                reviewedBy: caller.displayName || 'الإدارة العامة',
                 _updatedAt: now,
               };
             }
@@ -2258,39 +2420,23 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         tenant: sanitizePublicTenant(tenants[index]),
         newStatus: tenants[index].status,
         message: tenants[index].status === 'active' ? 'تم تفعيل منصة الجمعية بنجاح.' : 'تم تعطيل منصة الجمعية بنجاح.',
-      });
+      }, req);
     }
 
-    // 5. DELETE /api/tenants/:id -> Delete tenant permanently (Super Admin Only)
+    // 5. DELETE /api/tenants/:id -> Delete tenant permanently (Master Super Admin Only)
     if (method === 'DELETE' && pathname.startsWith('/api/tenants/')) {
+      const caller = requireMasterSuperAdmin(req, res);
+      if (!caller) return true;
+
       const id = decodeURIComponent(pathname.replace('/api/tenants/', '').split('?')[0]).trim();
 
       if (!id || id === 'tenant_nour') {
         return sendJson(res, 403, {
           success: false,
           error: 'لا يمكن حذف القالب الأساسي للمنصة (جمعية النور للتنمية والتضامن).',
-        });
+        }, req);
       }
 
-      // Enforce Super Admin role check if session header is provided
-      const sessionHeader = req.headers['x-admin-session'] as string | undefined;
-      if (sessionHeader) {
-        try {
-          const parsedSession = JSON.parse(decodeURIComponent(sessionHeader));
-          if (
-            parsedSession &&
-            parsedSession.role === 'secondary_admin' &&
-            parsedSession.isMaster !== true
-          ) {
-            return sendJson(res, 403, {
-              success: false,
-              error: 'عذراً، صلاحية الحذف النهائي للجمعيات محصورة بالأدمن الرئيسي (Super Admin) فقط.',
-            });
-          }
-        } catch {}
-      }
-
-      // Persist deleted tenant ID on disk and in Cloud Firestore so it never resurrects
       addDeletedTenantIdOnServer(id);
       await deleteDocFromFirebaseServer('tenants', id).catch(() => {});
 
@@ -2298,12 +2444,10 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       const filtered = tenants.filter((t) => t.id !== id);
       writeTenantsToDisk(filtered, false);
 
-      // Remove only owners linked to this deleted tenant
       const owners = readOwnersFromDisk();
       const filteredOwners = owners.filter((o) => o.tenantId !== id);
       writeOwnersToDisk(filteredOwners);
 
-      // Remove only sub-admins linked to this deleted tenant while preserving all other tenants' sub-admins
       if (fs.existsSync(SUBADMINS_FILE)) {
         try {
           const subData = JSON.parse(fs.readFileSync(SUBADMINS_FILE, 'utf-8'));
@@ -2320,7 +2464,6 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         } catch {}
       }
 
-      // Safely remove isolated per-tenant database files without touching any other association's data
       const cleanId = id.replace(/[^a-zA-Z0-9_\-]/g, '').trim();
       if (cleanId && cleanId !== 'tenant_nour' && cleanId !== 'portal' && cleanId !== 'default' && cleanId !== 'master') {
         const isolatedFiles = [
@@ -2334,9 +2477,9 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           `visibility_database_${cleanId}.json`,
         ];
         for (const fileName of isolatedFiles) {
-          const targetPath = path.join(DATA_DIR, fileName);
+          const targetPath = resolveContainedPath(DATA_DIR, fileName);
           try {
-            if (fs.existsSync(targetPath)) {
+            if (targetPath && fs.existsSync(targetPath)) {
               fs.unlinkSync(targetPath);
             }
           } catch {}
@@ -2346,18 +2489,18 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       return sendJson(res, 200, {
         success: true,
         deletedId: id,
-        tenants: filtered,
+        tenants: filtered.map((t) => sanitizePublicTenant(t)),
         deletedTenantIds: Array.from(explicitlyDeletedTenantIds),
         message: 'تم حذف منصة الجمعية وجميع بياناتها نهائياً من قاعدة البيانات بنجاح.',
-      });
+      }, req);
     }
 
-    return sendJson(res, 404, { success: false, error: 'Endpoint not found' });
+    return sendJson(res, 404, { success: false, error: 'Endpoint not found' }, req);
   } catch (err: any) {
     console.error('[tenantsApiHandler error]', err);
     return sendJson(res, 500, {
       success: false,
-      error: err?.message || 'Server error in tenants handler',
-    });
+      error: 'حدث خطأ في خادم إدارة الجمعيات.',
+    }, req);
   }
 }

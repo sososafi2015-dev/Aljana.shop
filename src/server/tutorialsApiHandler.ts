@@ -13,8 +13,27 @@ import {
   readLargeJsonBody,
   writeJsonFileAtomicSync,
 } from './storageEngine';
+import {
+  sendSecureJson,
+  requirePlatformAdmin,
+} from './securityMiddleware';
 
 export { initialTutorialVideos, initialMainPortalWatchVideos, MAIN_PORTAL_WATCH_VIDEOS_SCOPE };
+
+function sanitizeTutorialMediaUrl(raw?: string): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if (val.startsWith('/api/') || val.startsWith('/')) {
+    return val;
+  }
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return val;
+    }
+  } catch {}
+  return '';
+}
 
 interface TutorialsDatabase {
   version: number;
@@ -62,7 +81,6 @@ function getTenantIdFromRequest(req: IncomingMessage, parsedUrl?: URL): string {
 function loadDatabase(tenantId?: string): TutorialsDatabase {
   const cleanTenant = getCleanTenantId(tenantId);
 
-  // Completely isolated branch for «شاهد شرح بالفيديو كيفية استخدام المنصة»
   if (isMainPortalWatchScope(cleanTenant)) {
     const watchDbFile = getDbFile(MAIN_PORTAL_WATCH_VIDEOS_SCOPE);
     try {
@@ -103,7 +121,6 @@ function loadDatabase(tenantId?: string): TutorialsDatabase {
     return freshWatchDb;
   }
 
-  // Branch for «تعلم كيفية استخدام المنصة» (Associations & Nour template)
   const masterFile = getDbFile('tenant_nour');
   const dbFile = getDbFile(cleanTenant);
 
@@ -138,7 +155,6 @@ function loadDatabase(tenantId?: string): TutorialsDatabase {
   const cached = inMemoryTutorialsDbMap.get(cleanTenant);
   if (cached) return cached;
 
-  // Fallback fresh initial database for association tutorials (not yet customized by admin)
   const freshDb: TutorialsDatabase = {
     version: 1,
     tenantId: cleanTenant,
@@ -165,12 +181,10 @@ function saveDatabase(db: TutorialsDatabase, tenantId?: string, explicitLastUpda
     db.tutorials = sanitizedDb.tutorials;
     inMemoryTutorialsDbMap.set(cleanTenant, sanitizedDb);
 
-    // If saving «شاهد شرح بالفيديو كيفية استخدام المنصة», DO NOT touch association tutorial files!
     if (isMainPortalWatchScope(cleanTenant)) {
       return true;
     }
 
-    // Otherwise, sync «تعلم كيفية استخدام المنصة» across association tenants ONLY (never touching main_portal_watch_videos)
     const masterFile = getDbFile('tenant_nour');
     if (dbFile !== masterFile) {
       const masterDb: TutorialsDatabase = {
@@ -212,7 +226,6 @@ function saveDatabase(db: TutorialsDatabase, tenantId?: string, explicitLastUpda
           }
         }
       }
-      // Update any other in-memory cached association tenants (excluding MAIN_PORTAL_WATCH_VIDEOS_SCOPE)
       for (const [key] of inMemoryTutorialsDbMap.entries()) {
         if (key !== cleanTenant && key !== MAIN_PORTAL_WATCH_VIDEOS_SCOPE) {
           inMemoryTutorialsDbMap.set(key, {
@@ -239,84 +252,8 @@ function readBody(req: IncomingMessage): Promise<any> {
   return readLargeJsonBody(req);
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
-}
-
-/**
- * Verify whether the incoming request is authorized by the Master Platform Super Admin
- * or an authorized Platform Admin with association_sections_manage permission.
- * Association accounts (Nour association and all other associations) are strictly forbidden from mutations.
- */
-function verifyMasterSuperAdminAuth(req: IncomingMessage): { isAuthorized: boolean; adminName: string; reason?: string } {
-  try {
-    const rawHeader = req.headers['x-admin-session'] || req.headers['authorization'];
-    if (!rawHeader) {
-      return {
-        isAuthorized: false,
-        adminName: '',
-        reason: 'لا تتوفر جلسة إدارية مصرحة. صلاحية إضافة وتعديل وحذف فيديوهات الشرح محصورة حصراً بأدمن المنصة الرئيسية (Super Admin).',
-      };
-    }
-
-    let session: any = null;
-    if (typeof rawHeader === 'string') {
-      try {
-        session = JSON.parse(decodeURIComponent(rawHeader));
-      } catch {
-        try {
-          session = JSON.parse(rawHeader);
-        } catch {
-          session = null;
-        }
-      }
-    } else {
-      session = rawHeader;
-    }
-
-    if (!session) {
-      return {
-        isAuthorized: false,
-        adminName: '',
-        reason: 'بيانات جلسة الأدمن غير صالحة.',
-      };
-    }
-
-    // Check if the session belongs to the Master Platform Super Admin or authorized Platform Admin
-    const isMasterAdmin = (
-      session.isMaster === true ||
-      session.isMasterPlatformAdmin === true ||
-      session.type === 'master_super_admin' ||
-      (session.role === 'super_admin' && !session.tenantId && !session.subAdminId) ||
-      (session.permissions && session.permissions.association_sections_manage === true && !session.tenantId)
-    );
-
-    if (isMasterAdmin) {
-      return {
-        isAuthorized: true,
-        adminName: session.fullName || session.username || 'أدمن المنصة الرئيسية',
-      };
-    }
-
-    return {
-      isAuthorized: false,
-      adminName: session.fullName || '',
-      reason: 'عذراً، تملك حسابات الجمعيات صلاحية عرض ومشاهدة الفيديوهات فقط. جميع صلاحيات الإضافة والتعديل والحذف محصورة حصراً بأدمن المنصة الرئيسية (Super Admin).',
-    };
-  } catch (err) {
-    console.error('[TutorialsAPI] Auth parse error:', err);
-    return {
-      isAuthorized: false,
-      adminName: '',
-      reason: 'حدث خطأ أثناء التحقق من صلاحيات إدارة الفيديوهات.',
-    };
-  }
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, data);
 }
 
 /**
@@ -334,11 +271,7 @@ export async function handleTutorialsApi(
 
   // Handle CORS Preflight
   if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-    res.end();
+    sendJson(res, 204, {}, req);
     return true;
   }
 
@@ -355,7 +288,7 @@ export async function handleTutorialsApi(
       tenantId: db.tenantId || tenantId,
       lastUpdated: db.lastUpdated,
       isCustomized: Boolean(db.isCustomized),
-    });
+    }, req);
     return true;
   }
 
@@ -364,14 +297,8 @@ export async function handleTutorialsApi(
     (pathname === '/api/tutorials/sync' || pathname === '/api/tutorials/save-all') &&
     (req.method === 'PUT' || req.method === 'POST')
   ) {
-    const auth = verifyMasterSuperAdminAuth(req);
-    if (!auth.isAuthorized) {
-      sendJson(res, 403, {
-        success: false,
-        error: auth.reason || 'غير مصرح: حفظ تعديلات قسم الفيديوهات محصور بأدمن المنصة الرئيسية فقط.',
-      });
-      return true;
-    }
+    const caller = requirePlatformAdmin(req, res, 'content_manage');
+    if (!caller) return true;
 
     try {
       const body = await readBody(req);
@@ -379,7 +306,7 @@ export async function handleTutorialsApi(
         sendJson(res, 400, {
           success: false,
           error: 'بيانات قائمة الفيديوهات غير صالحة للحفظ.',
-        });
+        }, req);
         return true;
       }
 
@@ -390,17 +317,18 @@ export async function handleTutorialsApi(
       body.tutorials.forEach((rawItem: any, idx: number) => {
         if (!rawItem || typeof rawItem !== 'object') return;
         const title = String(rawItem.title || '').trim();
-        const videoUrl = String(rawItem.videoUrl || '').trim();
+        const videoUrl = sanitizeTutorialMediaUrl(rawItem.videoUrl);
         if (!title || !videoUrl) return;
 
         const id = String(rawItem.id || `tut-${Date.now()}-${idx}`).trim();
         if (seenIds.has(id)) return;
         seenIds.add(id);
 
-        const cleanThumb =
+        const cleanThumbRaw =
           typeof rawItem.thumbnailUrl === 'string' && rawItem.thumbnailUrl.trim() !== ''
-            ? rawItem.thumbnailUrl.trim()
-            : undefined;
+            ? sanitizeTutorialMediaUrl(rawItem.thumbnailUrl)
+            : '';
+        const cleanThumb = cleanThumbRaw || undefined;
 
         normalizedTutorials.push({
           id,
@@ -419,7 +347,7 @@ export async function handleTutorialsApi(
           createdAt: rawItem.createdAt || new Date().toISOString(),
           updatedAt: rawItem.updatedAt || new Date().toISOString(),
           tenantId: getCleanTenantId(tenantId),
-          addedBy: rawItem.addedBy || auth.adminName || 'أدمن المنصة الرئيسية',
+          addedBy: caller.displayName || 'أدمن المنصة الرئيسية',
           order: idx + 1,
         });
       });
@@ -437,11 +365,10 @@ export async function handleTutorialsApi(
         sendJson(res, 500, {
           success: false,
           error: 'تعذر كتابة التعديلات في قاعدة البيانات الدائمة.',
-        });
+        }, req);
         return true;
       }
 
-      // Re-read from disk to verify persistence
       const verifiedDb = loadDatabase(tenantId);
 
       sendJson(res, 200, {
@@ -450,56 +377,52 @@ export async function handleTutorialsApi(
         tutorials: verifiedDb.tutorials,
         lastUpdated: verifiedDb.lastUpdated,
         isCustomized: true,
-      });
+      }, req);
       return true;
     } catch (err: any) {
       console.error('[TutorialsAPI] Error syncing tutorials:', err);
       sendJson(res, 500, {
         success: false,
-        error: `حدث خطأ أثناء حفظ التعديلات في قاعدة البيانات: ${err?.message || 'خطأ غير متوقع'}`,
-      });
+        error: 'حدث خطأ أثناء حفظ التعديلات في قاعدة البيانات.',
+      }, req);
       return true;
     }
   }
 
-  // 2. POST /api/tutorials -> Add a new tutorial video (Master Super Admin ONLY)
+  // 2. POST /api/tutorials -> Add a new tutorial video (Platform Admin ONLY)
   if (pathname === '/api/tutorials' && req.method === 'POST') {
-    const auth = verifyMasterSuperAdminAuth(req);
-    if (!auth.isAuthorized) {
-      sendJson(res, 403, {
-        success: false,
-        error: auth.reason || 'غير مصرح: إضافة فيديوهات الشرح محصورة بأدمن المنصة الرئيسية فقط.',
-      });
-      return true;
-    }
+    const caller = requirePlatformAdmin(req, res, 'content_manage');
+    if (!caller) return true;
 
     try {
       const body = await readBody(req);
       const title = (body.title || '').trim();
-      const videoUrl = (body.videoUrl || '').trim();
+      const rawVideoUrl = (body.videoUrl || '').trim();
+      const videoUrl = sanitizeTutorialMediaUrl(rawVideoUrl);
       const sourceType = body.sourceType === 'upload' ? 'upload' : 'url';
 
       if (!title) {
         sendJson(res, 400, {
           success: false,
           error: 'حقل عنوان الفيديو إلزامي ولا يمكن تركه فارغاً.',
-        });
+        }, req);
         return true;
       }
 
       if (!videoUrl) {
         sendJson(res, 400, {
           success: false,
-          error: 'يرجى إدخال رابط الفيديو أو رفع ملف فيديو صالح.',
-        });
+          error: 'يرجى إدخال رابط فيديو صالح (HTTP/HTTPS أو مسار منصة آمن) أو رفع ملف فيديو.',
+        }, req);
         return true;
       }
 
       const db = loadDatabase(tenantId);
-      const cleanThumbnail =
+      const cleanThumbRaw =
         typeof body.thumbnailUrl === 'string' && body.thumbnailUrl.trim() !== ''
-          ? body.thumbnailUrl.trim()
-          : undefined;
+          ? sanitizeTutorialMediaUrl(body.thumbnailUrl)
+          : '';
+      const cleanThumbnail = cleanThumbRaw || undefined;
 
       const newTutorial: TutorialVideo = {
         id: body.id && String(body.id).trim() ? String(body.id).trim() : `tut-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -515,11 +438,10 @@ export async function handleTutorialsApi(
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         tenantId: getCleanTenantId(tenantId),
-        addedBy: body.addedBy || auth.adminName || 'أدمن المنصة الرئيسية',
+        addedBy: caller.displayName || 'أدمن المنصة الرئيسية',
         order: 1,
       };
 
-      // Add to beginning of list so the newest video appears first, and normalize order
       db.tutorials = [newTutorial, ...db.tutorials.filter((t) => t.id !== newTutorial.id)];
       db.tutorials.forEach((item, idx) => {
         item.order = idx + 1;
@@ -530,7 +452,7 @@ export async function handleTutorialsApi(
         sendJson(res, 500, {
           success: false,
           error: 'تعذر كتابة بيانات الفيديو في قاعدة البيانات الدائمة.',
-        });
+        }, req);
         return true;
       }
 
@@ -543,28 +465,22 @@ export async function handleTutorialsApi(
         tutorial: persistedNew,
         tutorials: verifiedDb.tutorials,
         lastUpdated: verifiedDb.lastUpdated,
-      });
+      }, req);
       return true;
     } catch (err: any) {
       console.error('[TutorialsAPI] Error creating tutorial:', err);
       sendJson(res, 500, {
         success: false,
-        error: `حدث خطأ أثناء حفظ الفيديو التعليمي: ${err?.message || 'خطأ غير متوقع'}`,
-      });
+        error: 'حدث خطأ أثناء حفظ الفيديو التعليمي.',
+      }, req);
       return true;
     }
   }
 
-  // 2b. PUT /api/tutorials/reorder -> Reorder all tutorials (Master Super Admin ONLY)
+  // 2b. PUT /api/tutorials/reorder -> Reorder all tutorials (Platform Admin ONLY)
   if (pathname === '/api/tutorials/reorder' && req.method === 'PUT') {
-    const auth = verifyMasterSuperAdminAuth(req);
-    if (!auth.isAuthorized) {
-      sendJson(res, 403, {
-        success: false,
-        error: auth.reason || 'غير مصرح: إعادة ترتيب الفيديوهات محصورة بأدمن المنصة الرئيسية فقط.',
-      });
-      return true;
-    }
+    const caller = requirePlatformAdmin(req, res, 'content_manage');
+    if (!caller) return true;
 
     try {
       const body = await readBody(req);
@@ -573,7 +489,7 @@ export async function handleTutorialsApi(
         sendJson(res, 400, {
           success: false,
           error: 'قائمة ترتيب الفيديوهات مطلوبة.',
-        });
+        }, req);
         return true;
       }
 
@@ -593,7 +509,6 @@ export async function handleTutorialsApi(
         }
       });
 
-      // Append any remaining items that weren't in orderedIds
       idMap.forEach((remaining) => {
         newTutorialsList.push({
           ...remaining,
@@ -607,7 +522,7 @@ export async function handleTutorialsApi(
         sendJson(res, 500, {
           success: false,
           error: 'تعذر حفظ ترتيب الفيديوهات في قاعدة البيانات.',
-        });
+        }, req);
         return true;
       }
 
@@ -617,49 +532,44 @@ export async function handleTutorialsApi(
         message: 'تم تحديث ترتيب فيديوهات الشرح بنجاح.',
         tutorials: verifiedDb.tutorials,
         lastUpdated: verifiedDb.lastUpdated,
-      });
+      }, req);
       return true;
     } catch (err: any) {
       console.error('[TutorialsAPI] Error reordering tutorials:', err);
       sendJson(res, 500, {
         success: false,
-        error: `حدث خطأ أثناء إعادة ترتيب الفيديوهات: ${err?.message || 'خطأ غير متوقع'}`,
-      });
+        error: 'حدث خطأ أثناء إعادة ترتيب الفيديوهات.',
+      }, req);
       return true;
     }
   }
 
-  // 3. PUT /api/tutorials/:id -> Edit an existing tutorial video in-place (Master Super Admin ONLY)
+  // 3. PUT /api/tutorials/:id -> Edit an existing tutorial video in-place (Platform Admin ONLY)
   const putMatch = pathname.match(/^\/api\/tutorials\/([^/]+)$/);
   if (putMatch && putMatch[1] !== 'reorder' && putMatch[1] !== 'sync' && putMatch[1] !== 'save-all' && (req.method === 'PUT' || req.method === 'PATCH')) {
-    const auth = verifyMasterSuperAdminAuth(req);
-    if (!auth.isAuthorized) {
-      sendJson(res, 403, {
-        success: false,
-        error: auth.reason || 'غير مصرح: تعديل فيديوهات الشرح محصور بأدمن المنصة الرئيسية فقط.',
-      });
-      return true;
-    }
+    const caller = requirePlatformAdmin(req, res, 'content_manage');
+    if (!caller) return true;
 
     const videoId = decodeURIComponent(putMatch[1]).trim();
     try {
       const body = await readBody(req);
       const title = body.title !== undefined ? (body.title || '').trim() : undefined;
-      const videoUrl = body.videoUrl !== undefined ? (body.videoUrl || '').trim() : undefined;
+      const rawVideoUrl = body.videoUrl !== undefined ? (body.videoUrl || '').trim() : undefined;
+      const videoUrl = rawVideoUrl !== undefined ? sanitizeTutorialMediaUrl(rawVideoUrl) : undefined;
 
       if (title !== undefined && !title) {
         sendJson(res, 400, {
           success: false,
           error: 'حقل عنوان الفيديو إلزامي ولا يمكن تركه فارغاً.',
-        });
+        }, req);
         return true;
       }
 
-      if (videoUrl !== undefined && !videoUrl) {
+      if (rawVideoUrl !== undefined && !videoUrl) {
         sendJson(res, 400, {
           success: false,
-          error: 'حقل رابط أو ملف الفيديو إلزامي ولا يمكن تركه فارغاً.',
-        });
+          error: 'حقل رابط الفيديو غير صالح أو فارغ (يُسمح فقط بروابط HTTP/HTTPS أو مسارات آمنة).',
+        }, req);
         return true;
       }
 
@@ -670,7 +580,7 @@ export async function handleTutorialsApi(
         sendJson(res, 404, {
           success: false,
           error: `فيديو الشرح بالمعرف «${videoId}» غير موجود في قاعدة البيانات.`,
-        });
+        }, req);
         return true;
       }
 
@@ -678,7 +588,7 @@ export async function handleTutorialsApi(
       const resolvedThumbnailUrl =
         body.thumbnailUrl !== undefined
           ? (typeof body.thumbnailUrl === 'string' && body.thumbnailUrl.trim() !== ''
-              ? body.thumbnailUrl.trim()
+              ? sanitizeTutorialMediaUrl(body.thumbnailUrl) || undefined
               : undefined)
           : current.thumbnailUrl;
 
@@ -691,7 +601,7 @@ export async function handleTutorialsApi(
 
       const updated: TutorialVideo = {
         ...current,
-        id: current.id, // Guarantee same ID, never duplicate
+        id: current.id,
         title: title !== undefined ? title : current.title,
         description: body.description !== undefined ? (body.description || '').trim() : current.description,
         sourceType: body.sourceType ? (body.sourceType === 'upload' ? 'upload' : 'url') : current.sourceType,
@@ -704,7 +614,6 @@ export async function handleTutorialsApi(
         updatedAt: new Date().toISOString(),
       };
 
-      // Strictly update in-place and deduplicate any accidental duplicate IDs
       db.tutorials[index] = updated;
       const seenIds = new Set<string>();
       db.tutorials = db.tutorials.filter((item) => {
@@ -718,7 +627,7 @@ export async function handleTutorialsApi(
         sendJson(res, 500, {
           success: false,
           error: 'تعذر حفظ التعديلات في قاعدة البيانات الدائمة.',
-        });
+        }, req);
         return true;
       }
 
@@ -732,29 +641,23 @@ export async function handleTutorialsApi(
         tutorials: verifiedDb.tutorials,
         lastUpdated: verifiedDb.lastUpdated,
         isCustomized: true,
-      });
+      }, req);
       return true;
     } catch (err: any) {
       console.error('[TutorialsAPI] Error updating tutorial:', err);
       sendJson(res, 500, {
         success: false,
-        error: `حدث خطأ أثناء تعديل الفيديو: ${err?.message || 'خطأ غير متوقع'}`,
-      });
+        error: 'حدث خطأ أثناء تعديل الفيديو.',
+      }, req);
       return true;
     }
   }
 
-  // 4. DELETE /api/tutorials/:id -> Delete a tutorial video (Master Super Admin ONLY)
+  // 4. DELETE /api/tutorials/:id -> Delete a tutorial video (Platform Admin ONLY)
   const deleteMatch = pathname.match(/^\/api\/tutorials\/([^/]+)$/);
   if (deleteMatch && req.method === 'DELETE') {
-    const auth = verifyMasterSuperAdminAuth(req);
-    if (!auth.isAuthorized) {
-      sendJson(res, 403, {
-        success: false,
-        error: auth.reason || 'غير مصرح: حذف فيديوهات الشرح محصور بأدمن المنصة الرئيسية فقط.',
-      });
-      return true;
-    }
+    const caller = requirePlatformAdmin(req, res, 'content_manage');
+    if (!caller) return true;
 
     const videoId = decodeURIComponent(deleteMatch[1]).trim();
     try {
@@ -762,7 +665,6 @@ export async function handleTutorialsApi(
       const index = db.tutorials.findIndex((t) => t.id === videoId);
 
       if (index === -1) {
-        // Even if the video was already removed from disk, return 200 so the client cache clears it cleanly
         saveDatabase(db, tenantId);
         const verifiedDb = loadDatabase(tenantId);
         sendJson(res, 200, {
@@ -772,7 +674,7 @@ export async function handleTutorialsApi(
           tutorials: verifiedDb.tutorials,
           lastUpdated: verifiedDb.lastUpdated,
           isCustomized: true,
-        });
+        }, req);
         return true;
       }
 
@@ -791,14 +693,14 @@ export async function handleTutorialsApi(
         tutorials: verifiedDb.tutorials,
         lastUpdated: verifiedDb.lastUpdated,
         isCustomized: true,
-      });
+      }, req);
       return true;
     } catch (err: any) {
       console.error('[TutorialsAPI] Error deleting tutorial:', err);
       sendJson(res, 500, {
         success: false,
-        error: `حدث خطأ أثناء حذف الفيديو: ${err?.message || 'خطأ غير متوقع'}`,
-      });
+        error: 'حدث خطأ أثناء حذف الفيديو.',
+      }, req);
       return true;
     }
   }
@@ -806,6 +708,6 @@ export async function handleTutorialsApi(
   sendJson(res, 404, {
     success: false,
     error: 'مسار إدارة الفيديوهات التعليمية غير موجود.',
-  });
+  }, req);
   return true;
 }

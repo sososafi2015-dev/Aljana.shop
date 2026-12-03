@@ -2,61 +2,120 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { IMAGES_DIR, ensureStorageDirectories, offloadBase64ToDisk, readLargeJsonBody } from './storageEngine';
+import {
+  IMAGES_DIR,
+  ensureStorageDirectories,
+  normalizeTenantId,
+  offloadBase64ToDisk,
+  readLargeJsonBody,
+} from './storageEngine';
 import {
   persistFileToCloudFirestore,
   restoreFileFromCloudFirestore,
   syncLocalMediaToCloudInBackground,
 } from './firebaseServerStorage';
+import {
+  applyCorsAndSecurityHeaders,
+  sendSecureJson,
+  resolveVerifiedCaller,
+  validateSafeUploadedBuffer,
+  resolveContainedPath,
+  enforceRateLimit,
+} from './securityMiddleware';
 
 function ensureImagesDir() {
   ensureStorageDirectories();
   syncLocalMediaToCloudInBackground();
 }
 
-function getExtensionFromMime(mime: string, originalName?: string): string {
-  const m = (mime || '').toLowerCase();
-  if (m.includes('png')) return '.png';
-  if (m.includes('webp')) return '.webp';
-  if (m.includes('gif')) return '.gif';
-  if (m.includes('svg')) return '.svg';
-  if (m.includes('pdf')) return '.pdf';
-  if (m.includes('officedocument.wordprocessingml') || m.includes('docx')) return '.docx';
-  if (m.includes('msword') || m.includes('doc')) return '.doc';
-  if (m.includes('jpeg') || m.includes('jpg')) return '.jpg';
+const PUBLIC_UPLOAD_CATEGORIES = new Set([
+  'legal_documents',
+  'legal_docs',
+  'documents',
+  'payment_proof',
+  'payment_proofs',
+  'receipts',
+  'receipt',
+  'donations',
+  'donation_proof',
+  'contributions',
+  'contribution_proof',
+  'platform_support',
+  'setup_service',
+  'ad_payment_proof',
+]);
 
-  if (originalName) {
-    const ext = path.extname(originalName).toLowerCase();
-    if (['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg', '.pdf', '.doc', '.docx'].includes(ext)) {
-      return ext;
-    }
-  }
-  return '.jpg';
-}
+const FORBIDDEN_SERVE_EXT_REGEX = /\.(svg|svgz|html?|xhtml|xml|js|mjs|cjs|php\d?|phtml|exe|sh)$/i;
 
 function getMimeFromExt(ext: string): string {
   const e = ext.toLowerCase();
   if (e === '.png') return 'image/png';
   if (e === '.webp') return 'image/webp';
   if (e === '.gif') return 'image/gif';
-  if (e === '.svg') return 'image/svg+xml';
   if (e === '.pdf') return 'application/pdf';
   if (e === '.docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   if (e === '.doc') return 'application/msword';
   return 'image/jpeg';
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'Content-Type, x-file-name, x-mime-type, x-image-filename, x-image-mimetype, x-admin-session, x-tenant-id, x-storage-category, x-storage-path, x-record-id, x-uploaded-by, x-uploaded-by-uid'
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, data);
+}
+
+function authorizeImageUpload(
+  req: IncomingMessage,
+  res: ServerResponse,
+  category: string,
+  requestedTenant: string
+): { allowed: boolean; isPublicFlow: boolean; actorName: string; actorUid: string } {
+  const cleanCat = String(category || 'images').trim().toLowerCase();
+  const caller = resolveVerifiedCaller(req);
+
+  if (caller) {
+    const cleanReqTenant = String(requestedTenant || '').trim();
+    if (
+      caller.role !== 'master_super_admin' &&
+      caller.role !== 'platform_sub_admin' &&
+      cleanReqTenant &&
+      cleanReqTenant !== 'portal' &&
+      cleanReqTenant !== 'default' &&
+      normalizeTenantId(cleanReqTenant) !== caller.tenantId
+    ) {
+      sendJson(
+        res,
+        403,
+        { success: false, error: 'ممنوع: غير مصرح برفع ملفات لجمعية أخرى.' },
+        req
+      );
+      return { allowed: false, isPublicFlow: false, actorName: '', actorUid: '' };
+    }
+    return {
+      allowed: true,
+      isPublicFlow: false,
+      actorName: caller.displayName,
+      actorUid: caller.subjectId,
+    };
+  }
+
+  if (PUBLIC_UPLOAD_CATEGORIES.has(cleanCat)) {
+    if (!enforceRateLimit(req, res, 'public_image_upload', 20, 15 * 60 * 1000)) {
+      return { allowed: false, isPublicFlow: true, actorName: '', actorUid: '' };
+    }
+    return {
+      allowed: true,
+      isPublicFlow: true,
+      actorName: 'public_uploader',
+      actorUid: 'public_guest',
+    };
+  }
+
+  sendJson(
+    res,
+    401,
+    { success: false, error: 'غير مصرح: يلزم تسجيل الدخول لرفع هذا النوع من الملفات.' },
+    req
   );
-  res.end(JSON.stringify(data));
+  return { allowed: false, isPublicFlow: false, actorName: '', actorUid: '' };
 }
 
 export async function handleImageApi(
@@ -71,13 +130,15 @@ export async function handleImageApi(
   ensureImagesDir();
 
   if (req.method === 'OPTIONS') {
-    sendJson(res, 200, { ok: true });
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
+    res.statusCode = 204;
+    res.end();
     return true;
   }
 
   const cleanPath = url.split('?')[0];
 
-  // 1. POST /api/images/upload (Direct binary stream upload up to 100MB)
+  // 1. POST /api/images/upload (Direct binary stream upload with strict magic-byte validation)
   if (req.method === 'POST' && cleanPath === '/api/images/upload') {
     req.setTimeout(10 * 60 * 1000);
     res.setTimeout(10 * 60 * 1000);
@@ -87,24 +148,25 @@ export async function handleImageApi(
         ? decodeURIComponent(String(req.headers['x-image-filename'] || req.headers['x-file-name']))
         : 'image.jpg';
       const mimeType = String(req.headers['x-image-mimetype'] || req.headers['x-mime-type'] || req.headers['content-type'] || 'image/jpeg');
-      const tenantId = req.headers['x-tenant-id'] ? decodeURIComponent(String(req.headers['x-tenant-id'])) : 'tenant_nour';
+      const rawTenantHeader = req.headers['x-tenant-id'] ? decodeURIComponent(String(req.headers['x-tenant-id'])) : 'tenant_nour';
+      const tenantId = normalizeTenantId(rawTenantHeader);
       const category = req.headers['x-storage-category'] ? decodeURIComponent(String(req.headers['x-storage-category'])) : 'images';
       const storagePath = req.headers['x-storage-path'] ? decodeURIComponent(String(req.headers['x-storage-path'])) : undefined;
       const recordId = req.headers['x-record-id'] ? decodeURIComponent(String(req.headers['x-record-id'])) : undefined;
-      const uploadedBy = req.headers['x-uploaded-by'] ? decodeURIComponent(String(req.headers['x-uploaded-by'])) : 'system';
-      const uploadedByUid = req.headers['x-uploaded-by-uid'] ? decodeURIComponent(String(req.headers['x-uploaded-by-uid'])) : 'system_user';
-      const ext = getExtensionFromMime(mimeType, rawName);
 
+      const authCheck = authorizeImageUpload(req, res, category, rawTenantHeader);
+      if (!authCheck.allowed) return true;
+
+      const maxAllowedBytes = authCheck.isPublicFlow ? 15 * 1024 * 1024 : 100 * 1024 * 1024;
       const chunks: Buffer[] = [];
       let totalBytes = 0;
-      const MAX_BYTES = 100 * 1024 * 1024; // 100MB max per image/document
 
       await new Promise<void>((resolve, reject) => {
         req.on('data', (chunk: Buffer) => {
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           totalBytes += buf.length;
-          if (totalBytes > MAX_BYTES) {
-            reject(new Error('حجم الصورة أو المستند يتجاوز الحد الأقصى المسموح به (100 ميجابايت)'));
+          if (totalBytes > maxAllowedBytes) {
+            reject(new Error(`حجم الملف يتجاوز الحد الأقصى المسموح به (${Math.round(maxAllowedBytes / (1024 * 1024))} ميجابايت)`));
             req.destroy();
             return;
           }
@@ -115,14 +177,19 @@ export async function handleImageApi(
       });
 
       const buffer = Buffer.concat(chunks);
-      if (buffer.length === 0) {
-        sendJson(res, 400, { success: false, error: 'ملف الصورة فارغ' });
+      const validation = validateSafeUploadedBuffer(buffer, mimeType, rawName, { allowVideo: false });
+      if (!validation.ok) {
+        sendJson(res, 400, { success: false, error: validation.error }, req);
         return true;
       }
 
       const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
-      const filename = `img-${hash}${ext}`;
-      const filePath = path.join(IMAGES_DIR, filename);
+      const filename = `img-${hash}${validation.ext}`;
+      const filePath = resolveContainedPath(IMAGES_DIR, filename);
+      if (!filePath) {
+        sendJson(res, 400, { success: false, error: 'اسم ملف غير صالح.' }, req);
+        return true;
+      }
 
       if (!fs.existsSync(filePath)) {
         const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
@@ -131,34 +198,37 @@ export async function handleImageApi(
       }
 
       const imageUrl = `/api/images/${filename}`;
-      const resolvedMime = getMimeFromExt(ext);
 
-      // Permanently persist metadata & binary chunks in Cloud Firestore
       await persistFileToCloudFirestore(buffer, {
         filename,
-        originalName: rawName,
-        mimeType: resolvedMime,
+        originalName: path.basename(rawName),
+        mimeType: validation.mime,
         size: buffer.length,
         url: imageUrl,
         storagePath,
         tenantId,
         category,
         recordId,
-        uploadedBy,
-        uploadedByUid,
+        uploadedBy: authCheck.actorName,
+        uploadedByUid: authCheck.actorUid,
       });
 
-      sendJson(res, 201, {
-        success: true,
-        url: imageUrl,
-        filename,
-        size: buffer.length,
-        mimeType: resolvedMime,
-      });
+      sendJson(
+        res,
+        201,
+        {
+          success: true,
+          url: imageUrl,
+          filename,
+          size: buffer.length,
+          mimeType: validation.mime,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
       console.error('[ImageStorage] Upload error:', err);
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل رفع وحفظ الصورة على الخادم' });
+      sendJson(res, 500, { success: false, error: err?.message || 'فشل رفع وحفظ الصورة على الخادم' }, req);
       return true;
     }
   }
@@ -170,60 +240,107 @@ export async function handleImageApi(
 
     try {
       const parsed = await readLargeJsonBody(req, 100 * 1024 * 1024);
-      const dataUrl = String(parsed.dataUrl || '');
+      const rawTenant = String(parsed.tenantId || 'tenant_nour');
+      const category = String(parsed.category || parsed.prefix || 'images');
 
+      const authCheck = authorizeImageUpload(req, res, category, rawTenant);
+      if (!authCheck.allowed) return true;
+
+      const dataUrl = String(parsed.dataUrl || '');
       if (!dataUrl.startsWith('data:')) {
-        sendJson(res, 200, { success: true, url: dataUrl });
+        sendJson(res, 200, { success: true, url: dataUrl }, req);
+        return true;
+      }
+
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx === -1) {
+        sendJson(res, 400, { success: false, error: 'صيغة البيانات Base64 غير صالحة' }, req);
+        return true;
+      }
+      const header = dataUrl.slice(0, commaIdx);
+      const b64Payload = dataUrl.slice(commaIdx + 1);
+      const mimeMatch = header.match(/^data:([^;]+);base64$/i);
+      if (!mimeMatch || !b64Payload) {
+        sendJson(res, 400, { success: false, error: 'صيغة البيانات Base64 غير صالحة' }, req);
+        return true;
+      }
+      const rawBuf = Buffer.from(b64Payload, 'base64');
+      const maxAllowedBytes = authCheck.isPublicFlow ? 15 * 1024 * 1024 : 100 * 1024 * 1024;
+      if (rawBuf.length > maxAllowedBytes) {
+        sendJson(res, 413, { success: false, error: 'حجم الملف المرفق يتجاوز الحد المسموح به.' }, req);
+        return true;
+      }
+
+      const validation = validateSafeUploadedBuffer(rawBuf, mimeMatch[1], parsed.fileName || '', { allowVideo: false });
+      if (!validation.ok) {
+        sendJson(res, 400, { success: false, error: validation.error }, req);
         return true;
       }
 
       const permanentUrl = offloadBase64ToDisk(dataUrl, parsed.prefix || 'img');
       if (!permanentUrl || permanentUrl.startsWith('data:')) {
-        sendJson(res, 400, { success: false, error: 'صيغة البيانات Base64 غير صالحة' });
+        sendJson(res, 400, { success: false, error: 'تعذر معالجة وحفظ الملف المرفوع.' }, req);
         return true;
       }
 
-      const filename = permanentUrl.replace('/api/images/', '');
-      const filePath = path.join(IMAGES_DIR, path.basename(filename));
-      if (fs.existsSync(filePath)) {
+      const filename = path.basename(permanentUrl.replace('/api/images/', ''));
+      const filePath = resolveContainedPath(IMAGES_DIR, filename);
+      if (filePath && fs.existsSync(filePath)) {
         const buffer = fs.readFileSync(filePath);
-        const ext = path.extname(filename);
         await persistFileToCloudFirestore(buffer, {
-          filename: path.basename(filename),
-          originalName: parsed.fileName || path.basename(filename),
-          mimeType: getMimeFromExt(ext),
+          filename,
+          originalName: path.basename(String(parsed.fileName || filename)),
+          mimeType: validation.mime,
           size: buffer.length,
           url: permanentUrl,
-          tenantId: parsed.tenantId || 'tenant_nour',
-          category: parsed.category || parsed.prefix || 'images',
+          tenantId: normalizeTenantId(rawTenant),
+          category,
           recordId: parsed.recordId,
-          uploadedBy: parsed.uploadedBy || 'system',
-          uploadedByUid: parsed.uploadedByUid || 'system_user',
+          uploadedBy: authCheck.actorName,
+          uploadedByUid: authCheck.actorUid,
         });
       }
 
-      sendJson(res, 201, {
-        success: true,
-        url: permanentUrl,
-        filename,
-      });
+      sendJson(
+        res,
+        201,
+        {
+          success: true,
+          url: permanentUrl,
+          filename,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
       console.error('[ImageStorage] Base64 upload error:', err);
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل حفظ الصورة على الخادم' });
+      sendJson(res, 500, { success: false, error: err?.message || 'فشل حفظ الصورة على الخادم' }, req);
       return true;
     }
   }
 
-  // 3. GET /api/images/:filename (Serve stored image or document with Cloud Firestore self-healing)
+  // 3. GET /api/images/:filename (Serve stored image/doc safely with path containment & sandboxed headers)
   if (req.method === 'GET' && cleanPath.startsWith('/api/images/')) {
-    const rawFilename = decodeURIComponent(cleanPath.replace('/api/images/', '')).trim();
-    const safeFilename = path.basename(rawFilename);
-    const filePath = path.join(IMAGES_DIR, safeFilename);
+    let rawFilename = '';
+    try {
+      rawFilename = decodeURIComponent(cleanPath.replace('/api/images/', '')).trim();
+    } catch {
+      res.statusCode = 400;
+      res.end('Invalid filename');
+      return true;
+    }
 
-    if (!safeFilename) {
-      res.statusCode = 404;
-      res.end('Image not found');
+    const filePath = resolveContainedPath(IMAGES_DIR, rawFilename);
+    if (!filePath) {
+      res.statusCode = 400;
+      res.end('Invalid path');
+      return true;
+    }
+
+    const safeFilename = path.basename(filePath);
+    if (FORBIDDEN_SERVE_EXT_REGEX.test(safeFilename)) {
+      res.statusCode = 403;
+      res.end('Forbidden file type');
       return true;
     }
 
@@ -240,13 +357,13 @@ export async function handleImageApi(
       const stat = fs.statSync(filePath);
       const ext = path.extname(safeFilename);
       res.statusCode = 200;
+      applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
       res.setHeader('Content-Type', getMimeFromExt(ext));
       res.setHeader('Content-Length', stat.size);
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      res.setHeader('Access-Control-Allow-Origin', '*');
       fs.createReadStream(filePath).pipe(res);
       return true;
-    } catch (err) {
+    } catch {
       res.statusCode = 500;
       res.end('Error reading image');
       return true;
@@ -255,4 +372,3 @@ export async function handleImageApi(
 
   return false;
 }
-

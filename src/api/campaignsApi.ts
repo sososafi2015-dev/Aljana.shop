@@ -8,7 +8,6 @@ import {
   getStoredDonationPresets,
   saveDonationPresets,
   recalculateCampaignsFromContributions,
-  getStoredCurrentAdminSession,
   getActiveTenantIdFromStorage,
   recordDeletedCampaignId,
   getDeletedCampaignIds,
@@ -19,9 +18,6 @@ import {
   saveGlobalContributionTypes,
   saveGlobalContributionTypesToServer,
 } from '../contributionTypesStorage';
-import {
-  DEFAULT_DONATION_PRESETS,
-} from '../types';
 import type {
   DonationCampaign,
   CampaignContribution,
@@ -30,6 +26,7 @@ import type {
   CampaignStatus,
 } from '../types';
 import { firestoreSyncService } from '../services/firestoreSyncService';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 
 function normalizeCampaignTenant(tenantId?: string | null): string {
   const raw = (tenantId || '').trim();
@@ -37,17 +34,16 @@ function normalizeCampaignTenant(tenantId?: string | null): string {
   return raw;
 }
 
-function getAdminHeader(session: CurrentAdminSession | null | undefined): Record<string, string> {
-  const resolved = session || getStoredCurrentAdminSession() || {
-    type: 'super_admin',
-    role: 'main_admin',
-    fullName: 'إدارة الجمعية',
-  };
-  const activeTenant = normalizeCampaignTenant((session as any)?.tenantId || getActiveTenantIdFromStorage());
-  return {
-    'x-admin-session': encodeURIComponent(JSON.stringify(resolved)),
+function getAdminHeader(session: CurrentAdminSession | null | undefined, tenantId?: string): Record<string, string> {
+  const activeTenant = normalizeCampaignTenant(tenantId || (session as any)?.tenantId || getActiveTenantIdFromStorage());
+  const headers: Record<string, string> = {
     'x-tenant-id': activeTenant,
   };
+  const token = getEffectiveAuthTokenForTenant(activeTenant);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 /**
@@ -1041,17 +1037,21 @@ export const campaignsApi = {
     const activeTenant = normalizeCampaignTenant(tenantId || getActiveTenantIdFromStorage());
     const deletedIds = getDeletedCampaignIds(activeTenant);
     saveCampaigns(campaigns, activeTenant, false);
-    try {
-      await fetch(`/api/campaigns/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-tenant-id': activeTenant,
-        },
-        body: JSON.stringify({ campaigns, deletedCampaignIds: deletedIds, tenantId: activeTenant }),
-      });
-    } catch (e) {
-      console.warn('[CampaignsAPI] Failed to sync campaigns to server:', e);
+    const token = getEffectiveAuthTokenForTenant(activeTenant);
+    if (token) {
+      try {
+        await fetch(`/api/campaigns/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-tenant-id': activeTenant,
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ campaigns, deletedCampaignIds: deletedIds, tenantId: activeTenant }),
+        });
+      } catch (e) {
+        console.warn('[CampaignsAPI] Failed to sync campaigns to server:', e);
+      }
     }
     // Also guarantee Firestore persistence
     await firestoreSyncService.syncCampaignsToFirestore(activeTenant, campaigns, deletedIds).catch((fsErr) => {
@@ -1061,17 +1061,21 @@ export const campaignsApi = {
   saveContributions: async (contributions: CampaignContribution[], tenantId?: string) => {
     const activeTenant = normalizeCampaignTenant(tenantId || getActiveTenantIdFromStorage());
     saveCampaignContributions(contributions, activeTenant);
-    try {
-      await fetch(`/api/campaigns/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-tenant-id': activeTenant,
-        },
-        body: JSON.stringify({ contributions, tenantId: activeTenant }),
-      });
-    } catch (e) {
-      console.warn('[CampaignsAPI] Failed to sync contributions to server:', e);
+    const token = getEffectiveAuthTokenForTenant(activeTenant);
+    if (token) {
+      try {
+        await fetch(`/api/campaigns/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-tenant-id': activeTenant,
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ contributions, tenantId: activeTenant }),
+        });
+      } catch (e) {
+        console.warn('[CampaignsAPI] Failed to sync contributions to server:', e);
+      }
     }
     await firestoreSyncService.syncCampaignContributionsToFirestore(activeTenant, contributions).catch((fsErr) => {
       console.warn('[CampaignsAPI] Firestore background contributions sync notice:', fsErr);

@@ -2,12 +2,14 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { applyCorsAndSecurityHeaders } from './src/server/securityMiddleware';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   const port = Number(process.env.PORT) || 3000;
   const distPath = path.resolve(__dirname, 'dist');
   const indexHtmlPath = path.join(distPath, 'index.html');
@@ -41,18 +43,9 @@ async function startServer() {
       return;
     }
 
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, x-admin-session, x-tenant-id, x-user-role, x-member-id, x-file-name, x-image-filename, x-mime-type, x-image-mimetype, x-storage-category, x-storage-path, x-record-id, x-activity-id, x-uploaded-by, x-uploaded-by-uid'
-    );
-    if (req.url.startsWith('/api/') && !req.url.startsWith('/api/images/') && !req.url.startsWith('/api/videos/stream/')) {
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, private');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-      res.setHeader('Surrogate-Control', 'no-store');
-    }
+    const isApi = req.url.startsWith('/api/');
+    const isBinaryAsset = req.url.startsWith('/api/images/') || req.url.startsWith('/api/videos/stream/');
+    applyCorsAndSecurityHeaders(req, res, { isApi, isBinaryAsset });
     if (req.method === 'OPTIONS') {
       res.status(200).end();
       return;

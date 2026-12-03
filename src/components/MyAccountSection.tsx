@@ -1385,7 +1385,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                     required
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder={tr('كلمة المرور الحالية (أو الافتراضية 123456)', lang)}
+                    placeholder={tr('أدخل كلمة المرور الحالية', lang)}
                     className="w-full ps-10 pe-11 py-3 rounded-xl border border-slate-300 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 text-sm outline-none transition bg-slate-50/50 focus:bg-white text-slate-900"
                   />
                   <Lock className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />

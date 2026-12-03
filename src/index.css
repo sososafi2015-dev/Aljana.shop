@@ -1,1 +1,24 @@
 @import "tailwindcss";
+
+.ltr {
+  direction: ltr;
+  unicode-bidi: plaintext;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+  touch-action: manipulation;
+}
+
+.video-url-input {
+  direction: ltr;
+  unicode-bidi: plaintext;
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+  touch-action: manipulation !important;
+  pointer-events: auto !important;
+}

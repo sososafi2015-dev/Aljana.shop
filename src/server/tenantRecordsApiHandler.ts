@@ -29,9 +29,20 @@ import {
   deleteDocFromFirebaseServer,
 } from './firebaseServerStorage';
 import {
-  verifyAuthSessionToken,
-  extractBearerTokenFromHeaders,
+  signAuthSessionToken,
+  hashPasswordScrypt,
+  verifyPasswordHashServer,
+  normalizeLoginUsername,
 } from './authCrypto';
+import {
+  applyCorsAndSecurityHeaders,
+  sendSecureJson,
+  resolveVerifiedCaller,
+  hasTenantSectionPermission,
+  enforceRateLimit,
+  type VerifiedCaller,
+} from './securityMiddleware';
+import type { AdminSectionKey } from '../types';
 
 const tenantRecordsCloudReconcileCache = new Map<string, number>();
 const TENANT_RECORDS_RECONCILE_TTL_MS = 2000;
@@ -39,12 +50,15 @@ const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 interface TenantRecordsAccess {
   authenticated: boolean;
-  role: 'master_super_admin' | 'admin' | 'sub_admin' | 'member' | 'visitor';
+  role: 'master_super_admin' | 'platform_sub_admin' | 'admin' | 'sub_admin' | 'member' | 'visitor';
   isAdmin: boolean;
   isSuperAdmin: boolean;
+  canPropagateGlobally: boolean;
+  canViewFullRecords: boolean;
   isActiveMember: boolean;
   canViewBoardMembers: boolean;
   subjectId: string;
+  caller: VerifiedCaller | null;
 }
 
 function readDiskSubAdminsForAuthCheck(tenantId: string, db: TenantRecordsDatabase): any[] {
@@ -78,110 +92,235 @@ function resolveTenantRecordsAccess(
     role: 'visitor',
     isAdmin: false,
     isSuperAdmin: false,
+    canPropagateGlobally: false,
+    canViewFullRecords: false,
     isActiveMember: false,
     canViewBoardMembers: false,
     subjectId: '',
+    caller: null,
   };
 
-  const token = extractBearerTokenFromHeaders(req.headers as Record<string, any>);
-  const payload = verifyAuthSessionToken(token);
-  if (!payload) {
+  const caller = resolveVerifiedCaller(req);
+  if (!caller) {
     return visitor;
   }
 
-  const tokenTenant = payload.tenantId === '*' ? '*' : normalizeTenantId(payload.tenantId);
+  const tokenTenant = caller.tenantId === '*' ? '*' : normalizeTenantId(caller.tenantId);
 
-  if (payload.role === 'master_super_admin') {
+  if (caller.role === 'master_super_admin') {
     return {
       authenticated: true,
       role: 'master_super_admin',
       isAdmin: true,
       isSuperAdmin: true,
+      canPropagateGlobally: true,
+      canViewFullRecords: true,
       isActiveMember: false,
       canViewBoardMembers: true,
-      subjectId: payload.subjectId || 'master',
+      subjectId: caller.subjectId || 'master',
+      caller,
     };
   }
 
-  if (payload.role === 'admin') {
+  if (caller.role === 'platform_sub_admin') {
+    const canManage = Boolean(caller.platformPermissions?.associations_manage);
+    const canView = canManage || Boolean(caller.platformPermissions?.associations_view);
+    if (!canView && !canManage) {
+      return { ...visitor, authenticated: true, caller };
+    }
+    return {
+      authenticated: true,
+      role: 'platform_sub_admin',
+      isAdmin: canManage,
+      isSuperAdmin: canManage,
+      canPropagateGlobally: canManage,
+      canViewFullRecords: canView,
+      isActiveMember: false,
+      canViewBoardMembers: true,
+      subjectId: caller.subjectId,
+      caller,
+    };
+  }
+
+  if (caller.role === 'admin') {
     if (tokenTenant !== targetTenant) {
-      return visitor;
+      return { ...visitor, authenticated: true, caller };
     }
     return {
       authenticated: true,
       role: 'admin',
       isAdmin: true,
       isSuperAdmin: true,
+      canPropagateGlobally: false,
+      canViewFullRecords: true,
       isActiveMember: false,
       canViewBoardMembers: true,
-      subjectId: payload.subjectId || 'admin',
+      subjectId: caller.subjectId || 'admin',
+      caller,
     };
   }
 
-  if (payload.role === 'sub_admin') {
+  if (caller.role === 'sub_admin') {
     if (tokenTenant !== targetTenant) {
-      return visitor;
+      return { ...visitor, authenticated: true, caller };
     }
     const allSubs = readDiskSubAdminsForAuthCheck(targetTenant, db);
-    const matchedSub = allSubs.find((s: any) => s && s.id === payload.subjectId);
+    const matchedSub = allSubs.find((s: any) => s && s.id === caller.subjectId);
     if (!matchedSub || matchedSub.status !== 'active') {
-      return visitor;
+      return { ...visitor, authenticated: true, caller };
     }
     return {
       authenticated: true,
       role: 'sub_admin',
       isAdmin: true,
-      isSuperAdmin: matchedSub.role === 'main_admin',
+      isSuperAdmin: false,
+      canPropagateGlobally: false,
+      canViewFullRecords: true,
       isActiveMember: false,
       canViewBoardMembers: true,
       subjectId: matchedSub.id,
+      caller,
     };
   }
 
-  if (payload.role === 'member') {
+  if (caller.role === 'member') {
     if (
       !tokenTenant ||
       tokenTenant === 'portal' ||
       tokenTenant === '*' ||
       tokenTenant !== targetTenant ||
-      (payload.loginOrigin && payload.loginOrigin !== 'association_member')
+      (caller.tokenPayload?.loginOrigin && caller.tokenPayload.loginOrigin !== 'association_member')
     ) {
-      return visitor;
+      return { ...visitor, authenticated: true, caller };
     }
     const liveMember = (Array.isArray(db.members) ? db.members : []).find(
-      (m: any) => m && m.id === payload.subjectId
+      (m: any) => m && m.id === caller.subjectId
     );
     if (
       !liveMember ||
       liveMember.status !== 'active' ||
-      (liveMember.tenantId && liveMember.tenantId !== targetTenant)
+      (liveMember.tenantId && normalizeTenantId(liveMember.tenantId) !== targetTenant)
     ) {
-      return visitor;
+      return { ...visitor, authenticated: true, caller };
     }
     return {
       authenticated: true,
       role: 'member',
       isAdmin: false,
       isSuperAdmin: false,
+      canPropagateGlobally: false,
+      canViewFullRecords: false,
       isActiveMember: true,
       canViewBoardMembers: true,
       subjectId: liveMember.id,
+      caller,
     };
   }
 
   return visitor;
 }
 
+function stripCredentialFieldsFromObj<T extends Record<string, any>>(obj: T): T {
+  if (!obj || typeof obj !== 'object') return obj;
+  const clone: Record<string, any> = { ...obj };
+  delete clone.passwordHash;
+  delete clone.passwordSalt;
+  delete clone.plainPassword;
+  delete clone.password;
+  delete clone.confirmPassword;
+  if (clone.customFields && typeof clone.customFields === 'object') {
+    const cf = { ...clone.customFields };
+    delete cf.password;
+    delete cf.confirmPassword;
+    delete cf.passwordHash;
+    delete cf.passwordSalt;
+    clone.customFields = Object.keys(cf).length > 0 ? cf : undefined;
+  }
+  return clone as T;
+}
+
 function sanitizeRecordsForCaller(
   db: TenantRecordsDatabase,
   access: TenantRecordsAccess
 ): TenantRecordsDatabase {
-  if (access.canViewBoardMembers) {
-    return db;
+  const safeMembersForAdmin = (Array.isArray(db.members) ? db.members : []).map((m) =>
+    stripCredentialFieldsFromObj(m)
+  );
+  const safeSubAdmins = (Array.isArray(db.subAdmins) ? db.subAdmins : []).map((s) =>
+    stripCredentialFieldsFromObj(s)
+  );
+
+  if (access.canViewFullRecords) {
+    return {
+      ...db,
+      members: safeMembersForAdmin,
+      subAdmins: safeSubAdmins,
+    };
   }
+
+  // Non-admin callers (member or public visitor): strip other members' PII and hide internal subAdmins & auditLogs
+  const filteredMembers = safeMembersForAdmin.map((m) => {
+    if (access.isActiveMember && m && m.id === access.subjectId) {
+      return m;
+    }
+    return {
+      id: m.id,
+      memberCode: m.memberCode,
+      fullName: m.isAnonymousInPublic ? 'منخرط مساهم' : m.fullName,
+      city: m.city,
+      profession: m.profession,
+      status: m.status,
+      joinDate: m.joinDate,
+      avatarUrl: m.avatarUrl,
+      photoUrl: m.photoUrl,
+      isAnonymousInPublic: m.isAnonymousInPublic,
+      tenantId: m.tenantId,
+      associationId: m.associationId,
+    };
+  });
+
+  const filteredContributions = (Array.isArray(db.contributions) ? db.contributions : []).map((c) => {
+    if (!c || typeof c !== 'object') return c;
+    if (access.isActiveMember && c.memberId === access.subjectId) {
+      return stripCredentialFieldsFromObj(c);
+    }
+    const clone = { ...c };
+    delete clone.donorPhone;
+    delete clone.phone;
+    delete clone.email;
+    delete clone.cin;
+    delete clone.proofImageUrl;
+    delete clone.receiptUrl;
+    return clone;
+  });
+
+  const filteredOperations = (Array.isArray(db.operations) ? db.operations : []).map((op) => {
+    if (!op || typeof op !== 'object') return op;
+    if (Array.isArray(op.revisions)) {
+      return {
+        ...op,
+        revisions: op.revisions.map((r: any) => {
+          if (!r || typeof r !== 'object') return r;
+          const rc = { ...r };
+          delete rc.adminPhone;
+          return rc;
+        }),
+      };
+    }
+    return op;
+  });
+
   return {
     ...db,
-    boardMembers: [],
+    members: filteredMembers,
+    boardMembers: access.canViewBoardMembers
+      ? (Array.isArray(db.boardMembers) ? db.boardMembers : []).map((b) => stripCredentialFieldsFromObj(b))
+      : [],
+    contributions: filteredContributions,
+    operations: filteredOperations,
+    subAdmins: [],
+    auditLogs: [],
+    adCampaigns: [],
   };
 }
 
@@ -197,8 +336,6 @@ const MEMBER_SELF_EDITABLE_FIELDS = new Set<string>([
   'photoUrl',
   'bio',
   'customFields',
-  'passwordHash',
-  'passwordSalt',
   'lastLoginDate',
   'updatedAt',
 ]);
@@ -1285,16 +1422,8 @@ export function propagateRegistrationFieldsToAllTenantsOnDisk(fields: any[]): an
   return normalized;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any): boolean {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id, x-user-role, x-member-id');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage): boolean {
+  sendSecureJson(req, res, statusCode, data);
   return true;
 }
 
@@ -1306,9 +1435,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
 
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id, x-user-role, x-member-id');
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
     res.end();
     return true;
   }
@@ -1340,7 +1467,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         records: safeDb,
         globalRegistrationFields,
         updatedAt: db.updatedAt,
-      });
+      }, req);
     }
 
     // 1.5 PATCH or POST /api/tenant-records/contributions/:id/status -> Atomic persistent status update for a single contribution
@@ -1353,11 +1480,17 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       // Verified Bearer Token Admin Authorization & Tenant Isolation Check
       const authDb = await reconcileTenantRecordsFromCloudFirestore(targetTenant, false);
       const access = resolveTenantRecordsAccess(req, targetTenant, authDb);
-      if (!access.isAdmin) {
+      if (!access.authenticated) {
+        return sendJson(res, 401, {
+          success: false,
+          error: 'غير مصرح بالوصول: يلزم تسجيل الدخول كمسؤول.',
+        }, req);
+      }
+      if (!access.isAdmin || (access.caller?.role === 'sub_admin' && !hasTenantSectionPermission(access.caller, 'contributions', 'canEdit'))) {
         return sendJson(res, 403, {
           success: false,
           error: 'Access Denied (403 Forbidden): غير مصرح لك بتعديل حالة المساهمات والانخراطات.',
-        });
+        }, req);
       }
 
       const validStatuses = new Set(['completed', 'pending', 'approved', 'unpaid', 'rejected']);
@@ -1366,7 +1499,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         return sendJson(res, 400, {
           success: false,
           error: 'قيمة الحالة غير صالحة.',
-        });
+        }, req);
       }
 
       let current = await reconcileTenantRecordsFromCloudFirestore(targetTenant, false);
@@ -1388,7 +1521,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         return sendJson(res, 404, {
           success: false,
           error: 'تعذر العثور على سجل المساهمة المطلوب في قاعدة البيانات.',
-        });
+        }, req);
       }
 
       const existingContrib = current.contributions[targetIdx];
@@ -1474,12 +1607,12 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       return sendJson(res, 200, {
         success: true,
         tenantId: targetTenant,
-        contribution: savedContrib,
+        contribution: stripCredentialFieldsFromObj(savedContrib),
         contributions: saved.contributions,
         operations: saved.operations,
         updatedAt: nowIso,
         message: 'تم تحديث وحفظ حالة المساهمة بشكل دائم في قاعدة البيانات بنجاح.',
-      });
+      }, req);
     }
 
     // 2. POST or PUT /api/tenant-records -> Save/Update one or more collections for the tenant
@@ -1491,22 +1624,36 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       // Authoritative Verified Token Role & Authorization Check (never trust spoofable headers alone)
       const access = resolveTenantRecordsAccess(req, targetTenant, current);
       const hasValidAdminSession = access.isAdmin;
-      const isSuperAdminCaller = access.isSuperAdmin;
+      const canPropagateGlobally = access.canPropagateGlobally;
       const verifiedMemberId = access.isActiveMember ? access.subjectId : '';
 
-      if (body.propagateToAllTenants === true && !isSuperAdminCaller) {
+      if (!hasValidAdminSession) {
+        if (!enforceRateLimit(req, res, 'tenant_records_public_write', 30, 15 * 60 * 1000)) {
+          return true;
+        }
+      }
+
+      if (body.propagateToAllTenants === true && !canPropagateGlobally) {
         return sendJson(res, 403, {
           success: false,
           error: 'Access Denied (403 Forbidden): تعديل إعدادات هذا القسم وتعميمه على جميع الجمعيات حصري للمدير العام للمنصة فقط.',
-        });
+        }, req);
       }
 
       const isRestrictedNonAdminCaller = !hasValidAdminSession;
-      const adminOnlyCollections: Array<keyof TenantRecordsDatabase> = [
+      const strictAdminOnlyCollections: Array<keyof TenantRecordsDatabase> = [
         'boardMembers',
         'registrationFields',
         'subAdmins',
         'adCampaigns',
+      ];
+      const allProtectedNonAdminCollections: Array<keyof TenantRecordsDatabase> = [
+        'boardMembers',
+        'registrationFields',
+        'subAdmins',
+        'adCampaigns',
+        'operations',
+        'auditLogs',
       ];
 
       const validCollections: Array<keyof TenantRecordsDatabase> = [
@@ -1519,6 +1666,19 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         'subAdmins',
         'adCampaigns',
       ];
+
+      const COLLECTION_TO_SECTION: Partial<Record<keyof TenantRecordsDatabase, AdminSectionKey>> = {
+        members: 'members',
+        boardMembers: 'boardMembers',
+        contributions: 'contributions',
+        operations: 'operations',
+        registrationFields: 'fields',
+        subAdmins: 'subAdmins',
+        adCampaigns: 'createAd',
+      };
+
+      let refreshedAuthToken: string | undefined;
+      let rejectedError: { status: number; error: string } | null = null;
 
       // Track explicit deletion IDs ONLY when caller is a verified admin
       const incomingDeletedOpIds: string[] = hasValidAdminSession
@@ -1567,26 +1727,72 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       const deletedBoardMemberSet = new Set(incomingDeletedBoardMemberIds);
 
       const applyCollectionUpdateSafely = (col: keyof TenantRecordsDatabase, incomingData: any[]) => {
-        if (!Array.isArray(incomingData)) return;
+        if (!Array.isArray(incomingData) || rejectedError) return;
 
-        // Block non-admin sessions from modifying admin-only collections (boardMembers, registrationFields, subAdmins, adCampaigns)
-        if (isRestrictedNonAdminCaller && adminOnlyCollections.includes(col)) {
+        // Block non-admin sessions from modifying protected admin-only collections
+        if (isRestrictedNonAdminCaller && allProtectedNonAdminCollections.includes(col)) {
           return;
+        }
+
+        // Enforce sub_admin section-level permission
+        if (access.caller?.role === 'sub_admin') {
+          const secKey = COLLECTION_TO_SECTION[col];
+          if (secKey) {
+            const hasPerm =
+              hasTenantSectionPermission(access.caller, secKey, 'canEdit') ||
+              hasTenantSectionPermission(access.caller, secKey, 'canAdd');
+            if (!hasPerm) {
+              rejectedError = {
+                status: 403,
+                error: 'Access Denied (403 Forbidden): حسابك الثانوي لا يملك صلاحية تعديل هذا القسم.',
+              };
+              return;
+            }
+          }
         }
 
         // If caller is not a verified admin, protect existing records from deletion or unauthorized tampering
         if (isRestrictedNonAdminCaller) {
           if (col === 'members') {
             const existingMap = new Map<string, any>();
+            const existingUsernames = new Set<string>();
             for (const m of current.members || []) {
               if (m && m.id) existingMap.set(m.id, m);
+              if (m && m.username) existingUsernames.add(normalizeLoginUsername(m.username));
             }
             for (const inc of incomingData) {
               if (!inc || !inc.id) continue;
               if (!existingMap.has(inc.id)) {
-                // Allow public self-registration of a new member
+                // Public self-registration of a NEW member ONLY (forced pending status + server scrypt password hashing)
+                const cleanName = String(inc.fullName || '').trim();
+                const cleanUsername = String(inc.username || '').trim();
+                const normUser = normalizeLoginUsername(cleanUsername);
+                if (!cleanName || !normUser || existingUsernames.has(normUser)) {
+                  continue;
+                }
+                existingUsernames.add(normUser);
+
+                const newRegItem: Record<string, any> = { ...inc };
+                const rawPw =
+                  typeof newRegItem.password === 'string' && newRegItem.password.trim()
+                    ? newRegItem.password.trim()
+                    : typeof newRegItem.plainPassword === 'string' && newRegItem.plainPassword.trim()
+                    ? newRegItem.plainPassword.trim()
+                    : '';
+                delete newRegItem.password;
+                delete newRegItem.confirmPassword;
+                delete newRegItem.plainPassword;
+                if (rawPw.length >= 4) {
+                  const hashed = hashPasswordScrypt(rawPw);
+                  newRegItem.passwordHash = hashed.hash;
+                  newRegItem.passwordSalt = hashed.salt;
+                }
                 existingMap.set(inc.id, {
-                  ...inc,
+                  ...newRegItem,
+                  id: String(inc.id),
+                  fullName: cleanName,
+                  username: cleanUsername,
+                  status: 'pending',
                   tenantId: targetTenant,
                   associationId: targetTenant,
                   updatedAt: new Date().toISOString(),
@@ -1595,7 +1801,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
                 // Strict Member Self-Edit Whitelist: ONLY permitted personal fields may be modified by the verified member themselves
                 const prev = existingMap.get(inc.id);
                 const safePersonalFields = pickMemberSelfEditableFields(inc);
-                existingMap.set(inc.id, {
+                const updatedMember: Record<string, any> = {
                   ...prev,
                   ...safePersonalFields,
                   id: prev.id,
@@ -1606,20 +1812,96 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
                   tenantId: prev.tenantId || targetTenant,
                   associationId: prev.associationId || targetTenant,
                   updatedAt: new Date().toISOString(),
-                });
+                };
+
+                const requestedNewPass =
+                  typeof inc.newPassword === 'string' && inc.newPassword.trim()
+                    ? inc.newPassword.trim()
+                    : typeof inc.password === 'string' && inc.password.trim()
+                    ? inc.password.trim()
+                    : '';
+
+                if (requestedNewPass) {
+                  const providedCurrentPass = String(
+                    inc.currentPassword || body?.currentPassword || ''
+                  ).trim();
+                  if (!providedCurrentPass) {
+                    rejectedError = {
+                      status: 403,
+                      error: 'يلزم إدخال كلمة المرور الحالية للتحقق قبل تغيير كلمة المرور.',
+                    };
+                    return;
+                  }
+                  const verifiedOld = verifyPasswordHashServer(
+                    providedCurrentPass,
+                    prev.passwordHash,
+                    prev.passwordSalt
+                  );
+                  if (!verifiedOld.valid) {
+                    rejectedError = {
+                      status: 403,
+                      error: 'كلمة المرور الحالية غير صحيحة.',
+                    };
+                    return;
+                  }
+                  if (requestedNewPass.length < 4) {
+                    rejectedError = {
+                      status: 400,
+                      error: 'يجب أن تتكون كلمة المرور الجديدة من 4 أحرف على الأقل.',
+                    };
+                    return;
+                  }
+                  const hashed = hashPasswordScrypt(requestedNewPass);
+                  const nowIso = new Date().toISOString();
+                  updatedMember.passwordHash = hashed.hash;
+                  updatedMember.passwordSalt = hashed.salt;
+                  updatedMember.credentialsUpdatedAt = nowIso;
+                  refreshedAuthToken = signAuthSessionToken({
+                    role: 'member',
+                    tenantId: targetTenant,
+                    subjectId: prev.id,
+                    loginOrigin: 'association_member',
+                  });
+                }
+
+                existingMap.set(inc.id, updatedMember);
               }
             }
             current.members = Array.from(existingMap.values());
             return;
           }
 
-          if (col === 'contributions' || col === 'operations' || col === 'auditLogs') {
-            const existingList = Array.isArray((current as any)[col]) ? (current as any)[col] : [];
+          if (col === 'contributions') {
+            const existingList = Array.isArray(current.contributions) ? current.contributions : [];
             const existingIds = new Set(existingList.map((item: any) => item?.id).filter(Boolean));
-            const newItems = incomingData.filter((item: any) => item && item.id && !existingIds.has(item.id));
-            (current as any)[col] = [...newItems, ...existingList];
+            const newItems = incomingData
+              .filter((item: any) => {
+                if (!item || !item.id || existingIds.has(item.id)) return false;
+                const amt = Number(item.amount);
+                return Number.isFinite(amt) && amt > 0;
+              })
+              .map((item: any) => {
+                const safeItem: Record<string, any> = { ...item };
+                delete safeItem.reviewedAt;
+                delete safeItem.reviewedBy;
+                delete safeItem.unpaidDeductionOperationId;
+                return {
+                  ...safeItem,
+                  amount: Number(item.amount),
+                  status: 'pending',
+                  isPaid: false,
+                  paymentStatus: 'pending',
+                  isNegative: false,
+                  amountSign: '+',
+                  tenantId: targetTenant,
+                  associationId: targetTenant,
+                  ...(verifiedMemberId && !safeItem.memberId ? { memberId: verifiedMemberId } : {}),
+                };
+              });
+            current.contributions = [...newItems, ...existingList];
             return;
           }
+          return;
         }
 
         // CRITICAL FIX FOR PERMANENT PERSISTENCE OF MEMBERS, BOARD MEMBERS, FINANCIAL OPERATIONS, CONTRIBUTIONS & SUB-ADMINS:
@@ -1709,35 +1991,58 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       // 1. Support single collection update via `{ collection: 'members', data: [...] }` or `{ key: 'members', data: [...] }`
       const targetCollection = (body.collection || body.key) as keyof TenantRecordsDatabase | undefined;
       if (targetCollection && validCollections.includes(targetCollection) && Array.isArray(body.data)) {
-        if (isRestrictedNonAdminCaller && adminOnlyCollections.includes(targetCollection)) {
+        if (isRestrictedNonAdminCaller && allProtectedNonAdminCollections.includes(targetCollection)) {
           return sendJson(res, 403, {
             success: false,
             error: 'Access Denied (403 Forbidden): لا تملك صلاحية تعديل إعدادات أو سجلات لوحة تحكم الجمعية.',
-          });
+          }, req);
         }
         applyCollectionUpdateSafely(targetCollection, body.data);
+        if (rejectedError) {
+          return sendJson(res, (rejectedError as any).status, {
+            success: false,
+            error: (rejectedError as any).error,
+          }, req);
+        }
         touchedCollections.add(String(targetCollection));
       }
 
       // 2. Support nested `{ records: { members: [...], ... } }`
       const sourceObj = body.records && typeof body.records === 'object' ? body.records : body;
-      if (isRestrictedNonAdminCaller && Array.isArray(sourceObj?.boardMembers)) {
-        return sendJson(res, 403, {
-          success: false,
-          error: 'Access Denied (403 Forbidden): تعديل أعضاء مكتب الجمعية مقتصر على إدارة الجمعية فقط.',
-        });
+      if (isRestrictedNonAdminCaller) {
+        const sentCols = validCollections.filter((col) => Array.isArray(sourceObj[col]));
+        if (sentCols.some((c) => strictAdminOnlyCollections.includes(c))) {
+          return sendJson(res, 403, {
+            success: false,
+            error: 'Access Denied (403 Forbidden): تعديل سجلات الإدارة مقتصر على إدارة الجمعية فقط.',
+          }, req);
+        }
+        const onlyProtectedSent =
+          sentCols.length > 0 && sentCols.every((c) => allProtectedNonAdminCollections.includes(c));
+        if (onlyProtectedSent) {
+          return sendJson(res, 403, {
+            success: false,
+            error: 'Access Denied (403 Forbidden): تعديل العمليات المالية وسجلات التدقيق مقتصر على إدارة الجمعية فقط.',
+          }, req);
+        }
       }
       for (const col of validCollections) {
         if (Array.isArray(sourceObj[col])) {
-          if (isRestrictedNonAdminCaller && adminOnlyCollections.includes(col)) {
+          if (isRestrictedNonAdminCaller && allProtectedNonAdminCollections.includes(col)) {
             continue;
           }
           applyCollectionUpdateSafely(col, sourceObj[col]);
+          if (rejectedError) {
+            return sendJson(res, (rejectedError as any).status, {
+              success: false,
+              error: (rejectedError as any).error,
+            }, req);
+          }
           touchedCollections.add(String(col));
         }
       }
 
-      if (body.propagateToAllTenants === true && isSuperAdminCaller && Array.isArray(current.registrationFields)) {
+      if (body.propagateToAllTenants === true && canPropagateGlobally && Array.isArray(current.registrationFields)) {
         current.registrationFields = propagateRegistrationFieldsToAllTenantsOnDisk(current.registrationFields);
       } else if (
         hasValidAdminSession &&
@@ -1751,25 +2056,26 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       const saved = await writeTenantRecordsToDiskAndCloud(current, targetTenant, touchedCollections, {
         removedMemberIds: incomingDeletedMemberIds,
         removedBoardMemberIds: incomingDeletedBoardMemberIds,
-        replaceAll: body.replaceAll === true,
+        replaceAll: hasValidAdminSession && body.replaceAll === true,
       });
       const safeSaved = sanitizeRecordsForCaller(saved, access);
       return sendJson(res, 200, {
         success: true,
         tenantId: targetTenant,
         records: safeSaved,
-        propagatedToAllTenants: Boolean(body.propagateToAllTenants),
+        ...(refreshedAuthToken ? { authToken: refreshedAuthToken } : {}),
+        propagatedToAllTenants: Boolean(body.propagateToAllTenants && canPropagateGlobally),
         updatedAt: saved.updatedAt,
         message: 'تم حفظ بيانات وسجلات الجمعية في قاعدة البيانات السحابية بنجاح.',
-      });
+      }, req);
     }
 
-    return sendJson(res, 404, { success: false, error: 'Tenant records endpoint not found' });
+    return sendJson(res, 404, { success: false, error: 'Tenant records endpoint not found' }, req);
   } catch (err: any) {
     console.error('[tenantRecordsApiHandler] Error:', err);
     return sendJson(res, 500, {
       success: false,
       error: err?.message || 'خطأ في خادم سجلات الجمعية',
-    });
+    }, req);
   }
 }

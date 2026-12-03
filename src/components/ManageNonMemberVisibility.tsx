@@ -106,15 +106,14 @@ export const ManageNonMemberVisibility: React.FC<ManageNonMemberVisibilityProps>
     try {
       const visibilityMap = getNonMemberVisibilityMap(updatedElements);
 
+      const targetTenant = currentSession?.tenantId || 'tenant_nour';
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
+        'x-tenant-id': targetTenant,
       };
-      const authToken = getEffectiveAuthTokenForTenant(currentSession?.tenantId);
+      const authToken = getEffectiveAuthTokenForTenant(targetTenant);
       if (authToken) {
         headers['Authorization'] = `Bearer ${authToken}`;
-      }
-      if (currentSession) {
-        headers['x-admin-session'] = encodeURIComponent(JSON.stringify(currentSession));
       }
 
       const res = await fetch('/api/visibility', {

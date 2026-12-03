@@ -1,337 +1,647 @@
 {
-  "schemaVersion": "1.0",
-  "userRoles": {
-    "admin": {
-      "description": "Platform Super Admin with full management permissions over all tenants and platform settings",
-      "inherits": []
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Explicitly registered platform super administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
     },
-    "tenant_admin": {
-      "description": "Association administrator with rights to manage their own association content, activities, members, and operations",
-      "inherits": []
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile with strict role & tenant isolation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "username": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "tenant_admin", "member"] },
+        "tenantId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
     },
-    "member": {
-      "description": "Registered member or visitor with read and interactive participation rights",
-      "inherits": []
+    "Tenant": {
+      "title": "Tenant",
+      "description": "Registered association organization metadata (excludes raw credentials).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "slug": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subdomain": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "pending", "pending_subscription", "suspended"] },
+        "city": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 120 },
+        "logo": { "type": "string", "maxLength": 2048 },
+        "banner": { "type": "string", "maxLength": 2048 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Owner": {
+      "title": "Owner",
+      "description": "Association owner profile metadata (non-secret reference only; credentials stay server-side).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "fullName", "username", "createdAt", "updatedAt"]
+    },
+    "TenantPayment": {
+      "title": "TenantPayment",
+      "description": "Association activation or subscription payment receipt.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 10 },
+        "type": { "type": "string", "enum": ["activation", "renewal", "ad_campaign"] },
+        "paymentMethod": { "type": "string", "maxLength": 64 },
+        "receiptImageUrl": { "type": "string", "maxLength": 2048 },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "approved", "rejected"] },
+        "submittedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "Activity": {
+      "title": "Activity",
+      "description": "Association public activity, event, and gallery report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 10000 },
+        "date": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "maxLength": 120 },
+        "images": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "title", "description", "date", "images", "isActive", "createdAt", "updatedAt"]
+    },
+    "Tutorial": {
+      "title": "Tutorial",
+      "description": "Platform onboarding guide and tutorial video.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "videoUrl": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "coverImage": { "type": "string", "maxLength": 2048 },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "videoUrl", "order", "createdAt", "updatedAt"]
+    },
+    "AssociationSetting": {
+      "title": "AssociationSetting",
+      "description": "Association branding, colors, domains, and non-credential settings.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "associationName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "logoUrl": { "type": "string", "maxLength": 2048 },
+        "coverUrl": { "type": "string", "maxLength": 2048 },
+        "primaryColor": { "type": "string", "maxLength": 32 },
+        "associationDomains": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "ownerUid", "associationName", "primaryColor", "createdAt", "updatedAt"]
+    },
+    "PortalSetting": {
+      "title": "PortalSetting",
+      "description": "Global SYOMAX portal landing configuration and layout.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "subtitle": { "type": "string", "maxLength": 2000 },
+        "bannerUrl": { "type": "string", "maxLength": 2048 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "createdAt", "updatedAt"]
+    },
+    "PlatformSetting": {
+      "title": "PlatformSetting",
+      "description": "Global platform administrative switches and parameters.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "maintenanceMode": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "createdAt", "updatedAt"]
+    },
+    "PlatformIdentity": {
+      "title": "PlatformIdentity",
+      "description": "Global platform identity, logo, brand name, and official support contact.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "platformName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "logo": { "type": "string", "maxLength": 2048 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "platformName", "createdAt", "updatedAt"]
+    },
+    "PlatformPaymentSetting": {
+      "title": "PlatformPaymentSetting",
+      "description": "Platform fee tiers and official payment destination metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "activationFeeMad": { "type": "number" },
+        "renewalFeeMad": { "type": "number" },
+        "bankRib": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "activationFeeMad", "renewalFeeMad", "createdAt", "updatedAt"]
+    },
+    "PlatformSupportSetting": {
+      "title": "PlatformSupportSetting",
+      "description": "Public configuration for voluntary platform support contributions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "enabled": { "type": "boolean" },
+        "title": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "enabled", "createdAt", "updatedAt"]
+    },
+    "PlatformSupportDonation": {
+      "title": "PlatformSupportDonation",
+      "description": "Voluntary support contribution to the platform.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "donorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "donorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "donorUid", "donorName", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "PlatformSetupServiceConfig": {
+      "title": "PlatformSetupServiceConfig",
+      "description": "Configuration and pricing for assisted association setup service.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "serviceFeeMad": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 10 },
+        "title": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "serviceFeeMad", "currency", "createdAt", "updatedAt"]
+    },
+    "SetupServiceRequest": {
+      "title": "SetupServiceRequest",
+      "description": "Association request for assisted platform onboarding setup.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amount": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "rejected"] },
+        "serviceStatus": { "type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "amount", "paymentStatus", "serviceStatus", "createdAt", "updatedAt"]
+    },
+    "FinancialOperation": {
+      "title": "FinancialOperation",
+      "description": "Income and expense transparency entry scoped to a single association.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "amount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 2000 },
+        "date": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "type", "amount", "description", "date", "category", "createdAt", "updatedAt"]
+    },
+    "Contribution": {
+      "title": "Contribution",
+      "description": "Association membership fee payment record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberName": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "paid", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "memberId", "memberName", "amount", "date", "status", "createdAt", "updatedAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Association registered member directory (PII isolated to owner, tenant admin, or platform admin).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "cin": { "type": "string", "maxLength": 40 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "active", "inactive", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "fullName", "status", "createdAt", "updatedAt"]
+    },
+    "BoardMember": {
+      "title": "BoardMember",
+      "description": "Association executive board member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "role": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "name", "role", "createdAt", "updatedAt"]
+    },
+    "SubAdmin": {
+      "title": "SubAdmin",
+      "description": "Association delegated sub-admin assignment (excludes password secrets).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "permissions": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "name", "username", "permissions", "isActive", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative action audit entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 120 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "actorUid", "action", "details", "createdAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Charity fundraising campaign scoped to an association.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "targetAmount": { "type": "number" },
+        "collectedAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "completed", "paused"] },
+        "coverImage": { "type": "string", "maxLength": 2048 },
+        "videoUrl": { "type": "string", "maxLength": 2048 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "title", "targetAmount", "collectedAmount", "status", "createdAt", "updatedAt"]
+    },
+    "CampaignContribution": {
+      "title": "CampaignContribution",
+      "description": "Individual donation pledge or receipt for a fundraising campaign.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "campaignId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "donorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "donorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "completed", "approved", "rejected"] },
+        "date": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "campaignId", "donorUid", "donorName", "amount", "status", "date", "createdAt", "updatedAt"]
+    },
+    "AdCampaign": {
+      "title": "AdCampaign",
+      "description": "Promotional sponsorship banner campaign managed by platform admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "isActive": { "type": "boolean" },
+        "priorityOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "title", "isActive", "priorityOrder", "createdAt", "updatedAt"]
+    },
+    "Poll": {
+      "title": "Poll",
+      "description": "Association voting poll and choices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "options": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "question", "options", "status", "createdAt", "updatedAt"]
+    },
+    "UIElementConfig": {
+      "title": "UIElementConfig",
+      "description": "UI section visibility switches for an association.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "elements": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "elements", "createdAt", "updatedAt"]
+    },
+    "MediaFile": {
+      "title": "MediaFile",
+      "description": "Uploaded file metadata and safe access URL.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "storagePath": { "type": "string", "maxLength": 512 },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 64 },
+        "contentType": { "type": "string", "maxLength": 128 },
+        "size": { "type": "number" },
+        "url": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fileName", "tenantId", "contentType", "size", "url", "uploadedByUid", "createdAt", "updatedAt"]
+    },
+    "StorageChunk": {
+      "title": "StorageChunk",
+      "description": "Binary base64 slice backed by media_files.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chunkIndex": { "type": "number" },
+        "totalChunks": { "type": "number" },
+        "data": { "type": "string", "maxLength": 950000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fileId", "tenantId", "uploadedByUid", "chunkIndex", "totalChunks", "data", "createdAt", "updatedAt"]
+    },
+    "PlatformDomain": {
+      "title": "PlatformDomain",
+      "description": "Platform custom domain DNS and SSL verification status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "domainName": { "type": "string", "minLength": 3, "maxLength": 253 },
+        "targetUrl": { "type": "string", "minLength": 4, "maxLength": 512 },
+        "providerPreset": { "type": "string", "enum": ["hostinger", "custom"] },
+        "nameservers": { "type": "array" },
+        "dnsRecords": { "type": "array" },
+        "status": { "type": "string", "enum": ["not_linked", "pending_dns", "connected", "dns_error"] },
+        "sslEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "domainName", "targetUrl", "providerPreset", "nameservers", "dnsRecords", "status", "sslEnabled", "createdAt", "updatedAt"]
+    },
+    "DomainAuditLog": {
+      "title": "DomainAuditLog",
+      "description": "Immutable audit log for domain and DNS updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "domainId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "domainName": { "type": "string", "maxLength": 253 },
+        "action": { "type": "string", "enum": ["create", "update", "dns_add", "dns_update", "dns_delete", "verify", "delete"] },
+        "details": { "type": "string", "maxLength": 2000 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "domainId", "domainName", "action", "actorUid", "createdAt"]
+    },
+    "ConnectivityTest": {
+      "title": "ConnectivityTest",
+      "description": "Read-only connectivity probe document.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["status", "updatedAt"]
     }
   },
-  "collections": {
-    "users": {
-      "description": "User profiles, roles, and administrative claims",
-      "fields": {
-        "email": { "type": "string", "description": "User email address" },
-        "displayName": { "type": "string", "description": "Display name of the user" },
-        "role": { "type": "string", "description": "User role: admin, tenant_admin, or member" },
-        "tenantId": { "type": "string", "description": "Associated tenant ID if tenant admin", "optional": true },
-        "createdAt": { "type": "string", "description": "ISO timestamp of account creation" },
-        "updatedAt": { "type": "string", "description": "ISO timestamp of last update" }
-      },
-      "allowRead": "auth != null",
-      "allowCreate": "auth != null",
-      "allowUpdate": "auth != null",
-      "allowDelete": "auth != null && (request.auth.token.email == 'soso.safi.2015@gmail.com' || resource.data.role != 'admin')"
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Explicitly authorized platform super admins."
     },
-    "tenants": {
-      "description": "Registered associations and tenant configurations",
-      "fields": {
-        "id": { "type": "string", "description": "Unique tenant identifier" },
-        "name": { "type": "string", "description": "Association Arabic/English name" },
-        "subdomain": { "type": "string", "description": "Unique association slug or domain identifier" },
-        "status": { "type": "string", "description": "Status: active, pending, suspended" },
-        "settings": { "type": "map", "description": "Tenant specific configuration", "optional": true },
-        "createdAt": { "type": "string", "description": "ISO timestamp" },
-        "updatedAt": { "type": "string", "description": "ISO timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Authenticated user profiles isolated by UID."
     },
-    "activities": {
-      "description": "Activities, news, events, and reports for associations",
-      "fields": {
-        "id": { "type": "string", "description": "Activity unique ID" },
-        "tenantId": { "type": "string", "description": "Tenant identifier" },
-        "title": { "type": "string", "description": "Activity title" },
-        "description": { "type": "string", "description": "Activity details and text" },
-        "date": { "type": "string", "description": "Activity date" },
-        "images": { "type": "list", "description": "List of image URLs and attachments" },
-        "category": { "type": "string", "description": "Activity category", "optional": true },
-        "createdAt": { "type": "string", "description": "ISO timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/tenants/{tenantId}": {
+      "schema": { "$ref": "#/entities/Tenant" },
+      "description": "Association organizations indexed by tenantId."
     },
-    "tutorials": {
-      "description": "Platform guide and usage tutorial videos",
-      "fields": {
-        "id": { "type": "string", "description": "Tutorial unique ID" },
-        "tenantId": { "type": "string", "description": "Tenant identifier or global" },
-        "title": { "type": "string", "description": "Tutorial video title" },
-        "description": { "type": "string", "description": "Tutorial description" },
-        "videoUrl": { "type": "string", "description": "Video stream/playback URL" },
-        "coverImage": { "type": "string", "description": "Cover thumbnail image URL", "optional": true },
-        "order": { "type": "number", "description": "Display order" },
-        "updatedAt": { "type": "string", "description": "ISO timestamp of last update" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/owners/{ownerId}": {
+      "schema": { "$ref": "#/entities/Owner" },
+      "description": "Association owner metadata isolated to owner and admin."
     },
-    "settings": {
-      "description": "Association settings, branding, colors, and legal information",
-      "fields": {
-        "tenantId": { "type": "string", "description": "Tenant ID" },
-        "associationName": { "type": "string", "description": "Association name" },
-        "logoUrl": { "type": "string", "description": "Logo URL", "optional": true },
-        "coverUrl": { "type": "string", "description": "Cover image URL", "optional": true },
-        "primaryColor": { "type": "string", "description": "Branding color" },
-        "associationDomains": { "type": "list", "description": "Selected association domains (defaults to ['جميع المجالات'])", "optional": true },
-        "updatedAt": { "type": "string", "description": "ISO timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/tenant_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/TenantPayment" },
+      "description": "Subscription and activation payment submissions."
     },
-    "portal_settings": {
-      "description": "Main platform portal landing page settings and announcements",
-      "fields": {
-        "id": { "type": "string", "description": "Document ID" },
-        "title": { "type": "string", "description": "Portal title" },
-        "subtitle": { "type": "string", "description": "Portal subtitle" },
-        "bannerUrl": { "type": "string", "description": "Banner image URL", "optional": true },
-        "updatedAt": { "type": "string", "description": "ISO timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/Activity" },
+      "description": "Association activities and gallery reports."
     },
-    "platform_identity": {
-      "description": "Global platform identity, branding logos and badges",
-      "fields": {
-        "id": { "type": "string", "description": "Document ID" },
-        "logo": { "type": "string", "description": "Platform logo URL or Base64" },
-        "platformName": { "type": "string", "description": "Platform brand name" },
-        "updatedAt": { "type": "string", "description": "ISO timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/tutorials/{tutorialId}": {
+      "schema": { "$ref": "#/entities/Tutorial" },
+      "description": "Platform instructional video tutorials."
     },
-    "operations": {
-      "description": "Financial income and expense operations per association",
-      "fields": {
-        "id": { "type": "string", "description": "Operation ID" },
-        "tenantId": { "type": "string", "description": "Tenant ID" },
-        "type": { "type": "string", "description": "income or expense" },
-        "amount": { "type": "number", "description": "Amount in MAD" },
-        "description": { "type": "string", "description": "Operation description" },
-        "date": { "type": "string", "description": "Operation date" },
-        "category": { "type": "string", "description": "Financial category" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AssociationSetting" },
+      "description": "Association settings and scoped bundles."
     },
-    "contributions": {
-      "description": "Membership monthly/annual dues contributions",
-      "fields": {
-        "id": { "type": "string", "description": "Contribution ID" },
-        "tenantId": { "type": "string", "description": "Tenant ID" },
-        "memberId": { "type": "string", "description": "Member ID" },
-        "memberName": { "type": "string", "description": "Member Name" },
-        "amount": { "type": "number", "description": "Contribution amount" },
-        "date": { "type": "string", "description": "Payment date" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/portal_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PortalSetting" },
+      "description": "Main landing portal settings."
     },
-    "members": {
-      "description": "Association members directory",
-      "fields": {
-        "id": { "type": "string", "description": "Member ID" },
-        "tenantId": { "type": "string", "description": "Tenant ID" },
-        "fullName": { "type": "string", "description": "Member full name" },
-        "cin": { "type": "string", "description": "National ID number", "optional": true },
-        "phone": { "type": "string", "description": "Phone number", "optional": true },
-        "status": { "type": "string", "description": "active, inactive" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/platform_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSetting" },
+      "description": "Global platform administrative settings."
     },
-    "board_members": {
-      "description": "Association administrative executive board members",
-      "fields": {
-        "id": { "type": "string", "description": "Board member ID" },
-        "tenantId": { "type": "string", "description": "Tenant ID" },
-        "name": { "type": "string", "description": "Name" },
-        "role": { "type": "string", "description": "Board position/role" },
-        "phone": { "type": "string", "description": "Phone", "optional": true },
-        "email": { "type": "string", "description": "Email", "optional": true }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/platform_identity/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformIdentity" },
+      "description": "Global platform identity and branding."
     },
-    "campaigns": {
-      "description": "Crowdfunding and charity fundraising campaigns",
-      "fields": {
-        "id": { "type": "string", "description": "Campaign ID" },
-        "tenantId": { "type": "string", "description": "Tenant ID" },
-        "title": { "type": "string", "description": "Campaign title" },
-        "targetAmount": { "type": "number", "description": "Target amount in MAD" },
-        "collectedAmount": { "type": "number", "description": "Collected amount in MAD" },
-        "status": { "type": "string", "description": "active, completed, paused" },
-        "videoUrl": { "type": "string", "description": "Introductory or promotional video URL (YouTube, Vimeo, or direct MP4/WebM)", "optional": true }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/platform_payment_settings/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformPaymentSetting" },
+      "description": "Platform fee tiers and bank/PayPal account targets."
     },
-    "campaign_contributions": {
-      "description": "Donations and financial contributions linked to campaigns",
-      "fields": {
-        "id": { "type": "string", "description": "Contribution ID" },
-        "tenantId": { "type": "string", "description": "Tenant ID" },
-        "campaignId": { "type": "string", "description": "Campaign ID" },
-        "campaignTitle": { "type": "string", "description": "Campaign title" },
-        "donorName": { "type": "string", "description": "Donor name or فاعل خير" },
-        "amount": { "type": "number", "description": "Contribution amount in MAD" },
-        "status": { "type": "string", "description": "completed, pending, approved" },
-        "date": { "type": "string", "description": "Contribution date" },
-        "createdAt": { "type": "string", "description": "ISO timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/platform_support_settings/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformSupportSetting" },
+      "description": "Platform support section public configuration."
     },
-    "polls": {
-      "description": "Community and association decision polls and voting",
-      "fields": {
-        "id": { "type": "string", "description": "Poll ID" },
-        "tenantId": { "type": "string", "description": "Tenant ID" },
-        "question": { "type": "string", "description": "Poll question" },
-        "options": { "type": "list", "description": "Poll options with vote counts" },
-        "status": { "type": "string", "description": "active, closed" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/platform_support_donations/{donationId}": {
+      "schema": { "$ref": "#/entities/PlatformSupportDonation" },
+      "description": "Voluntary support pledges to SYOMAX platform."
     },
-    "ui_elements": {
-      "description": "UI elements and visibility toggles",
-      "fields": {
-        "id": { "type": "string", "description": "Document ID" },
-        "tenantId": { "type": "string", "description": "Tenant ID or global" },
-        "elements": { "type": "map", "description": "Element toggles and labels" }
-      },
-      "allowRead": "true",
-      "allowCreate": "true",
-      "allowUpdate": "true",
-      "allowDelete": "true"
+    "/platform_setup_service/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformSetupServiceConfig" },
+      "description": "Managed association setup service pricing configuration."
     },
-    "media_files": {
-      "description": "Metadata for uploaded images, videos, and documents",
-      "fields": {
-        "id": { "type": "string", "description": "File identifier" },
-        "fileName": { "type": "string", "description": "Original file name" },
-        "storagePath": { "type": "string", "description": "Structured storage path", "optional": true },
-        "tenantId": { "type": "string", "description": "Tenant ID", "optional": true },
-        "category": { "type": "string", "description": "Storage category", "optional": true },
-        "contentType": { "type": "string", "description": "MIME type" },
-        "size": { "type": "number", "description": "File size in bytes" },
-        "url": { "type": "string", "description": "Permanent access URL" },
-        "chunkCount": { "type": "number", "description": "Number of binary chunks stored in storage_chunks", "optional": true },
-        "uploadedBy": { "type": "string", "description": "Uploader identifier", "optional": true },
-        "uploadedByUid": { "type": "string", "description": "Uploader UID", "optional": true },
-        "uploadedAt": { "type": "string", "description": "ISO timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "request.resource.data is map && request.resource.data.url is string",
-      "allowUpdate": "request.resource.data is map && request.resource.data.url is string",
-      "allowDelete": "true"
+    "/setup_service_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/SetupServiceRequest" },
+      "description": "Association assisted setup requests."
     },
-    "storage_chunks": {
-      "description": "Permanent binary chunks for uploaded images and documents in Cloud Firestore",
-      "fields": {
-        "id": { "type": "string", "description": "Chunk document ID" },
-        "fileId": { "type": "string", "description": "Parent media_files ID or filename" },
-        "chunkIndex": { "type": "number", "description": "Zero-based chunk index" },
-        "totalChunks": { "type": "number", "description": "Total chunks for the file" },
-        "data": { "type": "string", "description": "Base64-encoded binary slice" },
-        "tenantId": { "type": "string", "description": "Tenant ID", "optional": true },
-        "updatedAt": { "type": "string", "description": "ISO timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "request.resource.data is map && request.resource.data.fileId is string",
-      "allowUpdate": "request.resource.data is map && request.resource.data.fileId is string",
-      "allowDelete": "true"
+    "/operations/{operationId}": {
+      "schema": { "$ref": "#/entities/FinancialOperation" },
+      "description": "Association income/expense financial ledger."
     },
-    "tenant_payments": {
-      "description": "Subscription and activation payment receipts for associations",
-      "fields": {
-        "id": { "type": "string", "description": "Payment request ID" },
-        "tenantId": { "type": "string", "description": "Association tenant ID" },
-        "receiptImageUrl": { "type": "string", "description": "Permanent URL of uploaded payment receipt" },
-        "status": { "type": "string", "description": "pending, approved, rejected" },
-        "submittedAt": { "type": "string", "description": "ISO submission timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "request.resource.data is map && request.resource.data.tenantId is string",
-      "allowUpdate": "request.resource.data is map && request.resource.data.tenantId is string",
-      "allowDelete": "true"
+    "/contributions/{contribId}": {
+      "schema": { "$ref": "#/entities/Contribution" },
+      "description": "Member dues payment entries."
     },
-    "platform_domains": {
-      "description": "Super Admin external domain configurations, Hostinger/custom nameservers, DNS records, and real verification status",
-      "fields": {
-        "id": { "type": "string", "description": "Domain record ID" },
-        "domainName": { "type": "string", "description": "Normalized domain name e.g. syomax.com" },
-        "targetUrl": { "type": "string", "description": "Target platform URL" },
-        "providerPreset": { "type": "string", "description": "hostinger or custom" },
-        "nameservers": { "type": "list", "description": "Configured DNS nameservers" },
-        "dnsRecords": { "type": "list", "description": "Configured DNS records (A, AAAA, CNAME, TXT, MX, NS)" },
-        "status": { "type": "string", "description": "not_linked, pending_dns, connected, dns_error" },
-        "sslEnabled": { "type": "boolean", "description": "Real verified SSL certificate status" },
-        "createdAt": { "type": "string", "description": "ISO timestamp" },
-        "updatedAt": { "type": "string", "description": "ISO timestamp" },
-        "updatedBy": { "type": "string", "description": "Super Admin identifier" }
-      },
-      "allowRead": "true",
-      "allowCreate": "request.resource.data is map && request.resource.data.domainName is string",
-      "allowUpdate": "request.resource.data is map && request.resource.data.domainName is string",
-      "allowDelete": "true"
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Association member records with isolated PII."
     },
-    "domain_audit_logs": {
-      "description": "Timestamped audit logs for domain, DNS record, and verification changes",
-      "fields": {
-        "id": { "type": "string", "description": "Audit log entry ID" },
-        "domainId": { "type": "string", "description": "Associated domain ID" },
-        "domainName": { "type": "string", "description": "Domain name" },
-        "action": { "type": "string", "description": "create, update, dns_add, dns_update, dns_delete, verify, delete" },
-        "details": { "type": "string", "description": "Human-readable change details" },
-        "performedBy": { "type": "string", "description": "Super Admin name" },
-        "timestamp": { "type": "string", "description": "ISO timestamp" }
-      },
-      "allowRead": "true",
-      "allowCreate": "request.resource.data is map && request.resource.data.domainId is string",
-      "allowUpdate": "request.resource.data is map && request.resource.data.domainId is string",
-      "allowDelete": "true"
+    "/board_members/{boardId}": {
+      "schema": { "$ref": "#/entities/BoardMember" },
+      "description": "Executive board member roster per association."
+    },
+    "/sub_admins/{subAdminId}": {
+      "schema": { "$ref": "#/entities/SubAdmin" },
+      "description": "Association delegated sub-admin assignments."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable administrative audit logs."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Association charity fundraising campaigns."
+    },
+    "/campaign_contributions/{contribId}": {
+      "schema": { "$ref": "#/entities/CampaignContribution" },
+      "description": "Donations associated with crowdfunding campaigns."
+    },
+    "/ad_campaigns/{adId}": {
+      "schema": { "$ref": "#/entities/AdCampaign" },
+      "description": "Promotional banner campaigns."
+    },
+    "/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/Poll" },
+      "description": "Association member and community polls."
+    },
+    "/ui_elements/{docId}": {
+      "schema": { "$ref": "#/entities/UIElementConfig" },
+      "description": "Association section visibility flags."
+    },
+    "/media_files/{fileId}": {
+      "schema": { "$ref": "#/entities/MediaFile" },
+      "description": "Cloud media metadata records."
+    },
+    "/storage_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/StorageChunk" },
+      "description": "Cloud media binary chunk payloads."
+    },
+    "/platform_domains/{domainId}": {
+      "schema": { "$ref": "#/entities/PlatformDomain" },
+      "description": "Custom domain and DNS configuration records."
+    },
+    "/domain_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/DomainAuditLog" },
+      "description": "Immutable domain change audit records."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectivityTest" },
+      "description": "Connectivity verification probe document."
     }
-  },
-  "securityRulesSummary": "Role-based access with bootstrapped super admin soso.safi.2015@gmail.com, tenant isolation per association, Super Admin domain/DNS validation, and validated media/chunk storage rules."
+  }
 }
-

@@ -14,6 +14,14 @@ import {
   getDocFromFirebaseServer,
   listCollectionFromFirebaseServer,
 } from './firebaseServerStorage';
+import {
+  applyCorsAndSecurityHeaders,
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requirePlatformAdmin,
+  requireTenantAdmin,
+  validateSafeUploadedBuffer,
+} from './securityMiddleware';
 
 export const DEFAULT_SETUP_SERVICE_ITEMS: PlatformSetupServiceItem[] = [
   {
@@ -197,11 +205,8 @@ export function writeServerSetupServiceRequests(requests: PlatformSetupServiceRe
   return clean;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, payload: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.end(JSON.stringify(payload));
+function sendJson(res: ServerResponse, statusCode: number, payload: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, payload);
 }
 
 function parseJsonBody(req: IncomingMessage): Promise<any> {
@@ -240,8 +245,15 @@ export async function handleSetupServiceApi(
     return false;
   }
 
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204;
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
+    res.end();
+    return true;
+  }
+
   try {
-    // 1. GET /api/setup-service/config
+    // 1. GET /api/setup-service/config (Public pricing & service items display)
     if (pathname === '/api/setup-service/config' && req.method === 'GET') {
       let config = readServerSetupServiceConfig();
       try {
@@ -258,12 +270,15 @@ export async function handleSetupServiceApi(
       } catch (err) {
         console.warn('[SetupServiceAPI] Cloud config check warning:', err);
       }
-      sendJson(res, 200, { ok: true, config });
+      sendJson(res, 200, { ok: true, config }, req);
       return true;
     }
 
-    // 2. PUT or POST /api/setup-service/config
+    // 2. PUT or POST /api/setup-service/config (Platform Admin ONLY)
     if (pathname === '/api/setup-service/config' && (req.method === 'PUT' || req.method === 'POST')) {
+      const caller = requirePlatformAdmin(req, res, ['payments_manage', 'associations_manage']);
+      if (!caller) return true;
+
       const body = await parseJsonBody(req);
       const rawConfig = body.config || body;
 
@@ -272,35 +287,58 @@ export async function handleSetupServiceApi(
         sendJson(res, 400, {
           ok: false,
           error: 'يرجى إدخال مبلغ صحيح وأكبر من صفر لرسوم الخدمة (لا يُسمح بالقيم السالبة أو الصفرية).',
-        });
+        }, req);
         return true;
       }
 
-      const saved = writeServerSetupServiceConfig(rawConfig, body.updatedBy || rawConfig?.updatedBy || 'الإدارة العامة للمنصة');
+      const saved = writeServerSetupServiceConfig(rawConfig, caller.displayName || 'الإدارة العامة للمنصة');
 
-      // Sync to Cloud Firestore permanently
       try {
         await saveDocToFirebaseServer('platform_setup_service', 'config', saved);
       } catch (cloudErr) {
         console.warn('[SetupServiceAPI] Cloud Firestore save warning:', cloudErr);
       }
 
-      // Read-after-write verification
       const verified = readServerSetupServiceConfig();
       sendJson(res, 200, {
         ok: true,
         config: verified,
         message: 'تم حفظ التعديلات بنجاح',
-      });
+      }, req);
       return true;
     }
 
-    // 3. GET /api/setup-service/requests
+    // 3. GET /api/setup-service/requests (Platform Admin OR Owning Tenant Admin)
     if (pathname === '/api/setup-service/requests' && req.method === 'GET') {
+      const caller = resolveVerifiedCaller(req);
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'غير مصرح بالوصول: يلزم تسجيل الدخول لعرض طلبات الإعداد.' }, req);
+        return true;
+      }
+
+      const isPlatformViewer =
+        caller.role === 'master_super_admin' ||
+        (caller.role === 'platform_sub_admin' &&
+          Boolean(
+            caller.platformPermissions?.payments_manage ||
+              caller.platformPermissions?.associations_manage ||
+              caller.platformPermissions?.associations_view ||
+              caller.platformPermissions?.tenants_requests_manage
+          ));
+
+      if (!isPlatformViewer && caller.role !== 'admin' && caller.role !== 'sub_admin') {
+        sendJson(res, 403, { ok: false, error: 'ممنوع: لا تملك صلاحية عرض طلبات خدمة الإعداد.' }, req);
+        return true;
+      }
+
       const tenantIdFilter = urlObj.searchParams.get('tenantId')?.trim() || '';
+      if (!isPlatformViewer && tenantIdFilter && tenantIdFilter !== caller.tenantId) {
+        sendJson(res, 403, { ok: false, error: 'ممنوع: غير مصرح بعرض طلبات جمعية أخرى.' }, req);
+        return true;
+      }
+
       let requests = readServerSetupServiceRequests();
 
-      // Merge any requests from Cloud Firestore if local list is empty or missing items
       try {
         const cloudDocs = await listCollectionFromFirebaseServer<PlatformSetupServiceRequest>('setup_service_requests');
         if (Array.isArray(cloudDocs) && cloudDocs.length > 0) {
@@ -332,15 +370,17 @@ export async function handleSetupServiceApi(
       const sorted = [...requests].sort(
         (a, b) => new Date(b.submittedAt || b.createdAt).getTime() - new Date(a.submittedAt || a.createdAt).getTime()
       );
-      const filtered = tenantIdFilter
+      const filtered = !isPlatformViewer
+        ? sorted.filter((r) => r.tenantId === caller.tenantId)
+        : tenantIdFilter
         ? sorted.filter((r) => r.tenantId === tenantIdFilter)
         : sorted;
 
-      sendJson(res, 200, { ok: true, requests: filtered });
+      sendJson(res, 200, { ok: true, requests: filtered }, req);
       return true;
     }
 
-    // 4. POST /api/setup-service/requests (Submit a new setup service payment request)
+    // 4. POST /api/setup-service/requests (Tenant Admin or Platform Admin)
     if (pathname === '/api/setup-service/requests' && req.method === 'POST') {
       const body = await parseJsonBody(req);
       const reqData = body.request || body;
@@ -351,29 +391,40 @@ export async function handleSetupServiceApi(
         sendJson(res, 400, {
           ok: false,
           error: 'بيانات الجمعية غير مكتملة (معرف الجمعية واسمها مطلوبان لربط الطلب).',
-        });
+        }, req);
         return true;
       }
 
+      if (!requireTenantAdmin(req, res, tenantId)) return true;
+
       const currentConfig = readServerSetupServiceConfig();
-      const amount = Number.isFinite(Number(reqData.amount)) && Number(reqData.amount) > 0
-        ? Number(reqData.amount)
-        : currentConfig.serviceFeeMad;
+      const amount = currentConfig.serviceFeeMad;
 
       let proofDocumentUrl = typeof reqData.proofDocumentUrl === 'string' ? reqData.proofDocumentUrl : '';
-      if (proofDocumentUrl && proofDocumentUrl.startsWith('data:image/')) {
-        try {
-          proofDocumentUrl = offloadBase64ToDisk(proofDocumentUrl) || proofDocumentUrl;
-        } catch (err) {
-          console.warn('[SetupServiceAPI] Failed to offload receipt data URL:', err);
+      if (proofDocumentUrl && proofDocumentUrl.startsWith('data:')) {
+        const commaIdx = proofDocumentUrl.indexOf(',');
+        if (commaIdx === -1) {
+          sendJson(res, 400, { ok: false, error: 'صيغة ملف الإثبات غير صالحة.' }, req);
+          return true;
         }
+        const header = proofDocumentUrl.slice(5, commaIdx);
+        const declaredMime = header.split(';')[0].trim();
+        if (!header.includes(';base64')) {
+          sendJson(res, 400, { ok: false, error: 'يُمنع رفع ملفات نصية غير آمنة.' }, req);
+          return true;
+        }
+        const buf = Buffer.from(proofDocumentUrl.slice(commaIdx + 1), 'base64');
+        const check = validateSafeUploadedBuffer(buf, declaredMime, reqData.proofFileName);
+        if (!check.ok) {
+          sendJson(res, 400, { ok: false, error: (check as any).error }, req);
+          return true;
+        }
+        proofDocumentUrl = offloadBase64ToDisk(proofDocumentUrl, 'setup_service') || '';
       }
 
       const nowIso = new Date().toISOString();
       const newRequest: PlatformSetupServiceRequest = {
-        id: typeof reqData.id === 'string' && reqData.id.trim()
-          ? reqData.id.trim()
-          : `setup_req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        id: `setup_req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         tenantId,
         tenantName,
         tenantSlug: reqData.tenantSlug || '',
@@ -383,14 +434,13 @@ export async function handleSetupServiceApi(
         ownerName: reqData.ownerName || 'مسؤول الجمعية',
         ownerPhone: reqData.ownerPhone || '',
         amount,
-        currency: reqData.currency || currentConfig.currency || 'MAD',
+        currency: currentConfig.currency || 'MAD',
         paymentMethod: reqData.paymentMethod || 'bank_transfer',
         paymentMethodLabel: reqData.paymentMethodLabel || 'تحويل بنكي',
         proofDocumentUrl,
         proofFileName: reqData.proofFileName || '',
         transactionReference: reqData.transactionReference || '',
         notes: reqData.notes || '',
-        // Critical rule: always start as 'pending_review' until verified by General Administration
         paymentStatus: 'pending_review',
         serviceStatus: 'pending_review',
         submittedAt: nowIso,
@@ -399,7 +449,7 @@ export async function handleSetupServiceApi(
       };
 
       const existing = readServerSetupServiceRequests();
-      const updated = [newRequest, ...existing.filter((r) => r.id !== newRequest.id)];
+      const updated = [newRequest, ...existing];
       writeServerSetupServiceRequests(updated);
 
       try {
@@ -412,23 +462,26 @@ export async function handleSetupServiceApi(
         ok: true,
         request: newRequest,
         message: 'تم إرسال طلب إعداد المنصة وإثبات الدفع بنجاح وهو الآن قيد المراجعة.',
-      });
+      }, req);
       return true;
     }
 
-    // 5. PUT or POST /api/setup-service/requests/status (General Administration review & status update)
+    // 5. PUT or POST /api/setup-service/requests/status (Platform Admin ONLY)
     if (pathname === '/api/setup-service/requests/status' && (req.method === 'PUT' || req.method === 'POST')) {
+      const caller = requirePlatformAdmin(req, res, ['payments_manage', 'associations_manage', 'tenants_requests_manage']);
+      if (!caller) return true;
+
       const body = await parseJsonBody(req);
       const requestId = typeof body.requestId === 'string' ? body.requestId.trim() : '';
       if (!requestId) {
-        sendJson(res, 400, { ok: false, error: 'معرف الطلب مطلوب.' });
+        sendJson(res, 400, { ok: false, error: 'معرف الطلب مطلوب.' }, req);
         return true;
       }
 
       const requests = readServerSetupServiceRequests();
       const idx = requests.findIndex((r) => r.id === requestId);
       if (idx === -1) {
-        sendJson(res, 404, { ok: false, error: 'لم يتم العثور على الطلب المحدد.' });
+        sendJson(res, 404, { ok: false, error: 'لم يتم العثور على الطلب المحدد.' }, req);
         return true;
       }
 
@@ -436,12 +489,11 @@ export async function handleSetupServiceApi(
       const nextPaymentStatus: SetupServicePaymentStatus = body.paymentStatus || target.paymentStatus;
       let nextServiceStatus: SetupServiceExecutionStatus = body.serviceStatus || target.serviceStatus;
 
-      // Enforce requirement: Service cannot be considered paid or completed before payment verification
       if (nextPaymentStatus !== 'verified' && (nextServiceStatus === 'in_progress' || nextServiceStatus === 'completed')) {
         sendJson(res, 400, {
           ok: false,
           error: 'لا يمكن اعتبار الخدمة مدفوعة أو مكتملة قبل التحقق من الدفع وتأكيده أولاً.',
-        });
+        }, req);
         return true;
       }
 
@@ -459,7 +511,7 @@ export async function handleSetupServiceApi(
         rejectionReason: body.rejectionReason !== undefined ? body.rejectionReason : target.rejectionReason,
         adminNotes: body.adminNotes !== undefined ? body.adminNotes : target.adminNotes,
         reviewedAt: nowIso,
-        reviewedBy: body.reviewedBy || 'الإدارة العامة للمنصة',
+        reviewedBy: caller.displayName || 'الإدارة العامة للمنصة',
         updatedAt: nowIso,
       };
 
@@ -476,15 +528,15 @@ export async function handleSetupServiceApi(
         ok: true,
         request: updatedRequest,
         message: 'تم تحديث حالة الطلب بنجاح.',
-      });
+      }, req);
       return true;
     }
 
-    sendJson(res, 404, { ok: false, error: 'Setup service endpoint not found' });
+    sendJson(res, 404, { ok: false, error: 'Setup service endpoint not found' }, req);
     return true;
   } catch (err: any) {
     console.error('SetupService API Error:', err);
-    sendJson(res, 500, { ok: false, error: err?.message || 'Internal Server Error' });
+    sendJson(res, 500, { ok: false, error: err?.message || 'Internal Server Error' }, req);
     return true;
   }
 }

@@ -675,7 +675,10 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
         finalSalt = generateSalt(16);
         finalHash = await hashPasswordWithSalt(effectivePlainPass, finalSalt);
       } else if (!editingMember && !finalHash) {
-        const defaultPass = phone.trim() || '123456';
+        const randomTempSecret = Array.from(crypto.getRandomValues(new Uint8Array(12)))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        const defaultPass = phone.trim() || randomTempSecret;
         effectivePlainPass = defaultPass;
         finalSalt = generateSalt(16);
         finalHash = await hashPasswordWithSalt(defaultPass, finalSalt);

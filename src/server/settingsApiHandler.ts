@@ -26,6 +26,12 @@ import {
 } from './authCrypto';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
 import { getCurrencyForCountry, resolveAssociationCurrency } from '../utils/currencyEngine';
+import {
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requireTenantAdmin,
+} from './securityMiddleware';
+import { signAuthSessionToken } from './authCrypto';
 
 const settingsCloudReconcileCache = new Map<string, number>();
 const SETTINGS_RECONCILE_TTL_MS = 2000;
@@ -508,16 +514,8 @@ export function initializeTenantSettings(tenantRecord: any): SettingsDatabase {
   return db;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, data);
 }
 
 export async function handleSettingsApi(
@@ -530,7 +528,7 @@ export async function handleSettingsApi(
   }
 
   if (req.method === 'OPTIONS') {
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 204, {}, req);
     return true;
   }
 
@@ -555,24 +553,34 @@ export async function handleSettingsApi(
       getDocFromFirebaseServer<any>('tenants', tenantId).catch(() => null),
     ]);
     const localTenant = getTenantRecordFromDisk(tenantId);
-    const hasHash = Boolean(cloudTenant?.passwordHash || localTenant?.passwordHash);
-    const authoritativeUsername =
-      (typeof cloudTenant?.ownerUsername === 'string' && cloudTenant.ownerUsername.trim()) ||
-      (typeof db.settings.adminUsername === 'string' && db.settings.adminUsername.trim()) ||
-      getOwnerUsernameFromDisk(tenantId, localTenant);
+    const caller = resolveVerifiedCaller(req);
+    const isVerifiedTenantAdminOrMaster = Boolean(
+      caller &&
+      (caller.role === 'master_super_admin' ||
+        caller.role === 'platform_sub_admin' ||
+        ((caller.role === 'admin' || caller.role === 'sub_admin') && caller.tenantId === tenantId))
+    );
+
+    const authoritativeUsername = isVerifiedTenantAdminOrMaster
+      ? (typeof cloudTenant?.ownerUsername === 'string' && cloudTenant.ownerUsername.trim()) ||
+        (typeof db.settings.adminUsername === 'string' && db.settings.adminUsername.trim()) ||
+        getOwnerUsernameFromDisk(tenantId, localTenant)
+      : '';
+
     const publicSettings = sanitizePublicSettingsResponse(
       {
         ...db.settings,
-        ...(authoritativeUsername ? { adminUsername: authoritativeUsername } : {}),
+        adminPin: '',
+        adminUsername: authoritativeUsername,
       },
-      hasHash
+      true
     );
     sendJson(res, 200, {
       success: true,
       tenantId,
       settings: publicSettings,
       lastUpdated: db.lastUpdated,
-    });
+    }, req);
     return true;
   }
 
@@ -586,25 +594,11 @@ export async function handleSettingsApi(
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body.tenantId || tenantId);
 
-      // Strict tenant-isolation guard: association admin can only edit their own tenant settings
-      const adminSessionHeader = (req.headers['x-admin-session'] as string | undefined)?.trim();
-      if (adminSessionHeader) {
-        try {
-          const parsedAdmin = JSON.parse(decodeURIComponent(adminSessionHeader));
-          const isMaster =
-            parsedAdmin?.isMaster === true ||
-            parsedAdmin?.isMasterPlatformAdmin === true ||
-            parsedAdmin?.role === 'master_super_admin';
-          const sessionTenant = parsedAdmin?.tenantId ? normalizeTenantId(parsedAdmin.tenantId) : '';
-          if (!isMaster && sessionTenant && sessionTenant !== targetTenant) {
-            sendJson(res, 403, {
-              success: false,
-              error: 'غير مصرح لمدير جمعية بتعديل إعدادات جمعية أخرى.',
-            });
-            return true;
-          }
-        } catch {}
-      }
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'settings',
+        action: 'canEdit',
+      });
+      if (!caller) return true;
 
       const [targetDb, cloudTenantCurrent, allCloudTenants] = await Promise.all([
         reconcileSettingsFromCloudFirestore(targetTenant, true),
@@ -614,7 +608,7 @@ export async function handleSettingsApi(
 
       const incomingSettings = body.settings || body;
       if (!incomingSettings || typeof incomingSettings !== 'object') {
-        sendJson(res, 400, { success: false, error: 'Invalid settings object' });
+        sendJson(res, 400, { success: false, error: 'Invalid settings object' }, req);
         return true;
       }
 
@@ -624,7 +618,6 @@ export async function handleSettingsApi(
         ...(cloudTenantCurrent || {}),
         id: targetTenant,
       };
-      // Preserve local passwordHash if Cloud doc did not yet have one
       if (!currentTenantRecord.passwordHash && diskTenantCurrent?.passwordHash) {
         currentTenantRecord.passwordHash = diskTenantCurrent.passwordHash;
         currentTenantRecord.passwordSalt = diskTenantCurrent.passwordSalt || '';
@@ -635,18 +628,30 @@ export async function handleSettingsApi(
         (typeof targetDb.settings.adminUsername === 'string' && targetDb.settings.adminUsername.trim()) ||
         getOwnerUsernameFromDisk(targetTenant, currentTenantRecord);
 
+      const canModifyOwnerCredentials =
+        caller.role === 'master_super_admin' ||
+        caller.role === 'admin' ||
+        caller.role === 'platform_sub_admin';
+
       // 1. Validate & check Cloud-wide uniqueness for adminUsername when provided
       let finalAdminUsername = currentAuthUsername;
       let usernameChanged = false;
       if (typeof incomingSettings.adminUsername === 'string') {
         const rawIncomingUsername = incomingSettings.adminUsername.trim();
         if (rawIncomingUsername && normalizeUsernameKey(rawIncomingUsername) !== normalizeUsernameKey(currentAuthUsername)) {
+          if (!canModifyOwnerCredentials) {
+            sendJson(res, 403, {
+              success: false,
+              error: 'ممنوع: تعديل اسم المستخدم الرئيسي مقتصر على مالك الجمعية أو الإدارة العامة.',
+            }, req);
+            return true;
+          }
           const formatCheck = validateSettingsAdminUsername(rawIncomingUsername);
           if (!formatCheck.valid) {
             sendJson(res, 400, {
               success: false,
               error: formatCheck.error || 'صيغة اسم المستخدم غير صالحة.',
-            });
+            }, req);
             return true;
           }
 
@@ -668,7 +673,7 @@ export async function handleSettingsApi(
             sendJson(res, 409, {
               success: false,
               error: 'اسم المستخدم هذا مستخدم بالفعل لدى جمعية أخرى. يرجى اختيار اسم مستخدم مختلف.',
-            });
+            }, req);
             return true;
           }
 
@@ -698,11 +703,18 @@ export async function handleSettingsApi(
       let nextPasswordSalt = String(currentTenantRecord.passwordSalt || '').trim();
 
       if (isPasswordChanged) {
+        if (!canModifyOwnerCredentials) {
+          sendJson(res, 403, {
+            success: false,
+            error: 'ممنوع: تغيير كلمة مرور مالك الجمعية مقتصر على المدير الرئيسي للجمعية.',
+          }, req);
+          return true;
+        }
         if (rawIncomingPin.length < 4) {
           sendJson(res, 400, {
             success: false,
             error: 'يجب أن تتكون كلمة المرور أو الرمز السري الجديد من 4 أحرف أو أرقام على الأقل.',
-          });
+          }, req);
           return true;
         }
         const hashed = hashPasswordScrypt(rawIncomingPin);
@@ -717,8 +729,7 @@ export async function handleSettingsApi(
         sanitizeSettingsMedia({
           ...targetDb.settings,
           ...incomingSettings,
-          // Never store plaintext password in public settings when hashed credential exists
-          adminPin: hasAnyHashedPassword ? '' : prevStoredPin,
+          adminPin: '',
           ...(finalAdminUsername ? { adminUsername: finalAdminUsername } : {}),
         }),
         targetDb.settings
@@ -728,11 +739,9 @@ export async function handleSettingsApi(
       targetDb.settings = sanitizedIncoming;
       targetDb.lastUpdated = nowIso;
 
-      // Save settings locally (without triggering an un-awaited duplicate tenant write)
       writeJsonFileAtomicSync(getTenantSettingsFile(targetTenant), targetDb, 'branding');
       settingsCloudReconcileCache.set(targetTenant, Date.now());
 
-      // Build authoritative updated tenant record preserving/updating credentials atomically
       const s = sanitizedIncoming;
       const updatedTenantRecord: Record<string, any> = {
         ...currentTenantRecord,
@@ -766,7 +775,6 @@ export async function handleSettingsApi(
       delete updatedTenantRecord.ownerPasswordHash;
       delete updatedTenantRecord.ownerPasswordSalt;
 
-      // Update local tenants_database.json immediately
       try {
         const allTenantsDisk = fs.existsSync(TENANTS_DB_FILE)
           ? readJsonFileSync<any[]>(TENANTS_DB_FILE, () => [])
@@ -781,7 +789,6 @@ export async function handleSettingsApi(
         console.warn('[SettingsDB] Could not update local tenants_database.json:', diskTenantErr);
       }
 
-      // Synchronize local owners_database.json immediately so old username & old password are revoked on disk too
       if (finalAdminUsername || isPasswordChanged) {
         syncOwnerCredentialsOnDisk(
           targetTenant,
@@ -793,7 +800,6 @@ export async function handleSettingsApi(
         );
       }
 
-      // Await primary Cloud Firestore persistence for settings + authoritative tenant credentials + offloaded media BEFORE responding
       const [, settingsSavedOk, tenantSavedOk] = await Promise.all([
         awaitPendingOffloadBackups(),
         saveDocToFirebaseServer('settings', targetTenant, {
@@ -809,23 +815,34 @@ export async function handleSettingsApi(
         sendJson(res, 503, {
           success: false,
           error: 'تعذر حفظ بيانات الدخول الجديدة في قاعدة البيانات السحابية. يرجى المحاولة مرة أخرى.',
-        });
+        }, req);
         return true;
       }
+
+      const refreshedAuthToken =
+        (usernameChanged || isPasswordChanged) && caller.role === 'admin'
+          ? signAuthSessionToken({
+              role: 'admin',
+              tenantId: targetTenant,
+              subjectId: caller.subjectId,
+              loginOrigin: 'association_admin',
+            })
+          : undefined;
 
       sendJson(res, 200, {
         success: true,
         tenantId: targetTenant,
-        settings: sanitizePublicSettingsResponse(targetDb.settings, hasAnyHashedPassword),
+        settings: sanitizePublicSettingsResponse(targetDb.settings, hasAnyHashedPassword || true),
         credentialsUpdated: usernameChanged || isPasswordChanged,
         usernameUpdated: usernameChanged,
         passwordUpdated: isPasswordChanged,
+        ...(refreshedAuthToken ? { authToken: refreshedAuthToken } : {}),
         cloudSynced: Boolean(settingsSavedOk && tenantSavedOk),
         lastUpdated: targetDb.lastUpdated,
-      });
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to sync settings' });
+      sendJson(res, 500, { success: false, error: err?.message || 'Failed to sync settings' }, req);
       return true;
     }
   }

@@ -23,6 +23,7 @@ import { getStoredSettings, saveSettings } from '../storage';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { getLocalizedAssociationName, getLocalizedCityName } from '../utils/languageEngine';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 
 interface ManageDonationsBenefitProps {
   settings?: AssociationSettings;
@@ -121,9 +122,15 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
       // 5. Update tenant in server database
       let tenantSyncOk = true;
       try {
+        const authToken = getEffectiveAuthTokenForTenant(currentTenantId);
+        const tenantHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'x-tenant-id': currentTenantId,
+          ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {}),
+        };
         const tenantRes = await fetch(`/api/tenants/${encodeURIComponent(currentTenantId)}`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: tenantHeaders,
           body: JSON.stringify({
             enablePublicDonations: isEnabled,
           }),

@@ -396,18 +396,6 @@ export async function persistTenantCollectionToBackend(
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`;
     }
-    if (adminSession) {
-      headers['x-admin-session'] = encodeURIComponent(JSON.stringify(adminSession));
-    } else if (isEffectiveAdmin) {
-      headers['x-admin-session'] = encodeURIComponent(
-        JSON.stringify({
-          type: 'super_admin',
-          role: 'main_admin',
-          id: 'admin_session',
-          tenantId: cleanTenant,
-        })
-      );
-    }
     if (loggedInMemberId) {
       headers['x-member-id'] = loggedInMemberId;
     }
@@ -1220,18 +1208,6 @@ export const updateContributionStatusPersisted = async (
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`;
     }
-    if (adminSession) {
-      headers['x-admin-session'] = encodeURIComponent(JSON.stringify(adminSession));
-    } else if (isEffectiveAdmin) {
-      headers['x-admin-session'] = encodeURIComponent(
-        JSON.stringify({
-          type: 'super_admin',
-          role: 'main_admin',
-          id: 'admin_session',
-          tenantId: cleanTenant,
-        })
-      );
-    }
 
     const res = await fetch(
       `/api/tenant-records/contributions/${encodeURIComponent(contribId)}/status?tenantId=${encodeURIComponent(cleanTenant)}`,
@@ -1386,18 +1362,6 @@ export const saveContributionsAndOperations = async (
     const authToken = getEffectiveAuthTokenForTenant(cleanTenant);
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`;
-    }
-    if (adminSession) {
-      headers['x-admin-session'] = encodeURIComponent(JSON.stringify(adminSession));
-    } else if (isEffectiveAdmin) {
-      headers['x-admin-session'] = encodeURIComponent(
-        JSON.stringify({
-          type: 'super_admin',
-          role: 'main_admin',
-          id: 'admin_session',
-          tenantId: cleanTenant,
-        })
-      );
     }
     if (loggedInMemberId) {
       headers['x-member-id'] = loggedInMemberId;
@@ -2098,29 +2062,12 @@ export const saveGlobalRegistrationFieldsForAllTenants = async (
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return true;
 
   try {
-    const masterSession =
-      loadData<any>('chayef_master_admin_session_v2', null) ||
-      loadData<any>('chayef_master_admin_session_v1', null) ||
-      getStoredCurrentAdminSession('tenant_nour');
-
-    const adminHeaderPayload = {
-      type: 'super_admin',
-      role: 'main_admin',
-      id: masterSession?.id || 'master_admin',
-      fullName: masterSession?.fullName || 'الإدارة العامة للمنصة',
-      phone: masterSession?.phone || '',
-      tenantId: 'tenant_nour',
-      isMaster: true,
-      isMasterPlatformAdmin: true,
-    };
-
     const masterAuthHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-tenant-id': 'tenant_nour',
       'x-user-role': 'admin',
-      'x-admin-session': encodeURIComponent(JSON.stringify(adminHeaderPayload)),
     };
-    const masterTok = getEffectiveAuthTokenForTenant('tenant_nour');
+    const masterTok = getMasterAuthToken() || getEffectiveAuthTokenForTenant('tenant_nour');
     if (masterTok) {
       masterAuthHeaders['Authorization'] = `Bearer ${masterTok}`;
     }
@@ -2342,12 +2289,17 @@ export const saveMemberCardSettings = (cardSettings: MemberCardSettings, tenantI
   }
   // Synchronize with server backend database
   if (syncBackend && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    const cardHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-tenant-id': cleanTenant,
+    };
+    const cardToken = getEffectiveAuthTokenForTenant(cleanTenant);
+    if (cardToken) {
+      cardHeaders['Authorization'] = `Bearer ${cardToken}`;
+    }
     return fetch(`/api/card-settings?tenantId=${encodeURIComponent(cleanTenant)}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': cleanTenant,
-      },
+      headers: cardHeaders,
       body: JSON.stringify({ tenantId: cleanTenant, settings: cardSettings }),
     })
       .then(async (res) => {

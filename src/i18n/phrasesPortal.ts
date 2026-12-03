@@ -1865,6 +1865,39 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
   'عرض أقل': { fr: 'Voir moins', en: 'Show less' },
   'عرض المزيد': { fr: 'Voir plus', en: 'Show more' },
   'فيديو تعليمي': { fr: 'Vidéo tutoriel', en: 'Tutorial Video' },
+  'مشاركة': { fr: 'Partager', en: 'Share' },
+  'مشاركة الحملة الخيرية': { fr: 'Partager la campagne caritative', en: 'Share Charity Campaign' },
+  'شارك هذه الحملة لدعم المشروع والوصول إلى أكبر عدد من المساهمين': {
+    fr: 'Partagez cette campagne pour soutenir le projet et toucher plus de donateurs',
+    en: 'Share this campaign to support the project and reach more contributors',
+  },
+  'إنستغرام': { fr: 'Instagram', en: 'Instagram' },
+  'فايسبوك': { fr: 'Facebook', en: 'Facebook' },
+  'تيكتوك': { fr: 'TikTok', en: 'TikTok' },
+  'تيليغرام': { fr: 'Telegram', en: 'Telegram' },
+  'إكس': { fr: 'X (Twitter)', en: 'X (Twitter)' },
+  'نسخ الرابط': { fr: 'Copier le lien', en: 'Copy Link' },
+  'رابط الحملة المباشر': { fr: 'Lien direct de la campagne', en: 'Direct Campaign Link' },
+  'تم نسخ رابط الحملة بنجاح': {
+    fr: 'Le lien de la campagne a été copié avec succès',
+    en: 'Campaign link copied successfully',
+  },
+  'تم نسخ رابط الحملة وتفاصيلها بنجاح، يمكنك لصقه الآن في إنستغرام': {
+    fr: 'Lien et titre copiés ! Vous pouvez les coller directement sur Instagram',
+    en: 'Campaign link & title copied! You can paste them directly on Instagram',
+  },
+  'تم نسخ رابط الحملة وتفاصيلها بنجاح، يمكنك لصقه الآن في تيكتوك': {
+    fr: 'Lien et titre copiés ! Vous pouvez les coller directement sur TikTok',
+    en: 'Campaign link & title copied! You can paste them directly on TikTok',
+  },
+  'اضغط لتشغيل الصوت': {
+    fr: 'Appuyez pour activer le son',
+    en: 'Tap to unmute',
+  },
+  'اسحب للأعلى أو الأسفل للتبديل': {
+    fr: 'Glissez vers le haut ou le bas pour changer de vidéo',
+    en: 'Swipe up or down to switch videos',
+  },
 };
 
 

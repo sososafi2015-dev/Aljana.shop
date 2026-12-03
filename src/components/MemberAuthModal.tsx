@@ -309,7 +309,7 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
                 <span>{tr('دخول آمن للمنخرطين (الاسم + كلمة المرور فقط)', activeLang)}</span>
               </div>
               <p className="text-slate-600 leading-relaxed">
-                {t.defaultPasswordHint || tr('للمنخرطين الحاليين: كلمة المرور الافتراضية الأولية هي 123456 أو رقم الهاتف، ويمكنك تغييرها فور الدخول.', activeLang)}
+                {t.defaultPasswordHint || tr('للمنخرطين الحاليين: استخدم كلمة المرور المسجلة أو رقم الهاتف الخاص بك، ويمكنك تغييرها من حسابك بعد الدخول.', activeLang)}
               </p>
             </div>
 

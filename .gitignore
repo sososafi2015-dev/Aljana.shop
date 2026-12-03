@@ -1,0 +1,17 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+build/
+
+# Environment & Local Secret Files
+.env
+.env.local
+.env.*.local
+data/.session_secret
+
+# OS / Editor / Temporary Files
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
+npm-debug.log*

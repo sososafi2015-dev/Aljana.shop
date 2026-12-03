@@ -2,6 +2,7 @@ import { PlatformPortalSettings, PlatformPortalThemeSettings, WatchVideosSection
 import { ensurePermanentImageUrl } from './api/imageApi';
 import { db } from './firebase';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { getMasterAuthToken } from './authSessionClient';
 
 export const PORTAL_SETTINGS_STORAGE_KEY = 'smart_platform_portal_ui_settings_v1';
 export const PORTAL_SETTINGS_EVENT = 'portal-settings-changed';
@@ -317,28 +318,18 @@ export async function fetchPortalSettings(): Promise<PlatformPortalSettings> {
 
     if (fsTime > diskTime) {
       authoritative = reconcileSettings(backendSettings, firestoreSettings);
-      // Sync back to backend disk silently so local files stay up-to-date
-      fetch('/api/portal-settings', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-session': encodeURIComponent(JSON.stringify({ isMasterPlatformAdmin: true, type: 'super_admin' })),
-        },
-        body: JSON.stringify({ settings: authoritative, updatedBy: authoritative.updatedBy || 'Super Admin' }),
-      }).catch(console.warn);
-    } else if (diskTime > fsTime) {
-      // Sync disk forward to Firestore
-      try {
-        const docRef = doc(db, 'portal_settings', 'main');
-        setDoc(docRef, { ...backendSettings, _updatedAt: new Date().toISOString() }, { merge: true }).catch(console.warn);
-      } catch {}
+      const masterToken = getMasterAuthToken();
+      if (masterToken) {
+        fetch('/api/portal-settings', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${masterToken}`,
+          },
+          body: JSON.stringify({ settings: authoritative, updatedBy: authoritative.updatedBy || 'Super Admin' }),
+        }).catch(console.warn);
+      }
     }
-  } else if (backendSettings && !firestoreSettings) {
-    // Seed Firestore from disk
-    try {
-      const docRef = doc(db, 'portal_settings', 'main');
-      setDoc(docRef, { ...backendSettings, _updatedAt: new Date().toISOString() }, { merge: true }).catch(console.warn);
-    } catch {}
   }
 
   cachedPortalSettings = authoritative;
@@ -435,12 +426,13 @@ export async function savePortalSettings(settings: PlatformPortalSettings): Prom
   }
 
   // 2. Synchronize with backend disk database FIRST and verify HTTP success
+  const masterToken = getMasterAuthToken();
   const res = await fetch('/api/portal-settings', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
-      'x-admin-session': encodeURIComponent(JSON.stringify({ isMasterPlatformAdmin: true, type: 'super_admin' })),
+      ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
     },
     body: JSON.stringify({ settings: payloadToSave, watchVideosColors: payloadToSave.watchVideosColors, updatedBy: 'Super Admin' }),
   });
@@ -533,12 +525,13 @@ export async function savePortalSettings(settings: PlatformPortalSettings): Prom
  * Resets settings to default values both on backend and in local storage
  */
 export async function resetPortalSettingsToDefaults(): Promise<PlatformPortalSettings> {
+  const masterToken = getMasterAuthToken();
   const res = await fetch('/api/portal-settings/reset', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
-      'x-admin-session': encodeURIComponent(JSON.stringify({ isMasterPlatformAdmin: true, type: 'super_admin' })),
+      ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
     },
     body: JSON.stringify({}),
   });

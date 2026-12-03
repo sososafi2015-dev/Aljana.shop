@@ -34,11 +34,13 @@ import {
   syncPlatformPaymentSettingsFromBackend,
   submitTenantPayment,
   getAllTenantPayments,
-  saveAllTenantPayments
+  saveAllTenantPayments,
+  syncPaymentsFromBackend
 } from '../paymentStorage';
-import { getAllTenants, saveAllTenants } from '../tenantStorage';
+import { getAllTenants, saveAllTenants, syncTenantsFromBackend } from '../tenantStorage';
 import { getPlatformSupportSettings } from '../platformSupportStorage';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import { db } from '../firebase';
 import { doc, setDoc } from 'firebase/firestore';
@@ -379,9 +381,15 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
         proofDocumentUrl: permanentProofUrl || result.payment.proofDocumentUrl,
       };
       try {
+        const submitToken = getEffectiveAuthTokenForTenant(tenant.id);
+        const submitHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'x-tenant-id': tenant.id,
+          ...(submitToken ? { 'Authorization': `Bearer ${submitToken}` } : {}),
+        };
         const backendRes = await fetch('/api/platform-payments/submit', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: submitHeaders,
           body: JSON.stringify(fullPaymentPayload),
         });
         if (!backendRes.ok) {
@@ -1441,6 +1449,8 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           ...allPayments.filter((p) => p.transactionReference !== orderRef && p.id !== confirmedPayment.id),
                         ]);
 
+                        syncTenantsFromBackend(true).catch(() => {});
+                        syncPaymentsFromBackend(true).catch(() => {});
                         setConfirmedPeriodInfo({ periodStart, periodEnd, ref: orderRef });
                         setIsPayPalConfirmedSuccess(true);
                         setStep('success');

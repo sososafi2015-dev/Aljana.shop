@@ -4,6 +4,19 @@ import path from 'path';
 import crypto from 'crypto';
 import type { PlatformSubAdmin, PlatformPermissionKey, PlatformAdminAuditLog } from '../types';
 
+import {
+  sendSecureJson,
+  requireMasterSuperAdmin,
+  requirePlatformAdmin,
+  enforceRateLimit,
+  stripSecretsDeep,
+} from './securityMiddleware';
+import {
+  hashPasswordScrypt,
+  verifyPasswordHashServer,
+  signAuthSessionToken,
+} from './authCrypto';
+
 interface PlatformSubAdminsDatabase {
   subAdmins: PlatformSubAdmin[];
   lastUpdated: string;
@@ -60,55 +73,6 @@ export function hashPasswordSync(password: string, salt: string): string {
   return crypto.createHash('sha256').update(`${password}:${salt}:chayef_master_admin_secret`).digest('hex');
 }
 
-function generateSalt(length = 16): string {
-  return crypto.randomBytes(length).toString('hex');
-}
-
-// Initial demo secondary admin if database is empty
-const INITIAL_DEMO_SUBADMINS: PlatformSubAdmin[] = [
-  {
-    id: 'subadmin-demo-1',
-    fullName: 'يوسف العمراني (مشرف الحملات والترويج)',
-    phone: '0612345678',
-    passwordHash: hashPasswordSync('admin123', 'demo_salt_1'),
-    passwordSalt: 'demo_salt_1',
-    plainPassword: '', // never store plain in prod, keep empty
-    status: 'active',
-    createdAt: new Date(Date.now() - 7 * 86400000).toISOString(),
-    role: 'secondary_admin',
-    notes: 'مكلف بمراجعة طلبات تدشين الحملات الإعلانية والموافقة عليها والتواصل مع الجمعيات.',
-    permissions: {
-      ...createDefaultPlatformPermissions(false),
-      associations_view: true,
-      ad_campaign_requests_manage: true,
-      ad_campaign_approve: true,
-      ad_campaigns_manage: true,
-      reports_view: true,
-      audit_logs_view: true,
-    },
-  },
-  {
-    id: 'subadmin-demo-2',
-    fullName: 'فاطمة الزهراء الإدريسي (مسؤولة الدعم والاشتراكات)',
-    phone: '0622334455',
-    passwordHash: hashPasswordSync('admin123', 'demo_salt_2'),
-    passwordSalt: 'demo_salt_2',
-    plainPassword: '',
-    status: 'active',
-    createdAt: new Date(Date.now() - 14 * 86400000).toISOString(),
-    role: 'secondary_admin',
-    notes: 'مكلفة بمتابعة تجديد الاشتراكات ومراجعة وثائق طلبات المنصات الجديدة.',
-    permissions: {
-      ...createDefaultPlatformPermissions(false),
-      associations_view: true,
-      tenants_requests_manage: true,
-      subscriptions_renewals_manage: true,
-      payments_manage: true,
-      reports_view: true,
-    },
-  },
-];
-
 export function loadPlatformSubAdminsDatabase(): PlatformSubAdminsDatabase {
   if (inMemorySubAdminsDb) {
     return inMemorySubAdminsDb;
@@ -132,7 +96,7 @@ export function loadPlatformSubAdminsDatabase(): PlatformSubAdminsDatabase {
   }
 
   inMemorySubAdminsDb = {
-    subAdmins: [...INITIAL_DEMO_SUBADMINS],
+    subAdmins: [],
     lastUpdated: new Date().toISOString(),
   };
   savePlatformSubAdminsDatabase(inMemorySubAdminsDb);
@@ -172,20 +136,7 @@ export function loadPlatformAuditLogsDatabase(): PlatformAuditLogsDatabase {
   }
 
   inMemoryAuditLogsDb = {
-    logs: [
-      {
-        id: 'log-init-1',
-        timestamp: new Date(Date.now() - 3600000).toISOString(),
-        adminId: 'super-admin-root',
-        adminName: 'Super Admin',
-        adminRole: 'super_admin',
-        action: 'تسجيل الدخول',
-        actionKey: 'login',
-        targetItem: 'لوحة الإدارة العامة للمنصة',
-        result: 'success',
-        details: 'تسجيل دخول ناجح للأدمن الرئيسي عبر PIN',
-      },
-    ],
+    logs: [],
     lastUpdated: new Date().toISOString(),
   };
   savePlatformAuditLogsDatabase(inMemoryAuditLogsDb);
@@ -209,8 +160,7 @@ export function appendPlatformAuditLog(log: Omit<PlatformAdminAuditLog, 'id' | '
     id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     timestamp: new Date().toISOString(),
   };
-  // Prepend so latest appears first
-  db.logs = [newEntry, ...db.logs.slice(0, 499)]; // retain up to 500 recent records
+  db.logs = [newEntry, ...db.logs.slice(0, 499)];
   db.lastUpdated = new Date().toISOString();
   savePlatformAuditLogsDatabase(db);
   return newEntry;
@@ -240,27 +190,22 @@ function readBody(req: IncomingMessage): Promise<any> {
   });
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, data);
 }
 
-function parseAdminSession(req: IncomingMessage): any {
-  const sessionHeader = req.headers['x-admin-session'] as string | undefined;
-  if (!sessionHeader) return null;
-  try {
-    return JSON.parse(decodeURIComponent(sessionHeader));
-  } catch {
-    try {
-      return JSON.parse(sessionHeader);
-    } catch {
-      return null;
+function verifySubAdminPassword(inputPassword: string, admin: PlatformSubAdmin): boolean {
+  if (!inputPassword || !admin.passwordHash) return false;
+  if (verifyPasswordHashServer(inputPassword, admin.passwordHash, admin.passwordSalt).valid) {
+    return true;
+  }
+  if (admin.passwordSalt) {
+    const legacy = hashPasswordSync(inputPassword, admin.passwordSalt);
+    if (legacy.length === admin.passwordHash.length) {
+      return crypto.timingSafeEqual(Buffer.from(legacy, 'utf8'), Buffer.from(admin.passwordHash, 'utf8'));
     }
   }
+  return false;
 }
 
 export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -271,48 +216,51 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
 
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
-    sendJson(res, 204, {});
+    sendJson(res, 204, {}, req);
     return true;
   }
 
   const parsedUrl = new URL(url, 'http://localhost:3000');
   const pathname = parsedUrl.pathname;
-  const session = parseAdminSession(req);
 
   // ==================== AUDIT LOGS ENDPOINTS ====================
   if (pathname === '/api/platform-admin-audit-logs' || pathname === '/api/platform-admin-audit-logs/') {
     if (req.method === 'GET') {
+      const caller = requirePlatformAdmin(req, res, ['audit_logs_view', 'reports_view']);
+      if (!caller) return true;
       const logsDb = loadPlatformAuditLogsDatabase();
       sendJson(res, 200, {
         success: true,
         logs: logsDb.logs,
         lastUpdated: logsDb.lastUpdated,
-      });
+      }, req);
       return true;
     }
 
     if (req.method === 'POST') {
+      const caller = requirePlatformAdmin(req, res);
+      if (!caller) return true;
       try {
         const body = await readBody(req);
         if (!body.action || !body.targetItem) {
-          sendJson(res, 400, { success: false, error: 'بيانات السجل غير مكتملة' });
+          sendJson(res, 400, { success: false, error: 'بيانات السجل غير مكتملة' }, req);
           return true;
         }
         const created = appendPlatformAuditLog({
-          adminId: body.adminId || session?.id || 'super-admin',
-          adminName: body.adminName || session?.fullName || 'Super Admin',
-          adminPhone: body.adminPhone || session?.phone || '',
-          adminRole: body.adminRole || (session?.role === 'secondary_admin' ? 'secondary_admin' : 'super_admin'),
-          action: body.action,
+          adminId: caller.subjectId,
+          adminName: caller.displayName,
+          adminPhone: '',
+          adminRole: caller.role === 'platform_sub_admin' ? 'secondary_admin' : 'super_admin',
+          action: String(body.action).slice(0, 200),
           actionKey: body.actionKey || 'settings_edit',
-          targetItem: body.targetItem,
-          result: body.result || 'success',
-          details: body.details || '',
+          targetItem: String(body.targetItem).slice(0, 300),
+          result: body.result === 'failed' ? 'failed' : 'success',
+          details: String(body.details || '').slice(0, 1000),
         });
-        sendJson(res, 201, { success: true, log: created });
+        sendJson(res, 201, { success: true, log: created }, req);
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'خطأ في حفظ سجل النشاط' });
+        sendJson(res, 500, { success: false, error: err?.message || 'خطأ في حفظ سجل النشاط' }, req);
         return true;
       }
     }
@@ -320,6 +268,9 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
 
   // ==================== LOGIN ENDPOINT FOR SECONDARY ADMINS ====================
   if (req.method === 'POST' && pathname === '/api/platform-subadmins/login') {
+    if (!enforceRateLimit(req, res, 'platform_subadmin_login', 15, 15 * 60_000)) {
+      return true;
+    }
     try {
       const body = await readBody(req);
       const phone = (body.phone || '').trim().replace(/[\s\-\.\(\)]/g, '');
@@ -329,7 +280,7 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         sendJson(res, 400, {
           success: false,
           error: 'يرجى إدخال رقم الهاتف وكلمة المرور.',
-        });
+        }, req);
         return true;
       }
 
@@ -340,11 +291,10 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         sendJson(res, 401, {
           success: false,
           error: 'رقم الهاتف أو كلمة المرور غير صحيحة.',
-        });
+        }, req);
         return true;
       }
 
-      // Check account status
       if (admin.status === 'inactive') {
         appendPlatformAuditLog({
           adminId: admin.id,
@@ -361,13 +311,11 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         sendJson(res, 403, {
           success: false,
           error: 'حسابك الإداري معطل حالياً من طرف الأدمين الرئيسي. يرجى مراجعة إدارة المنصة.',
-        });
+        }, req);
         return true;
       }
 
-      // Verify password
-      const calculatedHash = hashPasswordSync(password, admin.passwordSalt);
-      if (calculatedHash !== admin.passwordHash) {
+      if (!verifySubAdminPassword(password, admin)) {
         appendPlatformAuditLog({
           adminId: admin.id,
           adminName: admin.fullName,
@@ -383,15 +331,20 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         sendJson(res, 401, {
           success: false,
           error: 'رقم الهاتف أو كلمة المرور غير صحيحة.',
-        });
+        }, req);
         return true;
       }
 
-      // Update lastLoginAt
+      // Upgrade legacy hash transparently to scrypt
+      if (!String(admin.passwordHash || '').startsWith('scrypt$')) {
+        const upgraded = hashPasswordScrypt(password);
+        admin.passwordHash = upgraded.hash;
+        admin.passwordSalt = upgraded.salt;
+      }
       admin.lastLoginAt = new Date().toISOString();
+      delete (admin as any).plainPassword;
       savePlatformSubAdminsDatabase(db);
 
-      // Log successful login
       appendPlatformAuditLog({
         adminId: admin.id,
         adminName: admin.fullName,
@@ -404,57 +357,48 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         details: 'تسجيل دخول ناجح للأدمن المساعد من الدرجة الثانية',
       });
 
-      // Respond without passwordHash and passwordSalt
-      const { passwordHash, passwordSalt, ...safeAdmin } = admin;
+      const authToken = signAuthSessionToken({
+        role: 'platform_sub_admin',
+        tenantId: '*',
+        subjectId: admin.id,
+        loginOrigin: 'main_portal_admin',
+      });
+
       sendJson(res, 200, {
         success: true,
         message: `مرحباً بك يا ${admin.fullName}! تم تسجيل دخولك بنجاح.`,
-        admin: safeAdmin,
-      });
+        authToken,
+        admin: stripSecretsDeep(admin),
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ أثناء تسجيل الدخول' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ أثناء تسجيل الدخول' }, req);
       return true;
     }
   }
 
   // ==================== GET ALL PLATFORM SUB-ADMINS ====================
   if (req.method === 'GET' && (pathname === '/api/platform-subadmins' || pathname === '/api/platform-subadmins/')) {
+    const caller = requirePlatformAdmin(req, res, ['users_manage', 'audit_logs_view']);
+    if (!caller) return true;
     const db = loadPlatformSubAdminsDatabase();
-    // Return sanitized list (without hashes)
-    const sanitized = db.subAdmins.map((a) => {
-      const { passwordHash, passwordSalt, ...rest } = a;
-      return rest;
-    });
     sendJson(res, 200, {
       success: true,
-      subAdmins: sanitized,
+      subAdmins: stripSecretsDeep(db.subAdmins),
       lastUpdated: db.lastUpdated,
-    });
+    }, req);
     return true;
   }
 
-  // Security Verification:
-  // Strictly only Super Admin can create, modify, change status, or delete secondary admins
-  const isSuper = !session || session.isMaster === true || session.role === 'super_admin' || session.type === 'super_admin';
-  if (session && !isSuper) {
-    appendPlatformAuditLog({
-      adminId: session.id || 'unknown',
-      adminName: session.fullName || 'أدمن غير مصرح',
-      adminRole: 'secondary_admin',
-      action: 'محاولة تعديل صلاحيات أو حسابات إدارية',
-      actionKey: 'permission_change',
-      targetItem: 'قسم إضافة وإدارة الأدمن',
-      result: 'failed',
-      details: 'مرفوض أمنياً: محاولة من أدمن درجة ثانية للوصول إلى إدارة الأدمن',
-    });
-
-    sendJson(res, 403, {
-      success: false,
-      error: 'مرفوض أمنياً (403 Forbidden): فقط الأدمين الرئيسي (Super Admin) يملك صلاحية إدارة الأدمن المساعدين وصلاحياتهم.',
-    });
+  // Strictly only verified Master Super Admin can create, modify, change status, or delete secondary admins
+  const masterCaller = requireMasterSuperAdmin(req, res);
+  if (!masterCaller) {
     return true;
   }
+  const session = {
+    id: masterCaller.subjectId,
+    fullName: masterCaller.displayName,
+  };
 
   const db = loadPlatformSubAdminsDatabase();
 
@@ -474,22 +418,20 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         return true;
       }
       if (!phone || phone.length < 8) {
-        sendJson(res, 400, { success: false, error: 'رقم الهاتف غير صالح أو غير مكتمل.' });
+        sendJson(res, 400, { success: false, error: 'رقم الهاتف غير صالح أو غير مكتمل.' }, req);
         return true;
       }
       if (!password || password.length < 4) {
-        sendJson(res, 400, { success: false, error: 'كلمة المرور يجب أن لا تقل عن 4 خانات.' });
+        sendJson(res, 400, { success: false, error: 'كلمة المرور يجب أن لا تقل عن 4 خانات.' }, req);
         return true;
       }
 
-      // Check duplicate phone
       const existing = db.subAdmins.find((a) => a.phone.replace(/[\s\-\.\(\)]/g, '') === phone);
       if (existing) {
-        sendJson(res, 400, { success: false, error: 'يوجد بالفعل أدمن مساعد مسجل بهذا الرقم في المنصة.' });
+        sendJson(res, 400, { success: false, error: 'يوجد بالفعل أدمن مساعد مسجل بهذا الرقم في المنصة.' }, req);
         return true;
       }
 
-      // Build permissions
       const perms = createDefaultPlatformPermissions(false);
       for (const key of ALL_PLATFORM_PERMISSION_KEYS) {
         if (rawPerms[key] === true) {
@@ -497,8 +439,8 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         }
       }
 
-      const salt = generateSalt(16);
-      const passwordHash = hashPasswordSync(password, salt);
+      const { hash: passwordHash, salt } = hashPasswordScrypt(password);
+      const nowIso = new Date().toISOString();
 
       const newAdmin: PlatformSubAdmin = {
         id: `platform-subadmin-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -507,20 +449,19 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         passwordHash,
         passwordSalt: salt,
         status,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
         role: 'secondary_admin',
         notes,
         permissions: perms,
       };
 
       db.subAdmins = [newAdmin, ...db.subAdmins];
-      db.lastUpdated = new Date().toISOString();
+      db.lastUpdated = nowIso;
       savePlatformSubAdminsDatabase(db);
 
-      // Log creation
       appendPlatformAuditLog({
-        adminId: session?.id || 'super-admin',
-        adminName: session?.fullName || 'Super Admin',
+        adminId: session.id,
+        adminName: session.fullName,
         adminRole: 'super_admin',
         action: 'إنشاء أدمن مساعد جديد',
         actionKey: 'admin_create',
@@ -529,16 +470,15 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         details: `تم إنشاء حساب أدمن مساعد جديد بحالة ${status === 'active' ? 'نشط' : 'غير نشط'} ومنحه صلاحيات مخصصة.`,
       });
 
-      const { passwordHash: _ph, passwordSalt: _ps, ...safeResult } = newAdmin;
       sendJson(res, 201, {
         success: true,
         message: `تم إنشاء حساب الأدمن المساعد «${fullName}» بنجاح.`,
-        subAdmin: safeResult,
-        subAdmins: db.subAdmins.map(({ passwordHash, passwordSalt, ...rest }) => rest),
-      });
+        subAdmin: stripSecretsDeep(newAdmin),
+        subAdmins: stripSecretsDeep(db.subAdmins),
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في إنشاء حساب الأدمن' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في إنشاء حساب الأدمن' }, req);
       return true;
     }
   }
@@ -549,7 +489,7 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
     const adminId = decodeURIComponent(parts[3] || '').trim();
 
     if (!adminId) {
-      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' });
+      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' }, req);
       return true;
     }
 
@@ -559,18 +499,20 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
 
       const target = db.subAdmins.find((a) => a.id === adminId);
       if (!target) {
-        sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن المحدد.' });
+        sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن المحدد.' }, req);
         return true;
       }
 
+      const nowIso = new Date().toISOString();
       target.status = newStatus;
-      target.updatedAt = new Date().toISOString();
-      db.lastUpdated = new Date().toISOString();
+      target.updatedAt = nowIso;
+      (target as any).credentialsUpdatedAt = nowIso;
+      db.lastUpdated = nowIso;
       savePlatformSubAdminsDatabase(db);
 
       appendPlatformAuditLog({
-        adminId: session?.id || 'super-admin',
-        adminName: session?.fullName || 'Super Admin',
+        adminId: session.id,
+        adminName: session.fullName,
         adminRole: 'super_admin',
         action: newStatus === 'active' ? 'تفعيل حساب أدمن' : 'تعطيل حساب أدمن',
         actionKey: 'admin_status',
@@ -583,11 +525,11 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         success: true,
         message: newStatus === 'active' ? `تم تفعيل حساب «${target.fullName}» بنجاح.` : `تم تعطيل حساب «${target.fullName}» بنجاح.`,
         status: newStatus,
-        subAdmins: db.subAdmins.map(({ passwordHash, passwordSalt, ...rest }) => rest),
-      });
+        subAdmins: stripSecretsDeep(db.subAdmins),
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تعديل حالة الأدمن' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تعديل حالة الأدمن' }, req);
       return true;
     }
   }
@@ -598,7 +540,7 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
     const adminId = decodeURIComponent(parts[3] || '').trim();
 
     if (!adminId) {
-      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' });
+      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' }, req);
       return true;
     }
 
@@ -608,7 +550,7 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
 
       const target = db.subAdmins.find((a) => a.id === adminId);
       if (!target) {
-        sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن المحدد.' });
+        sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن المحدد.' }, req);
         return true;
       }
 
@@ -619,15 +561,16 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         }
       }
 
+      const nowIso = new Date().toISOString();
       target.permissions = updatedPerms;
-      target.updatedAt = new Date().toISOString();
-      db.lastUpdated = new Date().toISOString();
+      target.updatedAt = nowIso;
+      db.lastUpdated = nowIso;
       savePlatformSubAdminsDatabase(db);
 
       const activeCount = Object.values(updatedPerms).filter(Boolean).length;
       appendPlatformAuditLog({
-        adminId: session?.id || 'super-admin',
-        adminName: session?.fullName || 'Super Admin',
+        adminId: session.id,
+        adminName: session.fullName,
         adminRole: 'super_admin',
         action: 'تعديل صلاحيات الأدمن',
         actionKey: 'permission_change',
@@ -640,11 +583,11 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         success: true,
         message: `تم تحديث صلاحيات الأدمن «${target.fullName}» في قاعدة البيانات بنجاح.`,
         permissions: updatedPerms,
-        subAdmins: db.subAdmins.map(({ passwordHash, passwordSalt, ...rest }) => rest),
-      });
+        subAdmins: stripSecretsDeep(db.subAdmins),
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تعديل الصلاحيات' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تعديل الصلاحيات' }, req);
       return true;
     }
   }
@@ -653,7 +596,7 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
   if (req.method === 'PUT') {
     const urlId = pathname.replace('/api/platform-subadmins', '').replace(/^\//, '').split('/')[0];
     if (!urlId) {
-      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' });
+      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' }, req);
       return true;
     }
 
@@ -661,32 +604,35 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
       const body = await readBody(req);
       const target = db.subAdmins.find((a) => a.id === urlId);
       if (!target) {
-        sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن لتعديله.' });
+        sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن لتعديله.' }, req);
         return true;
       }
 
+      const nowIso = new Date().toISOString();
       if (body.fullName) target.fullName = body.fullName.trim();
       if (body.phone) {
         const cleanPhone = body.phone.trim().replace(/[\s\-\.\(\)]/g, '');
-        // Ensure no duplicate phone
         const conflict = db.subAdmins.find((a) => a.id !== urlId && a.phone.replace(/[\s\-\.\(\)]/g, '') === cleanPhone);
         if (conflict) {
-          sendJson(res, 400, { success: false, error: 'رقم الهاتف مستخدم مسبقاً لحساب أدمن آخر.' });
+          sendJson(res, 400, { success: false, error: 'رقم الهاتف مستخدم مسبقاً لحساب أدمن آخر.' }, req);
           return true;
         }
         target.phone = cleanPhone;
       }
       if (body.notes !== undefined) target.notes = body.notes.trim();
-      if (body.status === 'active' || body.status === 'inactive') target.status = body.status;
-
-      // Update password if provided
-      if (body.password && body.password.trim().length >= 4) {
-        const newSalt = generateSalt(16);
-        target.passwordSalt = newSalt;
-        target.passwordHash = hashPasswordSync(body.password.trim(), newSalt);
+      if (body.status === 'active' || body.status === 'inactive') {
+        target.status = body.status;
+        (target as any).credentialsUpdatedAt = nowIso;
       }
 
-      // Update permissions if provided
+      if (body.password && body.password.trim().length >= 4) {
+        const hashed = hashPasswordScrypt(body.password.trim());
+        target.passwordSalt = hashed.salt;
+        target.passwordHash = hashed.hash;
+        delete (target as any).plainPassword;
+        (target as any).credentialsUpdatedAt = nowIso;
+      }
+
       if (body.permissions && typeof body.permissions === 'object') {
         const updatedPerms = { ...target.permissions };
         for (const key of ALL_PLATFORM_PERMISSION_KEYS) {
@@ -697,13 +643,13 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
         target.permissions = updatedPerms;
       }
 
-      target.updatedAt = new Date().toISOString();
-      db.lastUpdated = new Date().toISOString();
+      target.updatedAt = nowIso;
+      db.lastUpdated = nowIso;
       savePlatformSubAdminsDatabase(db);
 
       appendPlatformAuditLog({
-        adminId: session?.id || 'super-admin',
-        adminName: session?.fullName || 'Super Admin',
+        adminId: session.id,
+        adminName: session.fullName,
         adminRole: 'super_admin',
         action: 'تعديل بيانات أدمن مساعد',
         actionKey: 'admin_edit',
@@ -715,12 +661,12 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
       sendJson(res, 200, {
         success: true,
         message: `تم تحديث بيانات الأدمن «${target.fullName}» بنجاح.`,
-        subAdmin: { ...target, passwordHash: undefined, passwordSalt: undefined },
-        subAdmins: db.subAdmins.map(({ passwordHash, passwordSalt, ...rest }) => rest),
-      });
+        subAdmin: stripSecretsDeep(target),
+        subAdmins: stripSecretsDeep(db.subAdmins),
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تحديث بيانات الأدمن' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تحديث بيانات الأدمن' }, req);
       return true;
     }
   }
@@ -729,19 +675,18 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
   if (req.method === 'DELETE') {
     const urlId = pathname.replace('/api/platform-subadmins', '').replace(/^\//, '').split('/')[0];
     if (!urlId) {
-      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' });
+      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' }, req);
       return true;
     }
 
-    // Never allow deleting Super Admin
     if (urlId === 'super_admin' || urlId === 'main_admin' || urlId.startsWith('super-')) {
-      sendJson(res, 403, { success: false, error: 'محظور أمنياً: لا يمكن حذف حساب الأدمين الرئيسي نهائياً.' });
+      sendJson(res, 403, { success: false, error: 'محظور أمنياً: لا يمكن حذف حساب الأدمين الرئيسي نهائياً.' }, req);
       return true;
     }
 
     const target = db.subAdmins.find((a) => a.id === urlId);
     if (!target) {
-      sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن المراد حذفه.' });
+      sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن المراد حذفه.' }, req);
       return true;
     }
 
@@ -750,8 +695,8 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
     savePlatformSubAdminsDatabase(db);
 
     appendPlatformAuditLog({
-      adminId: session?.id || 'super-admin',
-      adminName: session?.fullName || 'Super Admin',
+      adminId: session.id,
+      adminName: session.fullName,
       adminRole: 'super_admin',
       action: 'حذف حساب أدمن مساعد',
       actionKey: 'admin_delete',
@@ -763,8 +708,8 @@ export async function handlePlatformSubAdminsApi(req: IncomingMessage, res: Serv
     sendJson(res, 200, {
       success: true,
       message: `تم حذف حساب الأدمن «${target.fullName}» نهائياً من قاعدة البيانات.`,
-      subAdmins: db.subAdmins.map(({ passwordHash, passwordSalt, ...rest }) => rest),
-    });
+      subAdmins: stripSecretsDeep(db.subAdmins),
+    }, req);
     return true;
   }
 

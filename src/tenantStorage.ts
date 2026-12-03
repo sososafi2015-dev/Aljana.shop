@@ -46,7 +46,7 @@ import { campaignsApi } from './api/campaignsApi';
 import { db } from './firebase';
 import { doc, setDoc } from 'firebase/firestore';
 import { ensurePermanentImageUrl } from './api/imageApi';
-import { setTenantAuthToken, clearMasterAuthToken } from './authSessionClient';
+import { setTenantAuthToken, clearMasterAuthToken, getMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
 import { getCurrencyForCountry, resolveCountryIsoCode } from './utils/currencyEngine';
 import { getDefaultLanguageForCountry, hasArabicText } from './utils/languageEngine';
 
@@ -342,8 +342,9 @@ export const defaultOwners: AssociationOwner[] = [
     username: 'nour2024',
     fullName: 'أحمد المنصوري',
     phone: '0661000001',
-    passwordHash: '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918', // 'admin123'
-    passwordSalt: 'nour_salt_123',
+    passwordHash: '',
+    passwordSalt: '',
+    hasCustomPassword: false,
     tenantId: MASTER_TEMPLATE_TENANT_ID,
     status: 'active',
     createdAt: '2024-01-01T00:00:00.000Z',
@@ -353,8 +354,9 @@ export const defaultOwners: AssociationOwner[] = [
     username: 'amal2024',
     fullName: 'خديجة العلمي',
     phone: '0662000002',
-    passwordHash: '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918',
-    passwordSalt: 'amal_salt_123',
+    passwordHash: '',
+    passwordSalt: '',
+    hasCustomPassword: false,
     tenantId: 'tenant_amal',
     status: 'active',
     createdAt: '2024-03-15T10:30:00.000Z',
@@ -364,8 +366,9 @@ export const defaultOwners: AssociationOwner[] = [
     username: 'borj2024',
     fullName: 'مسؤول جمعية برج الناضور',
     phone: '0661000101',
-    passwordHash: '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918',
-    passwordSalt: 'borj_nador_salt',
+    passwordHash: '',
+    passwordSalt: '',
+    hasCustomPassword: false,
     tenantId: 'tenant_borj_nador',
     status: 'active',
     createdAt: '2026-10-19T18:00:00.000Z',
@@ -375,8 +378,9 @@ export const defaultOwners: AssociationOwner[] = [
     username: 'istithmar24',
     fullName: 'مسؤول جمعية الاستثمار',
     phone: '0661000202',
-    passwordHash: '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918',
-    passwordSalt: 'al_istithmar_salt',
+    passwordHash: '',
+    passwordSalt: '',
+    hasCustomPassword: false,
     tenantId: 'tenant_al_istithmar',
     status: 'active',
     createdAt: '2026-10-19T18:10:00.000Z',
@@ -518,15 +522,21 @@ export function saveAllTenants(tenants: AssociationTenant[]): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: tenants }));
   }
-  // Push to server API asynchronously (non-destructive merge on server)
+  // Push to server API asynchronously (Master Admin only; non-destructive merge on server)
   try {
-    const owners = loadData<AssociationOwner[]>(TENANT_STORAGE_KEYS.ALL_OWNERS, defaultOwners);
-    const deletedTenantIds = Array.from(getDeletedTenantIds());
-    fetch('/api/tenants/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tenants, owners, deletedTenantIds }),
-    }).catch(() => {});
+    const masterTok = getMasterAuthToken();
+    if (masterTok) {
+      const owners = loadData<AssociationOwner[]>(TENANT_STORAGE_KEYS.ALL_OWNERS, defaultOwners);
+      const deletedTenantIds = Array.from(getDeletedTenantIds());
+      fetch('/api/tenants/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterTok}`,
+        },
+        body: JSON.stringify({ tenants, owners, deletedTenantIds }),
+      }).catch(() => {});
+    }
   } catch {}
 }
 
@@ -575,9 +585,25 @@ export async function syncTenantsFromBackend(force = false): Promise<Association
   try {
     const deletedIds = getDeletedTenantIds();
     const q = force ? `?force=true&_t=${Date.now()}` : `?_t=${Date.now()}`;
+    const masterTok = getMasterAuthToken();
+    const activeTenant = getActiveTenantId();
+    const tenantTok = masterTok || getEffectiveAuthTokenForTenant(activeTenant);
+    const tenantHeaders: Record<string, string> = {};
+    if (tenantTok) {
+      tenantHeaders['Authorization'] = `Bearer ${tenantTok}`;
+    }
+    if (activeTenant && activeTenant !== 'portal') {
+      tenantHeaders['x-tenant-id'] = activeTenant;
+    }
+
     const [tenantsRes, ownersRes] = await Promise.all([
-      fetch(`/api/tenants${q}`, { cache: 'no-store' }),
-      fetch('/api/tenants/owners', { cache: 'no-store' }).catch(() => null),
+      fetch(`/api/tenants${q}`, { cache: 'no-store', headers: tenantHeaders }),
+      masterTok
+        ? fetch('/api/tenants/owners', {
+            cache: 'no-store',
+            headers: { 'Authorization': `Bearer ${masterTok}` },
+          }).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     if (tenantsRes.ok) {
@@ -686,11 +712,14 @@ export async function syncTenantsFromBackend(force = false): Promise<Association
               }
             }
 
-        // If local had any tenants not yet on the server, push the merged state back to the server immediately
-        if (localHadUnsyncedTenants) {
+        // If local had any tenants not yet on the server, push the merged state back to the server (Master Admin only)
+        if (localHadUnsyncedTenants && masterTok) {
           fetch('/api/tenants/sync', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${masterTok}`,
+            },
             body: JSON.stringify({
               tenants: mergedTenants,
               owners: mergedOwners,
@@ -997,14 +1026,14 @@ export function getAllOwners(): AssociationOwner[] {
     }
 
     if (!existingOwner && (t.ownerPhone || t.ownerName || t.ownerUsername)) {
-      const salt = generateSalt(16);
       uniqueOwnersMap.set(existingOwnerId, {
         id: existingOwnerId,
         ...(t.ownerUsername ? { username: t.ownerUsername } : {}),
         fullName: t.ownerName || 'مدير الجمعية',
         phone: t.ownerPhone || '',
-        passwordHash: hashPasswordSync('admin123', salt),
-        passwordSalt: salt,
+        passwordHash: '',
+        passwordSalt: '',
+        hasCustomPassword: false,
         tenantId: t.id,
         status: 'active',
         createdAt: t.createdAt || new Date().toISOString(),
@@ -1025,13 +1054,19 @@ export function getAllOwners(): AssociationOwner[] {
 export function saveAllOwners(owners: AssociationOwner[]): void {
   saveData(TENANT_STORAGE_KEYS.ALL_OWNERS, owners);
   try {
-    const tenants = loadData<AssociationTenant[]>(TENANT_STORAGE_KEYS.ALL_TENANTS, defaultTenants);
-    const deletedTenantIds = Array.from(getDeletedTenantIds());
-    fetch('/api/tenants/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tenants, owners, deletedTenantIds }),
-    }).catch(() => {});
+    const masterTok = getMasterAuthToken();
+    if (masterTok) {
+      const tenants = loadData<AssociationTenant[]>(TENANT_STORAGE_KEYS.ALL_TENANTS, defaultTenants);
+      const deletedTenantIds = Array.from(getDeletedTenantIds());
+      fetch('/api/tenants/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterTok}`,
+        },
+        body: JSON.stringify({ tenants, owners, deletedTenantIds }),
+      }).catch(() => {});
+    }
   } catch {}
 }
 
@@ -1331,8 +1366,8 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
   // 6. Set active tenant
   setActiveTenantId(newTenantId);
 
-  // Sync to backend sequentially: POST /api/tenants FIRST (hashes password with scrypt and writes Cloud Firestore tenants/{id}),
-  // then POST /api/settings so settings never race against or overwrite the newly hashed credentials.
+  // Sync to backend sequentially: POST /api/tenants FIRST (hashes password with scrypt and returns signed authToken),
+  // then persist settings, cloned activities, and cloned polls with Authorization Bearer token.
   try {
     fetch('/api/tenants', {
       method: 'POST',
@@ -1351,54 +1386,46 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
         if (createdJson?.authToken) {
           setTenantAuthToken(newTenantId, createdJson.authToken);
         }
+        const resolvedToken = createdJson?.authToken || getEffectiveAuthTokenForTenant(newTenantId);
+        const authHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'x-tenant-id': newTenantId,
+          ...(resolvedToken ? { 'Authorization': `Bearer ${resolvedToken}` } : {}),
+        };
         saveBoardMembers(initialBoard, newTenantId, true).catch(() => {});
-        return fetch(`/api/settings?tenantId=${encodeURIComponent(newTenantId)}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-tenant-id': newTenantId,
-          },
-          body: JSON.stringify({
-            settings: freshSettings,
-            lastUpdated: new Date().toISOString(),
-          }),
-        });
+        await Promise.all([
+          fetch(`/api/settings?tenantId=${encodeURIComponent(newTenantId)}`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              settings: freshSettings,
+              lastUpdated: new Date().toISOString(),
+            }),
+          }).catch(() => {}),
+          fetch(`/api/activities/sync?tenantId=${encodeURIComponent(newTenantId)}`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              activities: clonedActivities,
+              tenantId: newTenantId,
+            }),
+          }).catch(() => {}),
+          fetch(`/api/polls/sync?tenantId=${encodeURIComponent(newTenantId)}`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              polls: clonedPolls,
+              tenantId: newTenantId,
+            }),
+          }).catch(() => {}),
+        ]);
       })
       .catch(() => {});
-  } catch {}
-
-  try {
-    fetch(`/api/activities/sync?tenantId=${encodeURIComponent(newTenantId)}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': newTenantId,
-      },
-      body: JSON.stringify({
-        activities: clonedActivities,
-        tenantId: newTenantId,
-      }),
-    }).catch(() => {});
   } catch {}
 
   // Sync cloned activities permanently to Cloud Firestore
   try {
     firestoreSyncService.syncActivitiesToFirestore(newTenantId, clonedActivities).catch(console.warn);
-  } catch {}
-
-  // Sync cloned polls & resolutions permanently to backend database and Cloud Firestore
-  try {
-    fetch(`/api/polls/sync?tenantId=${encodeURIComponent(newTenantId)}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': newTenantId,
-      },
-      body: JSON.stringify({
-        polls: clonedPolls,
-        tenantId: newTenantId,
-      }),
-    }).catch(() => {});
   } catch {}
 
   try {
@@ -1543,9 +1570,15 @@ export function toggleTenantStatus(tenantId: string): AssociationTenant | null {
 
   saveAllTenants(tenants);
 
-  // Sync with backend API
+  // Sync with backend API (Master Admin only)
   try {
-    fetch(`/api/tenants/${tenantId}/toggle-status`, { method: 'POST' }).catch(() => {});
+    const masterTok = getMasterAuthToken();
+    if (masterTok) {
+      fetch(`/api/tenants/${tenantId}/toggle-status`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${masterTok}` },
+      }).catch(() => {});
+    }
   } catch {}
 
   return tenants[index];
@@ -1568,13 +1601,19 @@ export function setTenantStatus(tenantId: string, newStatus: AssociationStatus):
 
   saveAllTenants(tenants);
 
-  // Sync with backend API
+  // Sync with backend API (Master Admin only)
   try {
-    fetch(`/api/tenants/${tenantId}/toggle-status`, { 
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: newStatus }),
-    }).catch(() => {});
+    const masterTok = getMasterAuthToken();
+    if (masterTok) {
+      fetch(`/api/tenants/${tenantId}/toggle-status`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterTok}`,
+        },
+        body: JSON.stringify({ status: newStatus }),
+      }).catch(() => {});
+    }
   } catch {}
 
   // Persist status change directly to Cloud Firestore
@@ -1647,16 +1686,18 @@ export function deleteTenant(tenantId: string): boolean {
     window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: getAllTenants() }));
   }
 
-  // 5. Sync deletion with backend database
+  // 5. Sync deletion with backend database (Master Admin Bearer token)
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (masterSession) {
-      headers['x-admin-session'] = encodeURIComponent(JSON.stringify(masterSession));
+    const masterTok = getMasterAuthToken();
+    if (masterTok) {
+      fetch(`/api/tenants/${encodeURIComponent(tenantId)}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterTok}`,
+        },
+      }).catch(() => {});
     }
-    fetch(`/api/tenants/${encodeURIComponent(tenantId)}`, {
-      method: 'DELETE',
-      headers,
-    }).catch(() => {});
   } catch {}
 
   return true;
@@ -1710,15 +1751,16 @@ export async function deleteTenantFromDatabase(
 
   // 2. Execute DELETE on backend database and sync state
   try {
+    const masterTok = getMasterAuthToken();
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (masterSession) {
-      headers['x-admin-session'] = encodeURIComponent(JSON.stringify(masterSession));
+    if (masterTok) {
+      headers['Authorization'] = `Bearer ${masterTok}`;
     }
     const res = await fetch(`/api/tenants/${encodeURIComponent(tenantId)}`, {
       method: 'DELETE',
       headers,
     });
-    if (res.status === 403) {
+    if (res.status === 401 || res.status === 403) {
       const errData = await res.json().catch(() => ({}));
       return {
         success: false,
@@ -1780,9 +1822,15 @@ export async function updateTenantDetailsPermanent(
     };
 
     // 2. Persist to server backend database via PUT /api/tenants/:id
+    const authToken = getMasterAuthToken() || getEffectiveAuthTokenForTenant(tenantId);
+    const putHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-tenant-id': tenantId,
+      ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {}),
+    };
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: putHeaders,
       body: JSON.stringify(cleanedUpdates),
     });
 
@@ -2004,14 +2052,21 @@ export function resetOwnerPassword(
 
   // Persist permanently to backend owners_database.json
   try {
+    const resolvedTid = tenantId || (index !== -1 ? owners[index].tenantId : undefined);
+    const authToken = getMasterAuthToken() || getEffectiveAuthTokenForTenant(resolvedTid);
+    const resetHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(resolvedTid ? { 'x-tenant-id': resolvedTid } : {}),
+      ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {}),
+    };
     fetch('/api/tenants/reset-password', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: resetHeaders,
       body: JSON.stringify({
         identifier: ownerPhone,
         phone: ownerPhone,
         ownerId: ownerId || (index !== -1 ? owners[index].id : undefined),
-        tenantId: tenantId || (index !== -1 ? owners[index].tenantId : undefined),
+        tenantId: resolvedTid,
         newPassword,
       }),
     }).catch(() => {});
@@ -2291,6 +2346,7 @@ export async function lookupPlatformAccount(identifier: string): Promise<{
   ownerName?: string;
   tenantId?: string;
   city?: string;
+  requiresCurrentPasswordOrSupport?: boolean;
   error?: string;
 }> {
   const cleanId = identifier.trim();
@@ -2311,6 +2367,7 @@ export async function lookupPlatformAccount(identifier: string): Promise<{
           ownerName: data.ownerName,
           tenantId: data.tenantId,
           city: data.city,
+          requiresCurrentPasswordOrSupport: data.requiresCurrentPasswordOrSupport,
         };
       }
     }
@@ -2374,29 +2431,43 @@ export async function lookupPlatformAccount(identifier: string): Promise<{
  */
 export async function resetPlatformOwnerPassword(
   identifier: string,
-  newPassword: string
+  newPassword: string,
+  currentPassword?: string
 ): Promise<{ success: boolean; message: string; error?: string; tenantId?: string }> {
   const cleanId = identifier.trim();
   const cleanPass = newPassword.trim();
+  const cleanCurrent = (currentPassword || '').trim();
 
-  if (!cleanId || !cleanPass || cleanPass.length < 4) {
-    return { success: false, message: '', error: 'يرجى إدخال كلمة مرور مكونة من 4 خانات على الأقل.' };
+  if (!cleanId || !cleanPass || cleanPass.length < 6) {
+    return { success: false, message: '', error: 'يرجى إدخال كلمة مرور مكونة من 6 خانات على الأقل.' };
   }
 
   try {
+    const authToken = getMasterAuthToken() || getEffectiveAuthTokenForTenant(getActiveTenantId());
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {}),
+    };
     const res = await fetch('/api/tenants/reset-password', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier: cleanId, newPassword: cleanPass }),
+      headers,
+      body: JSON.stringify({
+        identifier: cleanId,
+        newPassword: cleanPass,
+        ...(cleanCurrent ? { currentPassword: cleanCurrent } : {}),
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.success) {
+      if (data.authToken && data.tenantId) {
+        setTenantAuthToken(data.tenantId, data.authToken);
+      }
       return { success: true, message: data.message || 'تم تحديث كلمة المرور بنجاح.', tenantId: data.tenantId };
     }
     return {
       success: false,
       message: '',
-      error: data.error || 'تعذر العثور على الحساب لتحديث كلمة المرور.',
+      error: data.error || 'تعذر التحقق أو تحديث كلمة المرور.',
     };
   } catch {
     return {
@@ -2450,11 +2521,18 @@ export function updateTenantLegalDocumentStatus(
 
   // Sync to backend if possible
   try {
-    fetch(`/api/tenants/${encodeURIComponent(tenantId)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(tenant),
-    }).catch(() => {});
+    const authToken = getMasterAuthToken() || getEffectiveAuthTokenForTenant(tenantId);
+    if (authToken) {
+      fetch(`/api/tenants/${encodeURIComponent(tenantId)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${authToken}`,
+          'x-tenant-id': tenantId,
+        },
+        body: JSON.stringify(tenant),
+      }).catch(() => {});
+    }
   } catch {}
 
   return tenant;

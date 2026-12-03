@@ -198,7 +198,7 @@ import {
   setMasterAdminSession,
   authenticatePlatformAccount
 } from './tenantStorage';
-import { clearTenantAuthToken, clearMasterAuthToken } from './authSessionClient';
+import { clearTenantAuthToken, clearMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
 import { syncPaymentsFromBackend } from './paymentStorage';
 import { AssociationTenant } from './types';
 import { useAssociationSectionsConfig } from './associationSectionsStorage';
@@ -210,6 +210,7 @@ import {
   getLocalizedAssociationTagline,
   getLocalizedCityName,
   getLocalizedCountryName,
+  getLocalizedText,
 } from './utils/languageEngine';
 
 export default function App() {
@@ -291,6 +292,16 @@ export default function App() {
   });
 
   const [isTenantsSynced, setIsTenantsSynced] = useState(false);
+  const [highlightedCampaignId, setHighlightedCampaignId] = useState<string | null>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        const campId = params.get('campaignId');
+        return campId ? campId.trim() : null;
+      }
+    } catch {}
+    return null;
+  });
 
   // Listen to tenant and payment changes across tabs/modals for instant reactivity
   useEffect(() => {
@@ -1423,6 +1434,7 @@ export default function App() {
     setIsMasterAdminOpen(false);
     setIsMemberAuthOpen(false);
     setIsMemberRegistrationOpen(false);
+    setHighlightedCampaignId(null);
 
     if (newTenantId === 'portal') {
       setLoggedInMember(null);
@@ -1721,6 +1733,64 @@ export default function App() {
       } catch {}
     }
   }, []);
+
+  // Support direct shared campaign URL deep linking (?tenant=...&campaignId=...)
+  useEffect(() => {
+    if (!highlightedCampaignId || !activeTenantId || activeTenantId === 'portal') return;
+    if (activeTab !== 'home') {
+      setActiveTab('home');
+      return;
+    }
+
+    const targetCamp = campaigns.find((c) => c.id === highlightedCampaignId);
+    if (targetCamp && typeof document !== 'undefined') {
+      const assocName = getLocalizedAssociationName(settings, lang) || settings.name || '';
+      const campTitle = getLocalizedText(lang, targetCamp.title, (targetCamp as any).titleFr, (targetCamp as any).titleEn);
+      document.title = assocName ? `${campTitle} — ${assocName}` : campTitle;
+      const updateMeta = (selector: string, content: string) => {
+        if (!content) return;
+        const el = document.querySelector(selector);
+        if (el) el.setAttribute('content', content);
+      };
+      updateMeta('meta[property="og:title"]', campTitle);
+      updateMeta('meta[property="og:description"]', getLocalizedText(lang, targetCamp.description, (targetCamp as any).descriptionFr, (targetCamp as any).descriptionEn));
+      if (targetCamp.coverImage && !targetCamp.coverImage.startsWith('data:')) {
+        updateMeta('meta[property="og:image"]', targetCamp.coverImage);
+      }
+    }
+
+    let attempts = 0;
+    let clearTimer: ReturnType<typeof setTimeout> | null = null;
+    const tryScroll = () => {
+      const cardEl = document.getElementById(`campaign-card-${highlightedCampaignId}`);
+      if (cardEl) {
+        cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        clearTimer = setTimeout(() => {
+          setHighlightedCampaignId((prev) => (prev === highlightedCampaignId ? null : prev));
+        }, 6000);
+        return true;
+      }
+      return false;
+    };
+
+    if (tryScroll()) {
+      return () => {
+        if (clearTimer) clearTimeout(clearTimer);
+      };
+    }
+
+    const interval = setInterval(() => {
+      attempts += 1;
+      if (tryScroll() || attempts >= 15) {
+        clearInterval(interval);
+      }
+    }, 250);
+
+    return () => {
+      clearInterval(interval);
+      if (clearTimer) clearTimeout(clearTimer);
+    };
+  }, [highlightedCampaignId, activeTenantId, activeTab, campaigns.length]);
 
   const handleSwitchToTenantFromMasterAdmin = (tenantId: string, openAdminPanel?: boolean) => {
     setReturnToDonations(false);
@@ -3900,11 +3970,13 @@ export default function App() {
     savePolls(updated, activeTenantId);
     setPolls(updated);
     const cleanTenant = !activeTenantId || activeTenantId === 'portal' ? 'tenant_nour' : activeTenantId;
+    const authToken = getEffectiveAuthTokenForTenant(cleanTenant);
     fetch(`/api/polls/sync?tenantId=${encodeURIComponent(cleanTenant)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-tenant-id': cleanTenant,
+        ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {}),
       },
       body: JSON.stringify({ polls: updated }),
     }).catch(console.warn);
@@ -4932,6 +5004,7 @@ export default function App() {
             onOpenDonationModal={(campaign) => setDonationModalCampaign(campaign)}
             uiElements={uiElements}
             canViewBoardMembers={canAccessBoardMembers}
+            highlightedCampaignId={highlightedCampaignId}
           />
         )}
 

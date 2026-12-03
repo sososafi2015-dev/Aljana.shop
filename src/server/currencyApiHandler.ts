@@ -7,6 +7,7 @@ import {
   getCurrencyByCode,
 } from '../utils/currencyEngine';
 import { DATA_DIR, ensureStorageDirectories, readJsonFileSync, writeJsonFileAtomicSync } from './storageEngine';
+import { applyCorsAndSecurityHeaders, sendSecureJson, enforceRateLimit } from './securityMiddleware';
 
 const RATES_CACHE_FILE = path.join(DATA_DIR, 'currency_rates_cache.json');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -147,10 +148,8 @@ export async function getExchangeRatesPayload(forceRefresh = false): Promise<Cac
   return inflightRefresh;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any): void {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage): void {
+  sendSecureJson(req, res, statusCode, data);
 }
 
 export async function handleCurrencyApi(
@@ -162,20 +161,35 @@ export async function handleCurrencyApi(
     return false;
   }
 
+  if (req.method === 'OPTIONS') {
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
+    res.statusCode = 204;
+    res.end();
+    return true;
+  }
+
   const urlObj = new URL(fullUrl, 'http://localhost:3000');
   const pathname = urlObj.pathname;
   const method = (req.method || 'GET').toUpperCase();
 
   if (method === 'GET' && pathname === '/api/currency/rates') {
     const force = urlObj.searchParams.get('force') === 'true';
+    if (force && !enforceRateLimit(req, res, 'currency_force_refresh', 10, 5 * 60 * 1000)) {
+      return true;
+    }
     const payload = await getExchangeRatesPayload(force);
-    sendJson(res, 200, {
-      success: true,
-      base: payload.base,
-      rates: payload.rates,
-      updatedAt: payload.updatedAt,
-      source: payload.source,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        base: payload.base,
+        rates: payload.rates,
+        updatedAt: payload.updatedAt,
+        source: payload.source,
+      },
+      req
+    );
     return true;
   }
 
@@ -185,10 +199,15 @@ export async function handleCurrencyApi(
     const toRaw = (urlObj.searchParams.get('to') || 'MAD').trim().toUpperCase();
 
     if (!Number.isFinite(rawAmount) || rawAmount < 0 || rawAmount > 1_000_000_000_000) {
-      sendJson(res, 400, {
-        success: false,
-        error: 'يرجى إدخال مبلغ مالي صالح للتحويل.',
-      });
+      sendJson(
+        res,
+        400,
+        {
+          success: false,
+          error: 'يرجى إدخال مبلغ مالي صالح للتحويل.',
+        },
+        req
+      );
       return true;
     }
 
@@ -198,15 +217,20 @@ export async function handleCurrencyApi(
     const converted = convertCurrencyAmount(rawAmount, fromDef.code, toDef.code, payload.rates);
     const unitRate = convertCurrencyAmount(1, fromDef.code, toDef.code, payload.rates);
 
-    sendJson(res, 200, {
-      success: true,
-      amount: rawAmount,
-      from: fromDef.code,
-      to: toDef.code,
-      convertedAmount: Number(converted.toFixed(toDef.decimals)),
-      rate: Number(unitRate.toFixed(6)),
-      updatedAt: payload.updatedAt,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        amount: rawAmount,
+        from: fromDef.code,
+        to: toDef.code,
+        convertedAmount: Number(converted.toFixed(toDef.decimals)),
+        rate: Number(unitRate.toFixed(6)),
+        updatedAt: payload.updatedAt,
+      },
+      req
+    );
     return true;
   }
 

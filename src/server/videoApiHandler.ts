@@ -15,6 +15,15 @@ import {
   persistFileToCloudFirestore,
   restoreFileFromCloudFirestore,
 } from './firebaseServerStorage';
+import {
+  applyCorsAndSecurityHeaders,
+  sendSecureJson,
+  resolveVerifiedCaller,
+  hasTenantSectionPermission,
+  validateSafeUploadedBuffer,
+  resolveContainedPath,
+  type VerifiedCaller,
+} from './securityMiddleware';
 
 export interface StoredVideoRecord {
   id: string;
@@ -39,6 +48,7 @@ export interface StoredVideoRecord {
 }
 
 const REGISTRY_FILE = path.join(DATA_DIR, 'videos_registry.json');
+const SAFE_VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{3,120}$/;
 
 function ensureVideoDirectories() {
   ensureStorageDirectories();
@@ -87,17 +97,53 @@ function getExtensionFromMime(mimeType: string, originalName: string): string {
   return '.mp4';
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'Content-Type, x-video-id, x-file-name, x-mime-type, x-activity-id, x-duration, x-width, x-height, x-resolution, x-thumbnail-saved, x-chunk-index, x-total-chunks, x-file-size, x-tenant-id, x-storage-category, x-storage-path, x-record-id, x-uploaded-by, x-uploaded-by-uid'
-  );
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, data);
+}
+
+function requireVideoManageAuth(req: IncomingMessage, res: ServerResponse): VerifiedCaller | null {
+  const caller = resolveVerifiedCaller(req);
+  if (!caller) {
+    sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول لإدارة ملفات الفيديو.', statusCode: 401 }, req);
+    return null;
+  }
+  if (caller.role === 'master_super_admin' || caller.role === 'admin') {
+    return caller;
+  }
+  if (caller.role === 'platform_sub_admin') {
+    if (
+      caller.platformPermissions?.content_manage ||
+      caller.platformPermissions?.media_manage ||
+      caller.platformPermissions?.associations_manage
+    ) {
+      return caller;
+    }
+  }
+  if (caller.role === 'sub_admin') {
+    if (
+      hasTenantSectionPermission(caller, 'activities', 'canAdd') ||
+      hasTenantSectionPermission(caller, 'activities', 'canEdit') ||
+      hasTenantSectionPermission(caller, 'activities', 'canDelete') ||
+      hasTenantSectionPermission(caller, 'campaigns', 'canAdd') ||
+      hasTenantSectionPermission(caller, 'campaigns', 'canEdit') ||
+      hasTenantSectionPermission(caller, 'campaigns', 'canDelete')
+    ) {
+      return caller;
+    }
+  }
+  sendJson(res, 403, { success: false, error: 'ممنوع: لا تملك صلاحية رفع أو حذف ملفات الفيديو.', statusCode: 403 }, req);
+  return null;
+}
+
+function readHeaderBytes(filePath: string, length = 4096): Buffer {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(length);
+    const bytesRead = fs.readSync(fd, buf, 0, length, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**
@@ -106,10 +152,11 @@ function sendJson(res: ServerResponse, statusCode: number, data: any) {
 function findPhysicalVideoFile(videoId: string): { filePath: string; fileName: string; mimeType: string } | null {
   ensureVideoDirectories();
   const safeId = path.basename(videoId);
+  if (!safeId || safeId.includes('..') || safeId.includes('/') || safeId.includes('\\')) return null;
   for (const ext of ['.mp4', '.webm', '.mov', '.m4v', '.ogv']) {
     const candidate = `${safeId}${ext}`;
-    const fullPath = path.join(VIDEOS_DIR, candidate);
-    if (fs.existsSync(fullPath)) {
+    const fullPath = resolveContainedPath(VIDEOS_DIR, candidate);
+    if (fullPath && fs.existsSync(fullPath)) {
       const mimeType =
         ext === '.webm'
           ? 'video/webm'
@@ -136,35 +183,52 @@ export async function handleVideoApi(
   ensureVideoDirectories();
 
   if (req.method === 'OPTIONS') {
-    sendJson(res, 200, { ok: true });
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
+    res.statusCode = 204;
+    res.end();
     return true;
   }
 
   const cleanPath = url.split('?')[0];
 
-  // 1. POST /api/videos/thumbnail -> Upload Base64 JPEG Thumbnail to disk
+  // 1. POST /api/videos/thumbnail -> Upload Base64 JPEG Thumbnail to disk (Authenticated Admin)
   if (req.method === 'POST' && cleanPath === '/api/videos/thumbnail') {
+    const caller = requireVideoManageAuth(req, res);
+    if (!caller) return true;
+
     try {
       const parsed = await readLargeJsonBody(req, 25 * 1024 * 1024);
-      const { videoId, dataUrl } = parsed;
-      if (!videoId || !dataUrl) {
-        sendJson(res, 400, { success: false, error: 'Missing videoId or dataUrl' });
+      const rawVideoId = String(parsed.videoId || '').trim();
+      const dataUrl = String(parsed.dataUrl || '');
+      if (!rawVideoId || !SAFE_VIDEO_ID_REGEX.test(rawVideoId) || !dataUrl) {
+        sendJson(res, 400, { success: false, error: 'معرف الفيديو أو بيانات الصورة المصغرة غير صالحة.' }, req);
         return true;
       }
 
-      const safeVideoId = path.basename(String(videoId));
-      const base64Match = String(dataUrl).match(/^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/);
-      const base64Data = base64Match ? base64Match[2] : String(dataUrl).split(',')[1];
+      const safeVideoId = rawVideoId;
+      const base64Match = dataUrl.match(/^data:([^;]+);base64,(.+)$/i);
+      const declaredMime = base64Match ? base64Match[1] : 'image/jpeg';
+      const base64Data = base64Match ? base64Match[2] : dataUrl.split(',')[1];
 
       if (!base64Data) {
-        sendJson(res, 400, { success: false, error: 'Invalid base64 image data' });
+        sendJson(res, 400, { success: false, error: 'Invalid base64 image data' }, req);
+        return true;
+      }
+
+      const thumbBuffer = Buffer.from(base64Data, 'base64');
+      const imgCheck = validateSafeUploadedBuffer(thumbBuffer, declaredMime, `${safeVideoId}.jpg`, { allowVideo: false });
+      if (!imgCheck.ok || imgCheck.kind !== 'image') {
+        sendJson(res, 400, { success: false, error: imgCheck.ok ? 'نوع الصورة المصغرة غير مدعوم.' : imgCheck.error }, req);
         return true;
       }
 
       const thumbFileName = `${safeVideoId}.jpg`;
-      const thumbPath = path.join(THUMBNAILS_DIR, thumbFileName);
+      const thumbPath = resolveContainedPath(THUMBNAILS_DIR, thumbFileName);
+      if (!thumbPath) {
+        sendJson(res, 400, { success: false, error: 'مسار الصورة غير صالح.' }, req);
+        return true;
+      }
       const tmpPath = `${thumbPath}.tmp.${process.pid}.${Date.now()}`;
-      const thumbBuffer = Buffer.from(base64Data, 'base64');
       fs.writeFileSync(tmpPath, thumbBuffer);
       fs.renameSync(tmpPath, thumbPath);
 
@@ -178,54 +242,83 @@ export async function handleVideoApi(
         saveVideosRegistry(records);
       }
 
-      // Persist thumbnail in Cloud Firestore for permanent availability
       persistFileToCloudFirestore(thumbBuffer, {
         filename: thumbFileName,
         originalName: thumbFileName,
-        mimeType: 'image/jpeg',
+        mimeType: imgCheck.mime,
         size: thumbBuffer.length,
         url: thumbnailUrl,
         category: 'video_thumbnails',
         recordId: safeVideoId,
+        uploadedBy: caller.displayName,
+        uploadedByUid: caller.subjectId,
       }).catch(() => {});
 
-      sendJson(res, 200, {
-        success: true,
-        thumbnailUrl,
-        thumbnailFileName: thumbFileName,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          thumbnailUrl,
+          thumbnailFileName: thumbFileName,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to save thumbnail' });
+      sendJson(res, 500, { success: false, error: err?.message || 'Failed to save thumbnail' }, req);
       return true;
     }
   }
 
-  // 2. POST /api/videos/upload-chunk -> Chunked upload for large videos (supports up to 2GB total)
+  // 2. POST /api/videos/upload-chunk -> Chunked upload for large videos (Authenticated Admin)
   if (req.method === 'POST' && cleanPath === '/api/videos/upload-chunk') {
+    const caller = requireVideoManageAuth(req, res);
+    if (!caller) return true;
+
     req.setTimeout(15 * 60 * 1000);
     res.setTimeout(15 * 60 * 1000);
 
     try {
       const rawId = String(req.headers['x-video-id'] || '').trim();
-      const videoId = path.basename(rawId || `vid-${Date.now()}`);
+      const videoId = rawId || `vid-${Date.now()}`;
       const chunkIndex = Number(req.headers['x-chunk-index'] ?? 0);
       const totalChunks = Number(req.headers['x-total-chunks'] ?? 1);
 
-      if (!videoId || isNaN(chunkIndex) || chunkIndex < 0) {
-        sendJson(res, 400, { success: false, error: 'بيانات جزء الفيديو غير صالحة' });
+      if (
+        !SAFE_VIDEO_ID_REGEX.test(videoId) ||
+        !Number.isInteger(chunkIndex) ||
+        chunkIndex < 0 ||
+        !Number.isInteger(totalChunks) ||
+        totalChunks < 1 ||
+        totalChunks > 5000 ||
+        chunkIndex >= totalChunks
+      ) {
+        sendJson(res, 400, { success: false, error: 'بيانات جزء الفيديو أو المعرف غير صالحة' }, req);
         return true;
       }
 
-      const videoChunkDir = path.join(CHUNKS_DIR, videoId);
+      const videoChunkDir = resolveContainedPath(CHUNKS_DIR, videoId);
+      if (!videoChunkDir) {
+        sendJson(res, 400, { success: false, error: 'معرف الفيديو غير صالح.' }, req);
+        return true;
+      }
       if (!fs.existsSync(videoChunkDir)) {
         fs.mkdirSync(videoChunkDir, { recursive: true });
       }
 
-      const chunkFilePath = path.join(videoChunkDir, `chunk_${String(chunkIndex).padStart(6, '0')}.part`);
+      const chunkFilePath = resolveContainedPath(
+        videoChunkDir,
+        `chunk_${String(chunkIndex).padStart(6, '0')}.part`
+      );
+      if (!chunkFilePath) {
+        sendJson(res, 400, { success: false, error: 'رقم الجزء غير صالح.' }, req);
+        return true;
+      }
+
       const chunks: Buffer[] = [];
       let chunkBytes = 0;
-      const MAX_CHUNK_BYTES = 50 * 1024 * 1024; // 50MB max per individual chunk
+      const MAX_CHUNK_BYTES = 50 * 1024 * 1024;
 
       await new Promise<void>((resolve, reject) => {
         req.on('data', (chunk: Buffer) => {
@@ -247,30 +340,38 @@ export async function handleVideoApi(
       fs.writeFileSync(tmpPart, buffer);
       fs.renameSync(tmpPart, chunkFilePath);
 
-      sendJson(res, 200, {
-        success: true,
-        videoId,
-        chunkIndex,
-        totalChunks,
-        receivedBytes: buffer.length,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          videoId,
+          chunkIndex,
+          totalChunks,
+          receivedBytes: buffer.length,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
       console.error('[VideoStorage] Chunk upload error:', err);
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل رفع جزء الفيديو إلى الخادم' });
+      sendJson(res, 500, { success: false, error: err?.message || 'فشل رفع جزء الفيديو إلى الخادم' }, req);
       return true;
     }
   }
 
-  // 3. POST /api/videos/upload-complete -> Assemble chunks into permanent video file on disk
+  // 3. POST /api/videos/upload-complete -> Assemble chunks & verify magic bytes (Authenticated Admin)
   if (req.method === 'POST' && cleanPath === '/api/videos/upload-complete') {
+    const caller = requireVideoManageAuth(req, res);
+    if (!caller) return true;
+
     req.setTimeout(30 * 60 * 1000);
     res.setTimeout(30 * 60 * 1000);
 
     try {
       const body = await readLargeJsonBody(req, 10 * 1024 * 1024);
-      const videoId = path.basename(String(body.videoId || '').trim());
-      const originalName = String(body.originalName || 'activity-video.mp4');
+      const videoId = String(body.videoId || '').trim();
+      const originalName = path.basename(String(body.originalName || 'activity-video.mp4'));
       const mimeType = String(body.mimeType || 'video/mp4');
       const activityId = body.activityId ? String(body.activityId) : undefined;
       const duration = Number(body.duration || 0);
@@ -280,28 +381,37 @@ export async function handleVideoApi(
       const hasThumb = Boolean(body.thumbnailSaved);
       const totalChunks = Number(body.totalChunks || 1);
 
-      if (!videoId) {
-        sendJson(res, 400, { success: false, error: 'معرف الفيديو مفقود' });
+      if (
+        !SAFE_VIDEO_ID_REGEX.test(videoId) ||
+        !Number.isInteger(totalChunks) ||
+        totalChunks < 1 ||
+        totalChunks > 5000
+      ) {
+        sendJson(res, 400, { success: false, error: 'معرف الفيديو أو عدد الأجزاء غير صالح' }, req);
         return true;
       }
 
-      const videoChunkDir = path.join(CHUNKS_DIR, videoId);
-      if (!fs.existsSync(videoChunkDir)) {
-        sendJson(res, 400, { success: false, error: 'لم يتم العثور على أجزاء الفيديو المرفوعة على الخادم' });
+      const videoChunkDir = resolveContainedPath(CHUNKS_DIR, videoId);
+      if (!videoChunkDir || !fs.existsSync(videoChunkDir)) {
+        sendJson(res, 400, { success: false, error: 'لم يتم العثور على أجزاء الفيديو المرفوعة على الخادم' }, req);
         return true;
       }
 
       const ext = getExtensionFromMime(mimeType, originalName);
       const fileName = `${videoId}${ext}`;
-      const finalFilePath = path.join(VIDEOS_DIR, fileName);
+      const finalFilePath = resolveContainedPath(VIDEOS_DIR, fileName);
+      if (!finalFilePath) {
+        sendJson(res, 400, { success: false, error: 'اسم ملف الفيديو غير صالح.' }, req);
+        return true;
+      }
       const tmpFinalPath = `${finalFilePath}.tmp.${process.pid}.${Date.now()}`;
 
       let totalAssembledBytes = 0;
       const writeFd = fs.openSync(tmpFinalPath, 'w');
       try {
         for (let i = 0; i < totalChunks; i++) {
-          const partPath = path.join(videoChunkDir, `chunk_${String(i).padStart(6, '0')}.part`);
-          if (!fs.existsSync(partPath)) {
+          const partPath = resolveContainedPath(videoChunkDir, `chunk_${String(i).padStart(6, '0')}.part`);
+          if (!partPath || !fs.existsSync(partPath)) {
             throw new Error(`الجزء رقم ${i + 1} من ${totalChunks} مفقود، يرجى إعادة المحاولة.`);
           }
           const partBuffer = fs.readFileSync(partPath);
@@ -313,9 +423,24 @@ export async function handleVideoApi(
         fs.closeSync(writeFd);
       }
 
+      // Magic-byte validation of assembled video header before finalizing
+      const headerBuf = readHeaderBytes(tmpFinalPath, 4096);
+      const vidCheck = validateSafeUploadedBuffer(headerBuf, mimeType, originalName, { allowVideo: true });
+      if (!vidCheck.ok || vidCheck.kind !== 'video') {
+        try {
+          if (fs.existsSync(tmpFinalPath)) fs.unlinkSync(tmpFinalPath);
+        } catch {}
+        sendJson(
+          res,
+          400,
+          { success: false, error: vidCheck.ok ? 'صيغة الملف المرفوع ليست فيديو صالحاً.' : vidCheck.error },
+          req
+        );
+        return true;
+      }
+
       fs.renameSync(tmpFinalPath, finalFilePath);
 
-      // Clean up temporary chunks directory
       try {
         for (const f of fs.readdirSync(videoChunkDir)) {
           fs.unlinkSync(path.join(videoChunkDir, f));
@@ -324,15 +449,15 @@ export async function handleVideoApi(
       } catch {}
 
       const streamUrl = `/api/videos/stream/${videoId}`;
-      const thumbPath = path.join(THUMBNAILS_DIR, `${videoId}.jpg`);
-      const thumbExists = hasThumb || fs.existsSync(thumbPath);
+      const thumbPath = resolveContainedPath(THUMBNAILS_DIR, `${videoId}.jpg`);
+      const thumbExists = hasThumb || Boolean(thumbPath && fs.existsSync(thumbPath));
       const thumbnailUrl = thumbExists ? `/api/videos/thumbnail/${videoId}` : '';
 
       const record: StoredVideoRecord = {
         id: videoId,
         activityId,
         originalName,
-        mimeType: mimeType.startsWith('video/') ? mimeType : 'video/mp4',
+        mimeType: vidCheck.mime,
         fileSize: totalAssembledBytes,
         fileSizeFormatted: formatBytes(totalAssembledBytes),
         duration,
@@ -355,7 +480,6 @@ export async function handleVideoApi(
       filtered.unshift(record);
       saveVideosRegistry(filtered);
 
-      // Persist video metadata & binary chunks (if <= 15MB) in Cloud Firestore
       try {
         const videoBuf =
           totalAssembledBytes <= 15 * 1024 * 1024
@@ -369,32 +493,49 @@ export async function handleVideoApi(
           url: streamUrl,
           category: 'videos',
           recordId: activityId || videoId,
+          uploadedBy: caller.displayName,
+          uploadedByUid: caller.subjectId,
         });
       } catch {}
 
-      sendJson(res, 201, {
-        success: true,
-        video: record,
-      });
+      sendJson(
+        res,
+        201,
+        {
+          success: true,
+          video: record,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
       console.error('[VideoStorage] Complete chunked upload error:', err);
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل تجميع وحفظ ملف الفيديو على الخادم' });
+      sendJson(res, 500, { success: false, error: err?.message || 'فشل تجميع وحفظ ملف الفيديو على الخادم' }, req);
       return true;
     }
   }
 
-  // 4. POST /api/videos/upload -> Direct Binary Stream Upload to Disk (supports up to 2GB)
+  // 4. POST /api/videos/upload -> Direct Binary Stream Upload to Disk (Authenticated Admin)
   if (req.method === 'POST' && cleanPath === '/api/videos/upload') {
+    const caller = requireVideoManageAuth(req, res);
+    if (!caller) return true;
+
     req.setTimeout(30 * 60 * 1000);
     res.setTimeout(30 * 60 * 1000);
 
     try {
       const rawId = String(req.headers['x-video-id'] || '').trim();
-      const videoId = path.basename(rawId || `vid-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`);
-      const originalName = req.headers['x-file-name']
-        ? decodeURIComponent(String(req.headers['x-file-name']))
-        : 'activity-video.mp4';
+      const videoId = rawId || `vid-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+      if (!SAFE_VIDEO_ID_REGEX.test(videoId)) {
+        sendJson(res, 400, { success: false, error: 'معرف الفيديو غير صالح.' }, req);
+        return true;
+      }
+
+      const originalName = path.basename(
+        req.headers['x-file-name']
+          ? decodeURIComponent(String(req.headers['x-file-name']))
+          : 'activity-video.mp4'
+      );
       const mimeType = String(req.headers['x-mime-type'] || req.headers['content-type'] || 'video/mp4');
       const activityId = req.headers['x-activity-id'] ? String(req.headers['x-activity-id']) : undefined;
       const duration = Number(req.headers['x-duration'] || 0);
@@ -405,11 +546,15 @@ export async function handleVideoApi(
 
       const ext = getExtensionFromMime(mimeType, originalName);
       const fileName = `${videoId}${ext}`;
-      const filePath = path.join(VIDEOS_DIR, fileName);
+      const filePath = resolveContainedPath(VIDEOS_DIR, fileName);
+      if (!filePath) {
+        sendJson(res, 400, { success: false, error: 'مسار الملف غير صالح.' }, req);
+        return true;
+      }
       const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
 
       let totalBytes = 0;
-      const MAX_BYTES = 2048 * 1024 * 1024; // 2 GB max video upload limit
+      const MAX_BYTES = 2048 * 1024 * 1024;
       const writeStream = fs.createWriteStream(tmpPath);
 
       req.on('data', (chunk: Buffer) => {
@@ -419,10 +564,15 @@ export async function handleVideoApi(
           try {
             if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
           } catch {}
-          sendJson(res, 413, {
-            success: false,
-            error: 'حجم ملف الفيديو يتجاوز الحد الأقصى المسموح به (2 جيجابايت)',
-          });
+          sendJson(
+            res,
+            413,
+            {
+              success: false,
+              error: 'حجم ملف الفيديو يتجاوز الحد الأقصى المسموح به (2 جيجابايت)',
+            },
+            req
+          );
           req.destroy();
         }
       });
@@ -431,68 +581,93 @@ export async function handleVideoApi(
 
       writeStream.on('finish', () => {
         if (res.writableEnded) return;
+
+        // Validate video file magic bytes
         try {
+          const headerBuf = readHeaderBytes(tmpPath, 4096);
+          const vidCheck = validateSafeUploadedBuffer(headerBuf, mimeType, originalName, { allowVideo: true });
+          if (!vidCheck.ok || vidCheck.kind !== 'video') {
+            try {
+              if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+            } catch {}
+            sendJson(
+              res,
+              400,
+              { success: false, error: vidCheck.ok ? 'الملف المرفوع ليس فيديو صالحاً.' : vidCheck.error },
+              req
+            );
+            return;
+          }
           fs.renameSync(tmpPath, filePath);
-        } catch (renameErr) {
-          console.error('[VideoStorage] Rename error:', renameErr);
-        }
 
-        const streamUrl = `/api/videos/stream/${videoId}`;
-        const thumbPath = path.join(THUMBNAILS_DIR, `${videoId}.jpg`);
-        const thumbExists = hasThumb || fs.existsSync(thumbPath);
-        const thumbnailUrl = thumbExists ? `/api/videos/thumbnail/${videoId}` : '';
+          const streamUrl = `/api/videos/stream/${videoId}`;
+          const thumbPath = resolveContainedPath(THUMBNAILS_DIR, `${videoId}.jpg`);
+          const thumbExists = hasThumb || Boolean(thumbPath && fs.existsSync(thumbPath));
+          const thumbnailUrl = thumbExists ? `/api/videos/thumbnail/${videoId}` : '';
 
-        const record: StoredVideoRecord = {
-          id: videoId,
-          activityId,
-          originalName,
-          mimeType: mimeType.startsWith('video/') ? mimeType : 'video/mp4',
-          fileSize: totalBytes,
-          fileSizeFormatted: formatBytes(totalBytes),
-          duration,
-          durationFormatted: formatDuration(duration),
-          width,
-          height,
-          resolution,
-          storageKey: `videos/${fileName}`,
-          cdnUrl: streamUrl,
-          thumbnailUrl,
-          fileName,
-          thumbnailFileName: thumbExists ? `${videoId}.jpg` : undefined,
-          processingStatus: 'ready',
-          uploadedAt: new Date().toISOString(),
-          isUploadedDirectly: true,
-        };
+          const record: StoredVideoRecord = {
+            id: videoId,
+            activityId,
+            originalName,
+            mimeType: vidCheck.mime,
+            fileSize: totalBytes,
+            fileSizeFormatted: formatBytes(totalBytes),
+            duration,
+            durationFormatted: formatDuration(duration),
+            width,
+            height,
+            resolution,
+            storageKey: `videos/${fileName}`,
+            cdnUrl: streamUrl,
+            thumbnailUrl,
+            fileName,
+            thumbnailFileName: thumbExists ? `${videoId}.jpg` : undefined,
+            processingStatus: 'ready',
+            uploadedAt: new Date().toISOString(),
+            isUploadedDirectly: true,
+          };
 
-        const records = loadVideosRegistry();
-        const filtered = records.filter((r) => r.id !== videoId);
-        filtered.unshift(record);
-        saveVideosRegistry(filtered);
+          const records = loadVideosRegistry();
+          const filtered = records.filter((r) => r.id !== videoId);
+          filtered.unshift(record);
+          saveVideosRegistry(filtered);
 
-        // Persist video metadata & binary chunks (if <= 15MB) in Cloud Firestore
-        const finalizeCloud = async () => {
-          try {
-            const videoBuf =
-              totalBytes <= 15 * 1024 * 1024 && fs.existsSync(filePath)
-                ? fs.readFileSync(filePath)
-                : Buffer.alloc(0);
-            await persistFileToCloudFirestore(videoBuf, {
-              filename: fileName,
-              originalName,
-              mimeType: record.mimeType,
-              size: totalBytes,
-              url: streamUrl,
-              category: 'videos',
-              recordId: activityId || videoId,
-            });
-          } catch {}
-        };
-        finalizeCloud().finally(() => {
-          sendJson(res, 201, {
-            success: true,
-            video: record,
+          const finalizeCloud = async () => {
+            try {
+              const videoBuf =
+                totalBytes <= 15 * 1024 * 1024 && fs.existsSync(filePath)
+                  ? fs.readFileSync(filePath)
+                  : Buffer.alloc(0);
+              await persistFileToCloudFirestore(videoBuf, {
+                filename: fileName,
+                originalName,
+                mimeType: record.mimeType,
+                size: totalBytes,
+                url: streamUrl,
+                category: 'videos',
+                recordId: activityId || videoId,
+                uploadedBy: caller.displayName,
+                uploadedByUid: caller.subjectId,
+              });
+            } catch {}
+          };
+          finalizeCloud().finally(() => {
+            sendJson(
+              res,
+              201,
+              {
+                success: true,
+                video: record,
+              },
+              req
+            );
           });
-        });
+        } catch (err: any) {
+          try {
+            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+          } catch {}
+          sendJson(res, 500, { success: false, error: err?.message || 'فشل التحقق من ملف الفيديو.' }, req);
+        }
       });
 
       writeStream.on('error', (err) => {
@@ -501,31 +676,43 @@ export async function handleVideoApi(
           if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
         } catch {}
         if (!res.writableEnded) {
-          sendJson(res, 500, { success: false, error: 'فشل حفظ ملف الفيديو على الخادم' });
+          sendJson(res, 500, { success: false, error: 'فشل حفظ ملف الفيديو على الخادم' }, req);
         }
       });
 
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ أثناء رفع الفيديو' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ أثناء رفع الفيديو' }, req);
       return true;
     }
   }
 
-  // 5. GET /api/videos/stream/:id -> HTTP 206 Partial Content Range Video Streaming
+  // 5. GET /api/videos/stream/:id -> HTTP 206 Partial Content Range Video Streaming (Public, contained & sandboxed)
   if (req.method === 'GET' && cleanPath.startsWith('/api/videos/stream/')) {
-    const videoId = decodeURIComponent(cleanPath.replace('/api/videos/stream/', '')).trim();
+    let videoId = '';
+    try {
+      videoId = decodeURIComponent(cleanPath.replace('/api/videos/stream/', '')).trim();
+    } catch {
+      res.statusCode = 400;
+      res.end('Invalid video id');
+      return true;
+    }
+    if (!videoId || videoId.includes('..') || videoId.includes('/') || videoId.includes('\\')) {
+      res.statusCode = 400;
+      res.end('Invalid path');
+      return true;
+    }
+
     const records = loadVideosRegistry();
     const record = records.find((r) => r.id === videoId);
 
-    let filePath = record ? path.join(VIDEOS_DIR, record.fileName) : '';
+    let filePath = record ? resolveContainedPath(VIDEOS_DIR, record.fileName) || '' : '';
     let contentType = record?.mimeType || 'video/mp4';
 
     if (!filePath || !fs.existsSync(filePath)) {
       let physical = findPhysicalVideoFile(videoId);
       if (!physical) {
-        // Attempt self-healing from Cloud Firestore
-        const candidateName = record?.fileName || `${ path.basename(videoId) }.mp4`;
+        const candidateName = path.basename(record?.fileName || `${path.basename(videoId)}.mp4`);
         await restoreFileFromCloudFirestore(candidateName, VIDEOS_DIR);
         physical = findPhysicalVideoFile(videoId);
       }
@@ -543,7 +730,7 @@ export async function handleVideoApi(
     const fileSize = stat.size;
     const range = req.headers.range;
 
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'public, max-age=31536000');
@@ -553,7 +740,7 @@ export async function handleVideoApi(
       const start = parseInt(parts[0], 10);
       const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
 
-      if (start >= fileSize || end >= fileSize || isNaN(start) || isNaN(end)) {
+      if (start >= fileSize || end >= fileSize || isNaN(start) || isNaN(end) || start > end) {
         res.statusCode = 416;
         res.setHeader('Content-Range', `bytes */${fileSize}`);
         res.end();
@@ -575,11 +762,23 @@ export async function handleVideoApi(
     return true;
   }
 
-  // 6. GET /api/videos/thumbnail/:id -> Serve Thumbnail Image
+  // 6. GET /api/videos/thumbnail/:id -> Serve Thumbnail Image safely
   if (req.method === 'GET' && cleanPath.startsWith('/api/videos/thumbnail/')) {
-    const videoId = path.basename(decodeURIComponent(cleanPath.replace('/api/videos/thumbnail/', '')).trim());
-    const thumbFileName = `${videoId}.jpg`;
-    const thumbPath = path.join(THUMBNAILS_DIR, thumbFileName);
+    let rawId = '';
+    try {
+      rawId = decodeURIComponent(cleanPath.replace('/api/videos/thumbnail/', '')).trim();
+    } catch {
+      res.statusCode = 400;
+      res.end('Invalid id');
+      return true;
+    }
+    const thumbFileName = `${path.basename(rawId)}.jpg`;
+    const thumbPath = resolveContainedPath(THUMBNAILS_DIR, thumbFileName);
+    if (!thumbPath) {
+      res.statusCode = 400;
+      res.end('Invalid path');
+      return true;
+    }
 
     if (!fs.existsSync(thumbPath)) {
       await restoreFileFromCloudFirestore(thumbFileName, THUMBNAILS_DIR);
@@ -593,55 +792,64 @@ export async function handleVideoApi(
 
     const stat = fs.statSync(thumbPath);
     res.statusCode = 200;
+    applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
     res.setHeader('Content-Type', 'image/jpeg');
     res.setHeader('Content-Length', stat.size);
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.setHeader('Access-Control-Allow-Origin', '*');
     fs.createReadStream(thumbPath).pipe(res);
     return true;
   }
 
   // 7. GET /api/videos/:id/meta -> Single Video Metadata
   if (req.method === 'GET' && cleanPath.endsWith('/meta')) {
-    const videoId = decodeURIComponent(
-      cleanPath.replace('/api/videos/', '').replace('/meta', '')
-    ).trim();
+    let videoId = '';
+    try {
+      videoId = decodeURIComponent(cleanPath.replace('/api/videos/', '').replace('/meta', '')).trim();
+    } catch {
+      sendJson(res, 400, { success: false, error: 'Invalid video id' }, req);
+      return true;
+    }
     const records = loadVideosRegistry();
     const record = records.find((r) => r.id === videoId);
     if (!record) {
       const physical = findPhysicalVideoFile(videoId);
       if (physical) {
         const st = fs.statSync(physical.filePath);
-        sendJson(res, 200, {
-          success: true,
-          video: {
-            id: videoId,
-            originalName: physical.fileName,
-            mimeType: physical.mimeType,
-            fileSize: st.size,
-            fileSizeFormatted: formatBytes(st.size),
-            duration: 0,
-            durationFormatted: '00:00',
-            width: 1280,
-            height: 720,
-            resolution: 'HD',
-            storageKey: `videos/${physical.fileName}`,
-            cdnUrl: `/api/videos/stream/${videoId}`,
-            thumbnailUrl: fs.existsSync(path.join(THUMBNAILS_DIR, `${videoId}.jpg`))
-              ? `/api/videos/thumbnail/${videoId}`
-              : '',
-            fileName: physical.fileName,
-            processingStatus: 'ready',
-            uploadedAt: st.mtime.toISOString(),
-            isUploadedDirectly: true,
+        sendJson(
+          res,
+          200,
+          {
+            success: true,
+            video: {
+              id: videoId,
+              originalName: physical.fileName,
+              mimeType: physical.mimeType,
+              fileSize: st.size,
+              fileSizeFormatted: formatBytes(st.size),
+              duration: 0,
+              durationFormatted: '00:00',
+              width: 1280,
+              height: 720,
+              resolution: 'HD',
+              storageKey: `videos/${physical.fileName}`,
+              cdnUrl: `/api/videos/stream/${videoId}`,
+              thumbnailUrl: fs.existsSync(path.join(THUMBNAILS_DIR, `${path.basename(videoId)}.jpg`))
+                ? `/api/videos/thumbnail/${videoId}`
+                : '',
+              fileName: physical.fileName,
+              processingStatus: 'ready',
+              uploadedAt: st.mtime.toISOString(),
+              isUploadedDirectly: true,
+            },
           },
-        });
+          req
+        );
         return true;
       }
-      sendJson(res, 404, { success: false, error: 'Video not found' });
+      sendJson(res, 404, { success: false, error: 'Video not found' }, req);
       return true;
     }
-    sendJson(res, 200, { success: true, video: record });
+    sendJson(res, 200, { success: true, video: record }, req);
     return true;
   }
 
@@ -649,34 +857,42 @@ export async function handleVideoApi(
   if (req.method === 'GET' && cleanPath === '/api/videos') {
     const records = loadVideosRegistry();
     const totalBytes = records.reduce((acc, item) => acc + (item.fileSize || 0), 0);
-    sendJson(res, 200, {
-      success: true,
-      videos: records,
-      totalCount: records.length,
-      totalBytes,
-      totalFormatted: formatBytes(totalBytes),
-      maxFileSizeMB: 2048,
-      totalStorageQuotaGB: 50,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        videos: records,
+        totalCount: records.length,
+        totalBytes,
+        totalFormatted: formatBytes(totalBytes),
+        maxFileSizeMB: 2048,
+        totalStorageQuotaGB: 50,
+      },
+      req
+    );
     return true;
   }
 
-  // 9. DELETE /api/videos/:id -> Delete video from disk & registry when explicitly requested
+  // 9. DELETE /api/videos/:id -> Delete video from disk & registry (Authenticated Admin)
   if (req.method === 'DELETE' && cleanPath.startsWith('/api/videos/')) {
+    const caller = requireVideoManageAuth(req, res);
+    if (!caller) return true;
+
     const videoId = path.basename(decodeURIComponent(cleanPath.replace('/api/videos/', '')).trim());
     const records = loadVideosRegistry();
     const target = records.find((r) => r.id === videoId);
 
     if (target) {
-      const videoFilePath = path.join(VIDEOS_DIR, target.fileName);
-      if (fs.existsSync(videoFilePath)) {
+      const videoFilePath = resolveContainedPath(VIDEOS_DIR, target.fileName);
+      if (videoFilePath && fs.existsSync(videoFilePath)) {
         try {
           fs.unlinkSync(videoFilePath);
         } catch {}
       }
       if (target.thumbnailFileName) {
-        const thumbFilePath = path.join(THUMBNAILS_DIR, target.thumbnailFileName);
-        if (fs.existsSync(thumbFilePath)) {
+        const thumbFilePath = resolveContainedPath(THUMBNAILS_DIR, target.thumbnailFileName);
+        if (thumbFilePath && fs.existsSync(thumbFilePath)) {
           try {
             fs.unlinkSync(thumbFilePath);
           } catch {}
@@ -687,13 +903,19 @@ export async function handleVideoApi(
     const updated = records.filter((r) => r.id !== videoId);
     saveVideosRegistry(updated);
 
-    sendJson(res, 200, {
-      success: true,
-      deletedId: videoId,
-      remainingCount: updated.length,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        deletedId: videoId,
+        remainingCount: updated.length,
+      },
+      req
+    );
     return true;
   }
 
   return false;
 }
+

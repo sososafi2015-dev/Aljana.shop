@@ -37,6 +37,7 @@ import {
   FirebaseStorage 
 } from 'firebase/storage';
 import firebaseConfigData from '../firebase-applet-config.json';
+import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from './authSessionClient';
 
 export const STORAGE_BUCKET_URL = 'gen-lang-client-0919287105.firebasestorage.app';
 
@@ -270,18 +271,10 @@ export function translateStorageError(error: unknown): Error {
 export async function testFirestoreConnection(): Promise<boolean> {
   try {
     const testRef = doc(db, 'test', 'connection');
-    await getDocFromServer(testRef).catch(() => {
-      return setDoc(testRef, {
-        lastPing: new Date().toISOString(),
-        storageBucket: firebaseConfig.storageBucket,
-      }, { merge: true });
-    });
-    // Also verify Storage instance is bound to the expected bucket
+    await getDocFromServer(testRef).catch(() => null);
     const rootStorageRef = ref(storage);
     if (rootStorageRef.bucket !== STORAGE_BUCKET_URL) {
       console.warn(`[Firebase Storage] Bucket mismatch: ${rootStorageRef.bucket} vs ${STORAGE_BUCKET_URL}`);
-    } else {
-      console.log(`[Firebase] Connected to Firestore & Storage (${rootStorageRef.bucket}) successfully.`);
     }
     return true;
   } catch (err) {
@@ -410,17 +403,29 @@ export function verifyStorageUploadPermission(params: {
     throw new Error(`حجم الملف (${actualMB} ميجابايت) يتجاوز الحد الأقصى المسموح به (${maxSizeMB} ميجابايت).`);
   }
 
-  const lowerMime = (mimeType || '').toLowerCase();
+  const lowerMime = (mimeType || '').toLowerCase().split(';')[0].trim();
+  const allowedMimes = new Set([
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'video/mp4',
+    'video/webm',
+    'video/quicktime',
+    'video/x-msvideo',
+    'video/x-matroska',
+    'video/ogg',
+  ]);
   const isAllowedMime =
-    lowerMime.startsWith('image/') ||
-    lowerMime.startsWith('video/') ||
-    lowerMime === 'application/pdf' ||
-    lowerMime === 'application/msword' ||
-    lowerMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-    lowerMime === 'application/octet-stream';
+    allowedMimes.has(lowerMime) ||
+    (lowerMime.startsWith('video/') && !lowerMime.includes('svg') && !lowerMime.includes('html'));
 
   if (!isAllowedMime) {
-    throw new Error(`نوع الملف (${mimeType}) غير مدعوم. الأنواع المسموحة: الصور، الفيديوهات، ومستندات PDF/Word.`);
+    throw new Error(`نوع الملف (${mimeType}) غير مدعوم أو غير مسموح لأسباب أمنية. الأنواع المسموحة: الصور النقطية (JPG/PNG/WEBP/GIF)، الفيديوهات، ومستندات PDF/Word.`);
   }
 
   // Enforce tenant isolation for association admins when session specifies a bound tenantId
@@ -514,6 +519,7 @@ async function uploadViaServerAndFirestoreBridge(params: {
 
   const isVideo = mimeType.startsWith('video/');
   const endpoint = isVideo ? '/api/videos/upload' : '/api/images/upload';
+  const authToken = getEffectiveAuthTokenForTenant(tenantId) || getMasterAuthToken() || '';
 
   let permanentUrl = '';
 
@@ -522,6 +528,9 @@ async function uploadViaServerAndFirestoreBridge(params: {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', endpoint, true);
       xhr.timeout = 15 * 60 * 1000;
+      if (authToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+      }
       xhr.setRequestHeader('Content-Type', mimeType || 'application/octet-stream');
       xhr.setRequestHeader('x-file-name', encodeURIComponent(fileName));
       xhr.setRequestHeader('x-image-filename', encodeURIComponent(fileName));
@@ -573,6 +582,7 @@ async function uploadViaServerAndFirestoreBridge(params: {
     const res = await fetch(`${baseUrl}${endpoint}`, {
       method: 'POST',
       headers: {
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         'Content-Type': mimeType || 'application/octet-stream',
         'x-file-name': encodeURIComponent(fileName),
         'x-image-filename': encodeURIComponent(fileName),

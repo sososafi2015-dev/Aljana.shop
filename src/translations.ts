@@ -470,7 +470,7 @@ export const translations = {
     memberLoginHelp: 'تسجيل الدخول معتمد على الاسم الكامل وكلمة المرور فقط دون الحاجة لبريد أو هاتف.',
     enterFullNameExact: 'أدخل الاسم الكامل المسجل لدى الجمعية',
     enterPassword: 'أدخل كلمة المرور',
-    defaultPasswordHint: 'ملاحظة للمنخرطين المسجلين مسبقًا: كلمة المرور الافتراضية الأولية هي 123456 أو رقم هاتفك.',
+    defaultPasswordHint: 'ملاحظة للمنخرطين المسجلين مسبقًا: استخدم كلمة المرور المسجلة أو رقم هاتفك عند إنشاء الحساب.',
 
     // Member Card & Receipt Customizer
     manageMemberCardTitle: 'تعديل وصل / بطاقة المنخرط',
@@ -1088,7 +1088,7 @@ export const translations = {
     memberLoginHelp: 'Connexion avec nom complet et mot de passe sans e-mail ni téléphone requis.',
     enterFullNameExact: 'Entrez votre nom complet enregistré',
     enterPassword: 'Entrez votre mot de passe',
-    defaultPasswordHint: 'Note pour les adhérents : mot de passe initial par défaut : 123456 ou votre numéro de téléphone.',
+    defaultPasswordHint: 'Note pour les adhérents : utilisez votre mot de passe enregistré ou votre numéro de téléphone.',
 
     // Member Card & Receipt Customizer
     manageMemberCardTitle: 'Personnaliser Reçu / Carte d\'Adhérent',
@@ -1706,7 +1706,7 @@ export const translations = {
     memberLoginHelp: 'Login requires only your registered Full Name and Password (no email or phone required).',
     enterFullNameExact: 'Enter your registered Full Name',
     enterPassword: 'Enter your password',
-    defaultPasswordHint: 'Note for existing members: initial default password is 123456 or your phone number.',
+    defaultPasswordHint: 'Note for existing members: sign in using your registered password or phone number.',
 
     // Member Card & Receipt Customizer
     manageMemberCardTitle: 'Customize Member Card & Receipt',

@@ -8,6 +8,7 @@ import {
 } from 'firebase/firestore';
 import {
   db,
+  auth,
   handleFirestoreError,
   FirestoreOperationType,
 } from '../firebase';
@@ -69,11 +70,19 @@ function stableSignature(data: unknown): string {
 }
 
 function reportListenerError(error: unknown, path: string): void {
+  const code = (error as any)?.code || '';
+  if (code === 'permission-denied' && (!auth.currentUser || !auth.currentUser.emailVerified)) {
+    return;
+  }
   try {
     handleFirestoreError(error, FirestoreOperationType.GET, path);
   } catch (err) {
     console.warn(`[RealtimeSync] Listener notice on ${path}:`, err);
   }
+}
+
+function isVerifiedFirebaseSession(): boolean {
+  return Boolean(auth.currentUser && auth.currentUser.emailVerified);
 }
 
 /**
@@ -172,35 +181,37 @@ export function subscribePlatformRealtime(): Unsubscribe {
     )
   );
 
-  // 5. Live Tenant Activation & Subscription Payments
+  // 5. Live Tenant Activation & Subscription Payments (verified Firebase sessions only; Express API handles JWT sessions)
   let tenantPaymentsSawData = false;
-  unsubscribers.push(
-    onSnapshot(
-      collection(db, 'tenant_payments'),
-      (snap) => {
-        const list: TenantPaymentRecord[] = [];
-        snap.forEach((docSnap) => {
-          const data = docSnap.data() as TenantPaymentRecord;
-          if (data && (data.id || docSnap.id) && data.tenantId) {
-            list.push({ ...data, id: data.id || docSnap.id });
+  if (isVerifiedFirebaseSession()) {
+    unsubscribers.push(
+      onSnapshot(
+        collection(db, 'tenant_payments'),
+        (snap) => {
+          const list: TenantPaymentRecord[] = [];
+          snap.forEach((docSnap) => {
+            const data = docSnap.data() as TenantPaymentRecord;
+            if (data && (data.id || docSnap.id) && data.tenantId) {
+              list.push({ ...data, id: data.id || docSnap.id });
+            }
+          });
+          if (list.length > 0) {
+            tenantPaymentsSawData = true;
+          } else if (!tenantPaymentsSawData) {
+            return;
           }
-        });
-        if (list.length > 0) {
-          tenantPaymentsSawData = true;
-        } else if (!tenantPaymentsSawData) {
-          return;
-        }
-        list.sort(
-          (a, b) =>
-            new Date(b.submittedAt || b.createdAt || 0).getTime() -
-            new Date(a.submittedAt || a.createdAt || 0).getTime()
-        );
-        if (!shouldEmit('tenant_payments', list)) return;
-        applyRealtimeTenantPayments(list);
-      },
-      (error) => reportListenerError(error, 'tenant_payments')
-    )
-  );
+          list.sort(
+            (a, b) =>
+              new Date(b.submittedAt || b.createdAt || 0).getTime() -
+              new Date(a.submittedAt || a.createdAt || 0).getTime()
+          );
+          if (!shouldEmit('tenant_payments', list)) return;
+          applyRealtimeTenantPayments(list);
+        },
+        (error) => reportListenerError(error, 'tenant_payments')
+      )
+    );
+  }
 
   return () => {
     for (const unsub of unsubscribers) {
@@ -410,8 +421,8 @@ export function subscribeTenantRealtime(
     );
   }
 
-  // 4. Association Members (Live profile updates, avatars, status changes, registrations)
-  if (handlers.onMembers) {
+  // 4. Association Members (Verified Firebase sessions only)
+  if (handlers.onMembers && isVerifiedFirebaseSession()) {
     const path = `members[tenantId=${cleanTenant}]`;
     const q = query(collection(db, 'members'), where('tenantId', '==', cleanTenant));
     unsubscribers.push(
@@ -438,8 +449,8 @@ export function subscribeTenantRealtime(
     );
   }
 
-  // 5. Board Members
-  if (handlers.onBoardMembers) {
+  // 5. Board Members (Verified Firebase sessions only)
+  if (handlers.onBoardMembers && isVerifiedFirebaseSession()) {
     const path = `board_members[tenantId=${cleanTenant}]`;
     const q = query(collection(db, 'board_members'), where('tenantId', '==', cleanTenant));
     unsubscribers.push(
@@ -466,8 +477,8 @@ export function subscribeTenantRealtime(
     );
   }
 
-  // 6. Financial Operations (Live transparency ledger)
-  if (handlers.onOperations) {
+  // 6. Financial Operations (Verified Firebase sessions only)
+  if (handlers.onOperations && isVerifiedFirebaseSession()) {
     const path = `operations[tenantId=${cleanTenant}]`;
     const q = query(collection(db, 'operations'), where('tenantId', '==', cleanTenant));
     unsubscribers.push(
@@ -500,8 +511,8 @@ export function subscribeTenantRealtime(
     );
   }
 
-  // 7. Member Contributions
-  if (handlers.onContributions) {
+  // 7. Member Contributions (Verified Firebase sessions only)
+  if (handlers.onContributions && isVerifiedFirebaseSession()) {
     const path = `contributions[tenantId=${cleanTenant}]`;
     const q = query(collection(db, 'contributions'), where('tenantId', '==', cleanTenant));
     unsubscribers.push(

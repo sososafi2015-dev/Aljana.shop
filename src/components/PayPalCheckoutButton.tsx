@@ -3,6 +3,7 @@ import { ShieldCheck, AlertCircle, Loader2, Lock } from 'lucide-react';
 import { SupportDonationRecord } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 
 export interface PayPalCheckoutButtonProps {
   amount: number;
@@ -185,9 +186,15 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
         },
         createOrder: async (_data: any, actions: any) => {
           try {
+            const authToken = getEffectiveAuthTokenForTenant(tenantId);
+            const createHeaders: Record<string, string> = {
+              'Content-Type': 'application/json',
+              ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+              ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {}),
+            };
             const res = await fetch('/api/paypal/create-order', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: createHeaders,
               body: JSON.stringify({
                 amount,
                 currency,
@@ -268,9 +275,16 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
               sdkCaptureDetails = await actions.order.capture();
             }
 
+            const captureToken = getEffectiveAuthTokenForTenant(tenantId);
+            const captureHeaders: Record<string, string> = {
+              'Content-Type': 'application/json',
+              ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+              ...(captureToken ? { 'Authorization': `Bearer ${captureToken}` } : {}),
+            };
+
             const res = await fetch('/api/paypal/capture-order', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: captureHeaders,
               body: JSON.stringify({
                 orderId: data.orderID,
                 serverOrderToken: sessionInfo?.serverOrderToken,

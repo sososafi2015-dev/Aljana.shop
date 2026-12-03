@@ -10,10 +10,36 @@ import {
   deleteDocFromFirebaseServer,
 } from './firebaseServerStorage';
 import { offloadBase64ToDisk } from './storageEngine';
+import {
+  applyCorsAndSecurityHeaders,
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requirePlatformAdmin,
+  requireTenantAdmin,
+  enforceRateLimit,
+  validateSafeUploadedBuffer,
+} from './securityMiddleware';
+import { isOrderConfirmedByPayPal } from './paypalApiHandler';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const PAYMENTS_FILE = path.join(DATA_DIR, 'platform_payments.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'platform_payment_settings.json');
+
+function validateDataUrlBeforeOffload(val: any): { ok: true } | { ok: false; error: string } {
+  if (typeof val !== 'string' || !val.startsWith('data:')) return { ok: true };
+  const commaIdx = val.indexOf(',');
+  if (commaIdx === -1) return { ok: false, error: 'صيغة ملف الإثبات المرفق غير صالحة.' };
+  const header = val.slice(5, commaIdx);
+  const declaredMime = header.split(';')[0].trim();
+  const base64Part = val.slice(commaIdx + 1);
+  if (!header.includes(';base64')) {
+    return { ok: false, error: 'يُمنع رفع مستندات نصية غير مشفرة بـ Base64.' };
+  }
+  const buf = Buffer.from(base64Part, 'base64');
+  const check = validateSafeUploadedBuffer(buf, declaredMime);
+  if (!check.ok) return { ok: false, error: check.error };
+  return { ok: true };
+}
 
 let paymentsCloudReconcileLastTs = 0;
 const PAYMENTS_RECONCILE_TTL_MS = 5000;
@@ -351,16 +377,8 @@ function writeSettingsToDisk(settings: any): any {
   }
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any): boolean {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage): boolean {
+  sendSecureJson(req, res, statusCode, data);
   return true;
 }
 
@@ -397,9 +415,7 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
   // CORS preflight
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
     res.end();
     return true;
   }
@@ -408,7 +424,7 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
   const cleanPath = url.split('?')[0];
 
   try {
-    // 1. GET /api/platform-payments/settings
+    // 1. GET /api/platform-payments/settings (public bank details & subscription fees)
     if (method === 'GET' && cleanPath === '/api/platform-payments/settings') {
       let settings = readSettingsFromDisk();
       try {
@@ -433,13 +449,19 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       } catch (e) {
         console.warn('[platformPaymentsApiHandler] Firestore settings sync notice:', e);
       }
-      return sendJson(res, 200, { success: true, settings });
+      return sendJson(res, 200, { success: true, settings }, req);
     }
 
-    // 2. POST /api/platform-payments/settings
+    // 2. POST /api/platform-payments/settings (Platform Admin ONLY)
     if (method === 'POST' && cleanPath === '/api/platform-payments/settings') {
+      const caller = requirePlatformAdmin(req, res, ['payments_manage', 'subscriptions_renewals_manage']);
+      if (!caller) return true;
+
       const body = await readBody(req);
-      const saved = writeSettingsToDisk(body);
+      const saved = writeSettingsToDisk({
+        ...body,
+        updatedBy: caller.displayName,
+      });
       try {
         await saveDocToFirebaseServer('platform_payment_settings', 'main', {
           ...saved,
@@ -448,21 +470,52 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       } catch (e) {
         console.warn('[platformPaymentsApiHandler] Firestore settings write notice:', e);
       }
-      return sendJson(res, 200, { success: true, settings: saved, message: 'تم حفظ إعدادات الدفع بنجاح.' });
+      return sendJson(res, 200, { success: true, settings: saved, message: 'تم حفظ إعدادات الدفع بنجاح.' }, req);
     }
 
-    // 3. GET /api/platform-payments
+    // 3. GET /api/platform-payments (Platform Admin OR Tenant Admin scoped to own tenantId)
     if (method === 'GET' && (url === '/api/platform-payments' || url.startsWith('/api/platform-payments?'))) {
+      const caller = resolveVerifiedCaller(req);
+      if (!caller) {
+        return sendJson(res, 401, { success: false, error: 'غير مصرح بالوصول: يلزم تسجيل الدخول لعرض سجلات المدفوعات.' }, req);
+      }
+
+      const isPlatformViewer =
+        caller.role === 'master_super_admin' ||
+        (caller.role === 'platform_sub_admin' &&
+          Boolean(
+            caller.platformPermissions?.payments_manage ||
+              caller.platformPermissions?.subscriptions_renewals_manage ||
+              caller.platformPermissions?.associations_view ||
+              caller.platformPermissions?.reports_view
+          ));
+
+      if (!isPlatformViewer && caller.role !== 'admin' && caller.role !== 'sub_admin') {
+        return sendJson(res, 403, { success: false, error: 'ممنوع: لا تملك صلاحية عرض سجلات المدفوعات.' }, req);
+      }
+
       const forceSync = url.includes('force=true') || url.includes('refresh=true');
-      const payments = await reconcilePaymentsFromCloudFirestore(forceSync);
-      return sendJson(res, 200, { success: true, payments, total: payments.length });
+      let payments = await reconcilePaymentsFromCloudFirestore(forceSync);
+
+      if (!isPlatformViewer) {
+        payments = payments.filter((p) => p && p.tenantId === caller.tenantId);
+      } else {
+        const parsedUrl = new URL(url, 'http://localhost');
+        const filterTenant = parsedUrl.searchParams.get('tenantId')?.trim();
+        if (filterTenant) {
+          payments = payments.filter((p) => p && p.tenantId === filterTenant);
+        }
+      }
+
+      return sendJson(res, 200, { success: true, payments, total: payments.length }, req);
     }
 
-    // 4. POST /api/platform-payments/sync
+    // 4. POST /api/platform-payments/sync (Platform Admin ONLY)
     if (method === 'POST' && cleanPath === '/api/platform-payments/sync') {
+      if (!requirePlatformAdmin(req, res, ['payments_manage', 'subscriptions_renewals_manage'])) return true;
+
       const body = await readBody(req);
       if (Array.isArray(body.payments)) {
-        // Non-destructive merge with existing disk + cloud payments so nothing is lost
         const existing = await reconcilePaymentsFromCloudFirestore(false);
         const map = new Map<string, any>();
         for (const p of existing) {
@@ -486,20 +539,24 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
           (a, b) => new Date(b.submittedAt || b.createdAt || 0).getTime() - new Date(a.submittedAt || a.createdAt || 0).getTime()
         );
         writePaymentsToDisk(merged, true);
-        return sendJson(res, 200, { success: true, count: merged.length, payments: merged });
+        return sendJson(res, 200, { success: true, count: merged.length, payments: merged }, req);
       }
+      return sendJson(res, 400, { success: false, error: 'قائمة المدفوعات غير صالحة.' }, req);
     }
 
-    // 4b. POST /api/platform-payments/activate-tenant -> Activate any pending/unactivated tenant directly (with or without prior payment receipt)
+    // 4b. POST /api/platform-payments/activate-tenant (Platform Admin ONLY)
     if (method === 'POST' && cleanPath === '/api/platform-payments/activate-tenant') {
+      const caller = requirePlatformAdmin(req, res, ['payments_manage', 'subscriptions_renewals_manage', 'associations_manage']);
+      if (!caller) return true;
+
       const body = await readBody(req).catch(() => ({}));
       const tenantId = String(body?.tenantId || '').trim();
       const paymentId = String(body?.paymentId || '').trim();
-      const adminName = String(body?.adminName || 'الإدارة العامة').trim();
+      const adminName = caller.displayName || 'الإدارة العامة';
       const note = String(body?.note || '').trim();
 
       if (!tenantId) {
-        return sendJson(res, 400, { success: false, error: 'معرف الجمعية (tenantId) مطلوب للتفعيل.' });
+        return sendJson(res, 400, { success: false, error: 'معرف الجمعية (tenantId) مطلوب للتفعيل.' }, req);
       }
 
       const now = new Date().toISOString();
@@ -543,7 +600,7 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       }
 
       if (tIdx === -1) {
-        return sendJson(res, 404, { success: false, error: 'لم يتم العثور على الجمعية المطلوبة للتفعيل.' });
+        return sendJson(res, 404, { success: false, error: 'لم يتم العثور على الجمعية المطلوبة للتفعيل.' }, req);
       }
 
       const currentTenant = tenants[tIdx];
@@ -686,38 +743,73 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         periodStart,
         periodEnd,
         message: `تم تفعيل منصة «${activatedTenant.name}» بنجاح وتحديث حالتها في قاعدة البيانات.`,
-      });
+      }, req);
     }
 
     // 5. POST /api/platform-payments/submit
     if (method === 'POST' && cleanPath === '/api/platform-payments/submit') {
       const rawBody = await readBody(req);
       const body = rawBody?.payment && typeof rawBody.payment === 'object' ? rawBody.payment : rawBody;
-      
+
+      // Validate proof attachment if provided as base64 data URI
+      const proofCheck = validateDataUrlBeforeOffload(body.proofDocumentUrl);
+      if (!proofCheck.ok) {
+        return sendJson(res, 400, { success: false, error: (proofCheck as any).error }, req);
+      }
+
+      const numAmount = Number(body.amount);
+      if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 1000000) {
+        return sendJson(res, 400, { success: false, error: 'المبلغ المدخل غير صالح.' }, req);
+      }
+
       // If a platform support payment is submitted here, divert it strictly to the platform support account!
       if (body.type === 'platform_support' || body.type === 'support' || body.tenantId === 'platform' || body.tenantId === 'platform_support') {
+        if (!enforceRateLimit(req, res, 'platform_payments_support_submit', 15, 15 * 60 * 1000)) return true;
+
+        const verifiedPayPal = Boolean(body.paypalOrderId && isOrderConfirmedByPayPal(body.paypalOrderId));
         const donations = readSupportDonationsFromDisk();
         const supportRecord = {
           ...body,
           type: 'platform_support',
           donorName: body.donorName || body.supporterName || body.ownerName || 'فاعل خير / داعم للمنصة',
           donorPhone: body.donorPhone || body.supporterPhone || body.ownerPhone || '',
-          amount: Number(body.amount) || 0,
+          amount: numAmount,
           currency: body.currency || 'MAD',
-          status: body.status || 'pending',
+          status: verifiedPayPal ? 'confirmed' : 'pending',
           createdAt: body.createdAt || new Date().toISOString(),
           submittedAt: body.submittedAt || new Date().toISOString(),
         };
         donations.unshift(supportRecord);
         writeSupportDonationsToDisk(donations);
-        return sendJson(res, 201, { success: true, message: 'تم حفظ الدعم في حساب دعم المنصة حصراً.', donation: supportRecord });
+        return sendJson(res, 201, { success: true, message: 'تم حفظ الدعم في حساب دعم المنصة حصراً.', donation: supportRecord }, req);
       }
 
+      const targetTenantId = String(body.tenantId || '').trim();
+      if (!targetTenantId) {
+        return sendJson(res, 400, { success: false, error: 'معرف الجمعية (tenantId) مطلوب.' }, req);
+      }
+
+      const caller = requireTenantAdmin(req, res, targetTenantId);
+      if (!caller) return true;
+
+      const isPlatformCaller =
+        caller.role === 'master_super_admin' ||
+        (caller.role === 'platform_sub_admin' && Boolean(caller.platformPermissions?.payments_manage));
+
       const now = new Date().toISOString();
+      const sanitizedIncoming = { ...body };
+      delete sanitizedIncoming.paymentVerifiedAt;
+      delete sanitizedIncoming.paymentVerifiedBy;
+      delete sanitizedIncoming.reviewedAt;
+      delete sanitizedIncoming.reviewedBy;
+
       const paymentRecord = sanitizePaymentRecordForStorage({
-        ...body,
+        ...sanitizedIncoming,
+        tenantId: targetTenantId,
+        amount: numAmount,
         id: body.id || `pay_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        status: body.status || 'pending',
+        status: isPlatformCaller && body.status ? body.status : 'pending',
+        paymentVerified: isPlatformCaller ? Boolean(body.paymentVerified) : false,
         type: body.type || 'activation',
         createdAt: body.createdAt || now,
         submittedAt: body.submittedAt || now,
@@ -727,6 +819,9 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       const existing = await reconcilePaymentsFromCloudFirestore(false);
       const existingIdx = existing.findIndex((p) => p && p.id === paymentRecord.id);
       if (existingIdx !== -1) {
+        if (!isPlatformCaller && existing[existingIdx].status === 'confirmed') {
+          return sendJson(res, 403, { success: false, error: 'لا يمكن تعديل عملية دفع مؤكدة مسبقاً.' }, req);
+        }
         existing[existingIdx] = { ...existing[existingIdx], ...paymentRecord };
       } else {
         existing.unshift(paymentRecord);
@@ -768,14 +863,17 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         }
       }
 
-      return sendJson(res, 201, { success: true, payment: paymentRecord });
+      return sendJson(res, 201, { success: true, payment: paymentRecord }, req);
     }
 
-    // 5b. POST /api/platform-payments/:id/verify -> Verify payment prior to final activation
+    // 5b. POST /api/platform-payments/:id/verify (Platform Admin ONLY)
     if (method === 'POST' && url.includes('/verify') && url.startsWith('/api/platform-payments/')) {
+      const caller = requirePlatformAdmin(req, res, ['payments_manage', 'subscriptions_renewals_manage']);
+      if (!caller) return true;
+
       const paymentId = url.replace('/api/platform-payments/', '').replace('/verify', '').split('?')[0];
       const body = await readBody(req).catch(() => ({}));
-      const adminName = body?.adminName || 'الإدارة العامة';
+      const adminName = caller.displayName || 'الإدارة العامة';
       const noteText = body?.note || 'تم التحقق من صحة عملية الدفع ومطابقة المبلغ بنجاح.';
       const now = new Date().toISOString();
 
@@ -843,14 +941,17 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       return sendJson(res, 200, {
         success: true,
         message: 'تم التحقق من صحة عملية الدفع وتوثيق الحالة بنجاح.',
-      });
+      }, req);
     }
 
-    // 6. POST /api/platform-payments/:id/confirm -> Confirm payment and activate or renew tenant platform
+    // 6. POST /api/platform-payments/:id/confirm (Platform Admin ONLY)
     if (method === 'POST' && url.includes('/confirm') && url.startsWith('/api/platform-payments/')) {
+      const caller = requirePlatformAdmin(req, res, ['payments_manage', 'subscriptions_renewals_manage']);
+      if (!caller) return true;
+
       const paymentId = url.replace('/api/platform-payments/', '').replace('/confirm', '').split('?')[0];
       const body = await readBody(req).catch(() => ({}));
-      const adminName = body?.adminName || 'الإدارة العامة';
+      const adminName = caller.displayName || 'الإدارة العامة';
       const now = new Date().toISOString();
 
       // Check if it exists in support donations first
@@ -864,7 +965,7 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         return sendJson(res, 200, {
           success: true,
           message: 'تم تأكيد استلام دعم المنصة بنجاح وتوثيقه في حساب دعم المنصة المستقل.',
-        });
+        }, req);
       }
 
       const payments = await reconcilePaymentsFromCloudFirestore(true);
@@ -953,7 +1054,7 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         return sendJson(res, 200, {
           success: true,
           message: 'تم تأكيد استلام دعم المنصة بنجاح وتوثيقه في حساب دعم المنصة.',
-        });
+        }, req);
       }
 
       if (isAdCampaign) {
@@ -974,21 +1075,19 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
           message: 'تم تأكيد دفع الحملة الإعلانية وتفعيلها بنجاح.',
           periodStart: adStart,
           periodEnd: adEnd,
-        });
+        }, req);
       }
 
       if (!periodStart || !periodEnd) {
         const confTime = new Date(now).getTime();
         const currExpTime = currentExpiresAt ? new Date(currentExpiresAt).getTime() : 0;
         if (currExpTime > confTime) {
-          // Renewing before expiration -> Start from current expiration date
           const d = new Date(currExpTime);
           periodStart = d.toISOString();
           const next = new Date(d);
           next.setFullYear(next.getFullYear() + 1);
           periodEnd = next.toISOString();
         } else {
-          // Renewing after expiration or activation -> Start from confirmation date
           const d = new Date(now);
           periodStart = d.toISOString();
           const next = new Date(d);
@@ -1022,7 +1121,6 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         await persistPaymentToCloudFirestore(payments[pIdx]).catch(() => {});
       }
 
-      // Also activate/renew tenant in database and Cloud Firestore
       let activatedTenant: any = null;
       if (tIdx !== -1) {
         const currentTenant = tenants[tIdx];
@@ -1068,14 +1166,17 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         periodEnd,
         tenant: activatedTenant,
         payment: pIdx !== -1 ? payments[pIdx] : undefined,
-      });
+      }, req);
     }
 
-    // 7. POST /api/platform-payments/:id/reject -> Reject payment
+    // 7. POST /api/platform-payments/:id/reject (Platform Admin ONLY)
     if (method === 'POST' && url.includes('/reject') && url.startsWith('/api/platform-payments/')) {
+      const caller = requirePlatformAdmin(req, res, ['payments_manage', 'subscriptions_renewals_manage']);
+      if (!caller) return true;
+
       const paymentId = url.replace('/api/platform-payments/', '').replace('/reject', '').split('?')[0];
       const body = await readBody(req).catch(() => ({}));
-      const adminName = body?.adminName || 'الإدارة العامة';
+      const adminName = caller.displayName || 'الإدارة العامة';
       const reason = body?.reason || 'تعذر التحقق من صحة معلومات الدفع أو الإشعار المرفق.';
       const now = new Date().toISOString();
 
@@ -1144,17 +1245,25 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       return sendJson(res, 200, {
         success: true,
         message: 'تم رفض عملية الدفع بنجاح.',
-      });
+      }, req);
     }
 
-    // 8. POST /api/platform-payments/:id/cancel -> Cancel pending payment
+    // 8. POST /api/platform-payments/:id/cancel (Platform Admin OR Owning Tenant Admin)
     if (method === 'POST' && url.includes('/cancel') && url.startsWith('/api/platform-payments/')) {
+      const caller = resolveVerifiedCaller(req);
+      if (!caller) {
+        return sendJson(res, 401, { success: false, error: 'غير مصرح بالوصول: يلزم تسجيل الدخول لإلغاء الطلب.' }, req);
+      }
+
       const paymentId = url.replace('/api/platform-payments/', '').replace('/cancel', '').split('?')[0];
       const payments = await reconcilePaymentsFromCloudFirestore(true);
       const pIdx = payments.findIndex((p) => p.id === paymentId);
 
       if (pIdx !== -1) {
         const cancelledPayment = payments[pIdx];
+        if (!requireTenantAdmin(req, res, cancelledPayment.tenantId, { allowPlatformSubAdminPermission: 'payments_manage' })) {
+          return true;
+        }
         payments.splice(pIdx, 1);
         writePaymentsToDisk(payments, false);
         await deleteDocFromFirebaseServer('tenant_payments', paymentId).catch(() => {});
@@ -1179,12 +1288,12 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       return sendJson(res, 200, {
         success: true,
         message: 'تم إلغاء طلب الدفع بنجاح.',
-      });
+      }, req);
     }
 
-    return sendJson(res, 404, { success: false, error: 'Endpoint not found' });
+    return sendJson(res, 404, { success: false, error: 'Endpoint not found' }, req);
   } catch (err: any) {
     console.error('[platformPaymentsApiHandler error]', err);
-    return sendJson(res, 500, { success: false, error: err?.message || 'Server error' });
+    return sendJson(res, 500, { success: false, error: err?.message || 'Server error' }, req);
   }
 }

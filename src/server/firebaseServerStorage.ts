@@ -4,6 +4,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, setLogLevel, doc, getDoc, setDoc, deleteDoc, collection, getDocs, query, where } from 'firebase/firestore';
 import firebaseConfigData from '../../firebase-applet-config.json';
 import { IMAGES_DIR, VIDEOS_DIR, ensureStorageDirectories, registerOffloadCloudBackupHook } from './storageEngine';
+import { stripSecretsDeep } from './securityMiddleware';
 
 try {
   setLogLevel('silent');
@@ -185,7 +186,6 @@ function inferMimeFromFilename(filename: string): string {
   if (ext === '.png') return 'image/png';
   if (ext === '.webp') return 'image/webp';
   if (ext === '.gif') return 'image/gif';
-  if (ext === '.svg') return 'image/svg+xml';
   if (ext === '.pdf') return 'application/pdf';
   if (ext === '.docx')
     return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -276,7 +276,7 @@ export async function saveDocToFirebaseServer(
   data: Record<string, any>
 ): Promise<boolean> {
   try {
-    const sanitized = JSON.parse(JSON.stringify(data || {}));
+    const sanitized = stripSecretsDeep(JSON.parse(JSON.stringify(data || {})));
     await setDoc(doc(serverDb, collectionName, docId), sanitized, { merge: true });
     return true;
   } catch (err) {
@@ -349,7 +349,7 @@ export async function saveSingleTenantDocToFirebaseServer(
       updatedAt: item.updatedAt || nowIso,
       _updatedAt: nowIso,
     };
-    const sanitizedPayload = JSON.parse(JSON.stringify(rawPayload));
+    const sanitizedPayload = stripSecretsDeep(JSON.parse(JSON.stringify(rawPayload)));
     await setDoc(doc(serverDb, collectionName, docId), sanitizedPayload, { merge });
     return true;
   } catch (err) {
@@ -386,7 +386,7 @@ export async function syncTenantCollectionToFirebaseServer(
         rawPayload.coverImage = item.coverImage ? String(item.coverImage).trim() : '';
         rawPayload.videoUrl = item.videoUrl ? String(item.videoUrl).trim() : '';
       }
-      const sanitizedPayload = JSON.parse(JSON.stringify(rawPayload));
+      const sanitizedPayload = stripSecretsDeep(JSON.parse(JSON.stringify(rawPayload)));
       promises.push(
         setDoc(doc(serverDb, collectionName, docId), sanitizedPayload, { merge: true })
       );

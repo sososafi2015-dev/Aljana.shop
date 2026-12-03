@@ -10,13 +10,27 @@ import {
   hashPasswordSync 
 } from './platformSubAdminsApiHandler';
 import { loadPortalSettingsDatabase, savePortalSettingsDatabase } from './portalSettingsApiHandler';
-import { writeJsonFileAtomicSync, readLargeJsonBody, offloadBase64ToDisk } from './storageEngine';
+import {
+  writeJsonFileAtomicSync,
+  readLargeJsonBody,
+} from './storageEngine';
 import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
   persistFileToCloudFirestore,
 } from './firebaseServerStorage';
-import { signAuthSessionToken } from './authCrypto';
+import {
+  signAuthSessionToken,
+  hashPasswordScrypt,
+  verifyPasswordHashServer,
+} from './authCrypto';
+import {
+  sendSecureJson,
+  requireMasterSuperAdmin,
+  enforceRateLimit,
+  validateSafeUploadedBuffer,
+  resolveContainedPath,
+} from './securityMiddleware';
 
 export interface PlatformIdentityDatabase {
   platformName: string;
@@ -26,6 +40,7 @@ export interface PlatformIdentityDatabase {
   masterPinHash?: string;
   masterPinSalt?: string;
   isPinCustomized?: boolean;
+  credentialsUpdatedAt?: string;
   updatedAt: string;
   updatedBy: string;
 }
@@ -35,10 +50,17 @@ const DB_FILE = path.join(DATA_DIR, 'platform_identity_database.json');
 
 const DEFAULT_PLATFORM_NAME = 'SYOMAX منصة العمل الجمعوي';
 const DEFAULT_WHATSAPP = '00212718861646';
-const DEFAULT_SALT = 'platform_master_superadmin_salt_2025';
 
 function hashPin(pin: string, salt: string): string {
   return crypto.createHash('sha256').update(`${pin}:${salt}:platform_super_admin_master_secret_v1`).digest('hex');
+}
+
+function timingSafeCompareStr(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export function normalizeArabicDigits(input: string): string {
@@ -52,50 +74,49 @@ export function normalizeArabicDigits(input: string): string {
   return input.replace(/[٠-٩۰-۹]/g, (d) => arabicEasternDigits[d] || d);
 }
 
-export const MASTER_SUPER_ADMIN_PASSWORDS = [
-  'Yo@7412589',
-];
-
 export function isMasterPasswordMatch(rawPassword: string, db: PlatformIdentityDatabase): boolean {
   if (!rawPassword) return false;
   const clean = rawPassword.trim();
   const normalized = normalizeArabicDigits(clean);
 
-  // 1. Authoritative check against stored hash and salt in database
+  // 1. Authoritative check against stored hash and salt in database (supports scrypt + legacy hashes)
   if (db.masterPinHash && db.masterPinSalt) {
-    // Primary: hashPin algorithm (SHA-256 with platform secret and salt)
-    if (hashPin(clean, db.masterPinSalt) === db.masterPinHash) return true;
-    if (hashPin(normalized, db.masterPinSalt) === db.masterPinHash) return true;
+    if (verifyPasswordHashServer(clean, db.masterPinHash, db.masterPinSalt).valid) return true;
+    if (normalized !== clean && verifyPasswordHashServer(normalized, db.masterPinHash, db.masterPinSalt).valid) return true;
 
-    // Secondary: standard sub-admin salt algorithm
+    if (timingSafeCompareStr(hashPin(clean, db.masterPinSalt), db.masterPinHash)) return true;
+    if (normalized !== clean && timingSafeCompareStr(hashPin(normalized, db.masterPinSalt), db.masterPinHash)) return true;
+
     try {
-      if (hashPasswordSync(clean, db.masterPinSalt) === db.masterPinHash) return true;
-      if (hashPasswordSync(normalized, db.masterPinSalt) === db.masterPinHash) return true;
+      if (timingSafeCompareStr(hashPasswordSync(clean, db.masterPinSalt), db.masterPinHash)) return true;
+      if (normalized !== clean && timingSafeCompareStr(hashPasswordSync(normalized, db.masterPinSalt), db.masterPinHash)) return true;
     } catch {}
 
-    // Fallback: direct SHA-256
     try {
       const shaClean = crypto.createHash('sha256').update(clean).digest('hex');
       const shaNorm = crypto.createHash('sha256').update(normalized).digest('hex');
-      if (shaClean === db.masterPinHash || shaNorm === db.masterPinHash) return true;
+      if (timingSafeCompareStr(shaClean, db.masterPinHash) || timingSafeCompareStr(shaNorm, db.masterPinHash)) return true;
 
       const shaWithSaltClean = crypto.createHash('sha256').update(`${clean}:${db.masterPinSalt}`).digest('hex');
       const shaWithSaltNorm = crypto.createHash('sha256').update(`${normalized}:${db.masterPinSalt}`).digest('hex');
-      if (shaWithSaltClean === db.masterPinHash || shaWithSaltNorm === db.masterPinHash) return true;
+      if (
+        timingSafeCompareStr(shaWithSaltClean, db.masterPinHash) ||
+        timingSafeCompareStr(shaWithSaltNorm, db.masterPinHash)
+      ) {
+        return true;
+      }
     } catch {}
 
-    // CRITICAL: Database hash is authoritative.
-    // If a password does not match the stored hash, it is strictly rejected!
-    // All old passwords (e.g. 9999, admin2025, Aljana@2025, etc.) are permanently invalidated.
     return false;
   }
 
-  // 2. Fallback for pristine uninitialized database: accept only the approved master password
-  return clean === 'Yo@7412589' || normalized === 'Yo@7412589';
-}
+  // 2. Uninitialized DB fallback: ONLY compare against environment variable MASTER_ADMIN_PASSWORD if configured
+  const envMaster = String(process.env.MASTER_ADMIN_PASSWORD || '').trim();
+  if (envMaster) {
+    return timingSafeCompareStr(clean, envMaster) || timingSafeCompareStr(normalized, normalizeArabicDigits(envMaster));
+  }
 
-function generateSalt(length = 16): string {
-  return crypto.randomBytes(length).toString('hex');
+  return false;
 }
 
 let inMemoryIdentityDb: PlatformIdentityDatabase | null = null;
@@ -133,6 +154,7 @@ export function loadPlatformIdentityDatabase(forceFresh = false): PlatformIdenti
           masterPinHash: parsed.masterPinHash,
           masterPinSalt: parsed.masterPinSalt,
           isPinCustomized: Boolean(parsed.isPinCustomized),
+          credentialsUpdatedAt: parsed.credentialsUpdatedAt,
           updatedAt: parsed.updatedAt || new Date().toISOString(),
           updatedBy: parsed.updatedBy || 'Super Admin',
         };
@@ -143,15 +165,21 @@ export function loadPlatformIdentityDatabase(forceFresh = false): PlatformIdenti
     console.error('[PlatformIdentityDB] Error reading DB:', err);
   }
 
-  // Default database initialization (epoch 1970 so Cloud Firestore always wins on cold start)
+  const envMaster = String(process.env.MASTER_ADMIN_PASSWORD || '').trim();
+  const initialCreds = envMaster ? hashPasswordScrypt(normalizeArabicDigits(envMaster)) : null;
+
   inMemoryIdentityDb = {
     platformName: DEFAULT_PLATFORM_NAME,
     platformLogo: '',
     whatsapp: DEFAULT_WHATSAPP,
     associationsWhatsapp: DEFAULT_WHATSAPP,
-    masterPinHash: hashPin('Yo@7412589', DEFAULT_SALT),
-    masterPinSalt: DEFAULT_SALT,
-    isPinCustomized: true,
+    ...(initialCreds
+      ? {
+          masterPinHash: initialCreds.hash,
+          masterPinSalt: initialCreds.salt,
+          isPinCustomized: true,
+        }
+      : { isPinCustomized: false }),
     updatedAt: '1970-01-01T00:00:00.000Z',
     updatedBy: 'System',
   };
@@ -174,16 +202,8 @@ function readBody(req: IncomingMessage): Promise<any> {
   return readLargeJsonBody(req, 100 * 1024 * 1024);
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, data);
 }
 
 const IMAGES_DIR = path.join(DATA_DIR, 'images');
@@ -272,20 +292,17 @@ async function saveBase64Logo(dataUrl: string, uploadedBy = 'Super Admin'): Prom
     const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
     if (!match) return dataUrl;
 
-    const mimeType = match[1].toLowerCase();
-    let ext = '.png';
-    if (mimeType.includes('svg')) ext = '.svg';
-    else if (mimeType.includes('webp')) ext = '.webp';
-    else if (mimeType.includes('jpeg') || mimeType.includes('jpg')) ext = '.jpg';
-    else if (mimeType.includes('gif')) ext = '.gif';
-    else if (mimeType.includes('png')) ext = '.png';
-
+    const declaredMime = match[1].toLowerCase().trim();
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length === 0) return dataUrl;
+    const check = validateSafeUploadedBuffer(buffer, declaredMime, 'platform-logo', { allowVideo: false });
+    if (!check.ok || check.kind !== 'image') {
+      return dataUrl;
+    }
 
     const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
-    const filename = `platform-logo-${hash}${ext}`;
-    const filePath = path.join(IMAGES_DIR, filename);
+    const filename = `platform-logo-${hash}${check.ext}`;
+    const filePath = resolveContainedPath(IMAGES_DIR, filename);
+    if (!filePath) return dataUrl;
 
     if (!fs.existsSync(filePath)) {
       const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
@@ -297,7 +314,7 @@ async function saveBase64Logo(dataUrl: string, uploadedBy = 'Super Admin'): Prom
     await persistFileToCloudFirestore(buffer, {
       filename,
       originalName: filename,
-      mimeType,
+      mimeType: check.mime,
       size: buffer.length,
       url: imageUrl,
       tenantId: 'portal',
@@ -313,38 +330,6 @@ async function saveBase64Logo(dataUrl: string, uploadedBy = 'Super Admin'): Prom
   }
 }
 
-function verifySuperAdminAuth(req: IncomingMessage): { isAuthorized: boolean; adminName: string } {
-  try {
-    const rawHeader = req.headers['x-admin-session'] || req.headers['authorization'];
-    if (!rawHeader) {
-      return { isAuthorized: false, adminName: '' };
-    }
-    let session: any = null;
-    if (typeof rawHeader === 'string') {
-      try {
-        session = JSON.parse(decodeURIComponent(rawHeader));
-      } catch {
-        try {
-          session = JSON.parse(rawHeader);
-        } catch {
-          session = null;
-        }
-      }
-    } else {
-      session = rawHeader;
-    }
-    if (session && (session.isMaster === true || session.role === 'super_admin' || session.type === 'super_admin' || session.isMasterPlatformAdmin === true || session.type === 'master_super_admin')) {
-      return {
-        isAuthorized: true,
-        adminName: session.fullName || session.username || 'Super Admin',
-      };
-    }
-  } catch (err) {
-    console.error('[PlatformIdentityDB] Auth parse error:', err);
-  }
-  return { isAuthorized: false, adminName: '' };
-}
-
 export async function handlePlatformIdentityApi(
   req: IncomingMessage,
   res: ServerResponse,
@@ -356,7 +341,7 @@ export async function handlePlatformIdentityApi(
 
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
-    sendJson(res, 204, {});
+    sendJson(res, 204, {}, req);
     return true;
   }
 
@@ -377,31 +362,43 @@ export async function handlePlatformIdentityApi(
     sendJson(res, 200, {
       success: true,
       identity: publicSettings,
-    });
+    }, req);
     return true;
   }
 
   // 2. POST /api/platform-identity/verify-pin OR /api/platform-admin/unified-login OR /api/platform-identity/unified-login
-  // Unified single password field authentication: Automatically detects whether the user is Super Admin or Secondary Admin
   if (
     req.method === 'POST' &&
-    (url.startsWith('/api/platform-identity/verify-pin') || 
+    (url.startsWith('/api/platform-identity/verify-pin') ||
      url.startsWith('/api/platform-admin/unified-login') ||
      url.startsWith('/api/platform-identity/unified-login'))
   ) {
+    if (!enforceRateLimit(req, res, 'platform_login', 15, 15 * 60_000)) {
+      return true;
+    }
     try {
       const body = await readBody(req);
       const inputPassword = String(body.password || body.pin || '').trim();
 
       if (!inputPassword) {
-        sendJson(res, 400, { success: false, error: 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.' });
+        sendJson(res, 400, { success: false, error: 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.' }, req);
         return true;
       }
 
-      // Step A: Check if password matches Super Admin PIN / Master Secret (including Arabic numerals, custom PIN, and master platform keys)
+      // Step A: Check if password matches Super Admin Master Credential
       const isSuperAdmin = isMasterPasswordMatch(inputPassword, db);
 
       if (isSuperAdmin) {
+        // Transparently upgrade legacy SHA-256 hash to strong scrypt on login
+        if (!db.masterPinHash || !String(db.masterPinHash).startsWith('scrypt$')) {
+          const upgraded = hashPasswordScrypt(normalizeArabicDigits(inputPassword));
+          db.masterPinHash = upgraded.hash;
+          db.masterPinSalt = upgraded.salt;
+          db.isPinCustomized = true;
+          db.updatedAt = new Date().toISOString();
+          savePlatformIdentityDatabase(db);
+        }
+
         appendPlatformAuditLog({
           adminId: 'super-admin',
           adminName: 'الأدمين الرئيسي (Super Admin)',
@@ -418,6 +415,7 @@ export async function handlePlatformIdentityApi(
           role: 'master_super_admin',
           tenantId: '*',
           subjectId: 'super_admin',
+          loginOrigin: 'main_portal_admin',
         });
 
         sendJson(res, 200, {
@@ -433,7 +431,7 @@ export async function handlePlatformIdentityApi(
             token: authToken,
           },
           message: 'تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح',
-        });
+        }, req);
         return true;
       }
 
@@ -441,15 +439,19 @@ export async function handlePlatformIdentityApi(
       const normInput = normalizeArabicDigits(inputPassword);
       const subDb = loadPlatformSubAdminsDatabase();
       const matchedSubAdmin = subDb.subAdmins.find((admin) => {
-        if (!admin.passwordHash || !admin.passwordSalt) return false;
-        const computedDirect = hashPasswordSync(inputPassword, admin.passwordSalt);
-        if (computedDirect === admin.passwordHash) return true;
-        const computedNorm = hashPasswordSync(normInput, admin.passwordSalt);
-        return computedNorm === admin.passwordHash;
+        if (!admin.passwordHash) return false;
+        if (verifyPasswordHashServer(inputPassword, admin.passwordHash, admin.passwordSalt).valid) return true;
+        if (normInput !== inputPassword && verifyPasswordHashServer(normInput, admin.passwordHash, admin.passwordSalt).valid) return true;
+        if (admin.passwordSalt) {
+          const computedDirect = hashPasswordSync(inputPassword, admin.passwordSalt);
+          if (timingSafeCompareStr(computedDirect, admin.passwordHash)) return true;
+          const computedNorm = hashPasswordSync(normInput, admin.passwordSalt);
+          if (timingSafeCompareStr(computedNorm, admin.passwordHash)) return true;
+        }
+        return false;
       });
 
       if (matchedSubAdmin) {
-        // Check account status
         if (matchedSubAdmin.status === 'inactive') {
           appendPlatformAuditLog({
             adminId: matchedSubAdmin.id,
@@ -467,12 +469,18 @@ export async function handlePlatformIdentityApi(
             success: false,
             verified: false,
             error: 'حسابك الإداري معطل حالياً من طرف الأدمين الرئيسي. يرجى مراجعة إدارة المنصة.',
-          });
+          }, req);
           return true;
         }
 
-        // Active Secondary Admin: update last login and append audit log
+        // Upgrade legacy SHA-256 hash to scrypt on login
+        if (!String(matchedSubAdmin.passwordHash || '').startsWith('scrypt$')) {
+          const upgraded = hashPasswordScrypt(inputPassword);
+          matchedSubAdmin.passwordHash = upgraded.hash;
+          matchedSubAdmin.passwordSalt = upgraded.salt;
+        }
         matchedSubAdmin.lastLoginAt = new Date().toISOString();
+        delete (matchedSubAdmin as any).plainPassword;
         savePlatformSubAdminsDatabase(subDb);
 
         appendPlatformAuditLog({
@@ -487,10 +495,12 @@ export async function handlePlatformIdentityApi(
           details: `تسجيل دخول ناجح للأدمن المساعد «${matchedSubAdmin.fullName}» عبر حقل الدخول الموحد`,
         });
 
+        // CRITICAL: Never mint master_super_admin for a secondary admin — always mint scoped platform_sub_admin token!
         const authToken = signAuthSessionToken({
-          role: 'master_super_admin',
+          role: 'platform_sub_admin',
           tenantId: '*',
           subjectId: matchedSubAdmin.id,
+          loginOrigin: 'main_portal_admin',
         });
 
         const subSession = {
@@ -516,11 +526,10 @@ export async function handlePlatformIdentityApi(
             permissions: matchedSubAdmin.permissions,
           },
           message: `مرحباً بك يا ${matchedSubAdmin.fullName}، تم تسجيل دخول الأدمن المساعد بنجاح`,
-        });
+        }, req);
         return true;
       }
 
-      // Step C: Password didn't match any Super Admin or Secondary Admin
       appendPlatformAuditLog({
         adminId: 'unknown',
         adminName: 'محاولة مجهولة',
@@ -537,23 +546,23 @@ export async function handlePlatformIdentityApi(
         success: false,
         verified: false,
         error: 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.',
-      });
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message || 'خطأ في معالجة التحقق' });
+      sendJson(res, 500, { success: false, error: err.message || 'خطأ في معالجة التحقق' }, req);
       return true;
     }
   }
 
-  // ================= STRICT SUPER ADMIN AUTH CHECK FOR MUTATIONS =================
-  const auth = verifySuperAdminAuth(req);
-  if (!auth.isAuthorized) {
-    sendJson(res, 403, {
-      success: false,
-      error: 'غير مصرح لك بتعديل بيانات المنصة الأساسية. هذا القسم مخصص حصرياً لـ Super Admin.',
-    });
+  // ================= STRICT MASTER SUPER ADMIN JWT AUTH CHECK FOR MUTATIONS =================
+  const masterCaller = requireMasterSuperAdmin(req, res);
+  if (!masterCaller) {
     return true;
   }
+  const auth = {
+    isAuthorized: true,
+    adminName: masterCaller.displayName || 'Super Admin',
+  };
 
   // 3. POST /api/platform-identity/update-pin: Update Master Secret PIN
   if (req.method === 'POST' && url.startsWith('/api/platform-identity/update-pin')) {
@@ -564,48 +573,53 @@ export async function handlePlatformIdentityApi(
       const confirmPin = String(body.confirmPin || '').trim();
 
       if (!newPin) {
-        sendJson(res, 400, { success: false, error: 'يرجى إدخال الرمز السري الجديد' });
+        sendJson(res, 400, { success: false, error: 'يرجى إدخال الرمز السري الجديد' }, req);
         return true;
       }
 
-      if (newPin.length < 4) {
-        sendJson(res, 400, { success: false, error: 'يجب أن يتكون الرمز السري من 4 خانات على الأقل' });
+      if (newPin.length < 8) {
+        sendJson(res, 400, { success: false, error: 'يجب أن تتكون كلمة المرور الرئيسية من 8 أحرف أو أرقام على الأقل.' }, req);
         return true;
       }
 
       if (newPin !== confirmPin) {
-        sendJson(res, 400, { success: false, error: 'تأكيد الرمز السري غير متطابق مع الرمز الجديد' });
+        sendJson(res, 400, { success: false, error: 'تأكيد الرمز السري غير متطابق مع الرمز الجديد' }, req);
         return true;
       }
 
-      // If already customized, require current PIN validation for security
       if (db.isPinCustomized && db.masterPinHash && db.masterPinSalt) {
         if (!currentPin) {
-          sendJson(res, 400, { success: false, error: 'يرجى إدخال الرمز السري الحالي للتحقق الأمني' });
+          sendJson(res, 400, { success: false, error: 'يرجى إدخال الرمز السري الحالي للتحقق الأمني' }, req);
           return true;
         }
-        // Allow if current PIN matches custom hash OR any platform master super admin password
         const isCurrentValid = isMasterPasswordMatch(currentPin, db);
         if (!isCurrentValid) {
-          sendJson(res, 401, { success: false, error: 'الرمز السري الحالي غير صحيح' });
+          sendJson(res, 401, { success: false, error: 'الرمز السري الحالي غير صحيح' }, req);
           return true;
         }
       }
 
-      // Generate new salt and hash (normalizing Arabic numerals)
       const cleanNewPin = normalizeArabicDigits(newPin.trim());
-      const newSalt = generateSalt(24);
-      const newHash = hashPin(cleanNewPin, newSalt);
+      const { hash: newHash, salt: newSalt } = hashPasswordScrypt(cleanNewPin);
+      const nowIso = new Date().toISOString();
 
       db.masterPinHash = newHash;
       db.masterPinSalt = newSalt;
       db.isPinCustomized = true;
-      db.updatedAt = new Date().toISOString();
+      db.credentialsUpdatedAt = nowIso;
+      db.updatedAt = nowIso;
       db.updatedBy = auth.adminName;
 
       savePlatformIdentityDatabase(db);
 
-      // Audit Log
+      // Issue fresh session token after revoking previous tokens via credentialsUpdatedAt
+      const refreshedToken = signAuthSessionToken({
+        role: 'master_super_admin',
+        tenantId: '*',
+        subjectId: 'super_admin',
+        loginOrigin: 'main_portal_admin',
+      });
+
       appendPlatformAuditLog({
         adminId: 'super_admin',
         adminName: auth.adminName,
@@ -614,31 +628,51 @@ export async function handlePlatformIdentityApi(
         actionKey: 'platform_identity_edit',
         targetItem: 'رمز الدخول السري العام للمنصة (Master PIN)',
         result: 'success',
-        details: `قام ${auth.adminName} بتحديث الرمز السري للدخول إلى المنصة وتشفيره بقاعدة البيانات بنجاح`,
+        details: `قام ${auth.adminName} بتحديث كلمة المرور الرئيسية للمنصة وتشفيرها بخوارزمية scrypt بنجاح`,
       });
 
       sendJson(res, 200, {
         success: true,
-        message: 'تم حفظ وتحديث الرمز السري بنجاح ✅',
+        message: 'تم حفظ وتحديث كلمة المرور الرئيسية بنجاح ✅',
         hasCustomPin: true,
-      });
+        authToken: refreshedToken,
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ الرمز السري' });
+      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ الرمز السري' }, req);
       return true;
     }
   }
 
-  // 3b. POST /api/platform-identity/reset-pin: Reset Master Secret PIN to platform default (9999)
+  // 3b. POST /api/platform-identity/reset-pin: Reset Master Secret ONLY to configured environment variable (never hardcoded string)
   if (req.method === 'POST' && url.startsWith('/api/platform-identity/reset-pin')) {
     try {
-      db.masterPinHash = hashPin('Yo@7412589', DEFAULT_SALT);
-      db.masterPinSalt = DEFAULT_SALT;
+      const envMaster = String(process.env.MASTER_ADMIN_PASSWORD || '').trim();
+      if (!envMaster) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'لأسباب أمنية، يرجى تعيين كلمة المرور الجديدة عبر نموذج التحديث أو ضبط المتغير البيئي MASTER_ADMIN_PASSWORD على الخادم.',
+        }, req);
+        return true;
+      }
+
+      const { hash: newHash, salt: newSalt } = hashPasswordScrypt(normalizeArabicDigits(envMaster));
+      const nowIso = new Date().toISOString();
+      db.masterPinHash = newHash;
+      db.masterPinSalt = newSalt;
       db.isPinCustomized = true;
-      db.updatedAt = new Date().toISOString();
+      db.credentialsUpdatedAt = nowIso;
+      db.updatedAt = nowIso;
       db.updatedBy = auth.adminName;
 
       savePlatformIdentityDatabase(db);
+
+      const refreshedToken = signAuthSessionToken({
+        role: 'master_super_admin',
+        tenantId: '*',
+        subjectId: 'super_admin',
+        loginOrigin: 'main_portal_admin',
+      });
 
       appendPlatformAuditLog({
         adminId: 'super_admin',
@@ -648,17 +682,18 @@ export async function handlePlatformIdentityApi(
         actionKey: 'platform_identity_edit',
         targetItem: 'كلمة المرور الرئيسية للمنصة (Master Password)',
         result: 'success',
-        details: `قام ${auth.adminName} بإعادة تعيين كلمة المرور إلى الكلمة المعتمدة الرسمية للمنصة (Yo@7412589)`,
+        details: `قام ${auth.adminName} بإعادة مزامنة كلمة المرور الرئيسية مع إعدادات الخادم الآمنة`,
       });
 
       sendJson(res, 200, {
         success: true,
-        message: 'تمت استعادة كلمة المرور المعتمدة للمنصة بنجاح ✅',
+        message: 'تمت استعادة كلمة المرور الرئيسية من إعدادات الخادم بنجاح ✅',
         hasCustomPin: true,
-      });
+        authToken: refreshedToken,
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message || 'فشل استعادة الرمز الافتراضي' });
+      sendJson(res, 500, { success: false, error: err.message || 'فشل استعادة الرمز الافتراضي' }, req);
       return true;
     }
   }
@@ -674,8 +709,8 @@ export async function handlePlatformIdentityApi(
         if (logo.startsWith('data:')) {
           sendJson(res, 400, {
             success: false,
-            error: 'تعذر حفظ ملف صورة الشعار بشكل دائم. يرجى المحاولة بصورة أخرى (PNG أو JPG أو WebP).',
-          });
+            error: 'تعذر حفظ ملف صورة الشعار. يُسمح فقط بملفات الصور الآمنة (PNG أو JPG أو WebP أو GIF).',
+          }, req);
           return true;
         }
       }
@@ -688,11 +723,8 @@ export async function handlePlatformIdentityApi(
       savePlatformIdentityDatabase(db);
       lastCloudReconcileAt = Date.now();
 
-      // Persist authoritatively to Cloud Firestore (`platform_identity/main`)
       const cloudIdentitySaved = await syncPlatformIdentityToCloud(db);
 
-      // CRITICAL: Synchronize logo to `portal_settings` (BOTH local disk AND Cloud Firestore `portal_settings/main`)
-      // so the Main Platform Portal header & all pages immediately show the exact same new logo!
       let cloudPortalSaved = false;
       try {
         const portalSettings = loadPortalSettingsDatabase(true);
@@ -709,7 +741,6 @@ export async function handlePlatformIdentityApi(
         console.warn('[PlatformIdentityDB] Could not sync logo to portal settings:', syncErr);
       }
 
-      // Audit Log
       appendPlatformAuditLog({
         adminId: 'super_admin',
         adminName: auth.adminName,
@@ -729,11 +760,11 @@ export async function handlePlatformIdentityApi(
         message: logo
           ? 'تم حفظ وتحديث شعار المنصة بنجاح في قاعدة البيانات السحابية ✅'
           : 'تمت إزالة شعار المنصة والعودة للشعار الافتراضي بنجاح ✅',
-      });
+      }, req);
       return true;
     } catch (err: any) {
       console.error('[PlatformIdentityDB] Update logo error:', err);
-      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ الشعار' });
+      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ الشعار' }, req);
       return true;
     }
   }
@@ -745,7 +776,7 @@ export async function handlePlatformIdentityApi(
       const newName = String(body.name || '').trim();
 
       if (!newName || newName.length < 2) {
-        sendJson(res, 400, { success: false, error: 'يرجى إدخال اسم صحيح للمنصة (حرفين على الأقل)' });
+        sendJson(res, 400, { success: false, error: 'يرجى إدخال اسم صحيح للمنصة (حرفين على الأقل)' }, req);
         return true;
       }
 
@@ -758,7 +789,6 @@ export async function handlePlatformIdentityApi(
       lastCloudReconcileAt = Date.now();
       await syncPlatformIdentityToCloud(db);
 
-      // Also automatically synchronize with portal settings (disk + Cloud Firestore) so public header & footer show the new name
       try {
         const portalSettings = loadPortalSettingsDatabase(true);
         portalSettings.texts.headerBrandName = newName;
@@ -774,7 +804,6 @@ export async function handlePlatformIdentityApi(
         console.warn('[PlatformIdentityDB] Could not sync to portal settings:', syncErr);
       }
 
-      // Audit Log
       appendPlatformAuditLog({
         adminId: 'super_admin',
         adminName: auth.adminName,
@@ -791,10 +820,10 @@ export async function handlePlatformIdentityApi(
         platformName: db.platformName,
         updatedAt: nowIso,
         message: 'تم حفظ تعديل اسم المنصة بنجاح ✅',
-      });
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ اسم المنصة' });
+      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ اسم المنصة' }, req);
       return true;
     }
   }
@@ -804,17 +833,13 @@ export async function handlePlatformIdentityApi(
     try {
       const body = await readBody(req);
       const rawWhatsapp = String(body.whatsapp || '').trim();
-
-      // Clean characters: remove whitespace, dashes, brackets
       const cleaned = rawWhatsapp.replace(/[\s\-\(\)\.]/g, '');
-
-      // Validation: must contain only digits (optionally starting with + or 00) and have between 7 and 18 digits
       const digitsOnly = cleaned.replace(/^\+|^00/, '');
       if (!cleaned || !/^\+?[0-9]{7,18}$/.test(cleaned) || !/^[0-9]{7,18}$/.test(digitsOnly)) {
         sendJson(res, 400, {
           success: false,
           error: 'يرجى إدخال رقم واتساب دولي صحيح (أرقام فقط مع الرمز الدولي، مثال: 00212718861646 أو +212718861646)',
-        });
+        }, req);
         return true;
       }
 
@@ -833,7 +858,6 @@ export async function handlePlatformIdentityApi(
       lastCloudReconcileAt = Date.now();
       await syncPlatformIdentityToCloud(db);
 
-      // Audit Log
       appendPlatformAuditLog({
         adminId: 'super_admin',
         adminName: auth.adminName,
@@ -850,10 +874,10 @@ export async function handlePlatformIdentityApi(
         whatsapp: db.whatsapp,
         associationsWhatsapp: db.associationsWhatsapp,
         message: 'تم حفظ وتحديث رقم واتساب إدارة المنصة بنجاح ✅',
-      });
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ رقم واتساب' });
+      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ رقم واتساب' }, req);
       return true;
     }
   }
@@ -867,17 +891,13 @@ export async function handlePlatformIdentityApi(
     try {
       const body = await readBody(req);
       const rawWhatsapp = String(body.associationsWhatsapp || body.whatsapp || '').trim();
-
-      // Clean characters: remove whitespace, dashes, brackets
       const cleaned = rawWhatsapp.replace(/[\s\-\(\)\.]/g, '');
-
-      // Validation: must contain only digits (optionally starting with + or 00) and have between 7 and 18 digits
       const digitsOnly = cleaned.replace(/^\+|^00/, '');
       if (!cleaned || !/^\+?[0-9]{7,18}$/.test(cleaned) || !/^[0-9]{7,18}$/.test(digitsOnly)) {
         sendJson(res, 400, {
           success: false,
           error: 'يرجى إدخال رقم واتساب دولي صحيح للجمعيات (أرقام فقط مع الرمز الدولي، مثال: 00212718861646 أو +212718861646)',
-        });
+        }, req);
         return true;
       }
 
@@ -889,7 +909,6 @@ export async function handlePlatformIdentityApi(
       lastCloudReconcileAt = Date.now();
       await syncPlatformIdentityToCloud(db);
 
-      // Audit Log
       appendPlatformAuditLog({
         adminId: 'super_admin',
         adminName: auth.adminName,
@@ -906,14 +925,14 @@ export async function handlePlatformIdentityApi(
         associationsWhatsapp: db.associationsWhatsapp,
         whatsapp: db.whatsapp,
         message: 'تم حفظ وتحديث رقم واتساب الجمعيات بنجاح ✅',
-      });
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ رقم واتساب الجمعيات' });
+      sendJson(res, 500, { success: false, error: err.message || 'فشل حفظ رقم واتساب الجمعيات' }, req);
       return true;
     }
   }
 
-  sendJson(res, 404, { success: false, error: 'المسار المطلوب غير متوفر' });
+  sendJson(res, 404, { success: false, error: 'المسار المطلوب غير متوفر' }, req);
   return true;
 }

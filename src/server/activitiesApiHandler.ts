@@ -21,6 +21,14 @@ import {
   getDocFromFirebaseServer,
   awaitPendingOffloadBackups,
 } from './firebaseServerStorage';
+import {
+  applyCorsAndSecurityHeaders,
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requireTenantAdmin,
+  stripSecretsDeep,
+  validateSafeUploadedBuffer,
+} from './securityMiddleware';
 
 const activitiesCloudReconcileCache = new Map<string, number>();
 const ACTIVITIES_RECONCILE_TTL_MS = 2000;
@@ -310,16 +318,22 @@ async function reconcileActivitiesFromCloudFirestore(
   return localDb;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, stripSecretsDeep(data));
+}
+
+function validateEmbeddedMediaUrl(rawUrl: any): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.startsWith('data:')) return null;
+  const commaIdx = rawUrl.indexOf(',');
+  if (commaIdx === -1) return 'صيغة الملف المرفق غير صالحة.';
+  const header = rawUrl.slice(0, commaIdx);
+  const b64 = rawUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/^data:([^;]+);base64$/i);
+  if (!mimeMatch || !b64) return 'صيغة البيانات Base64 غير صالحة.';
+  const buf = Buffer.from(b64, 'base64');
+  const check = validateSafeUploadedBuffer(buf, mimeMatch[1], '', { allowVideo: false });
+  if (!check.ok) return check.error;
+  return null;
 }
 
 export async function handleActivitiesApi(
@@ -332,7 +346,9 @@ export async function handleActivitiesApi(
   }
 
   if (req.method === 'OPTIONS') {
-    sendJson(res, 200, { ok: true });
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
+    res.statusCode = 204;
+    res.end();
     return true;
   }
 
@@ -350,18 +366,23 @@ export async function handleActivitiesApi(
 
   const forceCloud = parsedUrl.searchParams.get('force') === 'true';
 
-  // 1. GET /api/activities
+  // 1. GET /api/activities (Public showcase for association portal)
   if (req.method === 'GET' && cleanPath === '/api/activities') {
     const db = await reconcileActivitiesFromCloudFirestore(tenantId, forceCloud);
-    sendJson(res, 200, {
-      success: true,
-      tenantId,
-      activities: db.activities,
-      referenceVersionId: db.referenceVersionId,
-      referencePublishedAt: db.referencePublishedAt,
-      referencePublishedBy: db.referencePublishedBy,
-      lastUpdated: db.lastUpdated,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        tenantId,
+        activities: db.activities,
+        referenceVersionId: db.referenceVersionId,
+        referencePublishedAt: db.referencePublishedAt,
+        referencePublishedBy: db.referencePublishedBy,
+        lastUpdated: db.lastUpdated,
+      },
+      req
+    );
     return true;
   }
 
@@ -371,13 +392,35 @@ export async function handleActivitiesApi(
     (req.method === 'PUT' && cleanPath === '/api/activities') ||
     (req.method === 'POST' && cleanPath === '/api/activities')
   ) {
+    if (!resolveVerifiedCaller(req)) {
+      sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول للوصول إلى هذا الإجراء.' }, req);
+      return true;
+    }
     try {
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body.tenantId || tenantId);
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'activities',
+        action: body.activity && !Array.isArray(body.activities) ? 'canAdd' : 'canEdit',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, true);
 
       // Single activity create/upsert support
       if (body.activity && typeof body.activity === 'object' && !Array.isArray(body.activities)) {
+        const mediaErr =
+          validateEmbeddedMediaUrl(body.activity.coverImage) ||
+          validateEmbeddedMediaUrl(body.activity.proofDocumentUrl) ||
+          (Array.isArray(body.activity.galleryImages)
+            ? body.activity.galleryImages.map(validateEmbeddedMediaUrl).find(Boolean) || null
+            : null);
+        if (mediaErr) {
+          sendJson(res, 400, { success: false, error: mediaErr }, req);
+          return true;
+        }
+
         const nowIso = new Date().toISOString();
         const incomingAct = sanitizeActivityMedia({ ...body.activity, updatedAt: nowIso } as ActivityItem);
         if (!incomingAct.id) {
@@ -392,18 +435,23 @@ export async function handleActivitiesApi(
         targetDb.lastUpdated = nowIso;
         const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
 
-        sendJson(res, 200, {
-          success: true,
-          tenantId: targetTenant,
-          activity: savedDb.activities.find((a) => a.id === incomingAct.id) || incomingAct,
-          activities: savedDb.activities,
-          lastUpdated: savedDb.lastUpdated,
-        });
+        sendJson(
+          res,
+          200,
+          {
+            success: true,
+            tenantId: targetTenant,
+            activity: savedDb.activities.find((a) => a.id === incomingAct.id) || incomingAct,
+            activities: savedDb.activities,
+            lastUpdated: savedDb.lastUpdated,
+          },
+          req
+        );
         return true;
       }
 
       if (!Array.isArray(body.activities)) {
-        sendJson(res, 400, { success: false, error: 'Invalid activities array' });
+        sendJson(res, 400, { success: false, error: 'Invalid activities array' }, req);
         return true;
       }
 
@@ -421,21 +469,33 @@ export async function handleActivitiesApi(
 
       const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
 
-      sendJson(res, 200, {
-        success: true,
-        tenantId: targetTenant,
-        activities: savedDb.activities,
-        lastUpdated: savedDb.lastUpdated,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          tenantId: targetTenant,
+          activities: savedDb.activities,
+          lastUpdated: savedDb.lastUpdated,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to sync activities' });
+      sendJson(res, 500, { success: false, error: err?.message || 'Failed to sync activities' }, req);
       return true;
     }
   }
 
   // 3. POST /api/activities/publish-reference
   if (req.method === 'POST' && cleanPath === '/api/activities/publish-reference') {
+    const caller = requireTenantAdmin(req, res, 'tenant_nour', {
+      section: 'activities',
+      action: 'canEdit',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     try {
       const body = await readLargeJsonBody(req);
       const masterDb = await reconcileActivitiesFromCloudFirestore('tenant_nour', true);
@@ -451,21 +511,26 @@ export async function handleActivitiesApi(
       masterDb.referenceVersionId = body.versionId || `v${major}.${minor}.${patch}`;
       masterDb.referencePublishedAt = new Date().toISOString();
       masterDb.referencePublishedBy =
-        body.publishedBy || 'إدارة جمعية النور للتنمية والتضامن (النموذج المعتمد)';
+        caller.displayName || body.publishedBy || 'إدارة جمعية النور للتنمية والتضامن (النموذج المعتمد)';
       masterDb.lastUpdated = new Date().toISOString();
 
       const savedMaster = await persistActivitiesDatabaseAndCloud(masterDb, 'tenant_nour', [], true);
 
-      sendJson(res, 200, {
-        success: true,
-        referenceVersionId: savedMaster.referenceVersionId,
-        referencePublishedAt: savedMaster.referencePublishedAt,
-        referencePublishedBy: savedMaster.referencePublishedBy,
-        activitiesCount: savedMaster.activities.length,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          referenceVersionId: savedMaster.referenceVersionId,
+          referencePublishedAt: savedMaster.referencePublishedAt,
+          referencePublishedBy: savedMaster.referencePublishedBy,
+          activitiesCount: savedMaster.activities.length,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to publish reference' });
+      sendJson(res, 500, { success: false, error: err?.message || 'Failed to publish reference' }, req);
       return true;
     }
   }
@@ -473,15 +538,26 @@ export async function handleActivitiesApi(
   // 3b. POST / PATCH / PUT /api/activities/:id/status -> Toggle show/hide visibility permanently
   const statusPathMatch = cleanPath.match(/^\/api\/activities\/([^/]+)\/status$/);
   if ((req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') && statusPathMatch) {
+    if (!resolveVerifiedCaller(req)) {
+      sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+      return true;
+    }
     try {
       const activityId = decodeURIComponent(statusPathMatch[1]);
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body.tenantId || tenantId);
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'activities',
+        action: 'canEdit',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, true);
       const actIndex = targetDb.activities.findIndex((a) => a.id === activityId);
 
       if (actIndex === -1) {
-        sendJson(res, 404, { success: false, error: 'Activity not found' });
+        sendJson(res, 404, { success: false, error: 'Activity not found' }, req);
         return true;
       }
 
@@ -504,18 +580,23 @@ export async function handleActivitiesApi(
       targetDb.lastUpdated = nowIso;
       const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
 
-      sendJson(res, 200, {
-        success: true,
-        tenantId: targetTenant,
-        activityId,
-        isActive: nextIsActive,
-        activity: savedDb.activities[actIndex],
-        activities: savedDb.activities,
-        lastUpdated: savedDb.lastUpdated,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          tenantId: targetTenant,
+          activityId,
+          isActive: nextIsActive,
+          activity: savedDb.activities[actIndex],
+          activities: savedDb.activities,
+          lastUpdated: savedDb.lastUpdated,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to update activity visibility status' });
+      sendJson(res, 500, { success: false, error: err?.message || 'Failed to update activity visibility status' }, req);
       return true;
     }
   }
@@ -523,15 +604,26 @@ export async function handleActivitiesApi(
   // 4. POST /api/activities/:id/gallery -> Append additional gallery images to an existing activity
   const galleryPathMatch = cleanPath.match(/^\/api\/activities\/([^/]+)\/gallery$/);
   if (req.method === 'POST' && galleryPathMatch) {
+    if (!resolveVerifiedCaller(req)) {
+      sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+      return true;
+    }
     try {
       const activityId = decodeURIComponent(galleryPathMatch[1]);
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body.tenantId || tenantId);
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'activities',
+        action: 'canEdit',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, true);
       const actIndex = targetDb.activities.findIndex((a) => a.id === activityId);
 
       if (actIndex === -1) {
-        sendJson(res, 404, { success: false, error: 'Activity not found' });
+        sendJson(res, 404, { success: false, error: 'Activity not found' }, req);
         return true;
       }
 
@@ -543,9 +635,16 @@ export async function handleActivitiesApi(
         ? [body.imageUrl]
         : [];
 
+      const invalidMediaErr = incomingImagesRaw.map(validateEmbeddedMediaUrl).find(Boolean);
+      if (invalidMediaErr) {
+        sendJson(res, 400, { success: false, error: invalidMediaErr }, req);
+        return true;
+      }
+
       const sanitizedNewImages = incomingImagesRaw
         .filter((img) => typeof img === 'string' && img.trim().length > 0)
-        .map((img) => (img.startsWith('data:') ? offloadBase64ToDisk(img, 'activity_gallery') : img));
+        .map((img) => (img.startsWith('data:') ? offloadBase64ToDisk(img, 'activity_gallery') : img))
+        .filter(Boolean);
 
       const existingGallery = Array.isArray(targetDb.activities[actIndex].galleryImages)
         ? [...targetDb.activities[actIndex].galleryImages!]
@@ -572,24 +671,33 @@ export async function handleActivitiesApi(
       targetDb.lastUpdated = nowIso;
       const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
 
-      sendJson(res, 200, {
-        success: true,
-        tenantId: targetTenant,
-        activityId,
-        galleryImages: mergedGallery,
-        activity: savedDb.activities[actIndex],
-        activities: savedDb.activities,
-        lastUpdated: savedDb.lastUpdated,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          tenantId: targetTenant,
+          activityId,
+          galleryImages: mergedGallery,
+          activity: savedDb.activities[actIndex],
+          activities: savedDb.activities,
+          lastUpdated: savedDb.lastUpdated,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to append gallery images' });
+      sendJson(res, 500, { success: false, error: err?.message || 'Failed to append gallery images' }, req);
       return true;
     }
   }
 
   // 4b. DELETE /api/activities/:id/gallery -> Delete ALL or SINGLE gallery image for an activity
   if (req.method === 'DELETE' && galleryPathMatch) {
+    if (!resolveVerifiedCaller(req)) {
+      sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+      return true;
+    }
     const activityId = decodeURIComponent(galleryPathMatch[1]);
     let body: any = {};
     try {
@@ -598,11 +706,18 @@ export async function handleActivitiesApi(
       body = {};
     }
     const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
+    const caller = requireTenantAdmin(req, res, targetTenant, {
+      section: 'activities',
+      action: 'canDelete',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, true);
     const actIndex = targetDb.activities.findIndex((a) => a.id === activityId);
 
     if (actIndex === -1) {
-      sendJson(res, 404, { success: false, error: 'Activity not found' });
+      sendJson(res, 404, { success: false, error: 'Activity not found' }, req);
       return true;
     }
 
@@ -641,12 +756,17 @@ export async function handleActivitiesApi(
       targetDb.lastUpdated = nowIso;
       const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
 
-      sendJson(res, 200, {
-        success: true,
-        activityId,
-        galleryImages: updatedGallery,
-        activity: savedDb.activities[actIndex],
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          activityId,
+          galleryImages: updatedGallery,
+          activity: savedDb.activities[actIndex],
+        },
+        req
+      );
       return true;
     }
 
@@ -658,25 +778,37 @@ export async function handleActivitiesApi(
     targetDb.lastUpdated = nowIso;
     const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
 
-    sendJson(res, 200, {
-      success: true,
-      activityId,
-      galleryImages: [],
-      activity: savedDb.activities[actIndex],
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        activityId,
+        galleryImages: [],
+        activity: savedDb.activities[actIndex],
+      },
+      req
+    );
     return true;
   }
 
   // 5. DELETE /api/activities/:id/gallery/:index -> Delete a SINGLE gallery image
   const deleteSingleMatch = cleanPath.match(/^\/api\/activities\/([^/]+)\/gallery\/(\d+)$/);
   if (req.method === 'DELETE' && deleteSingleMatch) {
+    const caller = requireTenantAdmin(req, res, tenantId, {
+      section: 'activities',
+      action: 'canDelete',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     const activityId = decodeURIComponent(deleteSingleMatch[1]);
     const targetIndex = parseInt(deleteSingleMatch[2], 10);
     const db = await reconcileActivitiesFromCloudFirestore(tenantId, true);
 
     const actIndex = db.activities.findIndex((a) => a.id === activityId);
     if (actIndex === -1) {
-      sendJson(res, 404, { success: false, error: 'Activity not found' });
+      sendJson(res, 404, { success: false, error: 'Activity not found' }, req);
       return true;
     }
 
@@ -685,7 +817,7 @@ export async function handleActivitiesApi(
       : [];
 
     if (targetIndex < 0 || targetIndex >= currentGallery.length) {
-      sendJson(res, 400, { success: false, error: 'Invalid gallery image index' });
+      sendJson(res, 400, { success: false, error: 'Invalid gallery image index' }, req);
       return true;
     }
 
@@ -707,14 +839,19 @@ export async function handleActivitiesApi(
     db.lastUpdated = nowIso;
     const savedDb = await persistActivitiesDatabaseAndCloud(db, tenantId, [], true);
 
-    sendJson(res, 200, {
-      success: true,
-      activityId,
-      removedIndex: targetIndex,
-      removedUrl,
-      galleryImages: updatedGallery,
-      activity: savedDb.activities[actIndex],
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        activityId,
+        removedIndex: targetIndex,
+        removedUrl,
+        galleryImages: updatedGallery,
+        activity: savedDb.activities[actIndex],
+      },
+      req
+    );
     return true;
   }
 
@@ -726,17 +863,29 @@ export async function handleActivitiesApi(
       return false;
     }
 
+    const caller = requireTenantAdmin(req, res, tenantId, {
+      section: 'activities',
+      action: 'canDelete',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     const db = await reconcileActivitiesFromCloudFirestore(tenantId, true);
     const actIndex = db.activities.findIndex((a) => a.id === activityId);
     if (actIndex === -1) {
       await deleteDocFromFirebaseServer('activities', `${tenantId}_${activityId}`).catch(() => {});
-      sendJson(res, 200, {
-        success: true,
-        deletedId: activityId,
-        activities: db.activities,
-        lastUpdated: db.lastUpdated,
-        message: 'تم حذف النشاط من قاعدة البيانات بنجاح.',
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          deletedId: activityId,
+          activities: db.activities,
+          lastUpdated: db.lastUpdated,
+          message: 'تم حذف النشاط من قاعدة البيانات بنجاح.',
+        },
+        req
+      );
       return true;
     }
 
@@ -747,19 +896,29 @@ export async function handleActivitiesApi(
     try {
       const savedDb = await persistActivitiesDatabaseAndCloud(db, tenantId, [activityId], true);
       await deleteDocFromFirebaseServer('activities', `${tenantId}_${activityId}`).catch(() => {});
-      sendJson(res, 200, {
-        success: true,
-        deletedId: activityId,
-        deletedActivity,
-        activities: savedDb.activities,
-        lastUpdated: savedDb.lastUpdated,
-        message: 'تم حذف النشاط نهائيًا من قاعدة البيانات بنجاح.',
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          deletedId: activityId,
+          deletedActivity,
+          activities: savedDb.activities,
+          lastUpdated: savedDb.lastUpdated,
+          message: 'تم حذف النشاط نهائيًا من قاعدة البيانات بنجاح.',
+        },
+        req
+      );
     } catch (err: any) {
-      sendJson(res, 500, {
-        success: false,
-        error: err?.message || 'فشل حذف النشاط من قاعدة البيانات على الخادم.',
-      });
+      sendJson(
+        res,
+        500,
+        {
+          success: false,
+          error: err?.message || 'فشل حذف النشاط من قاعدة البيانات على الخادم.',
+        },
+        req
+      );
     }
     return true;
   }

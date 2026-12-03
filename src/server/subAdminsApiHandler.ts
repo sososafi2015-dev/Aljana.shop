@@ -16,21 +16,17 @@ import {
   deleteDocFromFirebaseServer,
 } from './firebaseServerStorage';
 import { readTenantRecordsFromDisk, writeTenantRecordsToDisk } from './tenantRecordsApiHandler';
+import {
+  sendSecureJson,
+  requireTenantAdmin,
+  stripSecretsDeep,
+} from './securityMiddleware';
+import { hashPasswordScrypt } from './authCrypto';
 
 interface SubAdminsDatabase {
   subAdmins: SubAdmin[];
   deletedSubAdminIds?: string[];
   lastUpdated: string;
-}
-
-interface AdminSessionPayload {
-  type: 'super_admin' | 'sub_admin';
-  role?: 'main_admin' | 'secondary_admin';
-  id?: string;
-  fullName: string;
-  phone?: string;
-  tenantId?: string;
-  subAdmin?: SubAdmin;
 }
 
 const DB_FILE = path.join(DATA_DIR, 'subadmins_database.json');
@@ -203,38 +199,8 @@ function readBody(req: IncomingMessage): Promise<any> {
   return readLargeJsonBody(req);
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
-}
-
-function parseAdminSession(req: IncomingMessage): AdminSessionPayload | null {
-  const sessionHeader = req.headers['x-admin-session'] as string | undefined;
-  if (!sessionHeader) return null;
-  try {
-    return JSON.parse(decodeURIComponent(sessionHeader));
-  } catch {
-    try {
-      return JSON.parse(sessionHeader);
-    } catch {
-      return null;
-    }
-  }
-}
-
-function isMainAdmin(session: AdminSessionPayload | null): boolean {
-  if (!session) {
-    // Fallback: If in dev mode without header, we allow read, but require header for mutations if passed
-    return true;
-  }
-  return session.type === 'super_admin' || session.role === 'main_admin' || (session as any).isMasterPlatformAdmin === true;
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, data);
 }
 
 export async function handleSubAdminsApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -245,86 +211,114 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
 
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
-    sendJson(res, 204, {});
+    sendJson(res, 204, {}, req);
     return true;
   }
 
   const db = loadSubAdminsDatabase();
-  const session = parseAdminSession(req);
   const parsedUrl = new URL(url, 'http://localhost:3000');
   const pathname = parsedUrl.pathname;
   const reqTenantId = normalizeTenantId(
     (req.headers['x-tenant-id'] as string) ||
       parsedUrl.searchParams.get('tenantId') ||
-      session?.tenantId ||
       'tenant_nour'
   );
 
-  // 1. GET /api/subadmins - Retrieve latest sub-admins list
+  // 1. GET /api/subadmins - Require authenticated Tenant Admin (or authorized SubAdmin/Master) & return sanitized tenant-scoped list
   if (req.method === 'GET' && (pathname === '/api/subadmins' || pathname === '/api/subadmins/')) {
+    const caller = requireTenantAdmin(req, res, reqTenantId, {
+      section: 'subAdmins',
+      action: 'canView',
+    });
+    if (!caller) return true;
+
     await hydrateSubAdminsFromFirestore().catch(() => {});
     const freshDb = loadSubAdminsDatabase();
+    const scoped = freshDb.subAdmins.filter(
+      (s) => normalizeTenantId(s.tenantId || s.associationId || 'tenant_nour') === reqTenantId
+    );
     sendJson(res, 200, {
       success: true,
-      subAdmins: freshDb.subAdmins,
+      subAdmins: stripSecretsDeep(scoped),
       lastUpdated: freshDb.lastUpdated,
-    });
-    return true;
-  }
-
-  // All modification actions below require Main Admin privileges
-  if (session && !isMainAdmin(session)) {
-    sendJson(res, 403, {
-      success: false,
-      statusCode: 403,
-      error: 'Access Denied (403 Forbidden): إدارة وتعيين وحذف وتفعيل حسابات الأدمن مخصصة حصرياً للأدمن الرئيسي.',
-    });
+    }, req);
     return true;
   }
 
   // 2. POST /api/subadmins/sync - Non-destructive bulk synchronization
   if (req.method === 'POST' && pathname === '/api/subadmins/sync') {
+    const caller = requireTenantAdmin(req, res, reqTenantId, {
+      section: 'subAdmins',
+      action: 'canEdit',
+    });
+    if (!caller) return true;
+
     try {
       const body = await readBody(req);
-      const incomingList = Array.isArray(body) ? body : body.subAdmins;
+      const targetTenant = normalizeTenantId(body?.tenantId || reqTenantId);
+      if (caller.role !== 'master_super_admin' && caller.role !== 'platform_sub_admin' && caller.tenantId !== targetTenant) {
+        sendJson(res, 403, { success: false, error: 'ممنوع: غير مصرح بمزامنة مشرفي جمعية أخرى.' }, req);
+        return true;
+      }
 
+      const incomingList = Array.isArray(body) ? body : body.subAdmins;
       if (!Array.isArray(incomingList)) {
-        sendJson(res, 400, { success: false, error: 'قائمة حسابات الأدمن غير صالحة' });
+        sendJson(res, 400, { success: false, error: 'قائمة حسابات الأدمن غير صالحة' }, req);
         return true;
       }
 
       const delSet = new Set(db.deletedSubAdminIds || []);
       const map = new Map<string, SubAdmin>();
 
-      // Preserve existing sub-admins on server so stale client caches never overwrite created accounts
       for (const existing of db.subAdmins) {
         if (existing && existing.id && !delSet.has(existing.id)) {
           map.set(existing.id, existing);
         }
       }
 
-      // Merge incoming items
       for (const item of incomingList) {
         if (!item || !item.id || delSet.has(item.id)) continue;
         const prev = map.get(item.id);
-        map.set(item.id, prev ? { ...prev, ...item, tenantId: item.tenantId || prev.tenantId || reqTenantId } : { ...item, tenantId: item.tenantId || reqTenantId });
+        if (prev && normalizeTenantId(prev.tenantId || 'tenant_nour') !== targetTenant) {
+          continue;
+        }
+        const candidate: any = prev
+          ? { ...prev, ...item, id: prev.id, tenantId: targetTenant }
+          : { ...item, tenantId: targetTenant };
+
+        // Hash plaintext passwords server-side; never persist plainPassword
+        const rawPass = String(item.newPassword || item.password || item.plainPassword || '').trim();
+        if (rawPass && rawPass.length >= 4) {
+          const hashed = hashPasswordScrypt(rawPass);
+          candidate.passwordHash = hashed.hash;
+          candidate.passwordSalt = hashed.salt;
+        } else if (prev) {
+          candidate.passwordHash = prev.passwordHash;
+          candidate.passwordSalt = prev.passwordSalt;
+        }
+        delete candidate.plainPassword;
+        delete candidate.password;
+        delete candidate.newPassword;
+
+        map.set(item.id, candidate);
       }
 
       db.subAdmins = Array.from(map.values());
       db.lastUpdated = new Date().toISOString();
       saveSubAdminsDatabase(db);
-      syncSubAdminsToTenantRecordOnDisk(db.subAdmins, reqTenantId, db.deletedSubAdminIds || []);
-      await syncTenantCollectionToFirebaseServer('sub_admins', reqTenantId, db.subAdmins).catch(() => {});
+      syncSubAdminsToTenantRecordOnDisk(db.subAdmins, targetTenant, db.deletedSubAdminIds || []);
+      await syncTenantCollectionToFirebaseServer('sub_admins', targetTenant, stripSecretsDeep(db.subAdmins)).catch(() => {});
 
+      const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === targetTenant);
       sendJson(res, 200, {
         success: true,
         message: 'تمت مزامنة حسابات الأدمن في قاعدة البيانات بنجاح',
-        subAdmins: db.subAdmins,
+        subAdmins: stripSecretsDeep(scoped),
         lastUpdated: db.lastUpdated,
-      });
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في معالجة طلب المزامنة' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في معالجة طلب المزامنة' }, req);
       return true;
     }
   }
@@ -334,30 +328,33 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
     const adminId = decodeURIComponent(pathname.replace('/api/subadmins/', '')).trim();
 
     if (!adminId) {
-      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' });
+      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' }, req);
       return true;
     }
 
-    // Security check: Prevent deleting main admin / super admin
     if (adminId === 'main_admin' || adminId === 'super_admin' || adminId.startsWith('super-')) {
       sendJson(res, 403, {
         success: false,
         error: 'محظور أمنياً: لا يمكن حذف حساب الأدمن الرئيسي نهائياً.',
-      });
-      return true;
-    }
-
-    // Prevent sub-admin from deleting self (double check)
-    if (session && session.id === adminId && session.type !== 'super_admin' && session.role !== 'main_admin') {
-      sendJson(res, 403, {
-        success: false,
-        error: 'محظور أمنياً: لا يمكن للأدمن من الدرجة الثانية حذف حسابه بنفسه.',
-      });
+      }, req);
       return true;
     }
 
     const targetSub = db.subAdmins.find((a) => a.id === adminId);
     const targetTenant = normalizeTenantId(targetSub?.tenantId || reqTenantId);
+    const caller = requireTenantAdmin(req, res, targetTenant, {
+      section: 'subAdmins',
+      action: 'canDelete',
+    });
+    if (!caller) return true;
+
+    if (caller.role === 'sub_admin' && caller.subjectId === adminId) {
+      sendJson(res, 403, {
+        success: false,
+        error: 'محظور أمنياً: لا يمكن للأدمن من الدرجة الثانية حذف حسابه بنفسه.',
+      }, req);
+      return true;
+    }
 
     db.subAdmins = db.subAdmins.filter((a) => a.id !== adminId);
     db.deletedSubAdminIds = Array.from(new Set([...(db.deletedSubAdminIds || []), adminId]));
@@ -366,65 +363,80 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
     syncSubAdminsToTenantRecordOnDisk(db.subAdmins, targetTenant, db.deletedSubAdminIds);
     await deleteDocFromFirebaseServer('sub_admins', `${targetTenant}_${adminId}`.replace(/[^a-zA-Z0-9_.-]/g, '_')).catch(() => {});
 
+    const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === targetTenant);
     sendJson(res, 200, {
       success: true,
       message: 'تم حذف حساب الأدمن من قاعدة البيانات نهائياً.',
-      subAdmins: db.subAdmins,
+      subAdmins: stripSecretsDeep(scoped),
       lastUpdated: db.lastUpdated,
       deletedId: adminId,
-    });
+    }, req);
     return true;
   }
 
   // 4. PATCH /api/subadmins/:id/status - Toggle active/disabled status
   if (req.method === 'PATCH' && pathname.includes('/status')) {
     const parts = pathname.split('/');
-    // /api/subadmins/:id/status
     const adminId = decodeURIComponent(parts[3] || '').trim();
 
     if (!adminId) {
-      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' });
+      sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' }, req);
+      return true;
+    }
+
+    const targetSub = db.subAdmins.find((a) => a.id === adminId);
+    if (!targetSub) {
+      sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن المحدد' }, req);
+      return true;
+    }
+
+    const targetTenant = normalizeTenantId(targetSub.tenantId || reqTenantId);
+    const caller = requireTenantAdmin(req, res, targetTenant, {
+      section: 'subAdmins',
+      action: 'canEdit',
+    });
+    if (!caller) return true;
+
+    if (caller.role === 'sub_admin' && caller.subjectId === adminId) {
+      sendJson(res, 403, {
+        success: false,
+        error: 'محظور أمنياً: لا يمكن للأدمن المساعد تغيير حالة حسابه بنفسه.',
+      }, req);
       return true;
     }
 
     try {
       const body = await readBody(req);
       const newStatus: 'active' | 'inactive' = body.status === 'active' ? 'active' : 'inactive';
+      const nowIso = new Date().toISOString();
 
-      let found = false;
-      db.subAdmins = db.subAdmins.map((a) => {
-        if (a.id === adminId) {
-          found = true;
-          // Strictly preserve all existing permissions, data, notes, and password
-          return {
-            ...a,
-            status: newStatus,
-            updatedAt: new Date().toISOString(),
-          };
-        }
-        return a;
-      });
+      db.subAdmins = db.subAdmins.map((a) =>
+        a.id === adminId
+          ? {
+              ...a,
+              status: newStatus,
+              credentialsUpdatedAt: nowIso,
+              updatedAt: nowIso,
+            }
+          : a
+      );
 
-      if (!found) {
-        sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن المحدد' });
-        return true;
-      }
-
-      db.lastUpdated = new Date().toISOString();
+      db.lastUpdated = nowIso;
       saveSubAdminsDatabase(db);
-      syncSubAdminsToTenantRecordOnDisk(db.subAdmins, reqTenantId, db.deletedSubAdminIds || []);
-      await syncTenantCollectionToFirebaseServer('sub_admins', reqTenantId, db.subAdmins).catch(() => {});
+      syncSubAdminsToTenantRecordOnDisk(db.subAdmins, targetTenant, db.deletedSubAdminIds || []);
+      await syncTenantCollectionToFirebaseServer('sub_admins', targetTenant, stripSecretsDeep(db.subAdmins)).catch(() => {});
 
+      const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === targetTenant);
       sendJson(res, 200, {
         success: true,
         message: newStatus === 'active' ? 'تم تفعيل الأدمن بنجاح.' : 'تم تعطيل الأدمن بنجاح.',
         status: newStatus,
-        subAdmins: db.subAdmins,
+        subAdmins: stripSecretsDeep(scoped),
         lastUpdated: db.lastUpdated,
-      });
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تعديل حالة الأدمن' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تعديل حالة الأدمن' }, req);
       return true;
     }
   }
@@ -433,19 +445,28 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
   if (req.method === 'POST' && (pathname === '/api/subadmins' || pathname === '/api/subadmins/')) {
     try {
       const body = await readBody(req);
-      const newAdmin: SubAdmin = body.subAdmin || body;
+      const newAdmin: any = body.subAdmin || body;
+      const tenantId = normalizeTenantId(newAdmin?.tenantId || body?.tenantId || reqTenantId);
+      const caller = requireTenantAdmin(req, res, tenantId, {
+        section: 'subAdmins',
+        action: 'canAdd',
+      });
+      if (!caller) return true;
 
       if (!newAdmin || !newAdmin.fullName || !newAdmin.phone) {
-        sendJson(res, 400, { success: false, error: 'بيانات الأدمن غير مكتملة (الاسم الكامل ورقم الهاتف إلزاميان)' });
+        sendJson(res, 400, { success: false, error: 'بيانات الأدمن غير مكتملة (الاسم الكامل ورقم الهاتف إلزاميان)' }, req);
         return true;
       }
 
       const cleanPhone = (newAdmin.phone || '').trim().replace(/[\s\-\.\(\)]/g, '');
       const existingPhone = db.subAdmins.find(
-        (a) => a.id !== newAdmin.id && a.phone.replace(/[\s\-\.\(\)]/g, '') === cleanPhone
+        (a) =>
+          a.id !== newAdmin.id &&
+          normalizeTenantId(a.tenantId || 'tenant_nour') === tenantId &&
+          a.phone.replace(/[\s\-\.\(\)]/g, '') === cleanPhone
       );
       if (existingPhone) {
-        sendJson(res, 400, { success: false, error: 'يوجد بالفعل حساب أدمن مسجل بهذا الرقم في قاعدة البيانات.' });
+        sendJson(res, 400, { success: false, error: 'يوجد بالفعل حساب أدمن مسجل بهذا الرقم في هذه الجمعية.' }, req);
         return true;
       }
 
@@ -458,51 +479,71 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
             a.username.trim().toLowerCase() === cleanUsername.toLowerCase()
         );
         if (existingUsername) {
-          sendJson(res, 400, { success: false, error: 'اسم المستخدم هذا مستخدم بالفعل من طرف حساب آخر في قاعدة البيانات.' });
+          sendJson(res, 400, { success: false, error: 'اسم المستخدم هذا مستخدم بالفعل من طرف حساب آخر في قاعدة البيانات.' }, req);
           return true;
         }
       }
 
-      const tenantId = normalizeTenantId((newAdmin as any).tenantId || reqTenantId);
+      const rawPass = String(newAdmin.newPassword || newAdmin.password || newAdmin.plainPassword || '').trim();
+      let passwordHash = '';
+      let passwordSalt = '';
+      if (rawPass) {
+        if (rawPass.length < 4) {
+          sendJson(res, 400, { success: false, error: 'يجب أن لا تقل كلمة المرور عن 4 خانات.' }, req);
+          return true;
+        }
+        const hashed = hashPasswordScrypt(rawPass);
+        passwordHash = hashed.hash;
+        passwordSalt = hashed.salt;
+      }
 
+      const nowIso = new Date().toISOString();
       const adminToSave: SubAdmin & { tenantId?: string } = {
         ...newAdmin,
         id: newAdmin.id || `subadmin-${Date.now()}`,
         fullName: newAdmin.fullName.trim(),
         username: cleanUsername || undefined,
         phone: cleanPhone,
+        ...(passwordHash ? { passwordHash, passwordSalt } : {}),
         status: newAdmin.status === 'inactive' ? 'inactive' : 'active',
-        createdAt: newAdmin.createdAt || new Date().toISOString(),
+        createdAt: newAdmin.createdAt || nowIso,
         permissions: newAdmin.permissions || ({} as any),
         tenantId,
       };
+      delete (adminToSave as any).plainPassword;
+      delete (adminToSave as any).password;
+      delete (adminToSave as any).newPassword;
 
-      // If this ID was previously in deletedSubAdminIds, remove it
       if (Array.isArray(db.deletedSubAdminIds) && db.deletedSubAdminIds.includes(adminToSave.id)) {
         db.deletedSubAdminIds = db.deletedSubAdminIds.filter((id) => id !== adminToSave.id);
       }
 
       const existingIdx = db.subAdmins.findIndex((a) => a.id === adminToSave.id);
       if (existingIdx >= 0) {
+        if (!passwordHash && db.subAdmins[existingIdx].passwordHash) {
+          adminToSave.passwordHash = db.subAdmins[existingIdx].passwordHash;
+          adminToSave.passwordSalt = db.subAdmins[existingIdx].passwordSalt;
+        }
         db.subAdmins[existingIdx] = adminToSave;
       } else {
         db.subAdmins = [adminToSave, ...db.subAdmins];
       }
-      db.lastUpdated = new Date().toISOString();
+      db.lastUpdated = nowIso;
       saveSubAdminsDatabase(db);
       syncSubAdminsToTenantRecordOnDisk(db.subAdmins, tenantId, db.deletedSubAdminIds || []);
-      await syncTenantCollectionToFirebaseServer('sub_admins', tenantId, db.subAdmins).catch(() => {});
+      await syncTenantCollectionToFirebaseServer('sub_admins', tenantId, stripSecretsDeep(db.subAdmins)).catch(() => {});
 
+      const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === tenantId);
       sendJson(res, 201, {
         success: true,
         message: `تم إنشاء حساب الأدمن «${adminToSave.fullName}» في قاعدة البيانات بنجاح.`,
-        subAdmin: adminToSave,
-        subAdmins: db.subAdmins,
+        subAdmin: stripSecretsDeep(adminToSave),
+        subAdmins: stripSecretsDeep(scoped),
         lastUpdated: db.lastUpdated,
-      });
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في إنشاء حساب الأدمن' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في إنشاء حساب الأدمن' }, req);
       return true;
     }
   }
@@ -511,12 +552,25 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
   if (req.method === 'PUT') {
     try {
       const body = await readBody(req);
-      const incoming: SubAdmin = body.subAdmin || body;
+      const incoming: any = body.subAdmin || body;
       const urlId = pathname.replace('/api/subadmins', '').replace(/^\//, '');
       const targetId = urlId || incoming.id;
 
       if (!targetId) {
-        sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' });
+        sendJson(res, 400, { success: false, error: 'معرف الأدمن غير محدد' }, req);
+        return true;
+      }
+
+      const existingTarget = db.subAdmins.find((a) => a.id === targetId);
+      const tenantId = normalizeTenantId(existingTarget?.tenantId || incoming.tenantId || reqTenantId);
+      const caller = requireTenantAdmin(req, res, tenantId, {
+        section: 'subAdmins',
+        action: 'canEdit',
+      });
+      if (!caller) return true;
+
+      if (caller.role === 'sub_admin' && caller.subjectId === targetId && incoming.permissions !== undefined) {
+        sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن للأدمن المساعد تعديل صلاحياته بنفسه.' }, req);
         return true;
       }
 
@@ -526,56 +580,77 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
           (a) => a.id !== targetId && a.username && a.username.trim().toLowerCase() === cleanIncomingUser.toLowerCase()
         );
         if (existingUsername) {
-          sendJson(res, 400, { success: false, error: 'اسم المستخدم هذا مستخدم بالفعل من طرف حساب آخر في قاعدة البيانات.' });
+          sendJson(res, 400, { success: false, error: 'اسم المستخدم هذا مستخدم بالفعل من طرف حساب آخر في قاعدة البيانات.' }, req);
           return true;
         }
       }
 
-      const tenantId = normalizeTenantId((incoming as any).tenantId || reqTenantId);
+      const nowIso = new Date().toISOString();
+      const rawPass = String(incoming.newPassword || incoming.password || incoming.plainPassword || '').trim();
+      let hashedCreds: { hash: string; salt: string } | null = null;
+      if (rawPass) {
+        if (rawPass.length < 4) {
+          sendJson(res, 400, { success: false, error: 'يجب أن لا تقل كلمة المرور عن 4 خانات.' }, req);
+          return true;
+        }
+        hashedCreds = hashPasswordScrypt(rawPass);
+      }
+
       let found = false;
       db.subAdmins = db.subAdmins.map((a) => {
         if (a.id === targetId) {
           found = true;
-          return {
+          const next: any = {
             ...a,
             ...incoming,
-            id: a.id, // Immutable ID
-            createdAt: a.createdAt, // Immutable creation date
+            id: a.id,
+            createdAt: a.createdAt,
             username: incoming.username !== undefined ? (incoming.username ? incoming.username.trim() : undefined) : a.username,
             permissions: incoming.permissions !== undefined ? incoming.permissions : a.permissions,
-            tenantId: (incoming as any).tenantId || a.tenantId || tenantId,
-            updatedAt: new Date().toISOString(),
+            tenantId: a.tenantId || tenantId,
+            passwordHash: hashedCreds ? hashedCreds.hash : a.passwordHash,
+            passwordSalt: hashedCreds ? hashedCreds.salt : a.passwordSalt,
+            updatedAt: nowIso,
+            ...(hashedCreds || (incoming.status && incoming.status !== a.status) ? { credentialsUpdatedAt: nowIso } : {}),
           };
+          delete next.plainPassword;
+          delete next.password;
+          delete next.newPassword;
+          return next;
         }
         return a;
       });
 
       if (!found) {
-        // Upsert if not found on disk yet
-        const upserted: SubAdmin = {
+        const upserted: any = {
           ...incoming,
           id: targetId,
-          createdAt: incoming.createdAt || new Date().toISOString(),
+          createdAt: incoming.createdAt || nowIso,
           tenantId,
-          updatedAt: new Date().toISOString(),
+          ...(hashedCreds ? { passwordHash: hashedCreds.hash, passwordSalt: hashedCreds.salt } : {}),
+          updatedAt: nowIso,
         };
+        delete upserted.plainPassword;
+        delete upserted.password;
+        delete upserted.newPassword;
         db.subAdmins = [upserted, ...db.subAdmins];
       }
 
-      db.lastUpdated = new Date().toISOString();
+      db.lastUpdated = nowIso;
       saveSubAdminsDatabase(db);
       syncSubAdminsToTenantRecordOnDisk(db.subAdmins, tenantId, db.deletedSubAdminIds || []);
-      await syncTenantCollectionToFirebaseServer('sub_admins', tenantId, db.subAdmins).catch(() => {});
+      await syncTenantCollectionToFirebaseServer('sub_admins', tenantId, stripSecretsDeep(db.subAdmins)).catch(() => {});
 
+      const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === tenantId);
       sendJson(res, 200, {
         success: true,
         message: 'تم تحديث بيانات الأدمن في قاعدة البيانات بنجاح.',
-        subAdmins: db.subAdmins,
+        subAdmins: stripSecretsDeep(scoped),
         lastUpdated: db.lastUpdated,
-      });
+      }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تحديث حساب الأدمن' });
+      sendJson(res, 500, { success: false, error: err?.message || 'خطأ في تحديث حساب الأدمن' }, req);
       return true;
     }
   }

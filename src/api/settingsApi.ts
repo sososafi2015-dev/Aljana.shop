@@ -1,6 +1,7 @@
 import type { AssociationSettings } from '../types';
 import { firestoreSyncService } from '../services/firestoreSyncService';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 
 export interface SettingsApiResponse {
   success: boolean;
@@ -116,22 +117,19 @@ export async function apiSyncSettings(
   const activeTenant = tenantId || 'tenant_nour';
 
   try {
+    const token = getEffectiveAuthTokenForTenant(activeTenant);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-tenant-id': activeTenant,
     };
-    if (adminSession) {
-      try {
-        headers['x-admin-session'] = encodeURIComponent(JSON.stringify(adminSession));
-      } catch {
-        // Ignore serialization issues
-      }
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
 
     const res = await fetch(`/api/settings?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ settings, adminSession, tenantId: activeTenant }),
+      body: JSON.stringify({ settings, tenantId: activeTenant }),
     });
 
     const data = await res.json();

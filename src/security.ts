@@ -77,6 +77,8 @@ export async function verifyPasswordAnyFormat(
   return false;
 }
 
+const PRE_SEEDED_DEMO_MEMBER_IDS = new Set(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']);
+
 /**
  * Verify a plaintext password against a stored hash and salt
  */
@@ -87,20 +89,17 @@ export async function verifyMemberPassword(
   member?: Member
 ): Promise<boolean> {
   if (!password) return false;
+  const trimmedInput = password.trim();
 
   // 1. If member already has a hashed password, strictly verify against it
-  if (storedHash && storedSalt) {
-    return await verifyPasswordAnyFormat(password.trim(), storedHash, storedSalt);
+  if (storedHash) {
+    return await verifyPasswordAnyFormat(trimmedInput, storedHash, storedSalt);
   }
 
-  // 2. Fallback ONLY for pre-existing initial demo members who haven't set a custom password yet
-  // Allow login with default password '123456', or their phone number, or their member code
-  if (member) {
-    const trimmedInput = password.trim();
-    if (trimmedInput === '123456') return true;
+  // 2. Fallback strictly for pre-seeded initial template demo members without an initialized hash
+  if (member && PRE_SEEDED_DEMO_MEMBER_IDS.has(String(member.id || ''))) {
     if (member.phone && trimmedInput === member.phone.trim()) return true;
     if (member.memberCode && trimmedInput.toUpperCase() === member.memberCode.trim().toUpperCase()) return true;
-    if (member.cin && trimmedInput.toUpperCase() === member.cin.trim().toUpperCase()) return true;
   }
 
   return false;
@@ -512,21 +511,8 @@ export async function authenticateSubAdmin(
     };
   }
 
-  let effectiveList = getEffectiveSubAdminsList(subAdmins);
-  let matchedAdmin = effectiveList.find((a) => matchesSubAdminUsernameOrIdentifier(a, cleanInput));
-
-  if (!matchedAdmin && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
-    try {
-      const res = await fetch('/api/subadmins');
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data?.subAdmins)) {
-          effectiveList = getEffectiveSubAdminsList([...effectiveList, ...data.subAdmins]);
-          matchedAdmin = effectiveList.find((a) => matchesSubAdminUsernameOrIdentifier(a, cleanInput));
-        }
-      }
-    } catch {}
-  }
+  const effectiveList = getEffectiveSubAdminsList(subAdmins);
+  const matchedAdmin = effectiveList.find((a) => matchesSubAdminUsernameOrIdentifier(a, cleanInput));
 
   if (!matchedAdmin) {
     return {
@@ -545,16 +531,12 @@ export async function authenticateSubAdmin(
   }
 
   let isValid = false;
-  if (matchedAdmin.passwordHash && matchedAdmin.passwordSalt) {
+  if (matchedAdmin.passwordHash) {
     isValid = await verifyPasswordAnyFormat(
       cleanPass,
       matchedAdmin.passwordHash,
-      matchedAdmin.passwordSalt,
-      (matchedAdmin as any).plainPassword
+      matchedAdmin.passwordSalt
     );
-  } else {
-    const cleanPhone = (matchedAdmin.phone || '').trim().replace(/[\s\-\.\(\)]/g, '');
-    isValid = cleanPass === 'admin123' || Boolean(cleanPhone && cleanPass === cleanPhone);
   }
 
   if (!isValid) {
@@ -780,46 +762,9 @@ export async function authenticateUnifiedAdmin(
         };
       }
 
-      // If username was entered, or server returned an explicit rejection, NEVER fall back to stale localStorage!
+      // Always treat authoritative server rejection as final — never grant offline/unauthenticated sessions
       if (!res.ok) {
         const code = data?.errorCode as UnifiedAdminAuthResult['errorCode'] | undefined;
-        // For PIN-only mode, still check local sub-admins ONLY if server said WRONG_PASSWORD
-        if (!cleanUser && code === 'WRONG_PASSWORD') {
-          const effectiveSubAdmins = getEffectiveSubAdminsList(subAdmins, resolvedTenantId);
-          for (const admin of effectiveSubAdmins) {
-            if (admin.passwordHash && admin.passwordSalt) {
-              const isValid = await verifyPasswordAnyFormat(
-                cleanPass,
-                admin.passwordHash,
-                admin.passwordSalt,
-                (admin as any).plainPassword
-              );
-              if (isValid) {
-                if (admin.status !== 'active') {
-                  return {
-                    success: false,
-                    errorCode: 'INACTIVE',
-                    error: 'تم تعطيل هذا الحساب الإداري من طرف الأدمن الرئيسي. لا يمكنك تسجيل الدخول.',
-                  };
-                }
-                return {
-                  success: true,
-                  session: {
-                    type: 'sub_admin',
-                    role: 'secondary_admin',
-                    id: admin.id,
-                    fullName: admin.fullName,
-                    username: admin.username,
-                    phone: admin.phone,
-                    tenantId: resolvedTenantId,
-                    isMasterPlatformAdmin: false,
-                    subAdmin: { ...admin, lastLoginAt: new Date().toISOString() },
-                  },
-                };
-              }
-            }
-          }
-        }
 
         if (code === 'TENANT_MISMATCH') {
           return {
@@ -858,20 +803,6 @@ export async function authenticateUnifiedAdmin(
         };
       }
     } catch {
-      // Network offline: surface clear connection error rather than trusting revoked local credentials
-      const cleanPin = (adminPin || '').trim();
-      if (!cleanUser && cleanPin && cleanPass === cleanPin) {
-        return {
-          success: true,
-          session: {
-            type: 'super_admin',
-            role: 'main_admin',
-            fullName: 'الأدمن الرئيسي (Super Admin)',
-            tenantId: resolvedTenantId,
-            isMasterPlatformAdmin: false,
-          },
-        };
-      }
       return {
         success: false,
         errorCode: 'SERVER_ERROR',

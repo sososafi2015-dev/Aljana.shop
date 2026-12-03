@@ -8,11 +8,48 @@ import {
   listCollectionFromFirebaseServer,
   deleteDocFromFirebaseServer,
 } from './firebaseServerStorage';
+import { offloadBase64ToDisk } from './storageEngine';
+import {
+  applyCorsAndSecurityHeaders,
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requirePlatformAdmin,
+  requireTenantAdmin,
+  validateSafeUploadedBuffer,
+} from './securityMiddleware';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'ad_campaigns_database.json');
 const REQUESTS_DB_FILE = path.join(DATA_DIR, 'ad_campaign_requests_database.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'platform_payment_settings.json');
+
+function readAuthoritativeAdRate(): { adCreationFeeMad: number; adCreationFeeUsd: number } {
+  try {
+    if (fs.existsSync(SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
+      return {
+        adCreationFeeMad: Number(parsed?.adCreationFeeMad) > 0 ? Number(parsed.adCreationFeeMad) : 199,
+        adCreationFeeUsd: Number(parsed?.adCreationFeeUsd) > 0 ? Number(parsed.adCreationFeeUsd) : 20,
+      };
+    }
+  } catch {}
+  return { adCreationFeeMad: 199, adCreationFeeUsd: 20 };
+}
+
+function validateAdProofDataUrl(val: any): { ok: true } | { ok: false; error: string } {
+  if (typeof val !== 'string' || !val.startsWith('data:')) return { ok: true };
+  const commaIdx = val.indexOf(',');
+  if (commaIdx === -1) return { ok: false, error: 'صيغة ملف الإثبات المرفق غير صالحة.' };
+  const header = val.slice(5, commaIdx);
+  const declaredMime = header.split(';')[0].trim();
+  if (!header.includes(';base64')) {
+    return { ok: false, error: 'يُمنع رفع مستندات نصية غير آمنة.' };
+  }
+  const buf = Buffer.from(val.slice(commaIdx + 1), 'base64');
+  const check = validateSafeUploadedBuffer(buf, declaredMime);
+  if (!check.ok) return { ok: false, error: check.error };
+  return { ok: true };
+}
 
 let adCampaignsCloudReconcileLastTs = 0;
 let adRequestsCloudReconcileLastTs = 0;
@@ -320,16 +357,8 @@ async function reconcileAdRequestsFromCloudFirestore(): Promise<AdCampaignReques
   return inMemoryRequests;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any): boolean {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage): boolean {
+  sendSecureJson(req, res, statusCode, data);
   return true;
 }
 
@@ -367,9 +396,7 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
 
   if (method === 'OPTIONS') {
     res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session');
+    applyCorsAndSecurityHeaders(req, res, { isApi: true });
     res.end();
     return true;
   }
@@ -390,18 +417,21 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
         if (fs.existsSync(SETTINGS_FILE)) {
           const raw = fs.readFileSync(SETTINGS_FILE, 'utf-8');
           const parsed = JSON.parse(raw);
-          return sendJson(res, 200, { success: true, settings: parsed });
+          return sendJson(res, 200, { success: true, settings: parsed }, req);
         }
       } catch (err) {
         console.error('[adCampaignsApiHandler] Error reading settings:', err);
       }
-      return sendJson(res, 200, { 
-        success: true, 
-        settings: { adCreationFeeMad: 199, adCreationFeeUsd: 20, exchangeRate: 9.95 } 
-      });
+      return sendJson(res, 200, {
+        success: true,
+        settings: { adCreationFeeMad: 199, adCreationFeeUsd: 20, exchangeRate: 9.95 },
+      }, req);
     }
 
     if (method === 'POST') {
+      const caller = requirePlatformAdmin(req, res, ['ad_campaigns_manage', 'payments_manage']);
+      if (!caller) return true;
+
       try {
         const body = await readBody(req);
         let existing: any = {};
@@ -414,31 +444,55 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           ...existing,
           ...body,
           lastUpdated: new Date().toISOString(),
-          updatedBy: body.updatedBy || 'الإدارة العامة للمنصة',
+          updatedBy: caller.displayName || 'الإدارة العامة للمنصة',
         };
         fs.writeFileSync(SETTINGS_FILE, JSON.stringify(updated, null, 2), 'utf-8');
-        return sendJson(res, 200, { success: true, settings: updated, message: 'تم حفظ مبلغ وإعدادات إنشاء الإعلان بنجاح.' });
+        return sendJson(res, 200, { success: true, settings: updated, message: 'تم حفظ مبلغ وإعدادات إنشاء الإعلان بنجاح.' }, req);
       } catch (err) {
         console.error('[adCampaignsApiHandler] Error saving settings:', err);
-        return sendJson(res, 500, { success: false, error: 'فشل في حفظ إعدادات الإعلان' });
+        return sendJson(res, 500, { success: false, error: 'فشل في حفظ إعدادات الإعلان' }, req);
       }
     }
   }
 
   // ==================== 1. AD CAMPAIGN REQUESTS API ====================
-  
+
   // GET /api/ad-campaign-requests or /api/ad-campaigns/requests
   if ((cleanUrl === '/api/ad-campaign-requests' || cleanUrl === '/api/ad-campaigns/requests') && method === 'GET') {
-    const requests = await reconcileAdRequestsFromCloudFirestore();
+    const caller = resolveVerifiedCaller(req);
+    if (!caller) {
+      return sendJson(res, 401, { success: false, error: 'غير مصرح بالوصول: يلزم تسجيل الدخول لعرض طلبات الحملات الإعلانية.' }, req);
+    }
+
+    const isPlatformViewer =
+      caller.role === 'master_super_admin' ||
+      (caller.role === 'platform_sub_admin' &&
+        Boolean(
+          caller.platformPermissions?.ad_campaigns_manage ||
+            caller.platformPermissions?.ad_campaign_requests_manage ||
+            caller.platformPermissions?.ad_campaign_approve ||
+            caller.platformPermissions?.payments_manage ||
+            caller.platformPermissions?.associations_view
+        ));
+
+    if (!isPlatformViewer && caller.role !== 'admin' && caller.role !== 'sub_admin') {
+      return sendJson(res, 403, { success: false, error: 'ممنوع: لا تملك صلاحية عرض طلبات الحملات الإعلانية.' }, req);
+    }
+
+    let requests = await reconcileAdRequestsFromCloudFirestore();
+    if (!isPlatformViewer) {
+      requests = requests.filter((r) => r && r.tenantId === caller.tenantId);
+    }
+
     return sendJson(res, 200, {
       success: true,
       requests,
       total: requests.length,
       lastUpdated: new Date().toISOString(),
-    });
+    }, req);
   }
 
-  // POST /api/ad-campaign-requests (Create or Update Request)
+  // POST /api/ad-campaign-requests (Create or Update Request by Owning Tenant Admin or Platform Admin)
   if (cleanUrl === '/api/ad-campaign-requests' && method === 'POST') {
     try {
       const body = await readBody(req);
@@ -448,8 +502,30 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
         return sendJson(res, 400, {
           success: false,
           error: 'بيانات طلب الحملة غير مكتملة (معرف الجمعية وعنوان الحملة مطلوبان)',
-        });
+        }, req);
       }
+
+      const caller = requireTenantAdmin(req, res, String(incoming.tenantId).trim(), {
+        allowPlatformSubAdminPermission: 'ad_campaign_requests_manage',
+      });
+      if (!caller) return true;
+
+      const isPlatformCaller =
+        caller.role === 'master_super_admin' ||
+        (caller.role === 'platform_sub_admin' &&
+          Boolean(caller.platformPermissions?.ad_campaign_requests_manage || caller.platformPermissions?.ad_campaigns_manage));
+
+      const proofCheck = validateAdProofDataUrl(incoming.proofDocumentUrl);
+      if (!proofCheck.ok) {
+        return sendJson(res, 400, { success: false, error: (proofCheck as any).error }, req);
+      }
+      if (typeof incoming.proofDocumentUrl === 'string' && incoming.proofDocumentUrl.startsWith('data:')) {
+        incoming.proofDocumentUrl = offloadBase64ToDisk(incoming.proofDocumentUrl, 'ad_proof') || '';
+      }
+
+      const rateCfg = readAuthoritativeAdRate();
+      const months = Math.max(1, Math.min(12, Math.floor(Number(incoming.monthsCount) || 1)));
+      const expectedMad = rateCfg.adCreationFeeMad * months;
 
       const nowIso = new Date().toISOString();
       let targetReq: AdCampaignRequest;
@@ -457,9 +533,24 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
       if (incoming.id) {
         const idx = inMemoryRequests.findIndex((r) => r.id === incoming.id);
         if (idx >= 0) {
+          const existingReq = inMemoryRequests[idx];
+          if (!isPlatformCaller && existingReq.tenantId !== incoming.tenantId) {
+            return sendJson(res, 403, { success: false, error: 'ممنوع: لا تملك صلاحية تعديل طلب جمعية أخرى.' }, req);
+          }
+          const sanitizedIncoming = { ...incoming };
+          if (!isPlatformCaller) {
+            delete sanitizedIncoming.status;
+            delete sanitizedIncoming.paymentStatus;
+            delete sanitizedIncoming.approvedCampaignId;
+            delete sanitizedIncoming.reviewedAt;
+            delete sanitizedIncoming.reviewedBy;
+          }
           targetReq = {
-            ...inMemoryRequests[idx],
-            ...incoming,
+            ...existingReq,
+            ...sanitizedIncoming,
+            monthsCount: months,
+            monthlyRate: isPlatformCaller ? Number(incoming.monthlyRate || existingReq.monthlyRate || rateCfg.adCreationFeeMad) : rateCfg.adCreationFeeMad,
+            amount: isPlatformCaller ? Number(incoming.amount || expectedMad) : expectedMad,
             updatedAt: nowIso,
           } as AdCampaignRequest;
           inMemoryRequests[idx] = targetReq;
@@ -467,7 +558,13 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           targetReq = {
             ...incoming,
             id: incoming.id,
-            createdAt: incoming.createdAt || nowIso,
+            monthsCount: months,
+            monthlyRate: rateCfg.adCreationFeeMad,
+            amount: expectedMad,
+            currency: incoming.currency || 'MAD',
+            status: 'pending_payment',
+            paymentStatus: 'unpaid',
+            createdAt: nowIso,
             updatedAt: nowIso,
           } as AdCampaignRequest;
           inMemoryRequests.unshift(targetReq);
@@ -476,6 +573,12 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
         targetReq = {
           ...incoming,
           id: `ad_req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          monthsCount: months,
+          monthlyRate: rateCfg.adCreationFeeMad,
+          amount: expectedMad,
+          currency: incoming.currency || 'MAD',
+          status: 'pending_payment',
+          paymentStatus: 'unpaid',
           createdAt: nowIso,
           updatedAt: nowIso,
         } as AdCampaignRequest;
@@ -486,14 +589,14 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
       return sendJson(res, 200, {
         success: true,
         request: targetReq,
-        requests: inMemoryRequests,
-      });
+        requests: isPlatformCaller ? inMemoryRequests : inMemoryRequests.filter((r) => r.tenantId === caller.tenantId),
+      }, req);
     } catch (err: any) {
-      return sendJson(res, 500, { success: false, error: err.message });
+      return sendJson(res, 500, { success: false, error: err.message }, req);
     }
   }
 
-  // POST /api/ad-campaign-requests/pay (Link Payment)
+  // POST /api/ad-campaign-requests/pay (Link Payment by Owning Tenant Admin)
   if (cleanUrl === '/api/ad-campaign-requests/pay' && method === 'POST') {
     try {
       const body = await readBody(req);
@@ -501,24 +604,42 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
 
       const idx = inMemoryRequests.findIndex((r) => r.id === requestId);
       if (idx < 0) {
-        return sendJson(res, 404, { success: false, error: 'الطلب غير موجود' });
+        return sendJson(res, 404, { success: false, error: 'الطلب غير موجود' }, req);
+      }
+
+      const targetReq = inMemoryRequests[idx];
+      if (!requireTenantAdmin(req, res, targetReq.tenantId, { allowPlatformSubAdminPermission: 'ad_campaign_requests_manage' })) {
+        return true;
+      }
+
+      if (targetReq.status === 'approved') {
+        return sendJson(res, 409, { success: false, error: 'تمت الموافقة على هذا الطلب مسبقاً.' }, req);
+      }
+
+      const proofCheck = validateAdProofDataUrl(proofDocumentUrl);
+      if (!proofCheck.ok) {
+        return sendJson(res, 400, { success: false, error: (proofCheck as any).error }, req);
+      }
+      let safeProofUrl = proofDocumentUrl || targetReq.proofDocumentUrl;
+      if (typeof proofDocumentUrl === 'string' && proofDocumentUrl.startsWith('data:')) {
+        safeProofUrl = offloadBase64ToDisk(proofDocumentUrl, 'ad_proof') || '';
       }
 
       const nowIso = new Date().toISOString();
       inMemoryRequests[idx] = {
-        ...inMemoryRequests[idx],
+        ...targetReq,
         status: 'paid_pending_review',
         paymentStatus: 'pending_verification',
-        paymentId: paymentId || inMemoryRequests[idx].paymentId,
-        paymentMethod: paymentMethod || inMemoryRequests[idx].paymentMethod,
-        paymentReference: paymentReference || inMemoryRequests[idx].paymentReference,
-        paymentAmount: paymentAmount || inMemoryRequests[idx].paymentAmount,
-        paymentCurrency: paymentCurrency || inMemoryRequests[idx].paymentCurrency,
+        paymentId: paymentId || targetReq.paymentId,
+        paymentMethod: paymentMethod || targetReq.paymentMethod,
+        paymentReference: paymentReference || targetReq.paymentReference,
+        paymentAmount: Number(paymentAmount) > 0 ? Number(paymentAmount) : targetReq.amount,
+        paymentCurrency: paymentCurrency || targetReq.paymentCurrency || 'MAD',
         paymentSubmittedAt: nowIso,
-        proofDocumentUrl: proofDocumentUrl || inMemoryRequests[idx].proofDocumentUrl,
-        proofFileName: proofFileName || inMemoryRequests[idx].proofFileName,
-        cardLast4: cardLast4 || inMemoryRequests[idx].cardLast4,
-        adminNotes: notes || inMemoryRequests[idx].adminNotes,
+        proofDocumentUrl: safeProofUrl,
+        proofFileName: proofFileName || targetReq.proofFileName,
+        cardLast4: cardLast4 || targetReq.cardLast4,
+        adminNotes: notes || targetReq.adminNotes,
         updatedAt: nowIso,
       };
 
@@ -526,25 +647,29 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
       return sendJson(res, 200, {
         success: true,
         request: inMemoryRequests[idx],
-      });
+      }, req);
     } catch (err: any) {
-      return sendJson(res, 500, { success: false, error: err.message });
+      return sendJson(res, 500, { success: false, error: err.message }, req);
     }
   }
 
-  // POST /api/ad-campaign-requests/review (Approve / Reject / Correction)
+  // POST /api/ad-campaign-requests/review (Platform Admin ONLY)
   if (cleanUrl === '/api/ad-campaign-requests/review' && method === 'POST') {
+    const caller = requirePlatformAdmin(req, res, ['ad_campaign_approve', 'ad_campaign_requests_manage', 'ad_campaigns_manage']);
+    if (!caller) return true;
+
     try {
       const body = await readBody(req);
-      const { requestId, decision, rejectionReason, correctionNotes, adminNotes, adminName, priorityOrder, startDate, endDate } = body;
+      const { requestId, decision, rejectionReason, correctionNotes, adminNotes, priorityOrder, startDate, endDate } = body;
 
       const idx = inMemoryRequests.findIndex((r) => r.id === requestId);
       if (idx < 0) {
-        return sendJson(res, 404, { success: false, error: 'الطلب غير موجود' });
+        return sendJson(res, 404, { success: false, error: 'الطلب غير موجود' }, req);
       }
 
       const nowIso = new Date().toISOString();
       const currentReq = inMemoryRequests[idx];
+      const adminActorName = caller.displayName || 'الإدارة العامة للمنصة';
       let activatedCampaign: PlatformAdCampaign | undefined;
 
       if (decision === 'approve') {
@@ -557,7 +682,6 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           finalEnd = d.toISOString();
         }
 
-        // Create or update Live PlatformAdCampaign
         const campId = currentReq.approvedCampaignId || `ad_camp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
         const campIdx = inMemoryCampaigns.findIndex((c) => c.id === campId || c.tenantId === currentReq.tenantId);
 
@@ -590,7 +714,7 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
             enabled: true,
             createdAt: nowIso,
             updatedAt: nowIso,
-            createdBy: adminName || 'الإدارة العامة للمنصة',
+            createdBy: adminActorName,
           };
           inMemoryCampaigns.push(activatedCampaign);
         }
@@ -606,7 +730,7 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           endDate: finalEnd,
           requestedPriorityOrder: finalPriority,
           reviewedAt: nowIso,
-          reviewedBy: adminName || 'الإدارة العامة للمنصة',
+          reviewedBy: adminActorName,
           adminNotes: adminNotes || currentReq.adminNotes,
           updatedAt: nowIso,
         };
@@ -617,7 +741,7 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           paymentStatus: currentReq.paymentStatus === 'pending_verification' ? 'failed' : currentReq.paymentStatus,
           rejectionReason: rejectionReason || 'تم رفض الطلب لعدم استيفاء الشروط المطلوبة.',
           reviewedAt: nowIso,
-          reviewedBy: adminName || 'الإدارة العامة للمنصة',
+          reviewedBy: adminActorName,
           adminNotes: adminNotes || currentReq.adminNotes,
           updatedAt: nowIso,
         };
@@ -627,7 +751,7 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           status: 'correction_requested',
           correctionNotes: correctionNotes || 'يرجى مراجعة تفاصيل الحملة وتحديثها.',
           reviewedAt: nowIso,
-          reviewedBy: adminName || 'الإدارة العامة للمنصة',
+          reviewedBy: adminActorName,
           adminNotes: adminNotes || currentReq.adminNotes,
           updatedAt: nowIso,
         };
@@ -638,28 +762,30 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
         success: true,
         request: inMemoryRequests[idx],
         campaign: activatedCampaign,
-      });
+      }, req);
     } catch (err: any) {
-      return sendJson(res, 500, { success: false, error: err.message });
+      return sendJson(res, 500, { success: false, error: err.message }, req);
     }
   }
 
-  // DELETE /api/ad-campaign-requests/:id
+  // DELETE /api/ad-campaign-requests/:id (Platform Admin ONLY)
   const deleteReqMatch = cleanUrl.match(/^\/api\/ad-campaign-requests\/([^/]+)$/);
   if (deleteReqMatch && method === 'DELETE') {
+    if (!requirePlatformAdmin(req, res, ['ad_campaign_requests_manage', 'ad_campaigns_manage'])) return true;
+
     const id = decodeURIComponent(deleteReqMatch[1]);
     const filtered = inMemoryRequests.filter((r) => r.id !== id);
     if (filtered.length === inMemoryRequests.length) {
-      return sendJson(res, 404, { success: false, error: 'الطلب غير موجود' });
+      return sendJson(res, 404, { success: false, error: 'الطلب غير موجود' }, req);
     }
     inMemoryRequests = filtered;
     writeRequestsToDisk(inMemoryRequests);
-    return sendJson(res, 200, { success: true, deletedId: id });
+    return sendJson(res, 200, { success: true, deletedId: id }, req);
   }
 
   // ==================== 2. PLATFORM AD CAMPAIGNS API (LIVE RANKING) ====================
 
-  // GET /api/ad-campaigns
+  // GET /api/ad-campaigns (Public active showcase listing)
   if (cleanUrl === '/api/ad-campaigns' && method === 'GET') {
     const campaigns = await reconcileAdCampaignsFromCloudFirestore();
     return sendJson(res, 200, {
@@ -667,11 +793,14 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
       campaigns,
       total: campaigns.length,
       lastUpdated: new Date().toISOString(),
-    });
+    }, req);
   }
 
-  // POST /api/ad-campaigns (Create or Upsert)
+  // POST /api/ad-campaigns (Platform Admin ONLY)
   if (cleanUrl === '/api/ad-campaigns' && method === 'POST') {
+    const caller = requirePlatformAdmin(req, res, ['ad_campaigns_manage', 'ad_campaign_approve']);
+    if (!caller) return true;
+
     try {
       const body = await readBody(req);
       const incoming: Partial<PlatformAdCampaign> = body.campaign || body;
@@ -680,7 +809,7 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
         return sendJson(res, 400, {
           success: false,
           error: 'بيانات الحملة الإعلانية غير مكتملة (معرف الجمعية، تاريخ البداية والنهاية مطلوبان)',
-        });
+        }, req);
       }
 
       const nowIso = new Date().toISOString();
@@ -713,7 +842,7 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
             enabled: incoming.enabled !== false,
             createdAt: nowIso,
             updatedAt: nowIso,
-            createdBy: incoming.createdBy || 'Super Admin',
+            createdBy: caller.displayName || 'Super Admin',
           };
           inMemoryCampaigns.push(targetCampaign);
         }
@@ -734,7 +863,7 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           enabled: incoming.enabled !== false,
           createdAt: nowIso,
           updatedAt: nowIso,
-          createdBy: incoming.createdBy || 'Super Admin',
+          createdBy: caller.displayName || 'Super Admin',
         };
         inMemoryCampaigns.push(targetCampaign);
       }
@@ -744,22 +873,24 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
         success: true,
         campaign: targetCampaign,
         campaigns: inMemoryCampaigns,
-      });
+      }, req);
     } catch (err: any) {
-      return sendJson(res, 500, { success: false, error: err.message });
+      return sendJson(res, 500, { success: false, error: err.message }, req);
     }
   }
 
-  // PATCH /api/ad-campaigns/:id/toggle
+  // PATCH /api/ad-campaigns/:id/toggle (Platform Admin ONLY)
   const toggleMatch = cleanUrl.match(/^\/api\/ad-campaigns\/([^/]+)\/toggle$/);
   if (toggleMatch && (method === 'PATCH' || method === 'POST')) {
+    if (!requirePlatformAdmin(req, res, ['ad_campaigns_manage', 'ad_campaign_approve'])) return true;
+
     try {
       const id = decodeURIComponent(toggleMatch[1]);
       const body = await readBody(req);
       const index = inMemoryCampaigns.findIndex((c) => c.id === id);
 
       if (index === -1) {
-        return sendJson(res, 404, { success: false, error: 'الحملة الإعلانية غير موجودة' });
+        return sendJson(res, 404, { success: false, error: 'الحملة الإعلانية غير موجودة' }, req);
       }
 
       const newEnabled = body.enabled !== undefined ? Boolean(body.enabled) : !inMemoryCampaigns[index].enabled;
@@ -774,20 +905,22 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
         success: true,
         campaign: inMemoryCampaigns[index],
         campaigns: inMemoryCampaigns,
-      });
+      }, req);
     } catch (err: any) {
-      return sendJson(res, 500, { success: false, error: err.message });
+      return sendJson(res, 500, { success: false, error: err.message }, req);
     }
   }
 
-  // DELETE /api/ad-campaigns/:id
+  // DELETE /api/ad-campaigns/:id (Platform Admin ONLY)
   const deleteMatch = cleanUrl.match(/^\/api\/ad-campaigns\/([^/]+)$/);
   if (deleteMatch && method === 'DELETE') {
+    if (!requirePlatformAdmin(req, res, ['ad_campaigns_manage', 'ad_campaign_approve'])) return true;
+
     const id = decodeURIComponent(deleteMatch[1]);
     const filtered = inMemoryCampaigns.filter((c) => c.id !== id);
 
     if (filtered.length === inMemoryCampaigns.length) {
-      return sendJson(res, 404, { success: false, error: 'الحملة الإعلانية غير موجودة' });
+      return sendJson(res, 404, { success: false, error: 'الحملة الإعلانية غير موجودة' }, req);
     }
 
     inMemoryCampaigns = filtered;
@@ -797,7 +930,7 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
       success: true,
       deletedId: id,
       campaigns: inMemoryCampaigns,
-    });
+    }, req);
   }
 
   return false;

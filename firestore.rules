@@ -2,308 +2,1154 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ============================================================================
-    // 1. Helper Functions: Authentication, Roles & Tenant Isolation
-    // ============================================================================
+    // Pillar 4.1: Global default-deny safety net as the very first match block
+    match /{document=**} {
+      allow read, write: if false;
+    }
 
-    function isAuthenticated() {
+    // =========================================================================
+    // Phase 3: Global Hardened Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDomainOrFileId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 160 &&
+             id.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    function isSuperAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.email == 'soso.safi.2015@gmail.com' ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'super_admin', 'master_super_admin'])
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() &&
+             request.auth.token.email == 'soso.safi.2015@gmail.com';
+    }
+
+    // Never call isAdmin(), isTenantAdmin(), or isTenantMember() inside `allow list`
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
-    // Prevent cross-tenant tampering when tenantId is already bound on an existing document
-    function isValidTenantWrite() {
-      return resource == null ||
-             !('tenantId' in resource.data) ||
-             !('tenantId' in request.resource.data) ||
-             resource.data.tenantId == request.resource.data.tenantId ||
-             isSuperAdmin();
+    function isTenantAdmin(tenantId) {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'tenant_admin' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tenantId == tenantId
+      );
     }
 
-    // Ensure payload is a non-empty map object
-    function isValidPayload() {
-      return request.resource != null &&
-             request.resource.data is map &&
-             request.resource.data.keys().size() > 0;
+    function isTenantMember(tenantId) {
+      return isTenantAdmin(tenantId) || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tenantId == tenantId
+      );
     }
 
-    // Validate tenant-scoped delete (prevent cross-tenant mass deletion)
-    function canDeleteTenantRecord() {
-      return isSuperAdmin() ||
-             isAuthenticated() ||
-             resource == null ||
-             !('tenantId' in resource.data) ||
-             resource.data.tenantId is string;
+    function tenantExists(tenantId) {
+      return exists(/databases/$(database)/documents/tenants/$(tenantId));
     }
 
-    // ============================================================================
-    // 2. Connectivity & Diagnostics
-    // ============================================================================
+    function hasNoSecretFields(data) {
+      return !('passwordHash' in data) &&
+             !('passwordSalt' in data) &&
+             !('plainPassword' in data) &&
+             !('password' in data) &&
+             !('adminPin' in data) &&
+             !('clientSecret' in data) &&
+             !('apiKey' in data) &&
+             !('apiSecret' in data) &&
+             !('hostingerPassword' in data) &&
+             !('isAdmin' in data);
+    }
+
+    function isValidTimestampValue(val) {
+      return val == request.time || (val is string && val.size() >= 10 && val.size() <= 64);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list &&
+             arr.size() <= maxLen &&
+             (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 2048));
+    }
+
+    // =========================================================================
+    // Validation Blueprints (`isValid[Entity]`)
+    // =========================================================================
+    function isValidAdminUser(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'email', 'displayName', 'grantedBy', 'createdAt', 'updatedAt']) &&
+             isValidId(data.uid) &&
+             isValidString(data.email, 3, 254) &&
+             (!('displayName' in data) || isValidString(data.displayName, 0, 160)) &&
+             (!('grantedBy' in data) || isValidString(data.grantedBy, 0, 128)) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidUser(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'email', 'displayName', 'username', 'role', 'tenantId', 'createdAt', 'updatedAt']) &&
+             isValidId(data.uid) &&
+             isValidString(data.email, 0, 254) &&
+             isValidString(data.displayName, 1, 160) &&
+             (!('username' in data) || isValidString(data.username, 0, 100)) &&
+             data.role in ['admin', 'tenant_admin', 'member'] &&
+             (!('tenantId' in data) || isValidId(data.tenantId)) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidTenant(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'name', 'status', 'ownerUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'name', 'slug', 'subdomain', 'status', 'city', 'country', 'logo', 'banner', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             (!('tenantId' in data) || isValidId(data.tenantId)) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.name, 1, 200) &&
+             (!('slug' in data) || isValidId(data.slug)) &&
+             (!('subdomain' in data) || isValidString(data.subdomain, 0, 128)) &&
+             data.status in ['active', 'pending', 'pending_subscription', 'suspended'] &&
+             (!('city' in data) || isValidString(data.city, 0, 120)) &&
+             (!('country' in data) || isValidString(data.country, 0, 120)) &&
+             (!('logo' in data) || isValidString(data.logo, 0, 2048)) &&
+             (!('banner' in data) || isValidString(data.banner, 0, 2048)) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidOwner(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'fullName', 'username', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'fullName', 'username', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.fullName, 1, 160) &&
+             isValidString(data.username, 1, 100) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidTenantPayment(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'amount', 'status', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'amount', 'currency', 'type', 'paymentMethod', 'receiptImageUrl', 'status', 'submittedAt', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+             (!('currency' in data) || isValidString(data.currency, 1, 10)) &&
+             (!('type' in data) || data.type in ['activation', 'renewal', 'ad_campaign']) &&
+             (!('paymentMethod' in data) || isValidString(data.paymentMethod, 1, 64)) &&
+             (!('receiptImageUrl' in data) || isValidString(data.receiptImageUrl, 0, 2048)) &&
+             data.status in ['pending', 'confirmed', 'approved', 'rejected'] &&
+             (!('submittedAt' in data) || isValidString(data.submittedAt, 0, 64)) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidActivity(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'title', 'description', 'date', 'images', 'isActive', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'title', 'description', 'date', 'category', 'images', 'isActive', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.title, 1, 300) &&
+             isValidString(data.description, 0, 10000) &&
+             isValidString(data.date, 1, 64) &&
+             (!('category' in data) || isValidString(data.category, 0, 120)) &&
+             isValidStringList(data.images, 25) &&
+             data.isActive is bool &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidTutorial(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'title', 'videoUrl', 'order', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'title', 'description', 'videoUrl', 'coverImage', 'order', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             (!('tenantId' in data) || isValidId(data.tenantId)) &&
+             isValidString(data.title, 1, 300) &&
+             (!('description' in data) || isValidString(data.description, 0, 4000)) &&
+             isValidString(data.videoUrl, 1, 2048) &&
+             (!('coverImage' in data) || isValidString(data.coverImage, 0, 2048)) &&
+             data.order is number && data.order >= 0 && data.order <= 10000 &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidAssociationSetting(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['tenantId', 'ownerUid', 'associationName', 'primaryColor', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['tenantId', 'ownerUid', 'associationName', 'logoUrl', 'coverUrl', 'primaryColor', 'associationDomains', 'createdAt', 'updatedAt']) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.associationName, 1, 200) &&
+             (!('logoUrl' in data) || isValidString(data.logoUrl, 0, 2048)) &&
+             (!('coverUrl' in data) || isValidString(data.coverUrl, 0, 2048)) &&
+             isValidString(data.primaryColor, 1, 32) &&
+             (!('associationDomains' in data) || isValidStringList(data.associationDomains, 30)) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidSimpleConfig(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'title', 'subtitle', 'bannerUrl', 'platformName', 'logo', 'whatsappNumber', 'enabled', 'maintenanceMode', 'activationFeeMad', 'renewalFeeMad', 'bankRib', 'serviceFeeMad', 'currency', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             (!('title' in data) || isValidString(data.title, 0, 300)) &&
+             (!('subtitle' in data) || isValidString(data.subtitle, 0, 2000)) &&
+             (!('bannerUrl' in data) || isValidString(data.bannerUrl, 0, 2048)) &&
+             (!('platformName' in data) || isValidString(data.platformName, 1, 200)) &&
+             (!('logo' in data) || isValidString(data.logo, 0, 2048)) &&
+             (!('whatsappNumber' in data) || isValidString(data.whatsappNumber, 0, 40)) &&
+             (!('enabled' in data) || data.enabled is bool) &&
+             (!('maintenanceMode' in data) || data.maintenanceMode is bool) &&
+             (!('activationFeeMad' in data) || (data.activationFeeMad is number && data.activationFeeMad > 0 && data.activationFeeMad <= 1000000)) &&
+             (!('renewalFeeMad' in data) || (data.renewalFeeMad is number && data.renewalFeeMad > 0 && data.renewalFeeMad <= 1000000)) &&
+             (!('bankRib' in data) || isValidString(data.bankRib, 0, 120)) &&
+             (!('serviceFeeMad' in data) || (data.serviceFeeMad is number && data.serviceFeeMad > 0 && data.serviceFeeMad <= 1000000)) &&
+             (!('currency' in data) || isValidString(data.currency, 1, 10)) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidPlatformSupportDonation(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'donorUid', 'donorName', 'amount', 'status', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'donorUid', 'donorName', 'amount', 'status', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.donorUid) &&
+             isValidString(data.donorName, 1, 160) &&
+             data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+             data.status in ['pending', 'confirmed', 'rejected'] &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidSetupServiceRequest(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'amount', 'paymentStatus', 'serviceStatus', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'amount', 'paymentStatus', 'serviceStatus', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             data.amount is number && data.amount > 0 && data.amount <= 1000000 &&
+             data.paymentStatus in ['pending', 'paid', 'rejected'] &&
+             data.serviceStatus in ['pending', 'in_progress', 'completed', 'cancelled'] &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidFinancialOperation(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'type', 'amount', 'description', 'date', 'category', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'type', 'amount', 'description', 'date', 'category', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             data.type in ['income', 'expense'] &&
+             data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+             isValidString(data.description, 0, 2000) &&
+             isValidString(data.date, 1, 64) &&
+             isValidString(data.category, 1, 120) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidContribution(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'memberId', 'memberName', 'amount', 'date', 'status', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'memberId', 'memberName', 'amount', 'date', 'status', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             isValidId(data.memberId) &&
+             isValidString(data.memberName, 1, 160) &&
+             data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+             isValidString(data.date, 1, 64) &&
+             data.status in ['pending', 'paid', 'rejected'] &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidMember(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'fullName', 'status', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'fullName', 'cin', 'phone', 'status', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.fullName, 1, 160) &&
+             (!('cin' in data) || isValidString(data.cin, 0, 40)) &&
+             (!('phone' in data) || isValidString(data.phone, 0, 40)) &&
+             data.status in ['pending', 'active', 'inactive', 'suspended'] &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidBoardMember(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'name', 'role', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'name', 'role', 'phone', 'email', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.name, 1, 160) &&
+             isValidString(data.role, 1, 120) &&
+             (!('phone' in data) || isValidString(data.phone, 0, 40)) &&
+             (!('email' in data) || isValidString(data.email, 0, 254)) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidSubAdmin(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'name', 'username', 'permissions', 'isActive', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'name', 'username', 'permissions', 'isActive', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.name, 1, 160) &&
+             isValidString(data.username, 1, 100) &&
+             isValidStringList(data.permissions, 40) &&
+             data.isActive is bool &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'actorUid', 'action', 'details', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'actorUid', 'action', 'details', 'createdAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.actorUid) &&
+             isValidString(data.action, 1, 120) &&
+             isValidString(data.details, 0, 2000) &&
+             isValidTimestampValue(data.createdAt);
+    }
+
+    function isValidCampaign(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'title', 'targetAmount', 'collectedAmount', 'status', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'title', 'targetAmount', 'collectedAmount', 'status', 'coverImage', 'videoUrl', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.title, 1, 300) &&
+             data.targetAmount is number && data.targetAmount > 0 && data.targetAmount <= 1000000000 &&
+             data.collectedAmount is number && data.collectedAmount >= 0 && data.collectedAmount <= 1000000000 &&
+             data.status in ['active', 'completed', 'paused'] &&
+             (!('coverImage' in data) || isValidString(data.coverImage, 0, 2048)) &&
+             (!('videoUrl' in data) || isValidString(data.videoUrl, 0, 2048)) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidCampaignContribution(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'campaignId', 'donorUid', 'donorName', 'amount', 'status', 'date', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'campaignId', 'donorUid', 'donorName', 'amount', 'status', 'date', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.campaignId) &&
+             isValidId(data.donorUid) &&
+             isValidString(data.donorName, 1, 160) &&
+             data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+             data.status in ['pending', 'completed', 'approved', 'rejected'] &&
+             isValidString(data.date, 1, 64) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidAdCampaign(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'title', 'isActive', 'priorityOrder', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'title', 'isActive', 'priorityOrder', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidString(data.title, 1, 300) &&
+             data.isActive is bool &&
+             data.priorityOrder is number && data.priorityOrder >= 0 && data.priorityOrder <= 10000 &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidPoll(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'question', 'options', 'status', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'question', 'options', 'status', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.question, 1, 500) &&
+             data.options is list && data.options.size() >= 1 && data.options.size() <= 20 &&
+             data.status in ['active', 'closed'] &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidUIElementConfig(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'elements', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'elements', 'createdAt', 'updatedAt']) &&
+             isValidId(data.id) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.ownerUid) &&
+             data.elements is map &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidMediaFile(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'fileName', 'tenantId', 'contentType', 'size', 'url', 'uploadedByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'fileName', 'storagePath', 'tenantId', 'category', 'contentType', 'size', 'url', 'uploadedByUid', 'createdAt', 'updatedAt']) &&
+             isValidDomainOrFileId(data.id) &&
+             isValidString(data.fileName, 1, 255) &&
+             (!('storagePath' in data) || isValidString(data.storagePath, 1, 512)) &&
+             isValidId(data.tenantId) &&
+             (!('category' in data) || isValidString(data.category, 1, 64)) &&
+             isValidString(data.contentType, 3, 128) &&
+             !data.contentType.matches('.*(svg|html|javascript|ecmascript|x-msdownload).*') &&
+             data.size is number && data.size > 0 && data.size <= 2147483648 &&
+             isValidString(data.url, 1, 2048) &&
+             isValidId(data.uploadedByUid) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidStorageChunk(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'fileId', 'tenantId', 'uploadedByUid', 'chunkIndex', 'totalChunks', 'data', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'fileId', 'tenantId', 'uploadedByUid', 'chunkIndex', 'totalChunks', 'data', 'createdAt', 'updatedAt']) &&
+             isValidDomainOrFileId(data.id) &&
+             isValidDomainOrFileId(data.fileId) &&
+             isValidId(data.tenantId) &&
+             isValidId(data.uploadedByUid) &&
+             data.chunkIndex is number && data.chunkIndex >= 0 &&
+             data.totalChunks is number && data.totalChunks >= 1 && data.totalChunks <= 200 &&
+             isValidString(data.data, 1, 950000) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidDomainPayload(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'domainName', 'targetUrl', 'providerPreset', 'nameservers', 'dnsRecords', 'status', 'sslEnabled', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'domainName', 'targetUrl', 'providerPreset', 'nameservers', 'dnsRecords', 'status', 'sslEnabled', 'createdAt', 'updatedAt']) &&
+             isValidDomainOrFileId(data.id) &&
+             isValidString(data.domainName, 3, 253) &&
+             isValidString(data.targetUrl, 4, 512) &&
+             data.providerPreset in ['hostinger', 'custom'] &&
+             isValidStringList(data.nameservers, 10) &&
+             data.dnsRecords is list && data.dnsRecords.size() <= 100 &&
+             data.status in ['not_linked', 'pending_dns', 'connected', 'dns_error'] &&
+             data.sslEnabled is bool &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt);
+    }
+
+    function isValidDomainAuditLog(data) {
+      return data is map &&
+             hasNoSecretFields(data) &&
+             data.keys().hasAll(['id', 'domainId', 'domainName', 'action', 'actorUid', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'domainId', 'domainName', 'action', 'details', 'actorUid', 'createdAt']) &&
+             isValidDomainOrFileId(data.id) &&
+             isValidDomainOrFileId(data.domainId) &&
+             isValidString(data.domainName, 3, 253) &&
+             data.action in ['create', 'update', 'dns_add', 'dns_update', 'dns_delete', 'verify', 'delete'] &&
+             (!('details' in data) || isValidString(data.details, 0, 2000)) &&
+             isValidId(data.actorUid) &&
+             isValidTimestampValue(data.createdAt);
+    }
+
+    // =========================================================================
+    // 1. Connectivity Probe (Read-Only for Verified Connection Probe)
+    // =========================================================================
     match /test/{docId} {
-      allow read: if true;
-      allow create, update: if isValidPayload();
-      allow delete: if isSuperAdmin();
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow create, update: if isAdmin() && isValidId(docId);
+      allow delete: if isAdmin() && isValidId(docId);
     }
 
-    // ============================================================================
-    // 3. Users & Roles Collection
-    // ============================================================================
+    // =========================================================================
+    // 2. Explicit Platform Admin Registry & User Profiles (Strict PII Isolation)
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isBootstrapAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser() && isBootstrapAdmin() && isValidId(adminId) && isValidAdminUser(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isBootstrapAdmin() && isValidId(adminId) && isValidAdminUser(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+      allow delete: if isBootstrapAdmin() && isValidId(adminId);
+    }
+
     match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
-      allow update: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
-      allow delete: if isSuperAdmin();
+      allow get: if isValidId(userId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == userId));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(userId) &&
+                       isValidUser(incoming()) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       ((isBootstrapAdmin() && request.auth.uid == userId) || (request.auth.uid == userId && incoming().role == 'member'));
+      allow update: if isVerifiedUser() &&
+                       isValidId(userId) &&
+                       isValidUser(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (request.auth.uid == userId &&
+                          incoming().role == existing().role &&
+                          incoming().tenantId == existing().tenantId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // ============================================================================
-    // 4. Association Tenants, Owners & Subscription Payment Receipts
-    // ============================================================================
+    // =========================================================================
+    // 3. Association Tenants, Owners & Subscription Payments
+    // =========================================================================
     match /tenants/{tenantId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
+      allow get: if isValidId(tenantId) && (isAdmin() || isTenantMember(tenantId));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(tenantId) &&
+                       isValidTenant(incoming()) &&
+                       incoming().id == tenantId &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       (isAdmin() || incoming().status in ['pending', 'pending_subscription']);
+      allow update: if isVerifiedUser() &&
+                       isValidId(tenantId) &&
+                       isValidTenant(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(tenantId) &&
+                          incoming().status == existing().status &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'city', 'country', 'logo', 'banner', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(tenantId);
     }
 
     match /owners/{ownerId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
+      allow get: if isValidId(ownerId) && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(ownerId) &&
+                       isValidOwner(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update: if isVerifiedUser() &&
+                       isValidId(ownerId) &&
+                       isValidOwner(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (existing().ownerUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(ownerId);
     }
 
     match /tenant_payments/{paymentId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() &&
-                               isValidTenantWrite() &&
-                               ('tenantId' in request.resource.data) &&
-                               request.resource.data.tenantId is string;
-      allow delete: if isSuperAdmin() || canDeleteTenantRecord();
+      allow get: if isValidId(paymentId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(paymentId) &&
+                       isValidTenantPayment(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       (isAdmin() || (isTenantAdmin(incoming().tenantId) && incoming().status == 'pending'));
+      allow update: if isVerifiedUser() &&
+                       isValidId(paymentId) &&
+                       isValidTenantPayment(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (existing().status == 'pending' &&
+                          isTenantAdmin(existing().tenantId) &&
+                          incoming().status == existing().status &&
+                          incoming().amount == existing().amount &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['receiptImageUrl', 'paymentMethod', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(paymentId);
     }
 
-    // ============================================================================
-    // 5. Association Content, Activities & Platform Tutorials
-    // ============================================================================
+    // =========================================================================
+    // 4. Activities, Campaigns, Polls & Tutorials
+    // =========================================================================
     match /activities/{activityId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
+      allow get: if isValidId(activityId) && (isAdmin() || isTenantMember(resource.data.tenantId) || resource.data.isActive == true);
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || resource.data.isActive == true;
+      allow create: if isVerifiedUser() &&
+                       isValidId(activityId) &&
+                       isValidActivity(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update: if isVerifiedUser() &&
+                       isValidId(activityId) &&
+                       isValidActivity(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'date', 'category', 'images', 'isActive', 'updatedAt']))
+                       );
+      allow delete: if isValidId(activityId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
     }
 
-    match /tutorials/{tutorialId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() &&
-                               ('title' in request.resource.data || 'videoUrl' in request.resource.data || 'id' in request.resource.data);
-      allow delete: if canDeleteTenantRecord();
-    }
-
-    // ============================================================================
-    // 6. Association & Platform Settings / Identity / Payment Configs
-    // ============================================================================
-    match /settings/{settingId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if isSuperAdmin() || canDeleteTenantRecord();
-    }
-
-    match /portal_settings/{settingId} {
-      allow read: if true;
-      allow create, update: if isValidPayload();
-      allow delete: if isSuperAdmin();
-    }
-
-    match /platform_settings/{settingId} {
-      allow read: if true;
-      allow create, update: if isValidPayload();
-      allow delete: if isSuperAdmin();
-    }
-
-    match /platform_identity/{docId} {
-      allow read: if true;
-      allow create, update: if isValidPayload();
-      allow delete: if isSuperAdmin();
-    }
-
-    match /platform_payment_settings/{docId} {
-      allow read: if true;
-      allow create, update: if isValidPayload();
-      allow delete: if isSuperAdmin();
-    }
-
-    match /platform_support_settings/{docId} {
-      allow read: if true;
-      allow create, update: if isValidPayload();
-      allow delete: if isSuperAdmin();
-    }
-
-    match /platform_support_donations/{donationId} {
-      allow read: if true;
-      allow create, update: if isValidPayload();
-      allow delete: if isSuperAdmin() || canDeleteTenantRecord();
-    }
-
-    match /platform_setup_service/{docId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() &&
-                               ('serviceFeeMad' in request.resource.data) &&
-                               request.resource.data.serviceFeeMad is number &&
-                               request.resource.data.serviceFeeMad > 0;
-      allow delete: if isSuperAdmin();
-    }
-
-    match /setup_service_requests/{requestId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() &&
-                               isValidTenantWrite() &&
-                               ('tenantId' in request.resource.data) &&
-                               request.resource.data.tenantId is string;
-      allow delete: if isSuperAdmin() || canDeleteTenantRecord();
-    }
-
-    // ============================================================================
-    // 7. Financial Operations, Contributions, Members, Board, Sub-Admins & Logs
-    // ============================================================================
-    match /operations/{operationId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
-    }
-
-    match /contributions/{contribId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
-    }
-
-    match /members/{memberId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
-    }
-
-    match /board_members/{boardId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
-    }
-
-    match /sub_admins/{subAdminId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
-    }
-
-    match /audit_logs/{logId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
-    }
-
-    // ============================================================================
-    // 8. Campaigns, Ad Campaigns, Polls & UI Elements
-    // ============================================================================
     match /campaigns/{campaignId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
+      allow get: if isValidId(campaignId) && (isAdmin() || isTenantMember(resource.data.tenantId) || resource.data.status in ['active', 'completed']);
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || resource.data.status in ['active', 'completed'];
+      allow create: if isVerifiedUser() &&
+                       isValidId(campaignId) &&
+                       isValidCampaign(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().collectedAmount == 0 &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update: if isVerifiedUser() &&
+                       isValidId(campaignId) &&
+                       isValidCampaign(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          existing().status != 'completed' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'targetAmount', 'collectedAmount', 'status', 'coverImage', 'videoUrl', 'updatedAt']))
+                       );
+      allow delete: if isValidId(campaignId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
     }
 
     match /campaign_contributions/{contribId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
-    }
-
-    match /ad_campaigns/{adId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
+      allow get: if isValidId(contribId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.donorUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.donorUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(contribId) &&
+                       isValidCampaignContribution(incoming()) &&
+                       incoming().donorUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       (isAdmin() || incoming().status == 'pending');
+      allow update: if isVerifiedUser() &&
+                       isValidId(contribId) &&
+                       isValidCampaignContribution(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().campaignId == existing().campaignId &&
+                       incoming().donorUid == existing().donorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          existing().status == 'pending' &&
+                          incoming().status in ['completed', 'approved', 'rejected'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(contribId);
     }
 
     match /polls/{pollId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if canDeleteTenantRecord();
+      allow get: if isValidId(pollId) && (isAdmin() || isTenantMember(resource.data.tenantId) || resource.data.status == 'active');
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || resource.data.status == 'active';
+      allow create: if isVerifiedUser() &&
+                       isValidId(pollId) &&
+                       isValidPoll(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update: if isVerifiedUser() &&
+                       isValidId(pollId) &&
+                       isValidPoll(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          existing().status != 'closed' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['question', 'options', 'status', 'updatedAt'])) ||
+                         (existing().status == 'active' &&
+                          incoming().status == existing().status &&
+                          incoming().question == existing().question &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['options', 'updatedAt']))
+                       );
+      allow delete: if isValidId(pollId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
+    }
+
+    match /tutorials/{tutorialId} {
+      allow get: if isValidId(tutorialId) && (isVerifiedUser() || resource.data.order >= 0);
+      allow list: if isBootstrapAdmin() || resource.data.order >= 0;
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(tutorialId) && isValidTutorial(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(tutorialId) && isValidTutorial(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'videoUrl', 'coverImage', 'order', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(tutorialId);
+    }
+
+    // =========================================================================
+    // 5. Settings & Public Platform Configuration Collections
+    // =========================================================================
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(settingId) &&
+                       isValidAssociationSetting(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update: if isVerifiedUser() &&
+                       isValidId(settingId) &&
+                       isValidAssociationSetting(incoming()) &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['associationName', 'logoUrl', 'coverUrl', 'primaryColor', 'associationDomains', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /portal_settings/{settingId} {
+      allow get: if isValidId(settingId) && (isVerifiedUser() || settingId == 'main' || settingId == 'platform_tutorials' || settingId == 'main_portal_watch_videos');
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(settingId) && isValidSimpleConfig(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(settingId) && isValidSimpleConfig(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'bannerUrl', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /platform_settings/{settingId} {
+      allow get: if isValidId(settingId) && isAdmin();
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(settingId) && isValidSimpleConfig(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(settingId) && isValidSimpleConfig(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['maintenanceMode', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /platform_identity/{docId} {
+      allow get: if isValidId(docId) && (isVerifiedUser() || docId == 'main');
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(docId) && isValidSimpleConfig(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(docId) && isValidSimpleConfig(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'logo', 'whatsappNumber', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /platform_payment_settings/{docId} {
+      allow get: if isValidId(docId) && isVerifiedUser();
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(docId) && isValidSimpleConfig(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(docId) && isValidSimpleConfig(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['activationFeeMad', 'renewalFeeMad', 'bankRib', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /platform_support_settings/{docId} {
+      allow get: if isValidId(docId) && (isVerifiedUser() || docId == 'main');
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(docId) && isValidSimpleConfig(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(docId) && isValidSimpleConfig(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'title', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /platform_support_donations/{donationId} {
+      allow get: if isValidId(donationId) && (isAdmin() || (isVerifiedUser() && resource.data.donorUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.donorUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(donationId) &&
+                       isValidPlatformSupportDonation(incoming()) &&
+                       incoming().donorUid == request.auth.uid &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       (isAdmin() || incoming().status == 'pending');
+      allow update: if isVerifiedUser() &&
+                       isValidId(donationId) &&
+                       isValidPlatformSupportDonation(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().donorUid == existing().donorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       isAdmin() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(donationId);
+    }
+
+    match /platform_setup_service/{docId} {
+      allow get: if isValidId(docId) && (isVerifiedUser() || docId == 'config');
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(docId) && isValidSimpleConfig(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(docId) && isValidSimpleConfig(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['serviceFeeMad', 'currency', 'title', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /setup_service_requests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(requestId) &&
+                       isValidSetupServiceRequest(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       (isAdmin() || (isTenantAdmin(incoming().tenantId) && incoming().paymentStatus == 'pending' && incoming().serviceStatus == 'pending'));
+      allow update: if isVerifiedUser() &&
+                       isValidId(requestId) &&
+                       isValidSetupServiceRequest(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       isAdmin() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'serviceStatus', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // =========================================================================
+    // 6. Operations, Contributions, Members, Board, Sub-Admins & Audit Logs
+    // =========================================================================
+    match /operations/{operationId} {
+      allow get: if isValidId(operationId) && (isAdmin() || isTenantMember(resource.data.tenantId));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(operationId) &&
+                       isValidFinancialOperation(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update: if isVerifiedUser() &&
+                       isValidId(operationId) &&
+                       isValidFinancialOperation(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amount', 'description', 'date', 'category', 'updatedAt']))
+                       );
+      allow delete: if isValidId(operationId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
+    }
+
+    match /contributions/{contribId} {
+      allow get: if isValidId(contribId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(contribId) &&
+                       isValidContribution(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       (isTenantAdmin(incoming().tenantId) || incoming().status == 'pending');
+      allow update: if isVerifiedUser() &&
+                       isValidId(contribId) &&
+                       isValidContribution(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          existing().status != 'paid' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'amount', 'date', 'updatedAt']))
+                       );
+      allow delete: if isValidId(contribId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
+    }
+
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(memberId) &&
+                       isValidMember(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       (isTenantAdmin(incoming().tenantId) || incoming().status == 'pending');
+      allow update: if isVerifiedUser() &&
+                       isValidId(memberId) &&
+                       isValidMember(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'cin', 'phone', 'status', 'updatedAt'])) ||
+                         (existing().ownerUid == request.auth.uid &&
+                          incoming().status == existing().status &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'updatedAt']))
+                       );
+      allow delete: if isValidId(memberId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
+    }
+
+    match /board_members/{boardId} {
+      allow get: if isValidId(boardId) && (isAdmin() || isTenantMember(resource.data.tenantId));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(boardId) &&
+                       isValidBoardMember(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update: if isVerifiedUser() &&
+                       isValidId(boardId) &&
+                       isValidBoardMember(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'phone', 'email', 'updatedAt']))
+                       );
+      allow delete: if isValidId(boardId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
+    }
+
+    match /sub_admins/{subAdminId} {
+      allow get: if isValidId(subAdminId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(subAdminId) &&
+                       isValidSubAdmin(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       tenantExists(incoming().tenantId) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update: if isVerifiedUser() &&
+                       isValidId(subAdminId) &&
+                       isValidSubAdmin(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'permissions', 'isActive', 'updatedAt']))
+                       );
+      allow delete: if isValidId(subAdminId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.actorUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(logId) &&
+                       isValidAuditLog(incoming()) &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().createdAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 7. Ad Campaigns, UI Elements, Media Files & Storage Chunks
+    // =========================================================================
+    match /ad_campaigns/{adId} {
+      allow get: if isValidId(adId) && (isAdmin() || resource.data.isActive == true);
+      allow list: if isBootstrapAdmin() || resource.data.isActive == true;
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(adId) && isValidAdCampaign(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(adId) && isValidAdCampaign(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'isActive', 'priorityOrder', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(adId);
     }
 
     match /ui_elements/{docId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() && isValidTenantWrite();
-      allow delete: if isSuperAdmin() || canDeleteTenantRecord();
+      allow get: if isValidId(docId) && (isAdmin() || isTenantMember(resource.data.tenantId));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidId(docId) &&
+                       isValidUIElementConfig(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       isTenantAdmin(incoming().tenantId);
+      allow update: if isVerifiedUser() &&
+                       isValidId(docId) &&
+                       isValidUIElementConfig(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (isTenantAdmin(existing().tenantId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['elements', 'updatedAt']))
+                       );
+      allow delete: if isAdmin() && isValidId(docId);
     }
 
-    // ============================================================================
-    // 9. Permanent Cloud Media Metadata (`media_files`) & Binary Chunks (`storage_chunks`)
-    // ============================================================================
     match /media_files/{fileId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() &&
-                               isValidTenantWrite() &&
-                               ('url' in request.resource.data) &&
-                               request.resource.data.url is string &&
-                               request.resource.data.url.size() > 0;
-      allow delete: if canDeleteTenantRecord();
+      allow get: if isValidDomainOrFileId(fileId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.uploadedByUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.uploadedByUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidDomainOrFileId(fileId) &&
+                       isValidMediaFile(incoming()) &&
+                       incoming().uploadedByUid == request.auth.uid &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+                       isValidDomainOrFileId(fileId) &&
+                       isValidMediaFile(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().uploadedByUid == existing().uploadedByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (existing().uploadedByUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['url', 'category', 'updatedAt']))
+                       );
+      allow delete: if isValidDomainOrFileId(fileId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.uploadedByUid == request.auth.uid));
     }
 
     match /storage_chunks/{chunkId} {
-      allow read: if true;
-      allow create, update: if isValidPayload() &&
-                               isValidTenantWrite() &&
-                               ('fileId' in request.resource.data) &&
-                               request.resource.data.fileId is string &&
-                               ('data' in request.resource.data) &&
-                               request.resource.data.data is string;
-      allow delete: if canDeleteTenantRecord();
+      allow get: if isValidDomainOrFileId(chunkId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.uploadedByUid == request.auth.uid));
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.uploadedByUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+                       isValidDomainOrFileId(chunkId) &&
+                       isValidStorageChunk(incoming()) &&
+                       incoming().uploadedByUid == request.auth.uid &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+                       isValidDomainOrFileId(chunkId) &&
+                       isValidStorageChunk(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().fileId == existing().fileId &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().uploadedByUid == existing().uploadedByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         isAdmin() ||
+                         (existing().uploadedByUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['data', 'updatedAt']))
+                       );
+      allow delete: if isValidDomainOrFileId(chunkId) && (isAdmin() || (isVerifiedUser() && resource.data.uploadedByUid == request.auth.uid));
     }
 
-    // ============================================================================
-    // 10. Super Admin Domain Management (`platform_domains`) & Audit Logs
-    // ============================================================================
-    function isValidDomainId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.\\-]+$');
-    }
-
-    function isValidDomainPayload() {
-      let data = request.resource.data;
-      return isValidPayload() &&
-             ('id' in data) && data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
-             ('domainName' in data) && data.domainName is string && data.domainName.size() >= 3 && data.domainName.size() <= 253 &&
-             ('targetUrl' in data) && data.targetUrl is string && data.targetUrl.size() >= 4 && data.targetUrl.size() <= 512 &&
-             ('nameservers' in data) && data.nameservers is list && data.nameservers.size() >= 2 && data.nameservers.size() <= 10 &&
-             ('dnsRecords' in data) && data.dnsRecords is list && data.dnsRecords.size() <= 100 &&
-             ('status' in data) && data.status in ['not_linked', 'pending_dns', 'connected', 'dns_error'] &&
-             ('sslEnabled' in data) && data.sslEnabled is bool &&
-             !('apiKey' in data) && !('apiSecret' in data) && !('hostingerPassword' in data);
-    }
-
-    function isValidDomainAuditPayload() {
-      let data = request.resource.data;
-      return isValidPayload() &&
-             ('id' in data) && data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
-             ('domainId' in data) && data.domainId is string && data.domainId.size() > 0 && data.domainId.size() <= 128 &&
-             ('domainName' in data) && data.domainName is string && data.domainName.size() <= 253 &&
-             ('action' in data) && data.action in ['create', 'update', 'dns_add', 'dns_update', 'dns_delete', 'verify', 'delete'] &&
-             ('timestamp' in data) && data.timestamp is string && data.timestamp.size() <= 64;
-    }
-
+    // =========================================================================
+    // 8. Platform Domains & Domain Audit Logs (Super Admin Only)
+    // =========================================================================
     match /platform_domains/{domainId} {
-      allow get: if isValidDomainId(domainId);
-      allow list: if true;
-      allow create, update: if isValidDomainId(domainId) && isValidDomainPayload();
-      allow delete: if isValidDomainId(domainId) && (isSuperAdmin() || (resource != null && resource.data.domainName is string));
+      allow get: if isValidDomainOrFileId(domainId) && isAdmin();
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser() && isAdmin() && isValidDomainOrFileId(domainId) && isValidDomainPayload(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidDomainOrFileId(domainId) && isValidDomainPayload(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['domainName', 'targetUrl', 'providerPreset', 'nameservers', 'dnsRecords', 'status', 'sslEnabled', 'updatedAt']);
+      allow delete: if isAdmin() && isValidDomainOrFileId(domainId);
     }
 
     match /domain_audit_logs/{logId} {
-      allow get: if isValidDomainId(logId);
-      allow list: if true;
-      allow create, update: if isValidDomainId(logId) && isValidDomainAuditPayload();
-      allow delete: if isSuperAdmin();
+      allow get: if isValidDomainOrFileId(logId) && isAdmin();
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser() && isAdmin() && isValidDomainOrFileId(logId) && isValidDomainAuditLog(incoming()) && incoming().actorUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }
-

@@ -42,6 +42,7 @@ import {
 import { ActivityItem, ActivityProofAttachment, ActivityVideoMetadata, ExpenseCategory, Language, AssociationSettings } from '../types';
 import { translations } from '../translations';
 import { parseVideoUrl, validateVideoUrl, VideoPlayer, getActivityVideoUrls } from '../utils/videoUtils';
+import { VideoUrlInput } from './VideoUrlInput';
 import {
   uploadVideoToObjectStorage,
   deleteVideoFromObjectStorage,
@@ -1384,13 +1385,12 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
 
                         {/* URL Input */}
                         <div className="relative">
-                          <div className="absolute inset-y-0 right-3 rtl:right-3 rtl:left-auto ltr:left-3 ltr:right-auto flex items-center pointer-events-none text-slate-400">
+                          <div className="absolute inset-y-0 right-3 rtl:right-3 rtl:left-auto ltr:left-3 ltr:right-auto flex items-center pointer-events-none text-slate-400 z-20">
                             <Link2 className="w-4 h-4" />
                           </div>
-                          <input
-                            type="text"
+                          <VideoUrlInput
                             value={urlItem}
-                            onChange={(e) => handleUpdateVideoUrl(index, e.target.value)}
+                            onValueChange={(val) => handleUpdateVideoUrl(index, val)}
                             placeholder="https://www.youtube.com/watch?v=... أو https://youtube.com/shorts/... أو ارفع ملف فيديو"
                             className={`w-full bg-white border ${
                               urlItem.trim() && !isValid && urlItem.trim().length > 12
@@ -1404,7 +1404,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleUpdateVideoUrl(index, '')}
-                              className="absolute inset-y-0 left-3 rtl:left-3 rtl:right-auto ltr:right-3 ltr:left-auto flex items-center text-slate-400 hover:text-slate-600 transition-colors"
+                              className="absolute inset-y-0 left-3 rtl:left-3 rtl:right-auto ltr:right-3 ltr:left-auto flex items-center text-slate-400 hover:text-slate-600 transition-colors z-20"
                               title="مسح الرابط"
                             >
                               <X className="w-4 h-4" />

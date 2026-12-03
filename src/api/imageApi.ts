@@ -15,6 +15,7 @@ import {
   firebaseConfig,
 } from '../firebase';
 import { doc, setDoc } from 'firebase/firestore';
+import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from '../authSessionClient';
 
 function fileToDataUrl(file: File | Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -107,6 +108,7 @@ export async function uploadImageToServer(
       userId: userInfo.uid,
     });
     options?.onProgress?.(35, Math.round(file.size * 0.35), file.size);
+    const authToken = getEffectiveAuthTokenForTenant(tenantId) || getMasterAuthToken();
     const res = await fetch('/api/images/upload', {
       method: 'POST',
       headers: {
@@ -118,6 +120,7 @@ export async function uploadImageToServer(
         ...(options?.recordId ? { 'x-record-id': encodeURIComponent(options.recordId) } : {}),
         'x-uploaded-by': encodeURIComponent(userInfo.email),
         'x-uploaded-by-uid': encodeURIComponent(userInfo.uid),
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       },
       body: file,
     });
@@ -185,10 +188,13 @@ export async function uploadBase64ImageToServer(
   try {
     const tenantId = resolveCurrentTenantId(options?.tenantId);
     const userInfo = resolveCurrentUserIdentifier();
+    const authToken = getEffectiveAuthTokenForTenant(tenantId) || getMasterAuthToken();
     const res = await fetch('/api/images/base64', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-tenant-id': tenantId,
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       },
       body: JSON.stringify({
         dataUrl,

@@ -1,5 +1,6 @@
 import { PlatformSupportSettings, CustomSupportPaymentMethod, SupportDonationRecord } from './types';
 import { loadData, saveData } from './storage';
+import { getMasterAuthToken } from './authSessionClient';
 
 export const PLATFORM_SUPPORT_STORAGE_KEY = 'chayef_platform_support_settings_v1';
 export const PLATFORM_SUPPORT_DONATIONS_STORAGE_KEY = 'chayef_platform_support_donations_v1';
@@ -166,12 +167,18 @@ export function savePlatformSupportSettings(settings: PlatformSupportSettings, u
     window.dispatchEvent(new CustomEvent('platform-support-settings-updated', { detail: updated }));
   }
 
-  // Sync to backend API if available
-  fetch('/api/platform-support/settings', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(updated),
-  }).catch(() => {});
+  // Sync to backend API if available (Master Admin authenticated)
+  const masterToken = getMasterAuthToken();
+  if (masterToken) {
+    fetch('/api/platform-support/settings', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${masterToken}`,
+      },
+      body: JSON.stringify(updated),
+    }).catch(() => {});
+  }
 }
 
 // Initial client-side sync from backend permanent database
@@ -218,12 +225,18 @@ export function saveAllPlatformSupportDonations(donations: SupportDonationRecord
     window.dispatchEvent(new CustomEvent('platform-support-donations-changed', { detail: sanitized }));
   }
 
-  // Sync to backend asynchronously
-  fetch('/api/platform-support/donations/sync', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ donations: sanitized }),
-  }).catch(() => {});
+  // Sync to backend asynchronously (Master Admin only; public donations POST directly to /donations)
+  const masterToken = getMasterAuthToken();
+  if (masterToken) {
+    fetch('/api/platform-support/donations/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${masterToken}`,
+      },
+      body: JSON.stringify({ donations: sanitized }),
+    }).catch(() => {});
+  }
 }
 
 /**
@@ -304,9 +317,13 @@ export async function confirmPlatformSupportDonation(
 
   saveAllPlatformSupportDonations(donations);
 
-  fetch(`/api/platform-support/donations/${id}/confirm`, {
+  const masterToken = getMasterAuthToken();
+  fetch(`/api/platform-support/donations/${encodeURIComponent(id)}/confirm`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+    },
     body: JSON.stringify({ adminName }),
   }).catch(() => {});
 
@@ -339,9 +356,13 @@ export async function rejectPlatformSupportDonation(
 
   saveAllPlatformSupportDonations(donations);
 
-  fetch(`/api/platform-support/donations/${id}/reject`, {
+  const masterToken = getMasterAuthToken();
+  fetch(`/api/platform-support/donations/${encodeURIComponent(id)}/reject`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+    },
     body: JSON.stringify({ adminName, reason }),
   }).catch(() => {});
 
@@ -353,7 +374,10 @@ export async function rejectPlatformSupportDonation(
  */
 export async function syncPlatformSupportDonationsFromBackend(): Promise<SupportDonationRecord[]> {
   try {
-    const res = await fetch('/api/platform-support/donations');
+    const masterToken = getMasterAuthToken();
+    const res = await fetch('/api/platform-support/donations', {
+      headers: masterToken ? { Authorization: `Bearer ${masterToken}` } : undefined,
+    });
     if (res.ok) {
       const data = await res.json();
       if (data && Array.isArray(data.donations)) {

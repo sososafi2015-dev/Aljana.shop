@@ -17,6 +17,13 @@ import {
   getDocFromFirebaseServer,
   awaitPendingOffloadBackups,
 } from './firebaseServerStorage';
+import {
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requireTenantAdmin,
+  stripSecretsDeep,
+  validateSafeUploadedBuffer,
+} from './securityMiddleware';
 
 const cardSettingsCloudReconcileCache = new Map<string, number>();
 const CARD_RECONCILE_TTL_MS = 2000;
@@ -153,17 +160,25 @@ async function reconcileCardSettingsFromCloudFirestore(
   return localSettings;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any): boolean {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage): boolean {
+  sendSecureJson(req, res, statusCode, stripSecretsDeep(data));
   return true;
+}
+
+function validateCardDataUrl(rawUrl: any): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.startsWith('data:')) return null;
+  const commaIdx = rawUrl.indexOf(',');
+  if (commaIdx === -1) return 'صيغة الصورة غير صالحة.';
+  const header = rawUrl.slice(0, commaIdx);
+  const b64 = rawUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/^data:([^;]+);base64$/i);
+  if (!mimeMatch || !b64) return 'صيغة البيانات Base64 غير صالحة.';
+  const buf = Buffer.from(b64, 'base64');
+  const check = validateSafeUploadedBuffer(buf, mimeMatch[1], '', { allowVideo: false });
+  if (!check.ok || check.kind !== 'image') {
+    return check.ok ? 'يُسمح فقط برفع الصور الآمنة (JPG, PNG, WEBP, GIF).' : check.error;
+  }
+  return null;
 }
 
 export async function handleCardSettingsApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -173,12 +188,7 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
   }
 
   if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-    res.end();
-    return true;
+    return sendJson(res, 204, {}, req);
   }
 
   let parsedUrl: URL;
@@ -198,21 +208,41 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
 
     if (method === 'GET' && url === '/api/card-settings') {
       const settings = await reconcileCardSettingsFromCloudFirestore(tenantId, forceCloud);
-      return sendJson(res, 200, {
-        success: true,
-        tenantId,
-        settings,
-      });
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          tenantId,
+          settings,
+        },
+        req
+      );
     }
 
     if ((method === 'POST' || method === 'PUT') && url === '/api/card-settings') {
+      if (!resolveVerifiedCaller(req)) {
+        return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+      }
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body.tenantId || tenantId);
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'memberCard',
+        action: 'canEdit',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, true);
       const incoming = body.settings || body;
 
       let stampImageUrl = incoming.stampImageUrl !== undefined ? incoming.stampImageUrl : current.stampImageUrl;
       let signatureImageUrl = incoming.signatureImageUrl !== undefined ? incoming.signatureImageUrl : current.signatureImageUrl;
+
+      const mediaErr = validateCardDataUrl(stampImageUrl) || validateCardDataUrl(signatureImageUrl);
+      if (mediaErr) {
+        return sendJson(res, 400, { success: false, error: mediaErr }, req);
+      }
 
       if (stampImageUrl && stampImageUrl.startsWith('data:')) {
         stampImageUrl = offloadBase64ToDisk(stampImageUrl, 'official_stamp');
@@ -231,19 +261,39 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
       };
       const saved = await persistCardSettingsAndCloud(next, targetTenant);
 
-      return sendJson(res, 200, {
-        success: true,
-        tenantId: targetTenant,
-        settings: saved,
-        message: 'تم حفظ إعدادات وتصميم بطاقة الانخراط بشكل دائم في قاعدة البيانات الرئيسية.',
-      });
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          tenantId: targetTenant,
+          settings: saved,
+          message: 'تم حفظ إعدادات وتصميم بطاقة الانخراط بشكل دائم في قاعدة البيانات الرئيسية.',
+        },
+        req
+      );
     }
 
     if (method === 'POST' && url === '/api/card-settings/stamp') {
+      if (!resolveVerifiedCaller(req)) {
+        return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+      }
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body.tenantId || tenantId);
-      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, true);
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'memberCard',
+        action: 'canEdit',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       let finalUrl = body.stampImageUrl || '';
+      const mediaErr = validateCardDataUrl(finalUrl);
+      if (mediaErr) {
+        return sendJson(res, 400, { success: false, error: mediaErr }, req);
+      }
+
+      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, true);
       if (finalUrl.startsWith('data:')) {
         finalUrl = offloadBase64ToDisk(finalUrl, 'official_stamp');
       }
@@ -253,15 +303,27 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
         updatedAt: new Date().toISOString(),
       };
       const saved = await persistCardSettingsAndCloud(next, targetTenant);
-      return sendJson(res, 200, {
-        success: true,
-        stampImageUrl: saved.stampImageUrl,
-        settings: saved,
-        message: 'تم حفظ الختم الرسمي في قاعدة البيانات بنجاح.',
-      });
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          stampImageUrl: saved.stampImageUrl,
+          settings: saved,
+          message: 'تم حفظ الختم الرسمي في قاعدة البيانات بنجاح.',
+        },
+        req
+      );
     }
 
     if (method === 'DELETE' && url === '/api/card-settings/stamp') {
+      const caller = requireTenantAdmin(req, res, tenantId, {
+        section: 'memberCard',
+        action: 'canDelete',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       const current = await reconcileCardSettingsFromCloudFirestore(tenantId, true);
       const next: CardSettingsDatabase = {
         ...current,
@@ -269,19 +331,39 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
         updatedAt: new Date().toISOString(),
       };
       const saved = await persistCardSettingsAndCloud(next, tenantId);
-      return sendJson(res, 200, {
-        success: true,
-        stampImageUrl: '',
-        settings: saved,
-        message: 'تم حذف الختم الرسمي نهائيًا من قاعدة البيانات.',
-      });
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          stampImageUrl: '',
+          settings: saved,
+          message: 'تم حذف الختم الرسمي نهائيًا من قاعدة البيانات.',
+        },
+        req
+      );
     }
 
     if (method === 'POST' && url === '/api/card-settings/signature') {
+      if (!resolveVerifiedCaller(req)) {
+        return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+      }
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body.tenantId || tenantId);
-      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, true);
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'memberCard',
+        action: 'canEdit',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       let finalUrl = body.signatureImageUrl || '';
+      const mediaErr = validateCardDataUrl(finalUrl);
+      if (mediaErr) {
+        return sendJson(res, 400, { success: false, error: mediaErr }, req);
+      }
+
+      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, true);
       if (finalUrl.startsWith('data:')) {
         finalUrl = offloadBase64ToDisk(finalUrl, 'president_signature');
       }
@@ -291,15 +373,27 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
         updatedAt: new Date().toISOString(),
       };
       const saved = await persistCardSettingsAndCloud(next, targetTenant);
-      return sendJson(res, 200, {
-        success: true,
-        signatureImageUrl: saved.signatureImageUrl,
-        settings: saved,
-        message: 'تم حفظ توقيع الرئيس في قاعدة البيانات بنجاح.',
-      });
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          signatureImageUrl: saved.signatureImageUrl,
+          settings: saved,
+          message: 'تم حفظ توقيع الرئيس في قاعدة البيانات بنجاح.',
+        },
+        req
+      );
     }
 
     if (method === 'DELETE' && url === '/api/card-settings/signature') {
+      const caller = requireTenantAdmin(req, res, tenantId, {
+        section: 'memberCard',
+        action: 'canDelete',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       const current = await reconcileCardSettingsFromCloudFirestore(tenantId, true);
       const next: CardSettingsDatabase = {
         ...current,
@@ -307,20 +401,30 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
         updatedAt: new Date().toISOString(),
       };
       const saved = await persistCardSettingsAndCloud(next, tenantId);
-      return sendJson(res, 200, {
-        success: true,
-        signatureImageUrl: '',
-        settings: saved,
-        message: 'تم حذف توقيع الرئيس نهائيًا من قاعدة البيانات.',
-      });
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          signatureImageUrl: '',
+          settings: saved,
+          message: 'تم حذف توقيع الرئيس نهائيًا من قاعدة البيانات.',
+        },
+        req
+      );
     }
 
-    return sendJson(res, 404, { success: false, error: 'Card settings endpoint not found' });
+    return sendJson(res, 404, { success: false, error: 'Card settings endpoint not found' }, req);
   } catch (err: any) {
     console.error('[cardSettingsApiHandler] Error:', err);
-    return sendJson(res, 500, {
-      success: false,
-      error: err?.message || 'حدث خطأ في خادم إعدادات البطاقة.',
-    });
+    return sendJson(
+      res,
+      500,
+      {
+        success: false,
+        error: err?.message || 'حدث خطأ في خادم إعدادات البطاقة.',
+      },
+      req
+    );
   }
 }

@@ -13,6 +13,7 @@ import {
   firebaseConfig,
 } from '../firebase';
 import { doc, setDoc } from 'firebase/firestore';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 
 const VIDEO_SETTINGS_KEY = 'chayef_video_storage_settings_v1';
 
@@ -201,9 +202,12 @@ async function uploadSingleChunkWithRetry(
   chunkIndex: number,
   totalChunks: number,
   onChunkByteProgress: (loadedBytesInChunk: number) => void,
-  maxRetries = 3
+  maxRetries = 3,
+  tenantId?: string
 ): Promise<void> {
   let lastError: Error | null = null;
+  const resolvedTenant = tenantId || resolveCurrentTenantId();
+  const authToken = getEffectiveAuthTokenForTenant(resolvedTenant);
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
@@ -215,6 +219,12 @@ async function uploadSingleChunkWithRetry(
         xhr.setRequestHeader('x-video-id', videoId);
         xhr.setRequestHeader('x-chunk-index', String(chunkIndex));
         xhr.setRequestHeader('x-total-chunks', String(totalChunks));
+        if (resolvedTenant) {
+          xhr.setRequestHeader('x-tenant-id', resolvedTenant);
+        }
+        if (authToken) {
+          xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+        }
 
         xhr.upload.onprogress = (event) => {
           if (event.lengthComputable) {
@@ -334,9 +344,17 @@ export async function uploadVideoToObjectStorage(
     }
 
     try {
+      const thumbHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-tenant-id': activeTenantId,
+      };
+      const thumbToken = getEffectiveAuthTokenForTenant(activeTenantId);
+      if (thumbToken) {
+        thumbHeaders['Authorization'] = `Bearer ${thumbToken}`;
+      }
       const thumbRes = await fetch('/api/videos/thumbnail', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: thumbHeaders,
         body: JSON.stringify({
           videoId,
           dataUrl: inspection.thumbnailDataUrl,
@@ -510,7 +528,9 @@ export async function uploadVideoToObjectStorage(
           percent: calculatedPercent,
           statusText: `جارٍ رفع الفيديو تدريجياً (${calculatedPercent}%) — ${formatBytes(totalUploadedSoFar)} من ${formatBytes(file.size)}`,
         });
-      }
+      },
+      3,
+      activeTenantId
     );
   }
 
@@ -521,9 +541,18 @@ export async function uploadVideoToObjectStorage(
     statusText: 'جارٍ تثبيت ملف الفيديو في قاعدة البيانات الدائمة...',
   });
 
+  const completeHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-tenant-id': activeTenantId,
+  };
+  const completeToken = getEffectiveAuthTokenForTenant(activeTenantId);
+  if (completeToken) {
+    completeHeaders['Authorization'] = `Bearer ${completeToken}`;
+  }
+
   const completeRes = await fetch('/api/videos/upload-complete', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: completeHeaders,
     body: JSON.stringify({
       videoId,
       originalName: file.name,
@@ -642,8 +671,17 @@ export async function deleteVideoFromObjectStorage(videoIdOrUrl: string): Promis
   if (!videoId.startsWith('vid-')) return;
 
   try {
+    const activeTenantId = resolveCurrentTenantId();
+    const deleteHeaders: Record<string, string> = {
+      'x-tenant-id': activeTenantId,
+    };
+    const deleteToken = getEffectiveAuthTokenForTenant(activeTenantId);
+    if (deleteToken) {
+      deleteHeaders['Authorization'] = `Bearer ${deleteToken}`;
+    }
     await fetch(`/api/videos/${encodeURIComponent(videoId)}`, {
       method: 'DELETE',
+      headers: deleteHeaders,
     });
   } catch (err) {
     console.warn('Error deleting video from server storage:', err);

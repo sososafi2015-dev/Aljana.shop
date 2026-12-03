@@ -9,6 +9,12 @@ import {
   getDocFromFirebaseServer,
   persistFileToCloudFirestore,
 } from './firebaseServerStorage';
+import {
+  sendSecureJson,
+  requirePlatformAdmin,
+  stripSecretsDeep,
+  validateSafeUploadedBuffer,
+} from './securityMiddleware';
 
 export const DEFAULT_DONATIONS_COVER_IMAGE =
   'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80';
@@ -206,68 +212,58 @@ function readBody(req: IncomingMessage): Promise<any> {
   return readLargeJsonBody(req, 100 * 1024 * 1024);
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, stripSecretsDeep(data));
 }
 
-// Helper to save base64 image data URL to disk AND Cloud Firestore permanently
+// Helper to save base64 image data URL to disk AND Cloud Firestore permanently (with strict magic-byte validation)
 async function saveBase64Image(
   dataUrl: string,
   prefix: string,
   imagesDir: string,
-  category = 'logos'
+  category = 'logos',
+  uploadedBy = 'Super Admin',
+  uploadedByUid = 'super_admin'
 ): Promise<string> {
-  if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
-  try {
-    const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-    if (!match) return dataUrl;
-    const mimeType = match[1].toLowerCase();
-    const base64Data = match[2];
-    let ext = '.jpg';
-    if (mimeType.includes('png')) ext = '.png';
-    else if (mimeType.includes('webp')) ext = '.webp';
-    else if (mimeType.includes('svg')) ext = '.svg';
-    else if (mimeType.includes('gif')) ext = '.gif';
-
-    const buffer = Buffer.from(base64Data, 'base64');
-    if (buffer.length === 0) return dataUrl;
-
-    const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
-    const filename = `${prefix}-${hash}${ext}`;
-    const diskPath = path.join(imagesDir, filename);
-
-    if (!fs.existsSync(diskPath)) {
-      const tmpPath = `${diskPath}.tmp.${process.pid}.${Date.now()}`;
-      fs.writeFileSync(tmpPath, buffer);
-      fs.renameSync(tmpPath, diskPath);
-    }
-
-    const imageUrl = `/api/images/${filename}`;
-    await persistFileToCloudFirestore(buffer, {
-      filename,
-      originalName: filename,
-      mimeType,
-      size: buffer.length,
-      url: imageUrl,
-      tenantId: 'portal',
-      category,
-      uploadedBy: 'Super Admin',
-      uploadedByUid: 'super_admin',
-    });
-
-    return imageUrl;
-  } catch (err) {
-    console.error(`[PortalSettingsDB] Error saving ${prefix} to disk:`, err);
-    return dataUrl;
+  if (!dataUrl || !dataUrl.startsWith('data:')) return dataUrl;
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/i);
+  if (!match) {
+    throw new Error('صيغة البيانات Base64 للصورة غير صالحة.');
   }
+  const mimeType = match[1].toLowerCase().split(';')[0].trim();
+  const base64Data = match[2];
+  const buffer = Buffer.from(base64Data, 'base64');
+  const check = validateSafeUploadedBuffer(buffer, mimeType, '', { allowVideo: false });
+  if (!check.ok || check.kind !== 'image') {
+    throw new Error(check.ok ? 'يُسمح فقط برفع صور آمنة (JPG, PNG, WEBP, GIF).' : check.error);
+  }
+
+  const ext = check.ext || '.jpg';
+  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
+  const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '') || 'portal-img';
+  const filename = `${safePrefix}-${hash}${ext}`;
+  const diskPath = path.join(imagesDir, filename);
+
+  if (!fs.existsSync(diskPath)) {
+    const tmpPath = `${diskPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, diskPath);
+  }
+
+  const imageUrl = `/api/images/${filename}`;
+  await persistFileToCloudFirestore(buffer, {
+    filename,
+    originalName: filename,
+    mimeType: check.mime,
+    size: buffer.length,
+    url: imageUrl,
+    tenantId: 'portal',
+    category,
+    uploadedBy,
+    uploadedByUid,
+  });
+
+  return imageUrl;
 }
 
 let lastPortalCloudReconcileAt = 0;
@@ -338,25 +334,33 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
 
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
-    sendJson(res, 204, {});
+    sendJson(res, 204, {}, req);
     return true;
   }
 
   const currentSettings = loadPortalSettingsDatabase(true);
 
-  // 1. GET /api/portal-settings - retrieve current settings
+  // 1. GET /api/portal-settings - retrieve current settings (Public)
   if (req.method === 'GET') {
     const reconciled = await reconcilePortalSettingsWithCloud(currentSettings);
-    sendJson(res, 200, {
-      success: true,
-      settings: reconciled,
-      lastUpdated: reconciled.lastUpdated,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        settings: reconciled,
+        lastUpdated: reconciled.lastUpdated,
+      },
+      req
+    );
     return true;
   }
 
-  // 2. POST /api/portal-settings/reset - reset to default configuration
+  // 2. POST /api/portal-settings/reset - reset to default configuration (Platform Admin only)
   if (req.method === 'POST' && (url === '/api/portal-settings/reset' || url.startsWith('/api/portal-settings/reset?'))) {
+    const caller = requirePlatformAdmin(req, res, 'portal_settings_manage');
+    if (!caller) return true;
+
     try {
       const nowIso = new Date().toISOString();
       const resetSettings: PlatformPortalSettings = {
@@ -369,7 +373,7 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
         watchVideosColors: { ...DEFAULT_WATCH_VIDEOS_COLORS },
         logoUrl: '',
         lastUpdated: nowIso,
-        updatedBy: 'Super Admin (Reset to Defaults)',
+        updatedBy: caller.displayName || 'Super Admin (Reset to Defaults)',
       };
 
       savePortalSettingsDatabase(resetSettings);
@@ -388,32 +392,40 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
         const idDb = loadPlatformIdentityDatabase(true);
         idDb.platformLogo = '';
         idDb.updatedAt = nowIso;
-        idDb.updatedBy = 'Super Admin (Reset to Defaults)';
+        idDb.updatedBy = caller.displayName || 'Super Admin (Reset to Defaults)';
         savePlatformIdentityDatabase(idDb);
         await syncPlatformIdentityToCloud(idDb);
       } catch {}
 
-      sendJson(res, 200, {
-        success: true,
-        message: 'تمت استعادة الإعدادات الافتراضية لواجهة المنصة العامة بنجاح',
-        settings: resetSettings,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          message: 'تمت استعادة الإعدادات الافتراضية لواجهة المنصة العامة بنجاح',
+          settings: resetSettings,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
       console.error('[PortalSettingsDB] Error resetting settings:', err);
-      sendJson(res, 500, { success: false, error: err.message || 'فشل في استعادة الإعدادات الافتراضية' });
+      sendJson(res, 500, { success: false, error: err.message || 'فشل في استعادة الإعدادات الافتراضية' }, req);
       return true;
     }
   }
 
-  // 3. POST or PUT /api/portal-settings - save custom settings
+  // 3. POST or PUT /api/portal-settings - save custom settings (Platform Admin only)
   if (req.method === 'POST' || req.method === 'PUT') {
+    const caller = requirePlatformAdmin(req, res, 'portal_settings_manage');
+    if (!caller) return true;
+
     try {
       const body = await readBody(req);
       const incoming = body.settings || body;
 
       if (!incoming || typeof incoming !== 'object') {
-        sendJson(res, 400, { success: false, error: 'بيانات إعدادات واجهة المنصة غير صالحة' });
+        sendJson(res, 400, { success: false, error: 'بيانات إعدادات واجهة المنصة غير صالحة' }, req);
         return true;
       }
 
@@ -430,8 +442,20 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
 
       // Offload all media files (cover image, logo, hero background) to permanent disk + Cloud Firestore storage
       let coverImage = incoming.texts?.donationsSectionCoverImage ?? currentSettings.texts.donationsSectionCoverImage;
-      if (typeof coverImage === 'string' && coverImage.startsWith('data:image/')) {
-        coverImage = await saveBase64Image(coverImage, 'portal-cover', imagesDir, 'covers');
+      if (typeof coverImage === 'string' && coverImage.startsWith('data:')) {
+        try {
+          coverImage = await saveBase64Image(
+            coverImage,
+            'portal-cover',
+            imagesDir,
+            'covers',
+            caller.displayName,
+            caller.subjectId
+          );
+        } catch (imgErr: any) {
+          sendJson(res, 400, { success: false, error: imgErr?.message || 'صورة الغلاف غير صالحة.' }, req);
+          return true;
+        }
       }
 
       const logoExplicitlyProvided =
@@ -442,13 +466,37 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
           : incoming.texts?.platformLogoUrl !== undefined
           ? String(incoming.texts.platformLogoUrl || '').trim()
           : currentSettings.logoUrl ?? '';
-      if (typeof logoUrl === 'string' && logoUrl.startsWith('data:image/')) {
-        logoUrl = await saveBase64Image(logoUrl, 'portal-logo', imagesDir, 'logos');
+      if (typeof logoUrl === 'string' && logoUrl.startsWith('data:')) {
+        try {
+          logoUrl = await saveBase64Image(
+            logoUrl,
+            'portal-logo',
+            imagesDir,
+            'logos',
+            caller.displayName,
+            caller.subjectId
+          );
+        } catch (imgErr: any) {
+          sendJson(res, 400, { success: false, error: imgErr?.message || 'صورة الشعار غير صالحة.' }, req);
+          return true;
+        }
       }
 
       let heroBackgroundImage = incoming.texts?.heroBackgroundImage ?? currentSettings.texts?.heroBackgroundImage ?? '';
-      if (typeof heroBackgroundImage === 'string' && heroBackgroundImage.startsWith('data:image/')) {
-        heroBackgroundImage = await saveBase64Image(heroBackgroundImage, 'portal-hero-bg', imagesDir, 'banners');
+      if (typeof heroBackgroundImage === 'string' && heroBackgroundImage.startsWith('data:')) {
+        try {
+          heroBackgroundImage = await saveBase64Image(
+            heroBackgroundImage,
+            'portal-hero-bg',
+            imagesDir,
+            'banners',
+            caller.displayName,
+            caller.subjectId
+          );
+        } catch (imgErr: any) {
+          sendJson(res, 400, { success: false, error: imgErr?.message || 'صورة الخلفية غير صالحة.' }, req);
+          return true;
+        }
       }
 
       let watchVideosCoverImage =
@@ -456,13 +504,20 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
           ? incomingWatchColors.coverImageUrl
           : currentSettings.watchVideosColors?.coverImageUrl ??
             DEFAULT_WATCH_VIDEOS_COLORS.coverImageUrl;
-      if (typeof watchVideosCoverImage === 'string' && watchVideosCoverImage.startsWith('data:image/')) {
-        watchVideosCoverImage = await saveBase64Image(
-          watchVideosCoverImage,
-          'portal-watch-videos-cover',
-          imagesDir,
-          'covers'
-        );
+      if (typeof watchVideosCoverImage === 'string' && watchVideosCoverImage.startsWith('data:')) {
+        try {
+          watchVideosCoverImage = await saveBase64Image(
+            watchVideosCoverImage,
+            'portal-watch-videos-cover',
+            imagesDir,
+            'covers',
+            caller.displayName,
+            caller.subjectId
+          );
+        } catch (imgErr: any) {
+          sendJson(res, 400, { success: false, error: imgErr?.message || 'صورة غلاف الفيديو غير صالحة.' }, req);
+          return true;
+        }
       }
 
       const incomingBrandName = incoming.texts?.headerBrandName?.trim();
@@ -494,7 +549,7 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
         },
         logoUrl: logoUrl,
         lastUpdated: nowIso,
-        updatedBy: body.updatedBy || incoming.updatedBy || 'Super Admin',
+        updatedBy: caller.displayName || 'Super Admin',
       };
 
       savePortalSettingsDatabase(updatedSettings);
@@ -526,7 +581,7 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
         }
         if (idChanged) {
           idDb.updatedAt = nowIso;
-          idDb.updatedBy = body.updatedBy || 'Super Admin';
+          idDb.updatedBy = caller.displayName || 'Super Admin';
           savePlatformIdentityDatabase(idDb);
           await syncPlatformIdentityToCloud(idDb);
         }
@@ -534,15 +589,20 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
         console.warn('[PortalSettingsDB] Notice: Could not sync identity database:', idSyncErr);
       }
 
-      sendJson(res, 200, {
-        success: true,
-        message: 'تم حفظ إعدادات واجهة المنصة العامة بنجاح في قاعدة البيانات الدائمة',
-        settings: verifiedSaved,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          message: 'تم حفظ إعدادات واجهة المنصة العامة بنجاح في قاعدة البيانات الدائمة',
+          settings: verifiedSaved,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
       console.error('[PortalSettingsDB] Error saving portal settings:', err);
-      sendJson(res, 500, { success: false, error: err.message || 'خطأ أثناء حفظ إعدادات واجهة المنصة' });
+      sendJson(res, 500, { success: false, error: err.message || 'خطأ أثناء حفظ إعدادات واجهة المنصة' }, req);
       return true;
     }
   }

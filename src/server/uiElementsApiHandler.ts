@@ -15,6 +15,13 @@ import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
 } from './firebaseServerStorage';
+import {
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requireTenantAdmin,
+  hasTenantSectionPermission,
+  stripSecretsDeep,
+} from './securityMiddleware';
 
 const uiElementsCloudReconcileCache = new Map<string, number>();
 const UI_RECONCILE_TTL_MS = 2000;
@@ -255,16 +262,41 @@ async function reconcileVisibilityFromCloudFirestore(
   return localVis;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any): boolean {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage): boolean {
+  sendSecureJson(req, res, statusCode, stripSecretsDeep(data));
+  return true;
+}
+
+function authorizeUiMutation(
+  req: IncomingMessage,
+  res: ServerResponse,
+  targetTenant: string,
+  action: 'canEdit' | 'canDelete',
+  allowNonMemberVisibility = false
+): boolean {
+  const caller = requireTenantAdmin(req, res, targetTenant, {
+    allowPlatformSubAdminPermission: 'content_manage',
+  });
+  if (!caller) return false;
+
+  if (caller.role === 'sub_admin') {
+    const allowed =
+      hasTenantSectionPermission(caller, 'uiElements', action) ||
+      (allowNonMemberVisibility && hasTenantSectionPermission(caller, 'nonMemberVisibility', action));
+    if (!allowed) {
+      sendJson(
+        res,
+        403,
+        {
+          success: false,
+          error: 'ممنوع: لا تملك صلاحية تعديل عناصر الواجهة أو إعدادات الظهور.',
+          statusCode: 403,
+        },
+        req
+      );
+      return false;
+    }
+  }
   return true;
 }
 
@@ -276,12 +308,7 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
   }
 
   if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-    res.end();
-    return true;
+    return sendJson(res, 204, {}, req);
   }
 
   let parsedUrl: URL;
@@ -300,44 +327,64 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
     const forceCloud = parsedUrl.searchParams.get('force') === 'true';
 
     if (url.startsWith('/api/ui-elements')) {
-      // 1. GET /api/ui-elements
+      // 1. GET /api/ui-elements (Public UI layout)
       if (method === 'GET' && (url === '/api/ui-elements' || url === '/api/ui-elements/')) {
         const elements = await reconcileUIElementsFromCloudFirestore(tenantId, forceCloud);
-        return sendJson(res, 200, {
-          success: true,
-          tenantId,
-          elements,
-          updatedAt: new Date().toISOString(),
-        });
+        return sendJson(
+          res,
+          200,
+          {
+            success: true,
+            tenantId,
+            elements,
+            updatedAt: new Date().toISOString(),
+          },
+          req
+        );
       }
 
       // 2. POST /api/ui-elements/reset
       if (method === 'POST' && url === '/api/ui-elements/reset') {
+        if (!resolveVerifiedCaller(req)) {
+          return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+        }
         const body = await readLargeJsonBody(req).catch(() => ({}));
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
+        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+
         const defaults = initialUIElements.map((el) => ({
           ...el,
           updatedAt: new Date().toISOString(),
         }));
         await persistUIElementsAndCloud(defaults, targetTenant);
-        return sendJson(res, 200, {
-          success: true,
-          tenantId: targetTenant,
-          elements: defaults,
-          message: 'تمت استعادة الإعدادات الافتراضية لعناصر الواجهة.',
-        });
+        return sendJson(
+          res,
+          200,
+          {
+            success: true,
+            tenantId: targetTenant,
+            elements: defaults,
+            message: 'تمت استعادة الإعدادات الافتراضية لعناصر الواجهة.',
+          },
+          req
+        );
       }
 
       // 3. PATCH/POST /api/ui-elements/:id/toggle
       const toggleMatch = url.match(/^\/api\/ui-elements\/([^/]+)\/toggle$/);
       if (toggleMatch && (method === 'PATCH' || method === 'POST' || method === 'PUT')) {
+        if (!resolveVerifiedCaller(req)) {
+          return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+        }
         const elementId = decodeURIComponent(toggleMatch[1]).trim();
         const body = await readLargeJsonBody(req).catch(() => ({}));
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
+        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+
         const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
         const idx = current.findIndex((e) => e.id === elementId);
         if (idx === -1) {
-          return sendJson(res, 404, { success: false, error: 'العنصر غير موجود.' });
+          return sendJson(res, 404, { success: false, error: 'العنصر غير موجود.' }, req);
         }
         const nextEnabled = typeof body?.enabled === 'boolean' ? body.enabled : !current[idx].enabled;
         current[idx] = {
@@ -346,25 +393,35 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
           updatedAt: new Date().toISOString(),
         };
         await persistUIElementsAndCloud(current, targetTenant);
-        return sendJson(res, 200, {
-          success: true,
-          tenantId: targetTenant,
-          element: current[idx],
-          elements: current,
-          message: 'تم تحديث حالة تفعيل العنصر وحفظها في قاعدة البيانات.',
-        });
+        return sendJson(
+          res,
+          200,
+          {
+            success: true,
+            tenantId: targetTenant,
+            element: current[idx],
+            elements: current,
+            message: 'تم تحديث حالة تفعيل العنصر وحفظها في قاعدة البيانات.',
+          },
+          req
+        );
       }
 
       // 4. PATCH/POST /api/ui-elements/:id/visibility
       const visMatch = url.match(/^\/api\/ui-elements\/([^/]+)\/visibility$/);
       if (visMatch && (method === 'PATCH' || method === 'POST' || method === 'PUT')) {
+        if (!resolveVerifiedCaller(req)) {
+          return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+        }
         const elementId = decodeURIComponent(visMatch[1]).trim();
         const body = await readLargeJsonBody(req).catch(() => ({}));
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
+        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+
         const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
         const idx = current.findIndex((e) => e.id === elementId);
         if (idx === -1) {
-          return sendJson(res, 404, { success: false, error: 'العنصر غير موجود.' });
+          return sendJson(res, 404, { success: false, error: 'العنصر غير موجود.' }, req);
         }
         const nextVisible =
           typeof body?.visibleToNonMembers === 'boolean'
@@ -376,13 +433,18 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
           updatedAt: new Date().toISOString(),
         };
         await persistUIElementsAndCloud(current, targetTenant);
-        return sendJson(res, 200, {
-          success: true,
-          tenantId: targetTenant,
-          element: current[idx],
-          elements: current,
-          message: 'تم تحديث صلاحية ظهور العنصر لغير المنخرطين بنجاح.',
-        });
+        return sendJson(
+          res,
+          200,
+          {
+            success: true,
+            tenantId: targetTenant,
+            element: current[idx],
+            elements: current,
+            message: 'تم تحديث صلاحية ظهور العنصر لغير المنخرطين بنجاح.',
+          },
+          req
+        );
       }
 
       // 5. PUT / PATCH / DELETE /api/ui-elements/:id
@@ -391,20 +453,31 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
         const elementId = decodeURIComponent(idMatch[1]).trim();
 
         if (method === 'DELETE') {
+          if (!authorizeUiMutation(req, res, tenantId, 'canDelete', false)) return true;
           const current = await reconcileUIElementsFromCloudFirestore(tenantId, true);
           const updatedList = current.filter((e) => e.id !== elementId);
           await persistUIElementsAndCloud(updatedList, tenantId);
-          return sendJson(res, 200, {
-            success: true,
-            tenantId,
-            elements: updatedList,
-            message: 'تم حذف العنصر وحفظ التعديلات في قاعدة البيانات.',
-          });
+          return sendJson(
+            res,
+            200,
+            {
+              success: true,
+              tenantId,
+              elements: updatedList,
+              message: 'تم حذف العنصر وحفظ التعديلات في قاعدة البيانات.',
+            },
+            req
+          );
         }
 
         if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+          if (!resolveVerifiedCaller(req)) {
+            return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+          }
           const body = await readLargeJsonBody(req).catch(() => ({}));
           const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
+          if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+
           const incoming = body?.element || body || {};
           const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
           const idx = current.findIndex((e) => e.id === elementId);
@@ -427,20 +500,30 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
             current.push(updatedElement);
           }
           await persistUIElementsAndCloud(current, targetTenant);
-          return sendJson(res, 200, {
-            success: true,
-            tenantId: targetTenant,
-            element: updatedElement,
-            elements: current,
-            message: 'تم تحديث العنصر وحفظه في قاعدة البيانات.',
-          });
+          return sendJson(
+            res,
+            200,
+            {
+              success: true,
+              tenantId: targetTenant,
+              element: updatedElement,
+              elements: current,
+              message: 'تم تحديث العنصر وحفظه في قاعدة البيانات.',
+            },
+            req
+          );
         }
       }
 
       // 6. POST or PUT /api/ui-elements (bulk save or single element creation)
       if ((method === 'POST' || method === 'PUT') && (url === '/api/ui-elements' || url === '/api/ui-elements/')) {
+        if (!resolveVerifiedCaller(req)) {
+          return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+        }
         const body = await readLargeJsonBody(req);
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
+        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+
         const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
 
         if (Array.isArray(body?.elements)) {
@@ -460,12 +543,17 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
           }
           const updatedList = Array.from(map.values()).sort((a, b) => (a.order || 0) - (b.order || 0));
           await persistUIElementsAndCloud(updatedList, targetTenant);
-          return sendJson(res, 200, {
-            success: true,
-            tenantId: targetTenant,
-            elements: updatedList,
-            message: 'تم حفظ إعدادات عناصر الواجهة بشكل دائم في قاعدة البيانات.',
-          });
+          return sendJson(
+            res,
+            200,
+            {
+              success: true,
+              tenantId: targetTenant,
+              elements: updatedList,
+              message: 'تم حفظ إعدادات عناصر الواجهة بشكل دائم في قاعدة البيانات.',
+            },
+            req
+          );
         }
 
         const singleEl = body?.element || (body?.id || body?.label ? body : null);
@@ -498,32 +586,47 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
             current.push(savedEl);
           }
           await persistUIElementsAndCloud(current, targetTenant);
-          return sendJson(res, 200, {
-            success: true,
-            tenantId: targetTenant,
-            element: savedEl,
-            elements: current,
-            message: 'تم حفظ العنصر في قاعدة البيانات.',
-          });
+          return sendJson(
+            res,
+            200,
+            {
+              success: true,
+              tenantId: targetTenant,
+              element: savedEl,
+              elements: current,
+              message: 'تم حفظ العنصر في قاعدة البيانات.',
+            },
+            req
+          );
         }
 
-        return sendJson(res, 400, { success: false, error: 'بيانات عناصر الواجهة غير صالحة.' });
+        return sendJson(res, 400, { success: false, error: 'بيانات عناصر الواجهة غير صالحة.' }, req);
       }
     }
 
     if (url.startsWith('/api/visibility-settings')) {
       if (method === 'GET') {
         const settings = await reconcileVisibilityFromCloudFirestore(tenantId, forceCloud);
-        return sendJson(res, 200, {
-          success: true,
-          tenantId,
-          settings,
-        });
+        return sendJson(
+          res,
+          200,
+          {
+            success: true,
+            tenantId,
+            settings,
+          },
+          req
+        );
       }
 
       if (method === 'POST' || method === 'PUT') {
+        if (!resolveVerifiedCaller(req)) {
+          return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+        }
         const body = await readLargeJsonBody(req);
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
+        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+
         const current = await reconcileVisibilityFromCloudFirestore(targetTenant, true);
         const next = {
           ...current,
@@ -531,20 +634,30 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
           updatedAt: new Date().toISOString(),
         };
         await persistVisibilityAndCloud(next, targetTenant);
-        return sendJson(res, 200, {
-          success: true,
-          tenantId: targetTenant,
-          settings: next,
-        });
+        return sendJson(
+          res,
+          200,
+          {
+            success: true,
+            tenantId: targetTenant,
+            settings: next,
+          },
+          req
+        );
       }
     }
 
-    return sendJson(res, 404, { success: false, error: 'Endpoint not found' });
+    return sendJson(res, 404, { success: false, error: 'Endpoint not found' }, req);
   } catch (err: any) {
     console.error('[uiElementsApiHandler] Error:', err);
-    return sendJson(res, 500, {
-      success: false,
-      error: err?.message || 'حدث خطأ في خادم إعدادات عناصر الواجهة.',
-    });
+    return sendJson(
+      res,
+      500,
+      {
+        success: false,
+        error: err?.message || 'حدث خطأ في خادم إعدادات عناصر الواجهة.',
+      },
+      req
+    );
   }
 }

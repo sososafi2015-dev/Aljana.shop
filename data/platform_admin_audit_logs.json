@@ -1,6 +1,45 @@
 {
   "logs": [
     {
+      "adminId": "unknown",
+      "adminName": "محاولة مجهولة",
+      "adminPhone": "",
+      "adminRole": "secondary_admin",
+      "action": "محاولة تسجيل دخول فاشلة",
+      "actionKey": "login",
+      "targetItem": "لوحة الإدارة العامة للمنصة",
+      "result": "failed",
+      "details": "محاولة دخول فاشلة بكلمة مرور غير مطابقة لأي حساب إداري",
+      "id": "log-1796292356359-tep6i",
+      "timestamp": "2026-12-03T10:05:56.359Z"
+    },
+    {
+      "adminId": "unknown",
+      "adminName": "محاولة مجهولة",
+      "adminPhone": "",
+      "adminRole": "secondary_admin",
+      "action": "محاولة تسجيل دخول فاشلة",
+      "actionKey": "login",
+      "targetItem": "لوحة الإدارة العامة للمنصة",
+      "result": "failed",
+      "details": "محاولة دخول فاشلة بكلمة مرور غير مطابقة لأي حساب إداري",
+      "id": "log-1796292164176-m1q2i",
+      "timestamp": "2026-12-03T10:02:44.176Z"
+    },
+    {
+      "adminId": "unknown",
+      "adminName": "محاولة مجهولة",
+      "adminPhone": "",
+      "adminRole": "secondary_admin",
+      "action": "محاولة تسجيل دخول فاشلة",
+      "actionKey": "login",
+      "targetItem": "لوحة الإدارة العامة للمنصة",
+      "result": "failed",
+      "details": "محاولة دخول فاشلة بكلمة مرور غير مطابقة لأي حساب إداري",
+      "id": "log-1796240752678-pq088",
+      "timestamp": "2026-12-02T19:45:52.678Z"
+    },
+    {
       "adminId": "super_admin",
       "adminName": "Super Admin",
       "adminRole": "super_admin",
@@ -109,5 +148,5 @@
       "details": "تسجيل دخول ناجح للأدمن الرئيسي عبر PIN"
     }
   ],
-  "lastUpdated": "2026-11-20T10:54:44.172Z"
+  "lastUpdated": "2026-12-03T10:05:56.359Z"
 }

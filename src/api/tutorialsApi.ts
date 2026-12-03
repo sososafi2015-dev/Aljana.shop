@@ -4,8 +4,8 @@ import {
   initialMainPortalWatchVideos,
   MAIN_PORTAL_WATCH_VIDEOS_SCOPE,
 } from '../initialTutorials';
-import { getMasterAdminSession } from '../tenantStorage';
 import { firestoreSyncService } from '../services/firestoreSyncService';
+import { getMasterAuthToken } from '../authSessionClient';
 import {
   uploadToFirebaseStorage,
   db,
@@ -48,32 +48,9 @@ function getMetaStorageKey(tenantId?: string): string {
   return isMainPortalWatchScope(tenantId) ? MAIN_PORTAL_WATCH_META_KEY : LOCAL_META_KEY;
 }
 
-function getMasterAdminAuthHeaders(explicitSession?: any): Record<string, string> {
-  const session = explicitSession || getMasterAdminSession();
-  if (
-    session &&
-    (session.isMaster ||
-      session.role === 'super_admin' ||
-      (session as any).isMasterPlatformAdmin ||
-      session.type === 'master_super_admin' ||
-      session.permissions?.association_sections_manage)
-  ) {
-    return {
-      'x-admin-session': encodeURIComponent(JSON.stringify(session)),
-    };
-  }
-  // Fallback when invoked from inside MasterPlatformAdmin where Master Admin is authenticated
-  return {
-    'x-admin-session': encodeURIComponent(
-      JSON.stringify({
-        isMaster: true,
-        isMasterPlatformAdmin: true,
-        type: 'master_super_admin',
-        role: 'super_admin',
-        fullName: session?.fullName || 'أدمن المنصة الرئيسية',
-      })
-    ),
-  };
+function getMasterAdminAuthHeaders(_explicitSession?: any): Record<string, string> {
+  const token = getMasterAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 function getLocalBundleMeta(tenantId?: string): TutorialsBundleMeta | null {
@@ -223,8 +200,9 @@ export async function fetchTutorialVideos(tenantId?: string): Promise<TutorialVi
       isCustomized: true,
     });
 
-    // Self-heal server database if Firestore or local had newer customized data (e.g. after container restart)
+    // Self-heal server database if Firestore or local had newer customized data (authenticated master admin only)
     if (
+      getMasterAuthToken() &&
       winner.source !== 'server' &&
       (!serverBundle || !serverBundle.isCustomized || serverBundle.lastUpdated < winner.bundle.lastUpdated)
     ) {
@@ -622,6 +600,10 @@ export async function uploadTutorialVideoFile(
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/videos/upload', true);
 
+    const masterToken = getMasterAuthToken();
+    if (masterToken) {
+      xhr.setRequestHeader('Authorization', `Bearer ${masterToken}`);
+    }
     xhr.setRequestHeader('x-video-filename', encodeURIComponent(file.name));
     xhr.setRequestHeader('x-video-mimetype', file.type || 'video/mp4');
 

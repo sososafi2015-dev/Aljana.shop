@@ -8,6 +8,7 @@ import type {
 import { ensurePermanentImageUrl } from './api/imageApi';
 import { doc, getDoc, setDoc, collection, getDocs } from 'firebase/firestore';
 import { db } from './firebase';
+import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from './authSessionClient';
 
 async function saveDocToFirestore(collectionName: string, docId: string, data: any): Promise<void> {
   await setDoc(doc(db, collectionName, docId), data, { merge: true });
@@ -244,9 +245,13 @@ export async function saveSetupServiceConfigPermanent(
   });
 
   try {
+    const masterToken = getMasterAuthToken();
     const res = await fetch('/api/setup-service/config', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+      },
       body: JSON.stringify({ config: payload, updatedBy }),
     });
 
@@ -319,11 +324,19 @@ export function getSetupServiceRequestsSync(tenantId?: string): PlatformSetupSer
 export async function fetchSetupServiceRequestsFromServer(
   tenantId?: string
 ): Promise<PlatformSetupServiceRequest[]> {
+  const token = tenantId ? getEffectiveAuthTokenForTenant(tenantId) : getMasterAuthToken();
+  if (!token) {
+    return getSetupServiceRequestsSync(tenantId);
+  }
   try {
     const query = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
     const res = await fetch(`/api/setup-service/requests${query}`, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+      },
       cache: 'no-store',
     });
     if (res.ok) {
@@ -383,9 +396,14 @@ export async function submitSetupServicePaymentRequest(input: {
       permanentProofUrl = await ensurePermanentImageUrl(permanentProofUrl, input.tenantId);
     }
 
+    const token = getEffectiveAuthTokenForTenant(input.tenantId) || getMasterAuthToken();
     const res = await fetch('/api/setup-service/requests', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-tenant-id': input.tenantId,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({
         request: {
           ...input,
@@ -438,9 +456,13 @@ export async function updateSetupServiceRequestStatus(input: {
   reviewedBy?: string;
 }): Promise<{ ok: boolean; request?: PlatformSetupServiceRequest; error?: string }> {
   try {
+    const masterToken = getMasterAuthToken();
     const res = await fetch('/api/setup-service/requests/status', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+      },
       body: JSON.stringify(input),
     });
 

@@ -17,6 +17,7 @@ import {
   Play,
   Film,
   X,
+  Share2,
 } from 'lucide-react';
 import type { DonationCampaign, AssociationSettings, Language } from '../types';
 import { VideoPlayer } from '../utils/videoUtils';
@@ -24,11 +25,14 @@ import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
 import { getLocalizedText } from '../utils/languageEngine';
+import { CampaignShareModal } from './CampaignShareModal';
 
 interface CampaignsSectionProps {
   campaigns: DonationCampaign[];
   settings: AssociationSettings;
   lang: Language;
+  activeTenantId?: string;
+  highlightedCampaignId?: string | null;
   onOpenDonateModal?: (campaign: DonationCampaign) => void;
   onDonate?: (campaign: DonationCampaign) => void;
   customTitle?: string;
@@ -39,6 +43,8 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
   campaigns,
   settings,
   lang,
+  activeTenantId,
+  highlightedCampaignId,
   onOpenDonateModal,
   onDonate,
   customTitle,
@@ -46,6 +52,7 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
 }) => {
   const [filter, setFilter] = useState<'all' | 'active' | 'completed'>('all');
   const [selectedVideoCampaign, setSelectedVideoCampaign] = useState<DonationCampaign | null>(null);
+  const [shareCampaign, setShareCampaign] = useState<DonationCampaign | null>(null);
   const assocCurrency = resolveAssociationCurrency(settings);
   const ActionArrow = lang === 'ar' ? ArrowLeft : ArrowRight;
 
@@ -152,7 +159,11 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
               <div
                 key={camp.id}
                 id={`campaign-card-${camp.id}`}
-                className="group flex flex-col bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm hover:shadow-xl hover:border-emerald-500/40 transition-all duration-300 overflow-hidden"
+                className={`group flex flex-col bg-white dark:bg-slate-900 rounded-3xl border shadow-sm hover:shadow-xl hover:border-emerald-500/40 transition-all duration-300 overflow-hidden ${
+                  highlightedCampaignId === camp.id
+                    ? 'border-emerald-500 ring-2 ring-emerald-500/40 shadow-xl'
+                    : 'border-slate-200 dark:border-slate-800'
+                }`}
               >
                 {/* Campaign Image */}
                 <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
@@ -336,8 +347,8 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                     </div>
                   </div>
 
-                  {/* Donate Button */}
-                  <div className="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800">
+                  {/* Donate & Share Buttons */}
+                  <div className="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                     <button
                       type="button"
                       id={`donate-btn-${camp.id}`}
@@ -348,6 +359,16 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                       <HeartHandshake className="w-4 h-4 text-amber-300" />
                       <span>{isCompleted ? tr('المساهمة الإضافية في الحملة', lang) : tr('تبرع الآن', lang)}</span>
                       <ActionArrow className="w-4 h-4 transition-transform" />
+                    </button>
+
+                    <button
+                      type="button"
+                      id={`share-btn-${camp.id}`}
+                      onClick={() => setShareCampaign(camp)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-slate-50 hover:bg-emerald-50 dark:bg-slate-800/80 dark:hover:bg-emerald-950/50 text-slate-700 hover:text-emerald-700 dark:text-slate-200 dark:hover:text-emerald-300 border border-slate-200 hover:border-emerald-300 dark:border-slate-700 dark:hover:border-emerald-700 font-bold text-sm transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
+                    >
+                      <Share2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      <span>{tr('مشاركة', lang)}</span>
                     </button>
                   </div>
                 </div>
@@ -449,6 +470,15 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
           </div>
         </div>
       )}
+
+      {/* ===================== CAMPAIGN SHARE MODAL ===================== */}
+      <CampaignShareModal
+        campaign={shareCampaign}
+        settings={settings}
+        activeTenantId={activeTenantId}
+        lang={lang}
+        onClose={() => setShareCampaign(null)}
+      />
     </section>
   );
 };

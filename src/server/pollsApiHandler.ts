@@ -18,7 +18,14 @@ import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
 } from './firebaseServerStorage';
-import { extractBearerTokenFromHeaders, verifyAuthSessionToken } from './authCrypto';
+import {
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requireTenantAdmin,
+  requireTenantMemberOrAdmin,
+  enforceRateLimit,
+  stripSecretsDeep,
+} from './securityMiddleware';
 
 const pollsCloudReconcileCache = new Map<string, number>();
 const POLLS_RECONCILE_TTL_MS = 2000;
@@ -260,16 +267,8 @@ async function reconcilePollsFromCloudFirestore(
   return localDb;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id, x-voter-session');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, stripSecretsDeep(data));
 }
 
 export async function handlePollsApi(
@@ -282,7 +281,7 @@ export async function handlePollsApi(
   }
 
   if (req.method === 'OPTIONS') {
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 204, {}, req);
     return true;
   }
 
@@ -301,27 +300,39 @@ export async function handlePollsApi(
 
   const forceCloud = parsedUrl.searchParams.get('force') === 'true';
 
-  // 1. GET /api/polls
+  // 1. GET /api/polls (Public polls summary; member PII not stored on PollVote beyond display code/name)
   if (method === 'GET' && (cleanPath === '/api/polls' || cleanPath === '/api/polls/')) {
     const db = await reconcilePollsFromCloudFirestore(tenantId, forceCloud);
-    sendJson(res, 200, {
-      success: true,
-      tenantId,
-      polls: db.polls,
-      lastUpdated: db.lastUpdated,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        tenantId,
+        polls: db.polls,
+        lastUpdated: db.lastUpdated,
+      },
+      req
+    );
     return true;
   }
 
   const db = await reconcilePollsFromCloudFirestore(tenantId, true);
 
-  // 2. POST /api/polls -> Create new poll
+  // 2. POST /api/polls -> Create new poll (Admin / Sub-Admin with polls canAdd)
   if (method === 'POST' && (cleanPath === '/api/polls' || cleanPath === '/api/polls/')) {
+    const caller = requireTenantAdmin(req, res, tenantId, {
+      section: 'polls',
+      action: 'canAdd',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     try {
       const body = await readLargeJsonBody(req);
       const rawPoll = body?.poll || body || {};
       if (!rawPoll.title || !String(rawPoll.title).trim()) {
-        sendJson(res, 400, { success: false, error: 'عنوان القرار أو الاستطلاع إلزامي.' });
+        sendJson(res, 400, { success: false, error: 'عنوان القرار أو الاستطلاع إلزامي.' }, req);
         return true;
       }
 
@@ -330,112 +341,128 @@ export async function handlePollsApi(
         id: rawPoll.id || `poll-${Date.now()}`,
         createdAt: rawPoll.createdAt || new Date().toISOString().slice(0, 10),
         votes: Array.isArray(rawPoll.votes) ? rawPoll.votes : [],
+        createdBy: caller.displayName || rawPoll.createdBy || 'إدارة الجمعية',
       });
 
       db.polls = [newPoll, ...db.polls.filter((p) => p.id !== newPoll.id)];
       db.lastUpdated = new Date().toISOString();
       await persistPollsDatabaseAndCloud(db, tenantId);
 
-      sendJson(res, 201, {
-        success: true,
-        message: 'تم إنشاء القرار والتصويت وحفظه في قاعدة البيانات بنجاح.',
-        poll: newPoll,
-        polls: db.polls,
-      });
+      sendJson(
+        res,
+        201,
+        {
+          success: true,
+          message: 'تم إنشاء القرار والتصويت وحفظه في قاعدة البيانات بنجاح.',
+          poll: newPoll,
+          polls: db.polls,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل إنشاء القرار والتصويت.' });
+      sendJson(res, 500, { success: false, error: err?.message || 'فشل إنشاء القرار والتصويت.' }, req);
       return true;
     }
   }
 
-  // 3. POST /api/polls/sync -> Bulk sync polls
+  // 3. POST /api/polls/sync -> Bulk sync polls (Admin / Sub-Admin with polls canEdit)
   if (method === 'POST' && cleanPath === '/api/polls/sync') {
+    if (!resolveVerifiedCaller(req)) {
+      sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+      return true;
+    }
     try {
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'polls',
+        action: 'canEdit',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       const targetDb = await reconcilePollsFromCloudFirestore(targetTenant, true);
       if (Array.isArray(body?.polls)) {
         targetDb.polls = body.polls.map(normalizePoll);
         targetDb.lastUpdated = new Date().toISOString();
         await persistPollsDatabaseAndCloud(targetDb, targetTenant);
       }
-      sendJson(res, 200, {
-        success: true,
-        tenantId: targetTenant,
-        polls: targetDb.polls,
-        lastUpdated: targetDb.lastUpdated,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          tenantId: targetTenant,
+          polls: targetDb.polls,
+          lastUpdated: targetDb.lastUpdated,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل مزامنة الاستطلاعات.' });
+      sendJson(res, 500, { success: false, error: err?.message || 'فشل مزامنة الاستطلاعات.' }, req);
       return true;
     }
   }
 
-  // 4. POST /api/polls/:pollId/vote OR POST /api/polls/vote
+  // 4. POST /api/polls/:pollId/vote OR POST /api/polls/vote (Verified active member or admin of tenant)
   const voteMatch = cleanPath.match(/^\/api\/polls\/([^/]+)\/vote$/);
   if (method === 'POST' && (voteMatch || cleanPath === '/api/polls/vote')) {
-    try {
-      const rawRequestedTenant = String(headerTenant || queryTenant || '').trim();
-      if (rawRequestedTenant === 'portal') {
-        sendJson(res, 403, {
+    if (!enforceRateLimit(req, res, 'polls_vote', 30, 15 * 60 * 1000)) return true;
+
+    const rawRequestedTenant = String(headerTenant || queryTenant || '').trim();
+    if (rawRequestedTenant === 'portal') {
+      sendJson(
+        res,
+        403,
+        {
           success: false,
           error: 'لا يمكن التصويت من واجهة المنصة الرئيسية. يرجى الدخول إلى الجمعية أولاً.',
-        });
-        return true;
-      }
+        },
+        req
+      );
+      return true;
+    }
 
+    const caller = requireTenantMemberOrAdmin(req, res, tenantId);
+    if (!caller) return true;
+
+    try {
       const body = await readLargeJsonBody(req);
       const pollId = voteMatch ? decodeURIComponent(voteMatch[1]).trim() : String(body?.pollId || '').trim();
-      const memberId = String(body?.memberId || body?.voterSession?.memberId || '').trim();
-      const memberCode = String(body?.memberCode || body?.voterSession?.memberCode || '').trim();
-      const memberName = String(body?.memberName || body?.voterSession?.memberName || 'منخرط').trim();
       const rawChoice = body?.choice || body?.optionId;
-      const choice: VoteChoice = rawChoice === 'against' ? 'against' : 'for';
-
-      const rawToken = extractBearerTokenFromHeaders(req.headers);
-      if (rawToken) {
-        const tokenPayload = verifyAuthSessionToken(rawToken);
-        if (!tokenPayload) {
-          sendJson(res, 401, { success: false, error: 'انتهت صلاحية الجلسة. يرجى إعادة تسجيل الدخول.' });
-          return true;
-        }
-        if (tokenPayload.role === 'member') {
-          if (
-            tokenPayload.tenantId !== tenantId ||
-            tokenPayload.subjectId !== memberId ||
-            (tokenPayload.loginOrigin && tokenPayload.loginOrigin !== 'association_member')
-          ) {
-            sendJson(res, 403, {
-              success: false,
-              error: 'غير مصرح لك بالتصويت نيابةً عن عضو آخر أو خارج الجمعية المسجل بها.',
-            });
-            return true;
-          }
-        } else if (tokenPayload.role !== 'master_super_admin' && tokenPayload.tenantId !== tenantId) {
-          sendJson(res, 403, {
-            success: false,
-            error: 'غير مصرح بالتصويت خارج نطاق الجمعية.',
-          });
-          return true;
-        }
+      if (rawChoice !== 'for' && rawChoice !== 'against') {
+        sendJson(res, 400, { success: false, error: 'خيار التصويت غير صالح.' }, req);
+        return true;
       }
+      const choice: VoteChoice = rawChoice;
+
+      // Members can ONLY vote using their own verified subjectId & displayName
+      const memberId =
+        caller.role === 'member'
+          ? caller.subjectId
+          : String(body?.memberId || body?.voterSession?.memberId || caller.subjectId || '').trim();
+      const memberCode = String(body?.memberCode || body?.voterSession?.memberCode || '').trim();
+      const memberName =
+        caller.role === 'member'
+          ? caller.displayName || String(body?.memberName || 'منخرط').trim()
+          : String(body?.memberName || body?.voterSession?.memberName || caller.displayName || 'منخرط').trim();
 
       if (!pollId || !memberId) {
-        sendJson(res, 400, { success: false, error: 'بيانات التصويت غير مكتملة.' });
+        sendJson(res, 400, { success: false, error: 'بيانات التصويت غير مكتملة.' }, req);
         return true;
       }
 
       const pollIndex = db.polls.findIndex((p) => p.id === pollId);
       if (pollIndex === -1) {
-        sendJson(res, 404, { success: false, error: 'الاستطلاع غير موجود.' });
+        sendJson(res, 404, { success: false, error: 'الاستطلاع غير موجود.' }, req);
         return true;
       }
 
       const poll = db.polls[pollIndex];
       if (poll.status !== 'active') {
-        sendJson(res, 403, { success: false, error: 'هذا التصويت غير مفتوح حالياً.' });
+        sendJson(res, 403, { success: false, error: 'هذا التصويت غير مفتوح حالياً.' }, req);
         return true;
       }
 
@@ -445,10 +472,15 @@ export async function handlePollsApi(
 
       if (existingIdx !== -1) {
         if (!poll.allowVoteChange) {
-          sendJson(res, 409, {
-            success: false,
-            error: 'لقد قمت بالتصويت مسبقاً ولا يسمح بتغيير الصوت في هذا القرار.',
-          });
+          sendJson(
+            res,
+            409,
+            {
+              success: false,
+              error: 'لقد قمت بالتصويت مسبقاً ولا يسمح بتغيير الصوت في هذا القرار.',
+            },
+            req
+          );
           return true;
         }
         votes[existingIdx] = {
@@ -477,15 +509,20 @@ export async function handlePollsApi(
       db.lastUpdated = now;
       await persistPollsDatabaseAndCloud(db, tenantId);
 
-      sendJson(res, 200, {
-        success: true,
-        message: existingIdx !== -1 ? 'تم تحديث صوتك بنجاح.' : 'تم تسجيل صوتك بنجاح.',
-        poll: updatedPoll,
-        polls: db.polls,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          message: existingIdx !== -1 ? 'تم تحديث صوتك بنجاح.' : 'تم تسجيل صوتك بنجاح.',
+          poll: updatedPoll,
+          polls: db.polls,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'حدث خطأ أثناء حفظ التصويت.' });
+      sendJson(res, 500, { success: false, error: err?.message || 'حدث خطأ أثناء حفظ التصويت.' }, req);
       return true;
     }
   }
@@ -493,12 +530,19 @@ export async function handlePollsApi(
   // 5. PATCH /api/polls/:pollId/status
   const statusMatch = cleanPath.match(/^\/api\/polls\/([^/]+)\/status$/);
   if (statusMatch && (method === 'PATCH' || method === 'PUT' || method === 'POST')) {
+    const caller = requireTenantAdmin(req, res, tenantId, {
+      section: 'polls',
+      action: 'canEdit',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     try {
       const pollId = decodeURIComponent(statusMatch[1]).trim();
       const body = await readLargeJsonBody(req).catch(() => ({}));
       const pollIndex = db.polls.findIndex((p) => p.id === pollId);
       if (pollIndex === -1) {
-        sendJson(res, 404, { success: false, error: 'القرار غير موجود.' });
+        sendJson(res, 404, { success: false, error: 'القرار غير موجود.' }, req);
         return true;
       }
 
@@ -518,14 +562,19 @@ export async function handlePollsApi(
       db.lastUpdated = new Date().toISOString();
       await persistPollsDatabaseAndCloud(db, tenantId);
 
-      sendJson(res, 200, {
-        success: true,
-        poll: updatedPoll,
-        polls: db.polls,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          poll: updatedPoll,
+          polls: db.polls,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل تغيير حالة التصويت.' });
+      sendJson(res, 500, { success: false, error: err?.message || 'فشل تغيير حالة التصويت.' }, req);
       return true;
     }
   }
@@ -533,12 +582,19 @@ export async function handlePollsApi(
   // 6. PATCH /api/polls/:pollId/visibility
   const visMatch = cleanPath.match(/^\/api\/polls\/([^/]+)\/visibility$/);
   if (visMatch && (method === 'PATCH' || method === 'PUT' || method === 'POST')) {
+    const caller = requireTenantAdmin(req, res, tenantId, {
+      section: 'polls',
+      action: 'canEdit',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     try {
       const pollId = decodeURIComponent(visMatch[1]).trim();
       const body = await readLargeJsonBody(req).catch(() => ({}));
       const pollIndex = db.polls.findIndex((p) => p.id === pollId);
       if (pollIndex === -1) {
-        sendJson(res, 404, { success: false, error: 'القرار غير موجود.' });
+        sendJson(res, 404, { success: false, error: 'القرار غير موجود.' }, req);
         return true;
       }
 
@@ -554,14 +610,19 @@ export async function handlePollsApi(
       db.lastUpdated = new Date().toISOString();
       await persistPollsDatabaseAndCloud(db, tenantId);
 
-      sendJson(res, 200, {
-        success: true,
-        poll: updatedPoll,
-        polls: db.polls,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          poll: updatedPoll,
+          polls: db.polls,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل تعديل ظهور التصويت.' });
+      sendJson(res, 500, { success: false, error: err?.message || 'فشل تعديل ظهور التصويت.' }, req);
       return true;
     }
   }
@@ -572,12 +633,19 @@ export async function handlePollsApi(
     const pollId = decodeURIComponent(itemMatch[1]).trim();
 
     if (method === 'PUT' || method === 'PATCH') {
+      const caller = requireTenantAdmin(req, res, tenantId, {
+        section: 'polls',
+        action: 'canEdit',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       try {
         const body = await readLargeJsonBody(req);
         const incoming = body?.poll || body || {};
         const pollIndex = db.polls.findIndex((p) => p.id === pollId);
         if (pollIndex === -1) {
-          sendJson(res, 404, { success: false, error: 'القرار غير موجود.' });
+          sendJson(res, 404, { success: false, error: 'القرار غير موجود.' }, req);
           return true;
         }
 
@@ -593,39 +661,56 @@ export async function handlePollsApi(
         db.lastUpdated = new Date().toISOString();
         await persistPollsDatabaseAndCloud(db, tenantId);
 
-        sendJson(res, 200, {
-          success: true,
-          message: 'تم تحديث القرار والتصويت بنجاح.',
-          poll: updatedPoll,
-          polls: db.polls,
-        });
+        sendJson(
+          res,
+          200,
+          {
+            success: true,
+            message: 'تم تحديث القرار والتصويت بنجاح.',
+            poll: updatedPoll,
+            polls: db.polls,
+          },
+          req
+        );
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'فشل تحديث القرار والتصويت.' });
+        sendJson(res, 500, { success: false, error: err?.message || 'فشل تحديث القرار والتصويت.' }, req);
         return true;
       }
     }
 
     if (method === 'DELETE') {
+      const caller = requireTenantAdmin(req, res, tenantId, {
+        section: 'polls',
+        action: 'canDelete',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       try {
         db.polls = db.polls.filter((p) => p.id !== pollId);
         db.lastUpdated = new Date().toISOString();
         await persistPollsDatabaseAndCloud(db, tenantId, [pollId]);
         await deleteDocFromFirebaseServer('polls', `${tenantId}_${pollId}`).catch(() => {});
 
-        sendJson(res, 200, {
-          success: true,
-          message: 'تم حذف القرار والتصويت نهائياً من قاعدة البيانات.',
-          polls: db.polls,
-        });
+        sendJson(
+          res,
+          200,
+          {
+            success: true,
+            message: 'تم حذف القرار والتصويت نهائياً من قاعدة البيانات.',
+            polls: db.polls,
+          },
+          req
+        );
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'فشل حذف القرار والتصويت.' });
+        sendJson(res, 500, { success: false, error: err?.message || 'فشل حذف القرار والتصويت.' }, req);
         return true;
       }
     }
   }
 
-  sendJson(res, 404, { success: false, error: 'مسار الاستطلاعات غير موجود.' });
+  sendJson(res, 404, { success: false, error: 'مسار الاستطلاعات غير موجود.' }, req);
   return true;
 }

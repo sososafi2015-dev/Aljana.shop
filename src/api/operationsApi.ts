@@ -1,7 +1,8 @@
 import { FinancialOperation, OperationRevision, CurrentAdminSession, SubAdmin } from '../types';
 import { checkAdminPermission } from '../security';
-import { getStoredSettings } from '../storage';
+import { getStoredSettings, getActiveTenantIdFromStorage } from '../storage';
 import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 
 export interface ApiResponse<T = any> {
   success: boolean;
@@ -12,14 +13,17 @@ export interface ApiResponse<T = any> {
 }
 
 /**
- * Builds standard security headers with the current admin session
+ * Builds standard security headers with verified Bearer token & active tenant context
  */
-function getSecurityHeaders(session: CurrentAdminSession | null | undefined): HeadersInit {
-  const headers: HeadersInit = {
+function getSecurityHeaders(session: CurrentAdminSession | null | undefined, tenantId?: string): Record<string, string> {
+  const activeTenant = tenantId || session?.tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+  const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'x-tenant-id': activeTenant,
   };
-  if (session) {
-    headers['x-admin-session'] = encodeURIComponent(JSON.stringify(session));
+  const token = getEffectiveAuthTokenForTenant(activeTenant);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
 }
@@ -122,10 +126,7 @@ export async function apiCreateOperation(
 
   // 2. Call backend endpoint
   try {
-    const headers: Record<string, string> = {
-      ...(getSecurityHeaders(session) as Record<string, string>),
-      'x-tenant-id': resolvedTenant,
-    };
+    const headers: Record<string, string> = getSecurityHeaders(session, resolvedTenant);
     const res = await fetch(`/api/operations?tenantId=${encodeURIComponent(resolvedTenant)}`, {
       method: 'POST',
       headers,
@@ -188,10 +189,11 @@ export async function apiUpdateOperationInPlace(
   }
 
   // 2. Call the backend API endpoint with PUT to ensure backend enforces 403 / 200
+  const resolvedTenant = originalOp.tenantId || originalOp.associationId || session?.tenantId;
   try {
-    const res = await fetch(`/api/operations/${targetId}`, {
+    const res = await fetch(`/api/operations/${encodeURIComponent(targetId)}?tenantId=${encodeURIComponent(resolvedTenant || getActiveTenantIdFromStorage() || 'tenant_nour')}`, {
       method: 'PUT',
-      headers: getSecurityHeaders(session),
+      headers: getSecurityHeaders(session, resolvedTenant),
       body: JSON.stringify({
         id: targetId,
         updatedData: updatedFields,

@@ -1,12 +1,14 @@
 import { PlatformSubAdmin, PlatformPermissionKey, PlatformAdminAuditLog, MasterAdminSession } from '../types';
+import { getMasterAuthToken, setMasterAuthToken } from '../authSessionClient';
 
-function getAuthHeaders(session?: MasterAdminSession | null): Record<string, string> {
+function getAuthHeaders(_session?: MasterAdminSession | null): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'Accept': 'application/json',
   };
-  if (session) {
-    headers['x-admin-session'] = encodeURIComponent(JSON.stringify(session));
+  const token = getMasterAuthToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
 }
@@ -187,6 +189,9 @@ export async function apiLoginPlatformSubAdmin(
     });
     const data = await res.json();
     if (res.ok && data.success) {
+      if (data.authToken) {
+        setMasterAuthToken(data.authToken);
+      }
       return { success: true, admin: data.admin };
     }
     return { success: false, error: data.error || 'فشل تسجيل الدخول' };
@@ -199,13 +204,13 @@ export async function apiLoginPlatformSubAdmin(
 /**
  * Fetch platform admin activity logs
  */
-export async function apiFetchPlatformAuditLogs(): Promise<{ success: boolean; logs?: PlatformAdminAuditLog[]; error?: string }> {
+export async function apiFetchPlatformAuditLogs(
+  session?: MasterAdminSession | null
+): Promise<{ success: boolean; logs?: PlatformAdminAuditLog[]; error?: string }> {
   try {
     const res = await fetch('/api/platform-admin-audit-logs', {
       method: 'GET',
-      headers: {
-        'Accept': 'application/json',
-      },
+      headers: getAuthHeaders(session),
     });
     const data = await res.json();
     if (res.ok && data.success) {

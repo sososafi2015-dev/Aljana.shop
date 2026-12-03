@@ -1,17 +1,12 @@
 import { SubAdmin, CurrentAdminSession } from '../types';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 
 export interface SubAdminsWithMeta {
   subAdmins: SubAdmin[];
   lastUpdated?: string;
 }
 
-function getAuthHeaders(session?: CurrentAdminSession | null): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (session) {
-    headers['x-admin-session'] = encodeURIComponent(JSON.stringify(session));
-  }
+function resolveTenantId(session?: CurrentAdminSession | null): string {
   let storedTenant: string | null = null;
   if (typeof localStorage !== 'undefined') {
     try {
@@ -21,12 +16,22 @@ function getAuthHeaders(session?: CurrentAdminSession | null): Record<string, st
       storedTenant = localStorage.getItem('chayef_active_tenant_id');
     }
   }
-  const tenantId =
+  return (
     session?.tenantId ||
     (storedTenant && storedTenant !== 'portal' ? storedTenant : null) ||
-    'tenant_nour';
-  if (tenantId) {
-    headers['x-tenant-id'] = tenantId;
+    'tenant_nour'
+  );
+}
+
+function getAuthHeaders(session?: CurrentAdminSession | null): Record<string, string> {
+  const tenantId = resolveTenantId(session);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-tenant-id': tenantId,
+  };
+  const token = getEffectiveAuthTokenForTenant(tenantId);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
 }
@@ -35,11 +40,18 @@ function getAuthHeaders(session?: CurrentAdminSession | null): Record<string, st
  * Fetch all sub-admins from the server database along with lastUpdated metadata
  */
 export async function apiFetchSubAdminsWithMeta(): Promise<SubAdminsWithMeta | null> {
+  const tenantId = resolveTenantId();
+  const token = getEffectiveAuthTokenForTenant(tenantId);
+  if (!token) {
+    return null;
+  }
   try {
-    const res = await fetch('/api/subadmins', {
+    const res = await fetch(`/api/subadmins?tenantId=${encodeURIComponent(tenantId)}`, {
       method: 'GET',
       headers: {
         'Accept': 'application/json',
+        'x-tenant-id': tenantId,
+        Authorization: `Bearer ${token}`,
       },
     });
 

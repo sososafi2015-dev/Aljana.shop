@@ -11,16 +11,16 @@ import {
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 import type { Poll, PollVote, PollStatus, CurrentAdminSession, VoteChoice } from '../types';
 
-function getAdminHeader(session: CurrentAdminSession | null | undefined): Record<string, string> {
-  const resolved = session || getStoredCurrentAdminSession() || {
-    type: 'super_admin',
-    role: 'main_admin',
-    fullName: 'إدارة الجمعية',
+function getAdminHeader(session: CurrentAdminSession | null | undefined, tenantId?: string): Record<string, string> {
+  const activeTenant = tenantId || session?.tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+  const headers: Record<string, string> = {
+    'x-tenant-id': activeTenant,
   };
-  return {
-    'x-admin-session': encodeURIComponent(JSON.stringify(resolved)),
-    'x-tenant-id': getActiveTenantIdFromStorage(),
-  };
+  const token = getEffectiveAuthTokenForTenant(activeTenant);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 /**
@@ -55,14 +55,18 @@ export async function apiFetchPolls(
       }
       const local = getStoredPolls(cleanTenant);
       if (local.length > 0) {
-        fetch(`/api/polls/sync?tenantId=${encodeURIComponent(cleanTenant)}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-tenant-id': cleanTenant,
-          },
-          body: JSON.stringify({ tenantId: cleanTenant, polls: local }),
-        }).catch(() => {});
+        const token = getEffectiveAuthTokenForTenant(cleanTenant);
+        if (token) {
+          fetch(`/api/polls/sync?tenantId=${encodeURIComponent(cleanTenant)}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-tenant-id': cleanTenant,
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ tenantId: cleanTenant, polls: local }),
+          }).catch(() => {});
+        }
         return { success: true, polls: local };
       }
     }
@@ -88,7 +92,7 @@ export async function apiCreatePoll(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session),
+        ...getAdminHeader(session, activeTenant),
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify(pollData),
@@ -121,7 +125,7 @@ export async function apiUpdatePoll(
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session),
+        ...getAdminHeader(session, activeTenant),
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify(pollData),
@@ -154,7 +158,7 @@ export async function apiTogglePollStatus(
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session),
+        ...getAdminHeader(session, activeTenant),
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify({ status }),
@@ -185,7 +189,7 @@ export async function apiTogglePollVisibility(
     const res = await fetch(`/api/polls/${encodeURIComponent(pollId)}/visibility?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'PATCH',
       headers: {
-        ...getAdminHeader(session),
+        ...getAdminHeader(session, activeTenant),
         'x-tenant-id': activeTenant,
       },
     });
@@ -217,7 +221,7 @@ export async function apiDeletePoll(
     const res = await fetch(`/api/polls/${encodeURIComponent(pollId)}?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'DELETE',
       headers: {
-        ...getAdminHeader(session),
+        ...getAdminHeader(session, activeTenant),
         'x-tenant-id': activeTenant,
       },
     });

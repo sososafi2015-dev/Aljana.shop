@@ -2,42 +2,37 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
-    // ============================================================================
-    // 1. Helper Functions: Authentication & Role Verification
-    // ============================================================================
+    // Global default-deny safety net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
 
-    function isAuthenticated() {
+    // ============================================================================
+    // 1. Helper Functions: Verified Authentication & Strict Role Checks
+    // ============================================================================
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    // الإدارة العامة للمنصة (Master Super Admin)
-    function isSuperAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.email == 'soso.safi.2015@gmail.com' ||
-        request.auth.token.role == 'super_admin' ||
-        request.auth.token.role == 'master_super_admin' ||
-        request.auth.token.role == 'admin'
-      );
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    // التحقق من ملكية الجمعية أو صلاحية مدير الجمعية / المشرف الفرعي داخل نفس الجمعية فقط
+    function isSuperAdmin() {
+      return isVerifiedUser() &&
+             request.auth.token.email == 'soso.safi.2015@gmail.com';
+    }
+
+    // Never trust client-supplied request.resource.metadata.role
     function isTenantAdmin(tenantId) {
       return isSuperAdmin() || (
-        isAuthenticated() && (
-          request.auth.token.tenantId == tenantId ||
-          (request.resource != null &&
-           request.resource.metadata != null &&
-           request.resource.metadata.tenantId == tenantId &&
-           (request.resource.metadata.role == 'admin' ||
-            request.resource.metadata.role == 'tenant_admin' ||
-            request.resource.metadata.role == 'sub_admin'))
-        )
+        isVerifiedUser() &&
+        request.auth.token.tenantId == tenantId
       );
     }
 
-    // التحقق من أن المستخدم هو صاحب الملف المرفوع
     function isFileOwner() {
-      return isAuthenticated() && (
+      return isVerifiedUser() && (
         (resource != null &&
          resource.metadata != null &&
          resource.metadata.uploadedByUid == request.auth.uid) ||
@@ -47,7 +42,6 @@ service firebase.storage {
       );
     }
 
-    // منع التلاعب بملفات جمعية أخرى (عزل الجمعيات Tenant Isolation)
     function isSameTenantResource(tenantId) {
       return resource == null ||
              resource.metadata == null ||
@@ -55,45 +49,51 @@ service firebase.storage {
              resource.metadata.tenantId == tenantId;
     }
 
-    // التحقق من البيانات الوصفية الإلزامية عند رفع ملف جديد
     function hasValidUploadMetadata(tenantId) {
       return request.resource != null &&
              request.resource.metadata != null &&
              request.resource.metadata.tenantId == tenantId &&
+             request.resource.metadata.uploadedByUid == request.auth.uid &&
              request.resource.metadata.uploadedByUid is string &&
-             request.resource.metadata.uploadedByUid.size() > 0;
+             request.resource.metadata.uploadedByUid.size() > 0 &&
+             request.resource.metadata.uploadedByUid.size() <= 128;
     }
 
     // ============================================================================
-    // 2. Helper Functions: File Content-Type & Size Validation
+    // 2. Content-Type & Size Validation (SVG / HTML / JS Strictly Banned)
     // ============================================================================
-
     function isValidImageType() {
       return request.resource != null &&
-             request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif|svg\\+xml)');
+             request.resource.contentType != null &&
+             request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)');
     }
 
     function isValidDocumentType() {
-      return request.resource != null && (
-        request.resource.contentType == 'application/pdf' ||
-        request.resource.contentType == 'application/msword' ||
-        request.resource.contentType == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      );
+      return request.resource != null &&
+             request.resource.contentType != null && (
+               request.resource.contentType == 'application/pdf' ||
+               request.resource.contentType == 'application/msword' ||
+               request.resource.contentType == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+             );
     }
 
     function isValidVideoType() {
       return request.resource != null &&
-             request.resource.contentType.matches('video/.*');
+             request.resource.contentType != null &&
+             request.resource.contentType.matches('video/(mp4|webm|quicktime|x-msvideo|x-matroska|ogg)');
     }
 
     function isValidMediaContentType() {
       return isValidImageType() || isValidDocumentType() || isValidVideoType();
     }
 
-    // حدود الحجم المعتمدة:
-    // - صور الشعارات والوصولات والبطائق: حتى 20 ميجابايت
-    // - المستندات والملفات الإدارية: حتى 50 ميجابايت
-    // - الفيديوهات التعليمية وفيديوهات الأنشطة: حتى 2048 ميجابايت (2 جيجابايت)
+    function isSafeFileName(fileName) {
+      return fileName is string &&
+             fileName.size() > 0 &&
+             fileName.size() <= 255 &&
+             !fileName.matches('.*\\.(svg|svgz|html|htm|xhtml|js|mjs|cjs|php|exe|sh|bat|cmd|ps1)$');
+    }
+
     function isWithinSizeLimit(category) {
       return request.resource != null && (
         (isValidVideoType() && request.resource.size <= 2048 * 1024 * 1024) ||
@@ -104,7 +104,6 @@ service firebase.storage {
       );
     }
 
-    // الفئات العامة المسموح بعرضها للزوار والمنخرطين (شعارات، أنشطة، حملات، فيديوهات تعليمية)
     function isPublicDisplayCategory(category) {
       return category in [
         'logos',
@@ -122,7 +121,6 @@ service firebase.storage {
       ];
     }
 
-    // الفئات المسموح للمستخدمين والمنخرطين برفعها (وصولات الدفع، الاشتراكات، التبرعات، الصور الشخصية)
     function isUserUploadableCategory(category) {
       return category in [
         'receipts',
@@ -135,57 +133,33 @@ service firebase.storage {
       ];
     }
 
-    // الفئات الخاصة بالإدارة والوثائق المالية والإدارية
-    function isPrivateDocumentCategory(category) {
-      return category in [
-        'receipts',
-        'subscriptions',
-        'donations',
-        'contributions',
-        'operations',
-        'documents',
-        'contracts',
-        'reports'
-      ];
-    }
-
     // ============================================================================
-    // 3. مسارات الإدارة العامة للمنصة الرئيسية (Platform Global Assets & Tutorials)
+    // 3. Global Platform Assets (Super Admin Write)
     // ============================================================================
     match /platform/{category}/{fileName} {
-      allow get: if true;
+      allow get: if isPublicDisplayCategory(category) || isSuperAdmin();
       allow list: if isSuperAdmin();
       allow create, update: if isSuperAdmin() &&
+                               isSafeFileName(fileName) &&
                                isValidMediaContentType() &&
                                isWithinSizeLimit(category);
       allow delete: if isSuperAdmin();
     }
 
     // ============================================================================
-    // 4. المسارات المهيكلة الخاصة بالجمعيات والمنخرطين:
-    //    /tenants/{tenantId}/{category}/{fileName}
+    // 4. Tenant-Isolated Structured Storage Paths
     // ============================================================================
     match /tenants/{tenantId}/{category}/{fileName} {
-
-      // القراءة (Read):
-      // - ملفات العرض العامة (الشعارات، الأنشطة، الفيديوهات، البطائق) متاحة للعرض المباشر
-      // - الوصولات والمستندات الخاصة متاحة عبر الرابط المباشر (get) للمعاينة في لوحة الإدارة،
-      //   بينما يُمنع استعراض القائمة (list) إلا للإدارة العامة أو مدير الجمعية المعنية أو صاحب الملف
       allow get: if isPublicDisplayCategory(category) ||
                     isSuperAdmin() ||
                     isTenantAdmin(tenantId) ||
-                    isFileOwner() ||
-                    isPrivateDocumentCategory(category);
+                    isFileOwner();
 
-      allow list: if isSuperAdmin() ||
-                     isTenantAdmin(tenantId) ||
-                     isPublicDisplayCategory(category);
+      allow list: if isSuperAdmin() || isTenantAdmin(tenantId);
 
-      // الإنشاء والرفع (Create):
-      // 1. الإدارة العامة للمنصة: صلاحية كاملة مع التحقق من نوع وحجم الملف
-      // 2. مدير الجمعية / المشرف الفرعي: رفع ملفات جمعيته فقط مع التحقق من tenantId ونوع وحجم الملف
-      // 3. المستخدمون والمنخرطون: رفع وصولات الدفع أو الصور الشخصية فقط ضمن الحجم والنوع المسموحين
-      allow create: if isValidMediaContentType() &&
+      allow create: if isVerifiedUser() &&
+                       isSafeFileName(fileName) &&
+                       isValidMediaContentType() &&
                        isWithinSizeLimit(category) &&
                        hasValidUploadMetadata(tenantId) && (
                          isSuperAdmin() ||
@@ -193,9 +167,9 @@ service firebase.storage {
                          isUserUploadableCategory(category)
                        );
 
-      // التحديث (Update):
-      // يقتصر على الإدارة العامة، أو مدير نفس الجمعية، أو صاحب الملف نفسه مع عدم تغيير الجمعية المالكة
-      allow update: if isValidMediaContentType() &&
+      allow update: if isVerifiedUser() &&
+                       isSafeFileName(fileName) &&
+                       isValidMediaContentType() &&
                        isWithinSizeLimit(category) &&
                        isSameTenantResource(tenantId) &&
                        hasValidUploadMetadata(tenantId) && (
@@ -204,8 +178,6 @@ service firebase.storage {
                          isFileOwner()
                        );
 
-      // الحذف (Delete):
-      // يقتصر حصراً على الإدارة العامة أو مدير نفس الجمعية أو صاحب الملف (ومنع حذف ملفات جمعية أخرى)
       allow delete: if isSameTenantResource(tenantId) && (
                          isSuperAdmin() ||
                          isTenantAdmin(tenantId) ||
@@ -214,26 +186,20 @@ service firebase.storage {
     }
 
     // ============================================================================
-    // 5. المسارات التوافقية للملفات المصنفة: /{category}/{fileName}
+    // 5. Legacy Categorized Paths (Verified User Upload Only, Restricted Private Read)
     // ============================================================================
     match /{category}/{fileName} {
       allow get: if isPublicDisplayCategory(category) ||
-                    isPrivateDocumentCategory(category) ||
                     isSuperAdmin() ||
                     isFileOwner();
-      allow list: if isSuperAdmin() || isPublicDisplayCategory(category);
+      allow list: if isSuperAdmin();
 
-      // يُمنع الفتح الكامل للجميع؛ يتطلب نوع ملف وحجم صالحين وبيانات مرسل موثقة
-      allow create: if isValidMediaContentType() &&
+      allow create: if isVerifiedUser() &&
+                       isSafeFileName(fileName) &&
+                       isValidMediaContentType() &&
                        isWithinSizeLimit(category) &&
                        request.resource.metadata != null &&
-                       request.resource.metadata.uploadedByUid is string &&
-                       request.resource.metadata.uploadedByUid.size() > 0 && (
-                         isSuperAdmin() ||
-                         isAuthenticated() ||
-                         isUserUploadableCategory(category) ||
-                         isPublicDisplayCategory(category)
-                       );
+                       request.resource.metadata.uploadedByUid == request.auth.uid;
 
       allow update, delete: if isSuperAdmin() || isFileOwner();
     }

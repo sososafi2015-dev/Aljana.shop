@@ -1,9 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import fs from 'fs';
 import path from 'path';
-import { verifyAuthSessionToken, extractBearerTokenFromHeaders } from './authCrypto';
 import { normalizeTenantId } from './storageEngine';
-import { readTenantRecordsFromDisk } from './tenantRecordsApiHandler';
+import {
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requireTenantAdmin,
+  stripSecretsDeep,
+} from './securityMiddleware';
 
 interface VisibilityDatabase {
   [key: string]: any;
@@ -121,37 +125,21 @@ export function isSectionAllowedOnServer(sectionId: string, req: IncomingMessage
   const headerTenant = (req.headers['x-tenant-id'] as string | undefined)?.trim();
   const reqTenant = headerTenant ? normalizeTenantId(headerTenant) : '';
 
-  const token = extractBearerTokenFromHeaders(req.headers as Record<string, any>);
-  const payload = verifyAuthSessionToken(token);
+  const caller = resolveVerifiedCaller(req);
 
   let isVerifiedAdmin = false;
   let isVerifiedActiveMember = false;
 
-  if (payload) {
-    const tokenTenant = payload.tenantId === '*' ? '*' : normalizeTenantId(payload.tenantId);
-    if (payload.role === 'master_super_admin') {
+  if (caller) {
+    if (caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin') {
       isVerifiedAdmin = true;
-    } else if (payload.role === 'admin') {
-      if (!reqTenant || tokenTenant === reqTenant) {
+    } else if (caller.role === 'admin' || caller.role === 'sub_admin') {
+      if (!reqTenant || caller.tenantId === reqTenant) {
         isVerifiedAdmin = true;
       }
-    } else if (payload.role === 'sub_admin') {
-      const targetTenant = reqTenant || tokenTenant;
-      if (targetTenant && targetTenant !== '*' && tokenTenant === targetTenant) {
-        const rec = readTenantRecordsFromDisk(targetTenant);
-        const sub = (rec.subAdmins || []).find((s: any) => s && s.id === payload.subjectId);
-        if (sub && sub.status === 'active') {
-          isVerifiedAdmin = true;
-        }
-      }
-    } else if (payload.role === 'member') {
-      const targetTenant = reqTenant || tokenTenant;
-      if (targetTenant && targetTenant !== '*' && tokenTenant === targetTenant) {
-        const rec = readTenantRecordsFromDisk(targetTenant);
-        const liveMember = (rec.members || []).find((m: any) => m && m.id === payload.subjectId);
-        if (liveMember && liveMember.status === 'active') {
-          isVerifiedActiveMember = true;
-        }
+    } else if (caller.role === 'member') {
+      if (!reqTenant || caller.tenantId === reqTenant) {
+        isVerifiedActiveMember = true;
       }
     }
   }
@@ -175,13 +163,8 @@ export function isSectionAllowedOnServer(sectionId: string, req: IncomingMessage
   return isVisible !== false;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tenant-id, x-admin-session, x-member-id, x-member-code');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, stripSecretsDeep(data));
 }
 
 function readBody(req: IncomingMessage): Promise<any> {
@@ -216,11 +199,7 @@ export async function handleVisibilityApi(req: IncomingMessage, res: ServerRespo
 
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tenant-id, x-admin-session, x-member-id, x-member-code');
-    res.end();
+    sendJson(res, 204, {}, req);
     return true;
   }
 
@@ -235,94 +214,117 @@ export async function handleVisibilityApi(req: IncomingMessage, res: ServerRespo
     const section = (params.get('section') || params.get('sectionId') || '').trim();
 
     if (!section) {
-      sendJson(res, 400, {
-        success: false,
-        statusCode: 400,
-        allowed: false,
-        error: 'يرجى تحديد معرف القسم المطلوب التحقق منه.',
-      });
+      sendJson(
+        res,
+        400,
+        {
+          success: false,
+          statusCode: 400,
+          allowed: false,
+          error: 'يرجى تحديد معرف القسم المطلوب التحقق منه.',
+        },
+        req
+      );
       return true;
     }
 
     const allowed = isSectionAllowedOnServer(section, req);
 
     if (!allowed) {
-      sendJson(res, 403, {
-        success: false,
-        statusCode: 403,
-        section,
-        allowed: false,
-        error: 'Access Denied (403 Forbidden): هذا القسم محجوب عن غير المنخرطين بقرار من إدارة الجمعية.',
-      });
+      sendJson(
+        res,
+        403,
+        {
+          success: false,
+          statusCode: 403,
+          section,
+          allowed: false,
+          error: 'Access Denied (403 Forbidden): هذا القسم محجوب عن غير المنخرطين بقرار من إدارة الجمعية.',
+        },
+        req
+      );
       return true;
     }
 
-    sendJson(res, 200, {
-      success: true,
-      statusCode: 200,
-      section,
-      allowed: true,
-      message: 'الوصول إلى القسم متاح ومصرح به.',
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        statusCode: 200,
+        section,
+        allowed: true,
+        message: 'الوصول إلى القسم متاح ومصرح به.',
+      },
+      req
+    );
     return true;
   }
 
-  // 2. Fetch visibility configuration: GET /api/visibility
+  // 2. Fetch visibility configuration: GET /api/visibility (Public)
   if (method === 'GET') {
-    sendJson(res, 200, {
-      success: true,
-      visibility: db,
-      lastUpdated: db.lastUpdated,
-      updatedBy: db.updatedBy,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        visibility: db,
+        lastUpdated: db.lastUpdated,
+        updatedBy: db.updatedBy,
+      },
+      req
+    );
     return true;
   }
 
   // 3. Update visibility configuration: POST or PUT /api/visibility
   if (method === 'POST' || method === 'PUT') {
-    const token = extractBearerTokenFromHeaders(req.headers as Record<string, any>);
-    const payload = verifyAuthSessionToken(token);
-    if (
-      !payload ||
-      (payload.role !== 'master_super_admin' && payload.role !== 'admin' && payload.role !== 'sub_admin')
-    ) {
-      sendJson(res, 403, {
-        success: false,
-        statusCode: 403,
-        error: 'Access Denied (403 Forbidden): تعديل صلاحيات ظهور الأقسام مقتصر على الإدارة فقط.',
-      });
+    const preCaller = resolveVerifiedCaller(req);
+    if (!preCaller) {
+      sendJson(
+        res,
+        401,
+        {
+          success: false,
+          statusCode: 401,
+          error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول لتعديل صلاحيات الظهور.',
+        },
+        req
+      );
       return true;
     }
 
-    const adminHeader = req.headers['x-admin-session'] as string | undefined;
-    let performedBy = 'مدير النظام (Admin)';
+    const headerTenant = (req.headers['x-tenant-id'] as string | undefined)?.trim();
+    const targetTenant = headerTenant
+      ? normalizeTenantId(headerTenant)
+      : preCaller.tenantId && preCaller.tenantId !== '*'
+      ? preCaller.tenantId
+      : 'tenant_nour';
 
-    if (adminHeader) {
-      try {
-        const parsed = JSON.parse(decodeURIComponent(adminHeader));
-        if (parsed?.fullName) {
-          performedBy = parsed.fullName;
-        }
-      } catch (e) {
-        try {
-          const parsed = JSON.parse(adminHeader);
-          if (parsed?.fullName) {
-            performedBy = parsed.fullName;
-          }
-        } catch (err) {}
-      }
-    }
+    const caller = requireTenantAdmin(req, res, targetTenant, {
+      section: 'nonMemberVisibility',
+      action: 'canEdit',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
+    const performedBy = caller.displayName || 'مدير النظام (Admin)';
 
     try {
       const body = await readBody(req);
       const newVisibility = body.visibility || body;
 
       if (!newVisibility || typeof newVisibility !== 'object') {
-        sendJson(res, 400, {
-          success: false,
-          statusCode: 400,
-          error: 'بيانات إعدادات الظهور غير صحيحة.',
-        });
+        sendJson(
+          res,
+          400,
+          {
+            success: false,
+            statusCode: 400,
+            error: 'بيانات إعدادات الظهور غير صحيحة.',
+          },
+          req
+        );
         return true;
       }
 
@@ -337,33 +339,48 @@ export async function handleVisibilityApi(req: IncomingMessage, res: ServerRespo
       const saved = saveVisibilityDatabase(updatedDb);
 
       if (!saved) {
-        sendJson(res, 500, {
-          success: false,
-          statusCode: 500,
-          error: 'فشل حفظ إعدادات الظهور في ملف قاعدة البيانات.',
-        });
+        sendJson(
+          res,
+          500,
+          {
+            success: false,
+            statusCode: 500,
+            error: 'فشل حفظ إعدادات الظهور في ملف قاعدة البيانات.',
+          },
+          req
+        );
         return true;
       }
 
-      sendJson(res, 200, {
-        success: true,
-        statusCode: 200,
-        message: 'تم حفظ إعدادات ظهور الأقسام للغير المنخرطين بنجاح وتطبيقها على كامل النظام.',
-        visibility: updatedDb,
-        lastUpdated: updatedDb.lastUpdated,
-        updatedBy: updatedDb.updatedBy,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          statusCode: 200,
+          message: 'تم حفظ إعدادات ظهور الأقسام للغير المنخرطين بنجاح وتطبيقها على كامل النظام.',
+          visibility: updatedDb,
+          lastUpdated: updatedDb.lastUpdated,
+          updatedBy: updatedDb.updatedBy,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, {
-        success: false,
-        statusCode: 500,
-        error: err?.message || 'خطأ أثناء معالجة تحديث إعدادات الظهور.',
-      });
+      sendJson(
+        res,
+        500,
+        {
+          success: false,
+          statusCode: 500,
+          error: err?.message || 'خطأ أثناء معالجة تحديث إعدادات الظهور.',
+        },
+        req
+      );
       return true;
     }
   }
 
-  sendJson(res, 405, { success: false, error: 'Method Not Allowed' });
+  sendJson(res, 405, { success: false, error: 'Method Not Allowed' }, req);
   return true;
 }

@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
+import { applyCorsAndSecurityHeaders, validateSafeUploadedBuffer } from './securityMiddleware';
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const IMAGES_DIR = path.join(DATA_DIR, 'images');
@@ -62,18 +63,26 @@ export function offloadBase64ToDisk(dataUrl: string, prefix = 'media'): string {
     const mimeMatch = header.match(/^data:([^;]+);base64$/i);
     if (!mimeMatch || !base64Payload) return dataUrl;
 
-    const mimeType = mimeMatch[1].toLowerCase();
+    const mimeType = mimeMatch[1].toLowerCase().split(';')[0].trim();
+    if (mimeType.includes('svg') || mimeType.includes('html') || mimeType.includes('javascript') || mimeType.includes('xml')) {
+      return '';
+    }
+
     const buffer = Buffer.from(base64Payload, 'base64');
-    if (buffer.length === 0) return dataUrl;
+    if (buffer.length === 0) return '';
+
+    const check = validateSafeUploadedBuffer(buffer, mimeType, '', {
+      allowVideo: mimeType.startsWith('video/'),
+    });
+    if (!check.ok) {
+      console.warn('[StorageEngine] Rejected unsafe embedded base64 media:', check.error);
+      return '';
+    }
 
     const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
 
-    if (mimeType.startsWith('video/')) {
-      let ext = '.mp4';
-      if (mimeType.includes('webm')) ext = '.webm';
-      else if (mimeType.includes('quicktime') || mimeType.includes('mov')) ext = '.mov';
-      else if (mimeType.includes('ogg')) ext = '.ogv';
-
+    if (check.kind === 'video') {
+      const ext = check.ext || '.mp4';
       const videoId = `vid-${hash}`;
       const filename = `${videoId}${ext}`;
       const filePath = path.join(VIDEOS_DIR, filename);
@@ -87,7 +96,7 @@ export function offloadBase64ToDisk(dataUrl: string, prefix = 'media'): string {
         offloadCloudBackupHook?.({
           filename,
           buffer,
-          mimeType,
+          mimeType: check.mime,
           url: videoUrl,
           category: 'videos',
         });
@@ -95,15 +104,7 @@ export function offloadBase64ToDisk(dataUrl: string, prefix = 'media'): string {
       return videoUrl;
     }
 
-    let ext = '.jpg';
-    if (mimeType.includes('png')) ext = '.png';
-    else if (mimeType.includes('webp')) ext = '.webp';
-    else if (mimeType.includes('gif')) ext = '.gif';
-    else if (mimeType.includes('svg')) ext = '.svg';
-    else if (mimeType.includes('pdf')) ext = '.pdf';
-    else if (mimeType.includes('word') || mimeType.includes('officedocument')) ext = '.docx';
-    else if (mimeType.includes('jpeg') || mimeType.includes('jpg')) ext = '.jpg';
-
+    const ext = check.ext || '.jpg';
     const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '') || 'media';
     const filename = `${safePrefix}-${hash}${ext}`;
     const filePath = path.join(IMAGES_DIR, filename);
@@ -119,7 +120,7 @@ export function offloadBase64ToDisk(dataUrl: string, prefix = 'media'): string {
       offloadCloudBackupHook?.({
         filename,
         buffer,
-        mimeType,
+        mimeType: check.mime,
         url: imageUrl,
         category: safePrefix || 'images',
       });
@@ -334,14 +335,14 @@ export function getStorageSystemMetrics() {
   };
 }
 
-export function sendNoCacheJson(res: ServerResponse, statusCode: number, payload: any): void {
+export function sendNoCacheJson(
+  res: ServerResponse,
+  statusCode: number,
+  payload: any,
+  req?: IncomingMessage
+): void {
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id, x-file-name, x-mime-type, x-video-id, x-chunk-index, x-total-chunks, x-activity-id, x-duration, x-width, x-height, x-resolution, x-thumbnail-saved');
+  applyCorsAndSecurityHeaders(req, res, { isApi: true });
   res.end(JSON.stringify(payload));
 }

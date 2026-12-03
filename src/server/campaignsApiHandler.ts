@@ -24,6 +24,16 @@ import {
   getDocFromFirebaseServer,
 } from './firebaseServerStorage';
 import { readTenantRecordsFromDisk, writeTenantRecordsToDisk } from './tenantRecordsApiHandler';
+import {
+  sendSecureJson,
+  resolveVerifiedCaller,
+  requirePlatformAdmin,
+  requireTenantAdmin,
+  hasTenantSectionPermission,
+  enforceRateLimit,
+  stripSecretsDeep,
+  validateSafeUploadedBuffer,
+} from './securityMiddleware';
 
 export interface CampaignsDatabase {
   campaigns: DonationCampaign[];
@@ -821,16 +831,64 @@ export function initializeTenantCampaigns(tenantId: string): CampaignsDatabase {
   return db;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, stripSecretsDeep(data));
+}
+
+function isCallerTenantAdmin(req: IncomingMessage, targetTenant: string): boolean {
+  const caller = resolveVerifiedCaller(req);
+  if (!caller) return false;
+  if (caller.role === 'master_super_admin') return true;
+  if (caller.role === 'platform_sub_admin') {
+    return Boolean(
+      caller.platformPermissions?.associations_manage ||
+        caller.platformPermissions?.donations_manage ||
+        caller.platformPermissions?.content_manage
+    );
+  }
+  if (caller.role === 'admin' && caller.tenantId === targetTenant) return true;
+  if (caller.role === 'sub_admin' && caller.tenantId === targetTenant) {
+    return (
+      hasTenantSectionPermission(caller, 'campaigns', 'canView') ||
+      hasTenantSectionPermission(caller, 'contributions', 'canView')
+    );
+  }
+  return false;
+}
+
+function sanitizeCampaignContributionsForCaller(
+  list: CampaignContribution[],
+  isAdminCaller: boolean
+): CampaignContribution[] {
+  if (isAdminCaller) return list;
+  return (list || []).map((c) => {
+    if (!c) return c;
+    const copy: any = { ...c };
+    copy.donorPhone = '';
+    delete copy.proofImageUrl;
+    delete copy.receiptUrl;
+    if (copy.isAnonymous) {
+      copy.donorName = 'فاعل خير';
+    }
+    return copy as CampaignContribution;
+  });
+}
+
+function validateCampaignMediaUrl(rawUrl: any, allowDoc = false): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.startsWith('data:')) return null;
+  const commaIdx = rawUrl.indexOf(',');
+  if (commaIdx === -1) return 'صيغة الملف المرفق غير صالحة.';
+  const header = rawUrl.slice(0, commaIdx);
+  const b64 = rawUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/^data:([^;]+);base64$/i);
+  if (!mimeMatch || !b64) return 'صيغة البيانات Base64 غير صالحة.';
+  const buf = Buffer.from(b64, 'base64');
+  const check = validateSafeUploadedBuffer(buf, mimeMatch[1], '', { allowVideo: false });
+  if (!check.ok) return check.error;
+  if (!allowDoc && check.kind !== 'image') {
+    return 'يُسمح فقط برفع الصور الآمنة (JPG, PNG, WEBP, GIF).';
+  }
+  return null;
 }
 
 export async function handleCampaignsApi(
@@ -847,7 +905,7 @@ export async function handleCampaignsApi(
   }
 
   if (req.method === 'OPTIONS') {
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 204, {}, req);
     return true;
   }
 
@@ -863,7 +921,7 @@ export async function handleCampaignsApi(
   const cleanPath = parsedUrl.pathname;
   const method = req.method?.toUpperCase() || 'GET';
 
-  const forceCloud = parsedUrl.searchParams.get('force') === 'true' || method !== 'GET';
+  const forceCloud = parsedUrl.searchParams.get('force') === 'true';
   const db = await ensureCampaignsHydratedFromCloud(tenantId, forceCloud);
 
   // ================= 0. GLOBAL CONTRIBUTION TYPES & PRESETS =================
@@ -873,20 +931,38 @@ export async function handleCampaignsApi(
     cleanPath === '/api/campaigns/types'
   ) {
     if (method === 'GET') {
-      const includeAll = parsedUrl.searchParams.get('includeAll') === 'true';
+      const wantAll = parsedUrl.searchParams.get('includeAll') === 'true';
+      const caller = wantAll ? resolveVerifiedCaller(req) : null;
+      const includeAll =
+        wantAll &&
+        Boolean(
+          caller &&
+            (caller.role === 'master_super_admin' ||
+              caller.role === 'platform_sub_admin' ||
+              caller.role === 'admin' ||
+              caller.role === 'sub_admin')
+        );
       const allTypes = getMasterContributionTypes();
       const filtered = includeAll ? allTypes : allTypes.filter((t) => !t.isDeleted);
-      sendJson(res, 200, {
-        success: true,
-        tenantId,
-        types: filtered,
-        contributionTypes: filtered,
-        lastUpdated: db.lastUpdated,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          tenantId,
+          types: filtered,
+          contributionTypes: filtered,
+          lastUpdated: db.lastUpdated,
+        },
+        req
+      );
       return true;
     }
 
     if (method === 'POST' || method === 'PUT') {
+      const caller = requirePlatformAdmin(req, res, 'contribution_types_manage');
+      if (!caller) return true;
+
       try {
         const body = await readLargeJsonBody(req);
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
@@ -901,14 +977,19 @@ export async function handleCampaignsApi(
           targetDb.lastUpdated = new Date().toISOString();
           saveCampaignsDatabase(targetDb, targetTenant);
 
-          sendJson(res, 200, {
-            success: true,
-            tenantId: targetTenant,
-            types: sanitizedTypes,
-            contributionTypes: sanitizedTypes,
-            lastUpdated: targetDb.lastUpdated,
-            message: 'تم حفظ وتعميم أنواع المساهمة بنجاح على جميع منصات الجمعيات',
-          });
+          sendJson(
+            res,
+            200,
+            {
+              success: true,
+              tenantId: targetTenant,
+              types: sanitizedTypes,
+              contributionTypes: sanitizedTypes,
+              lastUpdated: targetDb.lastUpdated,
+              message: 'تم حفظ وتعميم أنواع المساهمة بنجاح على جميع منصات الجمعيات',
+            },
+            req
+          );
           return true;
         }
 
@@ -927,32 +1008,40 @@ export async function handleCampaignsApi(
           targetDb.lastUpdated = new Date().toISOString();
           saveCampaignsDatabase(targetDb, targetTenant);
 
-          sendJson(res, 200, {
-            success: true,
-            type: newType,
-            types: currentTypes,
-            contributionTypes: currentTypes,
-          });
+          sendJson(
+            res,
+            200,
+            {
+              success: true,
+              type: newType,
+              types: currentTypes,
+              contributionTypes: currentTypes,
+            },
+            req
+          );
           return true;
         }
 
-        sendJson(res, 400, { success: false, error: 'بيانات أنواع المساهمة غير صالحة.' });
+        sendJson(res, 400, { success: false, error: 'بيانات أنواع المساهمة غير صالحة.' }, req);
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'فشل حفظ أنواع المساهمة.' });
+        sendJson(res, 500, { success: false, error: err?.message || 'فشل حفظ أنواع المساهمة.' }, req);
         return true;
       }
     }
   }
 
-  // Toggle contribution type: PATCH /api/campaigns/types/:typeId/toggle
+  // Toggle contribution type: PATCH /api/campaigns/types/:typeId/toggle (Platform Admin only)
   const typeToggleMatch = cleanPath.match(/^\/api\/(?:campaigns\/types|contribution-types)\/([^/]+)\/toggle$/);
   if (typeToggleMatch && (method === 'PATCH' || method === 'POST' || method === 'PUT')) {
+    const caller = requirePlatformAdmin(req, res, 'contribution_types_manage');
+    if (!caller) return true;
+
     const typeId = decodeURIComponent(typeToggleMatch[1]).trim();
     const currentTypes = getMasterContributionTypes();
     const idx = currentTypes.findIndex((t) => t.id === typeId);
     if (idx === -1) {
-      sendJson(res, 404, { success: false, error: 'نوع المساهمة غير موجود.' });
+      sendJson(res, 404, { success: false, error: 'نوع المساهمة غير موجود.' }, req);
       return true;
     }
     currentTypes[idx] = {
@@ -964,48 +1053,68 @@ export async function handleCampaignsApi(
     db.lastUpdated = new Date().toISOString();
     saveCampaignsDatabase(db, tenantId);
 
-    sendJson(res, 200, {
-      success: true,
-      type: currentTypes[idx],
-      types: currentTypes,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        type: currentTypes[idx],
+        types: currentTypes,
+      },
+      req
+    );
     return true;
   }
 
-  // Delete contribution type: DELETE /api/campaigns/types/:typeId
+  // Delete contribution type: DELETE /api/campaigns/types/:typeId (Platform Admin only)
   const typeDeleteMatch = cleanPath.match(/^\/api\/(?:campaigns\/types|contribution-types)\/([^/]+)$/);
   if (typeDeleteMatch && method === 'DELETE') {
+    const caller = requirePlatformAdmin(req, res, 'contribution_types_manage');
+    if (!caller) return true;
+
     const typeId = decodeURIComponent(typeDeleteMatch[1]).trim();
     const currentTypes = getMasterContributionTypes();
-    // Always mark as soft-deleted (`isDeleted: true`) so any linked pending contributions across all tenants transition to 'unpaid' with '-' sign
     const updatedTypes: ContributionTypeConfig[] = currentTypes.map((t) =>
       t.id === typeId ? { ...t, isDeleted: true, enabled: false, deletedAt: new Date().toISOString() } : t
     );
     saveGlobalContributionTypesToDisk(updatedTypes);
     const refreshedDb = loadCampaignsDatabase(tenantId);
 
-    sendJson(res, 200, {
-      success: true,
-      isSoftDeleted: true,
-      types: updatedTypes,
-      activeTypes: updatedTypes.filter((t) => !t.isDeleted),
-      contributions: refreshedDb.contributions,
-      campaigns: refreshedDb.campaigns,
-      message: 'تم حذف نوع المساهمة وتحديث العمليات المرتبطة به إلى «لم يتم الدفع» بنجاح.',
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        isSoftDeleted: true,
+        types: updatedTypes,
+        activeTypes: updatedTypes.filter((t) => !t.isDeleted),
+        contributions: refreshedDb.contributions,
+        campaigns: refreshedDb.campaigns,
+        message: 'تم حذف نوع المساهمة وتحديث العمليات المرتبطة به إلى «لم يتم الدفع» بنجاح.',
+      },
+      req
+    );
     return true;
   }
 
   // Presets: GET / POST /api/campaigns/presets OR /api/donation-presets
   if (cleanPath === '/api/campaigns/presets' || cleanPath === '/api/donation-presets') {
     if (method === 'GET') {
-      sendJson(res, 200, {
-        success: true,
-        presets: getGlobalPresetsFromDisk(),
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          presets: getGlobalPresetsFromDisk(),
+        },
+        req
+      );
       return true;
     }
     if (method === 'POST' || method === 'PUT') {
+      const caller = requirePlatformAdmin(req, res, ['contribution_types_manage', 'content_manage', 'portal_settings_manage']);
+      if (!caller) return true;
+
       try {
         const body = await readLargeJsonBody(req);
         const incoming = Array.isArray(body?.presets) ? body.presets : Array.isArray(body) ? body : [];
@@ -1013,13 +1122,18 @@ export async function handleCampaignsApi(
           .map((item: any) => (typeof item === 'number' ? item : Number(item?.amount)))
           .filter((n: number) => !isNaN(n) && n > 0);
         saveGlobalPresetsToDisk(clean);
-        sendJson(res, 200, {
-          success: true,
-          presets: clean,
-        });
+        sendJson(
+          res,
+          200,
+          {
+            success: true,
+            presets: clean,
+          },
+          req
+        );
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'فشل حفظ المبالغ المقترحة.' });
+        sendJson(res, 500, { success: false, error: err?.message || 'فشل حفظ المبالغ المقترحة.' }, req);
         return true;
       }
     }
@@ -1028,22 +1142,45 @@ export async function handleCampaignsApi(
   // ================= 1. GET / POST /api/campaigns =================
   if (cleanPath === '/api/campaigns' || cleanPath === '/api/campaigns/') {
     if (method === 'GET') {
-      sendJson(res, 200, {
-        success: true,
-        tenantId,
-        campaigns: db.campaigns,
-        contributions: db.contributions,
-        contributionTypes: db.contributionTypes,
-        lastUpdated: db.lastUpdated,
-      });
+      const isAdminCaller = isCallerTenantAdmin(req, tenantId);
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          tenantId,
+          campaigns: db.campaigns,
+          contributions: sanitizeCampaignContributionsForCaller(db.contributions, isAdminCaller),
+          contributionTypes: db.contributionTypes,
+          lastUpdated: db.lastUpdated,
+        },
+        req
+      );
       return true;
     }
 
     if (method === 'POST') {
+      if (!resolveVerifiedCaller(req)) {
+        sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول لإنشاء حملة.' }, req);
+        return true;
+      }
       try {
         const body = await readLargeJsonBody(req);
         const rawCamp = body?.campaign || body || {};
         const targetTenant = normalizeTenantId(rawCamp.tenantId || rawCamp.associationId || headerTenant || queryTenant || tenantId);
+        const caller = requireTenantAdmin(req, res, targetTenant, {
+          section: 'campaigns',
+          action: 'canAdd',
+          allowPlatformSubAdminPermission: 'content_manage',
+        });
+        if (!caller) return true;
+
+        const mediaErr = validateCampaignMediaUrl(rawCamp.coverImage, false);
+        if (mediaErr) {
+          sendJson(res, 400, { success: false, error: mediaErr }, req);
+          return true;
+        }
+
         const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant);
         const nowIso = new Date().toISOString();
         const initTarget = Number(rawCamp.targetAmount) || 0;
@@ -1093,14 +1230,19 @@ export async function handleCampaignsApi(
         );
 
         const savedCamp = targetDb.campaigns.find((c) => c.id === newCamp.id) || newCamp;
-        sendJson(res, 201, {
-          success: true,
-          campaign: savedCamp,
-          campaigns: targetDb.campaigns,
-        });
+        sendJson(
+          res,
+          201,
+          {
+            success: true,
+            campaign: savedCamp,
+            campaigns: targetDb.campaigns,
+          },
+          req
+        );
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'فشل إنشاء حملة التبرع.' });
+        sendJson(res, 500, { success: false, error: err?.message || 'فشل إنشاء حملة التبرع.' }, req);
         return true;
       }
     }
@@ -1108,9 +1250,20 @@ export async function handleCampaignsApi(
 
   // ================= 2. POST /api/campaigns/sync =================
   if ((method === 'POST' || method === 'PUT') && cleanPath === '/api/campaigns/sync') {
+    if (!resolveVerifiedCaller(req)) {
+      sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول للمزامنة.' }, req);
+      return true;
+    }
     try {
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'campaigns',
+        action: 'canEdit',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant);
       const deletedSet = new Set<string>(targetDb.deletedCampaignIds || []);
 
@@ -1147,7 +1300,6 @@ export async function handleCampaignsApi(
           }
         }
 
-        // Preserve any server-side campaigns that were created recently and not explicitly deleted
         for (const [id, existing] of existingById.entries()) {
           if (!seenIds.has(id) && !deletedSet.has(id)) {
             mergedList.push(existing);
@@ -1160,9 +1312,12 @@ export async function handleCampaignsApi(
         targetDb.contributions = body.contributions;
       }
       if (Array.isArray(body?.contributionTypes)) {
-        const sanitizedTypes = body.contributionTypes.map((t: any, i: number) => normalizeContributionType(t, i));
-        targetDb.contributionTypes = sanitizedTypes;
-        saveGlobalContributionTypesToDisk(sanitizedTypes);
+        // Only platform admins can overwrite global contribution types
+        if (caller.role === 'master_super_admin' || (caller.role === 'platform_sub_admin' && caller.platformPermissions?.contribution_types_manage)) {
+          const sanitizedTypes = body.contributionTypes.map((t: any, i: number) => normalizeContributionType(t, i));
+          targetDb.contributionTypes = sanitizedTypes;
+          saveGlobalContributionTypesToDisk(sanitizedTypes);
+        }
       }
       targetDb.deletedCampaignIds = Array.from(deletedSet);
       targetDb.campaigns = recalculateCampaignTotals(targetDb.campaigns || [], targetDb.contributions || [], false);
@@ -1182,17 +1337,22 @@ export async function handleCampaignsApi(
         ),
       ]);
 
-      sendJson(res, 200, {
-        success: true,
-        tenantId: targetTenant,
-        campaigns: targetDb.campaigns,
-        contributions: targetDb.contributions,
-        contributionTypes: targetDb.contributionTypes,
-        lastUpdated: targetDb.lastUpdated,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          tenantId: targetTenant,
+          campaigns: targetDb.campaigns,
+          contributions: targetDb.contributions,
+          contributionTypes: targetDb.contributionTypes,
+          lastUpdated: targetDb.lastUpdated,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل مزامنة بيانات الحملات' });
+      sendJson(res, 500, { success: false, error: err?.message || 'فشل مزامنة بيانات الحملات' }, req);
       return true;
     }
   }
@@ -1200,6 +1360,7 @@ export async function handleCampaignsApi(
   // ================= 3. CONTRIBUTIONS (/api/campaigns/contributions*) =================
   if (cleanPath === '/api/campaigns/contributions') {
     if (method === 'GET') {
+      const isAdminCaller = isCallerTenantAdmin(req, tenantId);
       const qCampId = parsedUrl.searchParams.get('campaignId');
       const qTypeId = parsedUrl.searchParams.get('typeId');
       const qSearch = (parsedUrl.searchParams.get('search') || '').toLowerCase().trim();
@@ -1221,22 +1382,54 @@ export async function handleCampaignsApi(
       }
 
       const totalAmount = list
-        .filter((c) => c.isFinancial !== false)
+        .filter((c) => c.isFinancial !== false && c.status === 'completed')
         .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
 
-      sendJson(res, 200, {
-        success: true,
-        contributions: list,
-        totalContributionsCount: list.length,
-        totalAmountCollected: totalAmount,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          contributions: sanitizeCampaignContributionsForCaller(list, isAdminCaller),
+          totalContributionsCount: list.length,
+          totalAmountCollected: totalAmount,
+        },
+        req
+      );
       return true;
     }
 
     if (method === 'POST') {
+      if (!enforceRateLimit(req, res, 'campaign_donation_submit', 15, 15 * 60 * 1000)) return true;
+
       try {
         const body = await readLargeJsonBody(req);
         const targetTenant = normalizeTenantId(body?.tenantId || body?.associationId || tenantId);
+        const isAdminCaller = isCallerTenantAdmin(req, targetTenant);
+
+        if (body?.source === 'admin_manual' && !isAdminCaller) {
+          sendJson(
+            res,
+            401,
+            { success: false, error: 'غير مصرح: التسجيل اليدوي المباشر مقتصر على إدارة الجمعية.' },
+            req
+          );
+          return true;
+        }
+
+        const cleanProofUrl =
+          typeof body?.proofImageUrl === 'string' && body.proofImageUrl.trim()
+            ? body.proofImageUrl.trim()
+            : typeof body?.receiptUrl === 'string' && body.receiptUrl.trim()
+            ? body.receiptUrl.trim()
+            : undefined;
+
+        const proofErr = validateCampaignMediaUrl(cleanProofUrl, true);
+        if (proofErr) {
+          sendJson(res, 400, { success: false, error: proofErr }, req);
+          return true;
+        }
+
         const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant, true);
 
         let campaign = targetDb.campaigns.find((c) => c.id === body?.campaignId);
@@ -1261,31 +1454,21 @@ export async function handleCampaignsApi(
             body?.amount === null ||
             (typeof body?.amount === 'string' && body.amount.trim() === '');
 
-          if (body?.source === 'admin_manual') {
-            if (isEmptyAmount || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-              sendJson(res, 400, {
-                success: false,
-                error: 'يرجى إدخال مبلغ صحيح أكبر من صفر.',
-              });
+          if (body?.source === 'admin_manual' && isAdminCaller) {
+            if (isEmptyAmount || !Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 100_000_000) {
+              sendJson(res, 400, { success: false, error: 'يرجى إدخال مبلغ صحيح أكبر من صفر.' }, req);
               return true;
             }
-          } else if (isEmptyAmount || !Number.isFinite(parsedAmount) || parsedAmount < 50) {
-            sendJson(res, 400, {
-              success: false,
-              error: 'الحد الأدنى للتبرع هو 50 درهمًا.',
-            });
+          } else if (isEmptyAmount || !Number.isFinite(parsedAmount) || parsedAmount < 50 || parsedAmount > 10_000_000) {
+            sendJson(res, 400, { success: false, error: 'الحد الأدنى للتبرع هو 50 درهمًا.' }, req);
             return true;
           }
         }
 
-        const now = new Date();
-        const cleanProofUrl =
-          typeof body?.proofImageUrl === 'string' && body.proofImageUrl.trim()
-            ? body.proofImageUrl.trim()
-            : typeof body?.receiptUrl === 'string' && body.receiptUrl.trim()
-            ? body.receiptUrl.trim()
-            : undefined;
+        // Security: unauthenticated / non-admin donors CANNOT self-approve a contribution as 'completed'
+        const enforcedStatus = isAdminCaller && body?.status ? body.status : 'pending';
 
+        const now = new Date();
         const newContribution: CampaignContribution = {
           id: body?.id || `cc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           campaignId: String(body?.campaignId || campaign?.id || ''),
@@ -1300,7 +1483,7 @@ export async function handleCampaignsApi(
           date: now.toISOString().slice(0, 10),
           time: now.toTimeString().slice(0, 8),
           createdAt: now.toISOString(),
-          status: (body?.status || 'pending') as any,
+          status: enforcedStatus as any,
           paymentMethod: body?.paymentMethod || 'bank_transfer',
           notes: body?.notes ? String(body.notes).trim() : '',
           proofImageUrl: cleanProofUrl,
@@ -1321,7 +1504,7 @@ export async function handleCampaignsApi(
           syncTenantCollectionToFirebaseServer('campaigns', targetTenant, targetDb.campaigns, targetDb.deletedCampaignIds || []),
         ]);
 
-        // Immediately persist the linked MemberContribution and FinancialOperation in tenant_records_database & Firestore
+        // Persist linked MemberContribution (and FinancialOperation ONLY if confirmed/completed by verified admin)
         if (newContribution.isFinancial !== false && Number(newContribution.amount) > 0) {
           try {
             const recordsDb = readTenantRecordsFromDisk(targetTenant);
@@ -1341,7 +1524,7 @@ export async function handleCampaignsApi(
                 date: newContribution.date,
                 time: newContribution.time,
                 createdAt: newContribution.createdAt,
-                status: newContribution.status || 'pending',
+                status: enforcedStatus,
                 category: 'donation',
                 contributionTypeId: newContribution.contributionTypeId,
                 contributionTypeName: newContribution.contributionTypeName,
@@ -1360,26 +1543,28 @@ export async function handleCampaignsApi(
               recordsDb.contributions = [newMemberContribution, ...recordsDb.contributions];
             }
 
-            const opExists = recordsDb.operations.some((op: any) => op && op.id === newOpId);
-            if (!opExists) {
-              const newOperation = {
-                id: newOpId,
-                code: `OP-${now.getFullYear()}-${String(recordsDb.operations.length + 1).padStart(3, '0')}`,
-                type: 'income',
-                category: 'donation',
-                title: `تبرع لحملة: ${newContribution.campaignTitle} (${newContribution.donorName})`,
-                description: `مساهمة (${newContribution.contributionTypeName || 'تبرع مالي'}) - طريقة الدفع: ${newContribution.paymentMethod || 'نقداً'}`,
-                amount: Number(newContribution.amount),
-                date: newContribution.date,
-                paymentMethod: newContribution.paymentMethod || 'bank_transfer',
-                memberName: newContribution.donorName || 'فاعل خير',
-                proofUrls: cleanProofUrl ? [cleanProofUrl] : undefined,
-                addedBy: newContribution.donorName || 'فاعل خير',
-                createdAt: newContribution.createdAt,
-                tenantId: targetTenant,
-                associationId: targetTenant,
-              };
-              recordsDb.operations = [newOperation, ...recordsDb.operations];
+            if (enforcedStatus === 'completed') {
+              const opExists = recordsDb.operations.some((op: any) => op && op.id === newOpId);
+              if (!opExists) {
+                const newOperation = {
+                  id: newOpId,
+                  code: `OP-${now.getFullYear()}-${String(recordsDb.operations.length + 1).padStart(3, '0')}`,
+                  type: 'income',
+                  category: 'donation',
+                  title: `تبرع لحملة: ${newContribution.campaignTitle} (${newContribution.donorName})`,
+                  description: `مساهمة (${newContribution.contributionTypeName || 'تبرع مالي'}) - طريقة الدفع: ${newContribution.paymentMethod || 'نقداً'}`,
+                  amount: Number(newContribution.amount),
+                  date: newContribution.date,
+                  paymentMethod: newContribution.paymentMethod || 'bank_transfer',
+                  memberName: newContribution.donorName || 'فاعل خير',
+                  proofUrls: cleanProofUrl ? [cleanProofUrl] : undefined,
+                  addedBy: newContribution.donorName || 'فاعل خير',
+                  createdAt: newContribution.createdAt,
+                  tenantId: targetTenant,
+                  associationId: targetTenant,
+                };
+                recordsDb.operations = [newOperation, ...recordsDb.operations];
+              }
             }
 
             writeTenantRecordsToDisk(recordsDb, targetTenant, true);
@@ -1390,17 +1575,25 @@ export async function handleCampaignsApi(
 
         const updatedCamp = targetDb.campaigns.find((c) => c.id === newContribution.campaignId) || campaign;
 
-        sendJson(res, 201, {
-          success: true,
-          message: 'تم تسجيل وتوثيق تبرعكم بنجاح! جزاكم الله خيراً.',
-          contribution: newContribution,
-          campaign: updatedCamp,
-          tenantId: targetTenant,
-          associationId: targetTenant,
-        });
+        sendJson(
+          res,
+          201,
+          {
+            success: true,
+            message:
+              enforcedStatus === 'completed'
+                ? 'تم تسجيل وتوثيق تبرعكم بنجاح! جزاكم الله خيراً.'
+                : 'تم استلام طلب تبرعكم وهو قيد المراجعة والاعتماد من طرف إدارة الجمعية.',
+            contribution: newContribution,
+            campaign: updatedCamp,
+            tenantId: targetTenant,
+            associationId: targetTenant,
+          },
+          req
+        );
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'فشل تسجيل المساهمة.' });
+        sendJson(res, 500, { success: false, error: err?.message || 'فشل تسجيل المساهمة.' }, req);
         return true;
       }
     }
@@ -1408,8 +1601,14 @@ export async function handleCampaignsApi(
 
   const contribIdMatch = cleanPath.match(/^\/api\/campaigns\/contributions\/([^/]+)$/);
   if (contribIdMatch && method === 'DELETE') {
+    const caller = requireTenantAdmin(req, res, tenantId, {
+      section: 'campaigns',
+      action: 'canDelete',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     const contribId = decodeURIComponent(contribIdMatch[1]).trim();
-    // Preserve all original contribution data and transition status from 'pending' to 'unpaid' with '-' sign
     db.contributions = db.contributions.map((c) =>
       c.id === contribId
         ? {
@@ -1428,7 +1627,6 @@ export async function handleCampaignsApi(
       syncTenantCollectionToFirebaseServer('campaigns', tenantId, db.campaigns, db.deletedCampaignIds || []),
     ]);
 
-    // Also update linked record in tenant_records_database so both stay in sync
     try {
       const recordsPath = getTenantRecordsFileForCampaigns(tenantId);
       if (fs.existsSync(recordsPath)) {
@@ -1446,22 +1644,34 @@ export async function handleCampaignsApi(
       }
     } catch {}
 
-    sendJson(res, 200, {
-      success: true,
-      contributions: db.contributions,
-      campaigns: db.campaigns,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        contributions: db.contributions,
+        campaigns: db.campaigns,
+      },
+      req
+    );
     return true;
   }
 
   // ================= 4. CAMPAIGN VISIBILITY & STATUS & CRUD =================
   const visMatch = cleanPath.match(/^\/api\/campaigns\/([^/]+)\/visibility$/);
   if (visMatch && (method === 'PATCH' || method === 'PUT' || method === 'POST')) {
+    const caller = requireTenantAdmin(req, res, tenantId, {
+      section: 'campaigns',
+      action: 'canEdit',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     const campaignId = decodeURIComponent(visMatch[1]).trim();
     const body = await readLargeJsonBody(req).catch(() => ({}));
     const idx = db.campaigns.findIndex((c) => c.id === campaignId);
     if (idx === -1) {
-      sendJson(res, 404, { success: false, error: 'الحملة غير موجودة.' });
+      sendJson(res, 404, { success: false, error: 'الحملة غير موجودة.' }, req);
       return true;
     }
     const current = db.campaigns[idx];
@@ -1477,22 +1687,34 @@ export async function handleCampaignsApi(
     db.lastUpdated = new Date().toISOString();
     saveCampaignsDatabase(db, tenantId, false);
     await syncTenantCollectionToFirebaseServer('campaigns', tenantId, db.campaigns, db.deletedCampaignIds || []);
-    sendJson(res, 200, {
-      success: true,
-      campaign: db.campaigns[idx],
-      campaigns: db.campaigns,
-      message: nextVis ? 'تم تفعيل ظهور الحملة على المتجر.' : 'تم إخفاء الحملة من المتجر.',
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        campaign: db.campaigns[idx],
+        campaigns: db.campaigns,
+        message: nextVis ? 'تم تفعيل ظهور الحملة على المتجر.' : 'تم إخفاء الحملة من المتجر.',
+      },
+      req
+    );
     return true;
   }
 
   const statusMatch = cleanPath.match(/^\/api\/campaigns\/([^/]+)\/status$/);
   if (statusMatch && (method === 'PATCH' || method === 'PUT' || method === 'POST')) {
+    const caller = requireTenantAdmin(req, res, tenantId, {
+      section: 'campaigns',
+      action: 'canEdit',
+      allowPlatformSubAdminPermission: 'content_manage',
+    });
+    if (!caller) return true;
+
     const campaignId = decodeURIComponent(statusMatch[1]).trim();
     const body = await readLargeJsonBody(req).catch(() => ({}));
     const idx = db.campaigns.findIndex((c) => c.id === campaignId);
     if (idx === -1) {
-      sendJson(res, 404, { success: false, error: 'الحملة غير موجودة.' });
+      sendJson(res, 404, { success: false, error: 'الحملة غير موجودة.' }, req);
       return true;
     }
     const current = db.campaigns[idx];
@@ -1510,11 +1732,16 @@ export async function handleCampaignsApi(
     db.lastUpdated = new Date().toISOString();
     saveCampaignsDatabase(db, tenantId, false);
     await syncTenantCollectionToFirebaseServer('campaigns', tenantId, db.campaigns, db.deletedCampaignIds || []);
-    sendJson(res, 200, {
-      success: true,
-      campaign: db.campaigns[idx],
-      campaigns: db.campaigns,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        campaign: db.campaigns[idx],
+        campaigns: db.campaigns,
+      },
+      req
+    );
     return true;
   }
 
@@ -1526,10 +1753,27 @@ export async function handleCampaignsApi(
     const campaignId = decodeURIComponent(campItemMatch[1]).trim();
 
     if (method === 'PUT' || method === 'PATCH') {
+      if (!resolveVerifiedCaller(req)) {
+        sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
+        return true;
+      }
       try {
         const body = await readLargeJsonBody(req);
         const incoming = body?.campaign || body || {};
         const targetTenant = normalizeTenantId(incoming.tenantId || incoming.associationId || headerTenant || queryTenant || tenantId);
+        const caller = requireTenantAdmin(req, res, targetTenant, {
+          section: 'campaigns',
+          action: 'canEdit',
+          allowPlatformSubAdminPermission: 'content_manage',
+        });
+        if (!caller) return true;
+
+        const mediaErr = validateCampaignMediaUrl(incoming.coverImage, false);
+        if (mediaErr) {
+          sendJson(res, 400, { success: false, error: mediaErr }, req);
+          return true;
+        }
+
         const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant);
 
         let idx = targetDb.campaigns.findIndex((c) => c.id === campaignId);
@@ -1543,7 +1787,7 @@ export async function handleCampaignsApi(
         }
 
         if (idx === -1) {
-          sendJson(res, 404, { success: false, error: 'الحملة غير موجودة.' });
+          sendJson(res, 404, { success: false, error: 'الحملة غير موجودة.' }, req);
           return true;
         }
 
@@ -1598,20 +1842,32 @@ export async function handleCampaignsApi(
         );
 
         const savedCamp = targetDb.campaigns.find((c) => c.id === campaignId) || targetDb.campaigns[idx];
-        sendJson(res, 200, {
-          success: true,
-          campaign: savedCamp,
-          campaigns: targetDb.campaigns,
-        });
+        sendJson(
+          res,
+          200,
+          {
+            success: true,
+            campaign: savedCamp,
+            campaigns: targetDb.campaigns,
+          },
+          req
+        );
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'فشل تحديث الحملة.' });
+        sendJson(res, 500, { success: false, error: err?.message || 'فشل تحديث الحملة.' }, req);
         return true;
       }
     }
 
     if (method === 'DELETE') {
       const targetTenant = normalizeTenantId(headerTenant || queryTenant || tenantId);
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'campaigns',
+        action: 'canDelete',
+        allowPlatformSubAdminPermission: 'content_manage',
+      });
+      if (!caller) return true;
+
       const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant, true);
       targetDb.campaigns = targetDb.campaigns.filter((c) => c.id !== campaignId);
       targetDb.contributions = targetDb.contributions.filter((c) => c.campaignId !== campaignId);
@@ -1633,15 +1889,20 @@ export async function handleCampaignsApi(
           targetDb.contributions
         ),
       ]);
-      sendJson(res, 200, {
-        success: true,
-        campaigns: targetDb.campaigns,
-        message: 'تم حذف الحملة بنجاح.',
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          campaigns: targetDb.campaigns,
+          message: 'تم حذف الحملة بنجاح.',
+        },
+        req
+      );
       return true;
     }
   }
 
-  sendJson(res, 404, { success: false, error: 'مسار الحملات غير موجود.' });
+  sendJson(res, 404, { success: false, error: 'مسار الحملات غير موجود.' }, req);
   return true;
 }

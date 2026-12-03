@@ -1,8 +1,22 @@
 import { UIElementConfig } from '../types';
+import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 
 /**
  * Client API for UI Elements management with database persistence
  */
+function getUIElementAuthHeaders(tenantId?: string, includeContentType = true): Record<string, string> {
+  const headers: Record<string, string> = {
+    'x-tenant-id': tenantId || '',
+  };
+  if (includeContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const token = getEffectiveAuthTokenForTenant(tenantId || 'tenant_nour');
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
 
 export async function fetchUIElementsApi(tenantId?: string): Promise<UIElementConfig[] | null> {
   try {
@@ -45,10 +59,7 @@ export async function saveUIElementsListApi(
 
     const res = await fetch(`/api/ui-elements?${params.toString()}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': tenantId || '',
-      },
+      headers: getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({
         elements,
         performedBy: performedBy || 'الأدمن الرئيسي',
@@ -86,10 +97,7 @@ export async function createUIElementApi(
 
     const res = await fetch(`/api/ui-elements?${params.toString()}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': tenantId || '',
-      },
+      headers: getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({
         element: cleanElement,
       }),
@@ -120,10 +128,7 @@ export async function updateUIElementApi(
 
     const res = await fetch(`/api/ui-elements/${encodeURIComponent(cleanId)}?${params.toString()}`, {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': tenantId || '',
-      },
+      headers: getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({
         element: cleanElement,
       }),
@@ -149,10 +154,7 @@ export async function toggleUIElementApi(
 
     const res = await fetch(`/api/ui-elements/${encodeURIComponent(cleanId)}/toggle?${params.toString()}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': tenantId || '',
-      },
+      headers: getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({ enabled }),
     });
 
@@ -176,10 +178,7 @@ export async function toggleUIElementVisibilityApi(
 
     const res = await fetch(`/api/ui-elements/${encodeURIComponent(cleanId)}/visibility?${params.toString()}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tenant-id': tenantId || '',
-      },
+      headers: getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({ visibleToNonMembers }),
     });
 
@@ -202,9 +201,7 @@ export async function deleteUIElementApi(
 
     const res = await fetch(`/api/ui-elements/${encodeURIComponent(cleanId)}?${params.toString()}`, {
       method: 'DELETE',
-      headers: {
-        'x-tenant-id': tenantId || '',
-      },
+      headers: getUIElementAuthHeaders(tenantId, false),
     });
 
     const data = await res.json();
@@ -224,9 +221,7 @@ export async function resetUIElementsApi(
 
     const res = await fetch(`/api/ui-elements/reset?${params.toString()}`, {
       method: 'POST',
-      headers: {
-        'x-tenant-id': tenantId || '',
-      },
+      headers: getUIElementAuthHeaders(tenantId, false),
     });
 
     const data = await res.json();

@@ -1,5 +1,6 @@
 import { ContributionTypeConfig, DonationPresetConfig, DEFAULT_DONATION_PRESETS } from './types';
 import { initialContributionTypes } from './initialData';
+import { getMasterAuthToken } from './authSessionClient';
 
 export const GLOBAL_CONTRIBUTION_TYPES_KEY = 'chayef_global_contribution_types_v1';
 export const GLOBAL_DONATION_PRESETS_KEY = 'chayef_global_donation_presets_v1';
@@ -332,10 +333,12 @@ export async function saveGlobalContributionTypesToServer(
 
   try {
     // 2. Transmit to server API
+    const masterToken = getMasterAuthToken();
     const response = await fetch('/api/contribution-types', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
+        ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
       },
       body: JSON.stringify({ types }),
     });

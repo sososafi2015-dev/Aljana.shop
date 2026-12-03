@@ -43,6 +43,7 @@ import {
   syncPaymentsFromBackend,
 } from '../paymentStorage';
 import { getAllTenants, syncTenantsFromBackend } from '../tenantStorage';
+import { getMasterAuthToken } from '../authSessionClient';
 
 interface PlatformPaymentsAdminProps {
   onShowToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -584,11 +585,21 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
     setSettings(normalizedSettings);
     setFormSettings(normalizedSettings);
     try {
-      await fetch('/api/platform-payments/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(normalizedSettings),
-      });
+      const masterToken = getMasterAuthToken();
+      if (masterToken) {
+        const res = await fetch('/api/platform-payments/settings', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${masterToken}`,
+          },
+          body: JSON.stringify(normalizedSettings),
+        });
+        if (!res.ok) {
+          onShowToast('تعذر حفظ الإعدادات على الخادم — يرجى التحقق من جلسة الإدارة العامة.', 'error');
+          return;
+        }
+      }
     } catch {}
     onShowToast('تم حفظ وتحديث إعدادات رسوم وطرق الدفع بشكل دائم في قاعدة البيانات.', 'success');
   };

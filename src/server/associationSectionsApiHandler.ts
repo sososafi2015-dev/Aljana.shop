@@ -8,6 +8,11 @@ import type {
   AssociationSectionsConfig,
   AssociationSectionsVisibilityMap,
 } from '../types';
+import {
+  sendSecureJson,
+  requirePlatformAdmin,
+  stripSecretsDeep,
+} from './securityMiddleware';
 
 const ALL_SECTION_KEYS: AdminSectionKey[] = [
   'overview',
@@ -259,16 +264,8 @@ function readBody(req: IncomingMessage): Promise<any> {
   });
 }
 
-function sendJson(res: ServerResponse, statusCode: number, data: any) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-session, x-tenant-id');
-  res.end(JSON.stringify(data));
+function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
+  sendSecureJson(req, res, statusCode, stripSecretsDeep(data));
 }
 
 export async function handleAssociationSectionsApi(
@@ -281,7 +278,7 @@ export async function handleAssociationSectionsApi(
   }
 
   if (req.method === 'OPTIONS') {
-    sendJson(res, 204, {});
+    sendJson(res, 204, {}, req);
     return true;
   }
 
@@ -293,68 +290,93 @@ export async function handleAssociationSectionsApi(
     const params = new URLSearchParams(queryIndex !== -1 ? url.slice(queryIndex) : '');
     const sectionKey = params.get('section') || '';
     if (!sectionKey) {
-      sendJson(res, 400, { success: false, statusCode: 400, error: 'يرجى تحديد مفتاح القسم المطلوب فحصه.' });
+      sendJson(res, 400, { success: false, statusCode: 400, error: 'يرجى تحديد مفتاح القسم المطلوب فحصه.' }, req);
       return true;
     }
     const enabled = isAssociationSectionEnabledOnServer(sectionKey);
     if (!enabled) {
-      sendJson(res, 403, {
-        success: false,
-        statusCode: 403,
-        section: sectionKey,
-        enabled: false,
-        error: `Access Denied (403 Forbidden): القسم (${sectionKey}) معطل حالياً من طرف الإدارة العامة للمنصة.`,
-      });
+      sendJson(
+        res,
+        403,
+        {
+          success: false,
+          statusCode: 403,
+          section: sectionKey,
+          enabled: false,
+          error: `Access Denied (403 Forbidden): القسم (${sectionKey}) معطل حالياً من طرف الإدارة العامة للمنصة.`,
+        },
+        req
+      );
       return true;
     }
-    sendJson(res, 200, {
-      success: true,
-      statusCode: 200,
-      section: sectionKey,
-      enabled: true,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        statusCode: 200,
+        section: sectionKey,
+        enabled: true,
+      },
+      req
+    );
     return true;
   }
 
-  // 2. GET /api/association-sections - retrieve global sections configuration
+  // 2. GET /api/association-sections - retrieve global sections configuration (Public)
   if (req.method === 'GET') {
-    sendJson(res, 200, {
-      success: true,
-      config: currentConfig,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        config: currentConfig,
+      },
+      req
+    );
     return true;
   }
 
-  // 3. POST /api/association-sections/reset - reset all sections to enabled
+  // 3. POST /api/association-sections/reset - reset all sections to enabled (Platform Admin only)
   if (req.method === 'POST' && (url === '/api/association-sections/reset' || url.startsWith('/api/association-sections/reset?'))) {
+    const caller = requirePlatformAdmin(req, res, ['association_sections_manage', 'portal_settings_manage', 'content_manage']);
+    if (!caller) return true;
+
     try {
-      const body = await readBody(req);
       const resetConfig: AssociationSectionsConfig = {
         sectionsVisibility: getDefaultServerSectionsVisibilityMap(),
         lastUpdated: new Date().toISOString(),
-        updatedBy: body.updatedBy || 'الإدارة العامة للمنصة',
+        updatedBy: caller.displayName || 'الإدارة العامة للمنصة',
         version: (currentConfig.version || 1) + 1,
       };
       const saved = saveAssociationSectionsDatabase(resetConfig);
-      sendJson(res, 200, {
-        success: true,
-        message: 'تمت إعادة تفعيل جميع أقسام الجمعيات بنجاح في قاعدة البيانات الدائمة',
-        config: saved,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          message: 'تمت إعادة تفعيل جميع أقسام الجمعيات بنجاح في قاعدة البيانات الدائمة',
+          config: saved,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message || 'خطأ في إعادة ضبط أقسام الجمعيات' });
+      sendJson(res, 500, { success: false, error: err.message || 'خطأ في إعادة ضبط أقسام الجمعيات' }, req);
       return true;
     }
   }
 
-  // 4. POST or PUT /api/association-sections - update global sections configuration
+  // 4. POST or PUT /api/association-sections - update global sections configuration (Platform Admin only)
   if (req.method === 'POST' || req.method === 'PUT') {
+    const caller = requirePlatformAdmin(req, res, ['association_sections_manage', 'portal_settings_manage', 'content_manage']);
+    if (!caller) return true;
+
     try {
       const body = await readBody(req);
       const incoming = body.config || body;
       if (!incoming || typeof incoming !== 'object') {
-        sendJson(res, 400, { success: false, error: 'بيانات إعدادات أقسام الجمعيات غير صالحة' });
+        sendJson(res, 400, { success: false, error: 'بيانات إعدادات أقسام الجمعيات غير صالحة' }, req);
         return true;
       }
 
@@ -367,7 +389,7 @@ export async function handleAssociationSectionsApi(
       const nextConfig: AssociationSectionsConfig = {
         sectionsVisibility: mergedVisibility,
         lastUpdated: new Date().toISOString(),
-        updatedBy: incoming.updatedBy || body.updatedBy || 'الإدارة العامة للمنصة',
+        updatedBy: caller.displayName || 'الإدارة العامة للمنصة',
         version:
           typeof incoming.version === 'number' && incoming.version > currentConfig.version
             ? incoming.version
@@ -375,14 +397,19 @@ export async function handleAssociationSectionsApi(
       };
 
       const saved = saveAssociationSectionsDatabase(nextConfig);
-      sendJson(res, 200, {
-        success: true,
-        message: 'تم حفظ حالة تفعيل أقسام الجمعيات بشكل دائم وتعميمها على جميع الجمعيات',
-        config: saved,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          message: 'تم حفظ حالة تفعيل أقسام الجمعيات بشكل دائم وتعميمها على جميع الجمعيات',
+          config: saved,
+        },
+        req
+      );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message || 'خطأ في حفظ إعدادات أقسام الجمعيات' });
+      sendJson(res, 500, { success: false, error: err.message || 'خطأ في حفظ إعدادات أقسام الجمعيات' }, req);
       return true;
     }
   }

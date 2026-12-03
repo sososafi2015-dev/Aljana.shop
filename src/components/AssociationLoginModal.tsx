@@ -63,10 +63,11 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
   const [isSearchingAccount, setIsSearchingAccount] = useState(false);
   const [accountFoundInfo, setAccountFoundInfo] = useState<{
     associationName: string;
-    ownerName: string;
+    ownerName?: string;
     tenantId: string;
     city?: string;
   } | null>(null);
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -83,6 +84,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
       setMode('login');
       setResetIdentifier('');
       setAccountFoundInfo(null);
+      setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       setResetErrorMessage(null);
@@ -146,7 +148,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
     setIsSearchingAccount(true);
     try {
       const res = await lookupPlatformAccount(cleanId);
-      if (res.found && res.associationName && res.ownerName && res.tenantId) {
+      if (res.found && res.associationName && res.tenantId) {
         setAccountFoundInfo({
           associationName: res.associationName,
           ownerName: res.ownerName,
@@ -167,8 +169,13 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
     e.preventDefault();
     setResetErrorMessage(null);
 
-    if (!newPassword || newPassword.length < 4) {
-      setResetErrorMessage(tr('يجب أن تتكون كلمة المرور الجديدة من 4 خانات على الأقل.', lang));
+    if (!currentPassword.trim()) {
+      setResetErrorMessage(tr('يرجى إدخال كلمة المرور الحالية للتحقق من ملكية الحساب، أو التواصل مع الإدارة العامة للمنصة في حال نسيانها.', lang));
+      return;
+    }
+
+    if (!newPassword || newPassword.length < 6) {
+      setResetErrorMessage(tr('يجب أن تتكون كلمة المرور الجديدة من 6 خانات على الأقل.', lang));
       return;
     }
 
@@ -179,7 +186,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
 
     setIsResetting(true);
     try {
-      const res = await resetPlatformOwnerPassword(resetIdentifier, newPassword);
+      const res = await resetPlatformOwnerPassword(resetIdentifier, newPassword, currentPassword);
       if (res.success) {
         onShowToast(tr('تم تحديث كلمة المرور بنجاح! يمكنك الآن تسجيل الدخول.', lang), 'success');
         // Pre-fill login with updated credentials
@@ -468,10 +475,29 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                       </div>
                       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-slate-600">
                         <span>{tr('الجمعية:', lang)} <strong>{accountFoundInfo.associationName}</strong></span>
-                        <span>{tr('المسؤول:', lang)} <strong>{accountFoundInfo.ownerName}</strong></span>
+                        {accountFoundInfo.ownerName && <span>{tr('المسؤول:', lang)} <strong>{accountFoundInfo.ownerName}</strong></span>}
                         {accountFoundInfo.city && <span>{tr('المدينة:', lang)} <strong>{getLocalizedCityName(accountFoundInfo.city, '', lang)}</strong></span>}
                       </div>
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                      {tr('كلمة المرور الحالية للتحقق', lang)}
+                    </label>
+                    <input
+                      type="password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                      disabled={isResetting}
+                      autoFocus
+                    />
+                    <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
+                      {tr('في حال نسيان كلمة المرور الحالية، يرجى التواصل مع الإدارة العامة للمنصة (الدعم الفني) لإعادة التعيين بشكل آمن.', lang)}
+                    </p>
                   </div>
 
                   <div>
@@ -487,7 +513,6 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                         placeholder="••••••••"
                         className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
                         disabled={isResetting}
-                        autoFocus
                       />
                       <button
                         type="button"

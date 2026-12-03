@@ -1,6 +1,7 @@
 import { PlatformAdCampaign, AdCampaignStatus, AssociationTenant, AdCampaignRequest, AdCampaignRequestStatus, AdCampaignPaymentStatus } from './types';
-import { getAllTenants, MASTER_TEMPLATE_TENANT_ID } from './tenantStorage';
+import { getAllTenants, MASTER_TEMPLATE_TENANT_ID, getActiveTenantId } from './tenantStorage';
 import { getAllTenantPayments, saveAllTenantPayments, getAdCreationFeeForCountry } from './paymentStorage';
+import { getMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
 
 export const AD_CAMPAIGNS_STORAGE_KEY = 'chayef_ad_campaigns_v1';
 export const AD_CAMPAIGNS_EVENT = 'chayef-ad-campaigns-changed';
@@ -291,13 +292,19 @@ export function saveAdCampaign(
 
   broadcastCampaignsChange([...current]);
 
-  // Sync to server in background
+  // Sync to server in background (Master Admin only)
   try {
-    fetch('/api/ad-campaigns', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ campaign: targetCampaign }),
-    }).catch((e) => console.warn('[AdCampaignStorage] Background server sync warning:', e));
+    const masterToken = getMasterAuthToken();
+    if (masterToken) {
+      fetch('/api/ad-campaigns', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify({ campaign: targetCampaign }),
+      }).catch((e) => console.warn('[AdCampaignStorage] Background server sync warning:', e));
+    }
   } catch {}
 
   return targetCampaign;
@@ -313,9 +320,13 @@ export function deleteAdCampaign(id: string): boolean {
     broadcastCampaignsChange(filtered);
 
     try {
-      fetch(`/api/ad-campaigns/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      }).catch((e) => console.warn('[AdCampaignStorage] Background delete warning:', e));
+      const masterToken = getMasterAuthToken();
+      if (masterToken) {
+        fetch(`/api/ad-campaigns/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${masterToken}` },
+        }).catch((e) => console.warn('[AdCampaignStorage] Background delete warning:', e));
+      }
     } catch {}
 
     return true;
@@ -339,11 +350,17 @@ export function toggleAdCampaignStatus(id: string, newEnabledState?: boolean): P
     broadcastCampaignsChange([...current]);
 
     try {
-      fetch(`/api/ad-campaigns/${encodeURIComponent(id)}/toggle`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: updated.enabled }),
-      }).catch((e) => console.warn('[AdCampaignStorage] Background toggle warning:', e));
+      const masterToken = getMasterAuthToken();
+      if (masterToken) {
+        fetch(`/api/ad-campaigns/${encodeURIComponent(id)}/toggle`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${masterToken}`,
+          },
+          body: JSON.stringify({ enabled: updated.enabled }),
+        }).catch((e) => console.warn('[AdCampaignStorage] Background toggle warning:', e));
+      }
     } catch {}
 
     return updated;
@@ -607,7 +624,18 @@ export function getAllAdCampaignRequests(): AdCampaignRequest[] {
  */
 export async function fetchAdCampaignRequestsFromServer(): Promise<AdCampaignRequest[]> {
   try {
-    const res = await fetch('/api/ad-campaign-requests');
+    const activeTenant = getActiveTenantId();
+    const tok = getMasterAuthToken() || getEffectiveAuthTokenForTenant(activeTenant);
+    if (!tok) {
+      return getAllAdCampaignRequests();
+    }
+    const headers: Record<string, string> = {
+      'Authorization': `Bearer ${tok}`,
+    };
+    if (activeTenant && activeTenant !== 'portal') {
+      headers['x-tenant-id'] = activeTenant;
+    }
+    const res = await fetch('/api/ad-campaign-requests', { headers });
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.requests)) {
@@ -781,11 +809,18 @@ export function createOrUpdateAdCampaignRequest(
 
   // Sync with backend API
   try {
-    fetch('/api/ad-campaign-requests', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(targetRequest),
-    }).catch((e) => console.warn('[AdCampaignStorage] Sync request failed:', e));
+    const tok = getEffectiveAuthTokenForTenant(targetRequest.tenantId) || getMasterAuthToken();
+    if (tok) {
+      fetch('/api/ad-campaign-requests', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${tok}`,
+          'x-tenant-id': targetRequest.tenantId,
+        },
+        body: JSON.stringify(targetRequest),
+      }).catch((e) => console.warn('[AdCampaignStorage] Sync request failed:', e));
+    }
   } catch {}
 
   return targetRequest;
@@ -834,11 +869,18 @@ export function linkPaymentToAdCampaignRequest(
   broadcastCampaignRequestsChange([...current]);
 
   try {
-    fetch('/api/ad-campaign-requests/pay', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId, ...paymentData }),
-    }).catch(() => {});
+    const tok = getEffectiveAuthTokenForTenant(updated.tenantId) || getMasterAuthToken();
+    if (tok) {
+      fetch('/api/ad-campaign-requests/pay', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${tok}`,
+          'x-tenant-id': updated.tenantId,
+        },
+        body: JSON.stringify({ requestId, ...paymentData }),
+      }).catch(() => {});
+    }
   } catch {}
 
   return updated;
@@ -932,20 +974,26 @@ export function reviewAdCampaignRequest(
 
     // Backend sync
     try {
-      fetch('/api/ad-campaign-requests/review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requestId,
-          decision: 'approve',
-          campaignId: campaign.id,
-          priorityOrder: priority,
-          startDate: finalStart,
-          endDate: finalEnd,
-          adminName,
-          adminNotes: options.adminNotes,
-        }),
-      }).catch(() => {});
+      const masterToken = getMasterAuthToken();
+      if (masterToken) {
+        fetch('/api/ad-campaign-requests/review', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${masterToken}`,
+          },
+          body: JSON.stringify({
+            requestId,
+            decision: 'approve',
+            campaignId: campaign.id,
+            priorityOrder: priority,
+            startDate: finalStart,
+            endDate: finalEnd,
+            adminName,
+            adminNotes: options.adminNotes,
+          }),
+        }).catch(() => {});
+      }
     } catch {}
 
     return { success: true, request: updatedRequest, campaign };
@@ -987,17 +1035,23 @@ export function reviewAdCampaignRequest(
 
     // Backend sync
     try {
-      fetch('/api/ad-campaign-requests/review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requestId,
-          decision: 'reject',
-          rejectionReason: options.rejectionReason.trim(),
-          adminName,
-          adminNotes: options.adminNotes,
-        }),
-      }).catch(() => {});
+      const masterToken = getMasterAuthToken();
+      if (masterToken) {
+        fetch('/api/ad-campaign-requests/review', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${masterToken}`,
+          },
+          body: JSON.stringify({
+            requestId,
+            decision: 'reject',
+            rejectionReason: options.rejectionReason.trim(),
+            adminName,
+            adminNotes: options.adminNotes,
+          }),
+        }).catch(() => {});
+      }
     } catch {}
 
     return { success: true, request: updatedRequest };
@@ -1019,17 +1073,23 @@ export function reviewAdCampaignRequest(
 
     // Backend sync
     try {
-      fetch('/api/ad-campaign-requests/review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requestId,
-          decision: 'correction_requested',
-          correctionNotes: options.correctionNotes?.trim(),
-          adminName,
-          adminNotes: options.adminNotes,
-        }),
-      }).catch(() => {});
+      const masterToken = getMasterAuthToken();
+      if (masterToken) {
+        fetch('/api/ad-campaign-requests/review', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${masterToken}`,
+          },
+          body: JSON.stringify({
+            requestId,
+            decision: 'correction_requested',
+            correctionNotes: options.correctionNotes?.trim(),
+            adminName,
+            adminNotes: options.adminNotes,
+          }),
+        }).catch(() => {});
+      }
     } catch {}
 
     return { success: true, request: updatedRequest };
@@ -1063,9 +1123,13 @@ export function deleteAdCampaignRequest(id: string): boolean {
     broadcastCampaignRequestsChange(filtered);
 
     try {
-      fetch(`/api/ad-campaign-requests/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      }).catch(() => {});
+      const masterToken = getMasterAuthToken();
+      if (masterToken) {
+        fetch(`/api/ad-campaign-requests/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${masterToken}` },
+        }).catch(() => {});
+      }
     } catch {}
 
     return true;

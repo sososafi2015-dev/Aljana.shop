@@ -1,25 +1,20 @@
 import {
   getStoredActivities,
   saveActivities,
-  getStoredCurrentAdminSession,
   getActiveTenantIdFromStorage,
   recordDeletedActivityId,
   getDeletedActivityIds,
 } from '../storage';
 import type { ActivityItem, CurrentAdminSession } from '../types';
 import { firestoreSyncService } from '../services/firestoreSyncService';
+import { buildBearerAuthHeaders, getEffectiveAuthTokenForTenant } from '../authSessionClient';
 
-function getAdminHeader(session?: CurrentAdminSession | null, tenantId?: string): Record<string, string> {
-  const resolved = session || getStoredCurrentAdminSession() || {
-    type: 'super_admin',
-    role: 'main_admin',
-    fullName: 'إدارة الجمعية',
-  };
+function getAdminHeader(_session?: CurrentAdminSession | null, tenantId?: string): Record<string, string> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
-  return {
-    'x-admin-session': encodeURIComponent(JSON.stringify(resolved)),
-    'x-tenant-id': activeTenant,
-  };
+  return buildBearerAuthHeaders({
+    tenantId: activeTenant,
+    includeTenantHeader: true,
+  });
 }
 
 /**
@@ -580,7 +575,7 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
           }
 
           const mergedList = Array.from(map.values());
-          if (firestoreHadNewer) {
+          if (firestoreHadNewer && getEffectiveAuthTokenForTenant(activeTenant)) {
             fetch(`/api/activities/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
               method: 'POST',
               headers: {
