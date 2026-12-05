@@ -52,7 +52,13 @@ import {
   formatVideoDuration,
 } from '../utils/videoStorageEngine';
 import { CurrentAdminSession } from '../types';
-import { apiAddGalleryPhotos, apiDeleteSingleGalleryPhoto, apiDeleteAllGalleryPhotos } from '../api/activitiesApi';
+import {
+  apiAddGalleryPhotos,
+  apiDeleteSingleGalleryPhoto,
+  apiDeleteAllGalleryPhotos,
+  fetchAuthorizedActivityProofBlob,
+  downloadAuthorizedActivityProof,
+} from '../api/activitiesApi';
 import { ensurePermanentImageUrl, uploadBase64ImageToServer } from '../api/imageApi';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
@@ -144,7 +150,8 @@ const compressActivityImage = (
  * Maximum file size: 10MB
  */
 const processProofFile = async (
-  file: File
+  file: File,
+  tenantId?: string
 ): Promise<ActivityProofAttachment> => {
   const fileName = file.name || 'document';
   const lowerName = fileName.toLowerCase();
@@ -168,7 +175,11 @@ const processProofFile = async (
 
   if (isImage) {
     const compressedUrl = await compressActivityImage(file, 1400, 1000, 0.85);
-    const permanentUrl = await uploadBase64ImageToServer(compressedUrl);
+    const permanentUrl = await uploadBase64ImageToServer(compressedUrl, file.name, {
+      category: 'activity_proof',
+      tenantId,
+      fileName: file.name,
+    });
     return {
       name: file.name,
       size: file.size,
@@ -184,7 +195,11 @@ const processProofFile = async (
     reader.onload = async () => {
       try {
         const rawDataUrl = reader.result as string;
-        const permanentUrl = isPdf ? await uploadBase64ImageToServer(rawDataUrl) : rawDataUrl;
+        const permanentUrl = await uploadBase64ImageToServer(rawDataUrl, file.name, {
+          category: 'activity_proof',
+          tenantId,
+          fileName: file.name,
+        });
         resolve({
           name: file.name,
           size: file.size,
@@ -254,6 +269,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
   const [proofDocumentUrl, setProofDocumentUrl] = useState('');
   const [proofMode, setProofMode] = useState<'upload' | 'url'>('upload');
   const [proofAttachment, setProofAttachment] = useState<ActivityProofAttachment | null>(null);
+  const [proofPreviewThumbUrl, setProofPreviewThumbUrl] = useState<string>('');
   const [isProcessingProof, setIsProcessingProof] = useState(false);
   const [proofError, setProofError] = useState<string | null>(null);
   const [proofSuccess, setProofSuccess] = useState(false);
@@ -570,7 +586,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
     setProofSuccess(false);
 
     try {
-      const attachment = await processProofFile(file);
+      const attachment = await processProofFile(file, activeTenantId);
       setProofAttachment(attachment);
       setProofDocumentUrl(attachment.url);
       setProofSuccess(true);
@@ -1586,7 +1602,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
                             {proofAttachment.type === 'image' ? (
                               <div className="w-13 h-13 rounded-xl overflow-hidden border border-slate-200 bg-slate-900 shrink-0 shadow-xs">
                                 <img
-                                  src={proofAttachment.url}
+                                  src={proofPreviewThumbUrl || (proofAttachment.url.startsWith('/api/') ? '' : proofAttachment.url)}
                                   alt="وثيقة الإثبات"
                                   className="w-full h-full object-cover"
                                 />
@@ -1644,18 +1660,33 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
                             {/* Preview / Open */}
                             <button
                               type="button"
-                              onClick={() => {
-                                const newWindow = window.open();
-                                if (newWindow) {
-                                  newWindow.document.write(
-                                    `<html><head><title>${proofAttachment.name}</title></head><body style="margin:0;display:flex;align-items:center;justify-content:center;background:#1e293b;height:100vh;">${
-                                      proofAttachment.type === 'image'
-                                        ? `<img src="${proofAttachment.url}" style="max-width:100%;max-height:100%;object-fit:contain;" />`
-                                        : proofAttachment.type === 'pdf'
-                                        ? `<iframe src="${proofAttachment.url}" style="width:100%;height:100%;border:none;"></iframe>`
-                                        : `<div style="color:white;font-family:sans-serif;text-align:center;"><p>مستند Word: ${proofAttachment.name}</p><a href="${proofAttachment.url}" download="${proofAttachment.name}" style="color:#10b981;font-weight:bold;text-decoration:none;border:1px solid #10b981;padding:8px 16px;border-radius:8px;display:inline-block;">تحميل الملف</a></div>`
-                                    }</body></html>`
-                                  );
+                              onClick={async () => {
+                                const res = await fetchAuthorizedActivityProofBlob({
+                                  activityId: editingActivity?.id,
+                                  proofUrl: proofAttachment.url,
+                                  tenantId: activeTenantId,
+                                  download: false,
+                                });
+                                if (!res.ok) {
+                                  setProofError(res.error || 'تعذر فتح وثيقة الإثبات.');
+                                  return;
+                                }
+                                const targetHref = res.blobUrl || res.externalUrl;
+                                if (targetHref) {
+                                  const link = document.createElement('a');
+                                  link.href = targetHref;
+                                  link.target = '_blank';
+                                  link.rel = 'noopener noreferrer';
+                                  document.body.appendChild(link);
+                                  link.click();
+                                  document.body.removeChild(link);
+                                  if (res.blobUrl) {
+                                    window.setTimeout(() => {
+                                      try {
+                                        URL.revokeObjectURL(res.blobUrl!);
+                                      } catch {}
+                                    }, 15000);
+                                  }
                                 }
                               }}
                               className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
@@ -1666,15 +1697,25 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
                             </button>
 
                             {/* Direct Download */}
-                            <a
-                              href={proofAttachment.url}
-                              download={proofAttachment.name}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await downloadAuthorizedActivityProof({
+                                  activityId: editingActivity?.id,
+                                  proofUrl: proofAttachment.url,
+                                  tenantId: activeTenantId,
+                                  fileName: proofAttachment.name,
+                                });
+                                if (!res.ok && res.error) {
+                                  setProofError(res.error);
+                                }
+                              }}
                               className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
                               title="تحميل الملف مباشرة إلى جهازك"
                             >
                               <Download className="w-3.5 h-3.5" />
                               <span>تحميل</span>
-                            </a>
+                            </button>
 
                             {/* Replace */}
                             <button

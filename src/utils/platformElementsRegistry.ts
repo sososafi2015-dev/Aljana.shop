@@ -94,7 +94,7 @@ export const AVAILABLE_PLATFORM_TARGETS: PlatformTargetDefinition[] = [
     iconName: 'FileCheck',
     defaultOrder: 3.2,
     defaultEnabled: true,
-    defaultVisibleToNonMembers: true,
+    defaultVisibleToNonMembers: false,
     isCoreSystem: true,
   },
   {

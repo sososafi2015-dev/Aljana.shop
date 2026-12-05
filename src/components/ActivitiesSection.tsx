@@ -36,6 +36,7 @@ import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
 import { getLocalizedText, formatLocalizedDate } from '../utils/languageEngine';
+import { downloadAuthorizedActivityProof } from '../api/activitiesApi';
 
 interface ActivitiesSectionProps {
   activities: ActivityItem[];
@@ -45,7 +46,15 @@ interface ActivitiesSectionProps {
   onOpenAddActivity: () => void;
   onEditActivity: (activity: ActivityItem) => void;
   onDeleteActivity: (id: string) => void;
-  onOpenMediaModal: (media: { title: string; url: string; type: 'image' | 'video' | 'document'; description?: string }) => void;
+  onOpenMediaModal: (media: {
+    title: string;
+    url: string;
+    type: 'image' | 'video' | 'document';
+    description?: string;
+    activityId?: string;
+    tenantId?: string;
+    isProofDocument?: boolean;
+  }) => void;
   onBackToHome?: () => void;
   initialSelectedActivityId?: string | null;
   canAdd?: boolean;
@@ -53,6 +62,9 @@ interface ActivitiesSectionProps {
   canDelete?: boolean;
   uiElements?: UIElementConfig[];
   loggedInMember?: Member | null;
+  activeTenantId?: string;
+  canViewProofDocuments?: boolean;
+  isAdminAuthorized?: boolean;
 }
 
 export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
@@ -71,14 +83,40 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
   canDelete = false,
   uiElements = [],
   loggedInMember = null,
+  activeTenantId = 'tenant_nour',
+  canViewProofDocuments,
+  isAdminAuthorized,
 }) => {
   const t = translations[lang];
 
-  const canViewProof = isProofPreviewVisibleForUser({
-    isAdmin: role === 'admin',
-    isMember: !!loggedInMember,
-    uiElements,
-  });
+  const cleanActiveTenant =
+    !activeTenantId || activeTenantId === 'portal' ? 'tenant_nour' : activeTenantId;
+
+  const isAuthorizedActiveMember = Boolean(
+    loggedInMember &&
+      loggedInMember.status === 'active' &&
+      (!loggedInMember.tenantId || loggedInMember.tenantId === cleanActiveTenant)
+  );
+  const isAuthorizedAdmin =
+    isAdminAuthorized !== undefined
+      ? isAdminAuthorized
+      : Boolean(role === 'admin' && !loggedInMember);
+
+  const canViewProof =
+    canViewProofDocuments !== undefined
+      ? Boolean(
+          canViewProofDocuments &&
+            isProofPreviewVisibleForUser({
+              isAdmin: isAuthorizedAdmin,
+              isMember: isAuthorizedActiveMember,
+              uiElements,
+            })
+        )
+      : isProofPreviewVisibleForUser({
+          isAdmin: isAuthorizedAdmin,
+          isMember: isAuthorizedActiveMember,
+          uiElements,
+        });
 
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedMediaType, setSelectedMediaType] = useState<'all' | 'image' | 'video'>('all');
@@ -620,6 +658,9 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                         description: act.proofAttachment?.name
                           ? `${actTitle} - ${act.proofAttachment.name}`
                           : actDesc,
+                        activityId: act.id,
+                        tenantId: cleanActiveTenant,
+                        isProofDocument: true,
                       })
                     }
                     className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer"
@@ -628,17 +669,22 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                     <span>{tr('معاينة وثيقة الإثبات', lang)}</span>
                   </button>
                   {(act.proofAttachment?.url || act.proofDocumentUrl) && (
-                    <a
-                      href={act.proofAttachment?.url || act.proofDocumentUrl!}
-                      download={act.proofAttachment?.name || `proof_${act.id}`}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadAuthorizedActivityProof({
+                          activityId: act.id,
+                          proofUrl: act.proofAttachment?.url || act.proofDocumentUrl!,
+                          tenantId: cleanActiveTenant,
+                          fileName: act.proofAttachment?.name || `proof_${act.id}`,
+                        });
+                      }}
                       className="px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-xs"
                       title={tr('تحميل الملف', lang)}
                     >
                       <Download className="w-4 h-4" />
                       <span>{tr('تحميل', lang)}</span>
-                    </a>
+                    </button>
                   )}
                 </div>
               </div>
@@ -992,6 +1038,9 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                           description: act.proofAttachment?.name
                             ? `${cardTitle} - ${act.proofAttachment.name}`
                             : cardDesc,
+                          activityId: act.id,
+                          tenantId: cleanActiveTenant,
+                          isProofDocument: true,
                         });
                       }}
                       className="py-2.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition-all flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0"

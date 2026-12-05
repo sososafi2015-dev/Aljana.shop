@@ -636,22 +636,18 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
     } else if (selectedCountry.validator) {
       if (!selectedCountry.validator(cleanDigits)) {
         setError(
-          lang === 'fr'
-            ? `Veuillez saisir un numéro de téléphone valide pour ${countryDisplay}.`
-            : lang === 'en'
-              ? `Please enter a valid phone number for ${countryDisplay}.`
-              : `يرجى إدخال رقم هاتف صالح لدولة ${selectedCountry.name}.`
+          tr('يرجى إدخال رقم هاتف صالح لدولة {country}.', lang, { country: countryDisplay })
         );
         return;
       }
     } else {
       if (cleanDigits.length < selectedCountry.minDigits || cleanDigits.length > selectedCountry.maxDigits) {
         setError(
-          lang === 'fr'
-            ? `Veuillez saisir un numéro valide pour ${countryDisplay} (${selectedCountry.minDigits} à ${selectedCountry.maxDigits} chiffres).`
-            : lang === 'en'
-              ? `Please enter a valid phone number for ${countryDisplay} (${selectedCountry.minDigits}–${selectedCountry.maxDigits} digits).`
-              : `يرجى إدخال رقم هاتف صالح لدولة ${selectedCountry.name} (بين ${selectedCountry.minDigits} و ${selectedCountry.maxDigits} أرقام).`
+          tr('يرجى إدخال رقم هاتف صالح لدولة {country} (بين {min} و {max} أرقام).', lang, {
+            country: countryDisplay,
+            min: selectedCountry.minDigits,
+            max: selectedCountry.maxDigits,
+          })
         );
         return;
       }
@@ -731,8 +727,8 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
           }
         }
 
-        const mbLabel = lang === 'fr' ? 'Mo' : lang === 'en' ? 'MB' : 'ميجابايت';
-        const kbLabel = lang === 'fr' ? 'Ko' : lang === 'en' ? 'KB' : 'كيلوبايت';
+        const mbLabel = tr('ميجابايت', lang);
+        const kbLabel = tr('كيلوبايت', lang);
         const formattedSize = file.size >= 1024 * 1024 
           ? `${(file.size / (1024 * 1024)).toFixed(1)} ${mbLabel}`
           : `${Math.max(1, Math.round(file.size / 1024))} ${kbLabel}`;
@@ -750,11 +746,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
         setLegalDocument(doc);
         setIsUploadingLegalDoc(false);
         setLegalDocUploadSuccess(
-          lang === 'fr'
-            ? `Document « ${file.name} » sélectionné avec succès.`
-            : lang === 'en'
-              ? `Document "${file.name}" selected and attached successfully.`
-              : `تم اختيار وحفظ صورة الوثيقة «${file.name}» بنجاح.`
+          tr('تم اختيار وحفظ صورة الوثيقة «{name}» بنجاح.', lang, { name: file.name })
         );
       } catch {
         setIsUploadingLegalDoc(false);
@@ -828,11 +820,10 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
       const cName = getLocalizedCountryName(country, lang);
       const cityDisplay = getLocalizedCityName(city, country, lang);
       setError(
-        lang === 'fr'
-          ? `La ville « ${cityDisplay} » n’appartient pas à « ${cName} ». Veuillez choisir une ville dans la liste officielle.`
-          : lang === 'en'
-            ? `City "${cityDisplay}" does not belong to "${cName}". Please choose a certified city from the list.`
-            : `المدينة المحددة «${city}» لا تتبع لدولة «${country}». يرجى اختيار إحدى المدن المعتمدة التابعة للدولة من القائمة.`
+        tr('المدينة المحددة «{city}» لا تتبع لدولة «{country}». يرجى اختيار إحدى المدن المعتمدة التابعة للدولة من القائمة.', lang, {
+          city: cityDisplay,
+          country: cName,
+        })
       );
       return;
     }
@@ -849,11 +840,10 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
       const cName = getLocalizedCountryName(country, lang);
       const cityDisplay = getLocalizedCityName(city, country, lang);
       setError(
-        lang === 'fr'
-          ? `Ville « ${cityDisplay} » invalide pour « ${cName} ». Revenez à l’étape 2 pour choisir une ville valide.`
-          : lang === 'en'
-            ? `City "${cityDisplay}" is invalid for "${cName}". Please return to step 2 and choose an approved city.`
-            : `المدينة المحددة «${city}» غير صالحة لدولة «${country}». يرجى العودة للخطوة 2 واختيار مدينة معتمدة.`
+        tr('المدينة المحددة «{city}» غير صالحة لدولة «{country}». يرجى العودة للخطوة 2 واختيار مدينة معتمدة.', lang, {
+          city: cityDisplay,
+          country: cName,
+        })
       );
       setIsSubmitting(false);
       return;
@@ -1208,11 +1198,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                     <span className="text-slate-400">
                       {selectedCountry.id === 'MA' 
                         ? tr('مثال: +212 6 XX XX XX XX (أدخل أرقام الهاتف بدون الصفر الأول)', lang)
-                        : lang === 'fr'
-                          ? `Saisissez le numéro selon l’indicatif ${selectedCountry.code}`
-                          : lang === 'en'
-                            ? `Enter the phone number with country code ${selectedCountry.code}`
-                            : `أدخل رقم الهاتف وفق رمز الدولة ${selectedCountry.code}`}
+                        : tr('أدخل رقم الهاتف وفق رمز الدولة {code}', lang, { code: selectedCountry.code })}
                     </span>
                   )}
                 </div>
@@ -1437,11 +1423,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                       </span>
                     ) : citiesList.length > 0 ? (
                       <span className="text-[11px] text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                        {lang === 'fr'
-                          ? `${citiesList.length} villes`
-                          : lang === 'en'
-                            ? `${citiesList.length} cities`
-                            : `${citiesList.length} مدينة متاحة`}
+                        {tr('{count} مدينة متاحة', lang, { count: citiesList.length })}
                       </span>
                     ) : null}
                   </div>
@@ -1459,13 +1441,9 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                           ? 'border-slate-200 text-slate-400' 
                           : 'border-emerald-400 bg-emerald-50/20 text-slate-800 ring-2 ring-emerald-500/10'
                       }`}
-                      title={
-                        lang === 'fr'
-                          ? `Choisir la ville (${getLocalizedCountryName(country, lang)})`
-                          : lang === 'en'
-                            ? `Select city in ${getLocalizedCountryName(country, lang)}`
-                            : `اختيار المدينة التابعة لدولة ${country}`
-                      }
+                      title={tr('اختيار المدينة التابعة لدولة {country}', lang, {
+                        country: getLocalizedCountryName(country, lang),
+                      })}
                     >
                       <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
                         <MapPin className={`w-5 h-5 ${city ? 'text-emerald-600' : 'text-slate-400'}`} />
@@ -1486,11 +1464,9 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                           <span className="text-sm text-slate-400">
                             {isLoadingCities
                               ? tr('جاري جلب المدن...', lang)
-                              : lang === 'fr'
-                                ? `Choisir une ville (${getLocalizedCountryName(country, lang)})...`
-                                : lang === 'en'
-                                  ? `Select a city in ${getLocalizedCountryName(country, lang)}...`
-                                  : `اختر المدينة من قائمة مدن ${country}...`}
+                              : tr('اختر المدينة من قائمة مدن {country}...', lang, {
+                                  country: getLocalizedCountryName(country, lang),
+                                })}
                           </span>
                         )}
                       </div>
@@ -1534,13 +1510,9 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                           type="text"
                           value={citySearchQuery}
                           onChange={(e) => setCitySearchQuery(e.target.value)}
-                          placeholder={
-                            lang === 'fr'
-                              ? `Rechercher une ville (${getLocalizedCountryName(country, lang)})...`
-                              : lang === 'en'
-                                ? `Search cities in ${getLocalizedCountryName(country, lang)}...`
-                                : `ابحث في مدن ${country} (عربي / فرنسي / اللاتينية)...`
-                          }
+                          placeholder={tr('ابحث في مدن {country}...', lang, {
+                            country: getLocalizedCountryName(country, lang),
+                          })}
                           className="w-full pe-7 ps-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-emerald-500 focus:bg-white transition-all text-start"
                           autoFocus
                         />
@@ -1559,11 +1531,9 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                       {/* Header bar */}
                       <div className="px-2 py-1 text-[11px] font-semibold text-slate-500 flex items-center justify-between border-b border-slate-100 mb-1">
                         <span>
-                          {lang === 'fr'
-                            ? `Villes officielles (${getLocalizedCountryName(country, lang)})`
-                            : lang === 'en'
-                              ? `Official cities in ${getLocalizedCountryName(country, lang)}`
-                              : `مدن دولة ${country} المعتمدة`}
+                          {tr('مدن دولة {country} المعتمدة', lang, {
+                            country: getLocalizedCountryName(country, lang),
+                          })}
                         </span>
                         <span className="font-mono text-emerald-700 font-bold">
                           {searchCitiesInCountry(country, citySearchQuery).length} / {citiesList.length}
@@ -1675,7 +1645,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                 const autoCurr = getCurrencyForCountry(country);
                 const autoLang = getDefaultLanguageForCountry(country);
                 const autoLangMeta = SUPPORTED_LANGUAGES[autoLang];
-                const autoLangLabel = lang === 'fr' ? autoLangMeta.labelFr : lang === 'en' ? autoLangMeta.labelEn : autoLangMeta.labelAr;
+                const autoLangLabel = lang === 'ar' ? autoLangMeta.labelAr : lang === 'fr' ? autoLangMeta.labelFr : lang === 'en' ? autoLangMeta.labelEn : autoLangMeta.nativeName;
                 return (
                   <div className="space-y-2.5">
                     <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-3 text-xs">
@@ -1977,7 +1947,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                   const autoCurr = getCurrencyForCountry(country);
                   const autoLang = getDefaultLanguageForCountry(country);
                   const autoLangMeta = SUPPORTED_LANGUAGES[autoLang];
-                  const autoLangLabel = lang === 'fr' ? autoLangMeta.labelFr : lang === 'en' ? autoLangMeta.labelEn : autoLangMeta.labelAr;
+                  const autoLangLabel = lang === 'ar' ? autoLangMeta.labelAr : lang === 'fr' ? autoLangMeta.labelFr : lang === 'en' ? autoLangMeta.labelEn : autoLangMeta.nativeName;
                   return (
                     <>
                       <div className="flex items-center justify-between pb-3 border-b border-slate-200">
@@ -2035,11 +2005,11 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
                   {tr('نظام الدفع والتفعيل الإلزامي للمنصة:', lang)}
                 </div>
                 <p>
-                  {lang === 'fr'
-                    ? `En cliquant sur « Confirmer et créer la plateforme », l’espace de « ${associationNameFr || associationName} » sera créé en statut « En attente de paiement ». L’accès complet au tableau de bord et la mise en ligne publique seront activés dès validation du paiement par l’administration.`
-                    : lang === 'en'
-                      ? `By clicking "Confirm & Create Platform", "${associationNameFr || associationName}" will be created in "Pending Payment" status. Full dashboard access and public visibility unlock immediately once your subscription payment is verified.`
-                      : `عند الضغط على «تأكيد وإنشاء المنصة»، ستُنشأ منصة جمعيتك «${associationName}» بحالة «في انتظار الدفع»، ولا يُسمح بالدخول إلى لوحة التحكم أو عرض المنصة للعموم قبل تسديد مبلغ الاشتراك المطلوب. بعد تأكيد الدفع تنتقل المنصة إلى حالة «في انتظار التفعيل»، وبعد التحقق من صحة الدفع وموافقة الإدارة العامة تتغير حالتها إلى «مفعّلة» ويُسمح بالدخول إلى لوحة إدارتها واستخدام جميع الأقسام المصرح بها.`}
+                  {lang === 'ar'
+                    ? `عند الضغط على «تأكيد وإنشاء المنصة»، ستُنشأ منصة جمعيتك «${associationName}» بحالة «في انتظار الدفع»، ولا يُسمح بالدخول إلى لوحة التحكم أو عرض المنصة للعموم قبل تسديد مبلغ الاشتراك المطلوب. بعد تأكيد الدفع تنتقل المنصة إلى حالة «في انتظار التفعيل»، وبعد التحقق من صحة الدفع وموافقة الإدارة العامة تتغير حالتها إلى «مفعّلة» ويُسمح بالدخول إلى لوحة إدارتها واستخدام جميع الأقسام المصرح بها.`
+                    : tr('بيان تأكيد إنشاء المنصة ({assoc})', lang, {
+                        assoc: associationNameFr || associationName,
+                      })}
                 </p>
               </div>
 

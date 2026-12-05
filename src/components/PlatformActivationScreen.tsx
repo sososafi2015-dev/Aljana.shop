@@ -124,11 +124,9 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
   const isWaitingActivation = isPending || isVerified || (currentTenant.status === 'pending_activation' && Boolean(latestPayment) && !isRejected);
 
   const defaultNoticeLocalized =
-    lang === 'fr'
-      ? 'Une fois créée, votre plateforme reste « En attente de paiement ». Après envoi du justificatif, elle passe « En cours de vérification » jusqu’à validation finale par l’administration générale.'
-      : lang === 'en'
-      ? 'After creation, your platform remains "Pending Payment". Once you submit the payment receipt, it moves to "Under Review" until final approval unlocks your dashboard.'
-      : (settings.activationNoticeText || DEFAULT_ACTIVATION_NOTICE_TEXT);
+    lang === 'ar'
+      ? (settings.activationNoticeText || DEFAULT_ACTIVATION_NOTICE_TEXT)
+      : tr('إشعار التفعيل الافتراضي للمنصة');
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-900 via-indigo-950 to-slate-950 text-slate-100 flex flex-col justify-between py-8 px-4 font-sans" dir={dir}>
@@ -243,11 +241,10 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                 {!isWaitingActivation && <span className="text-[10px] font-bold bg-amber-200 px-2 py-0.5 rounded-full">{tr('الحالة الحالية')}</span>}
               </div>
               <p className="text-[11px] opacity-90">
-                {lang === 'fr'
-                  ? `En attente du paiement d’activation (${feeInfo.amount} ${feeInfo.currency}).`
-                  : lang === 'en'
-                  ? `Awaiting subscription payment (${feeInfo.amount} ${feeInfo.currency}).`
-                  : `بعد تأكيد إنشاء المنصة تبقى في انتظار تسديد الاشتراك (${feeInfo.amount} ${feeInfo.currency}).`}
+                {tr('بعد تأكيد إنشاء المنصة تبقى في انتظار تسديد الاشتراك ({amount} {currency}).', {
+                  amount: feeInfo.amount,
+                  currency: feeInfo.currency,
+                })}
               </p>
             </div>
 
@@ -266,11 +263,7 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                 {isWaitingActivation && <span className="text-[10px] font-bold bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full">{tr('الحالة الحالية')}</span>}
               </div>
               <p className="text-[11px] opacity-90">
-                {lang === 'fr'
-                  ? 'Après l’envoi du justificatif, votre paiement est vérifié par l’administration.'
-                  : lang === 'en'
-                  ? 'After submitting the receipt, our team verifies your payment for approval.'
-                  : 'بعد إرسال وصل الدفع تنتقل إلى مراجعة الوصل والتحقق من صحة الدفع وموافقة الإدارة العامة.'}
+                {tr('بعد إرسال وصل الدفع تنتقل إلى مراجعة الوصل والتحقق من صحة الدفع وموافقة الإدارة العامة.')}
               </p>
             </div>
 
@@ -369,7 +362,7 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
               
               <div>
                 <span className="text-xs font-bold text-indigo-700 block mb-1">
-                  {lang === 'fr' ? 'Frais d’activation officiels' : lang === 'en' ? 'Official Activation Fee' : 'رسوم تفعيل المنصة الرسمية'}
+                  {tr('رسوم تفعيل المنصة الرسمية')}
                 </span>
                 <div className="flex items-baseline gap-2">
                   <span className="text-3xl font-black text-indigo-900 tracking-tight font-mono">
@@ -380,11 +373,7 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
-                  {lang === 'fr'
-                    ? 'Frais d’activation uniques donnant accès à toutes les fonctionnalités intelligentes.'
-                    : lang === 'en'
-                    ? 'One-time activation payment unlocking all smart association features.'
-                    : 'دفعة تفعيل موحدة تمنحكم الاستفادة الكاملة من كافة خصائص ومميزات المنصة الذكية.'}
+                  {tr('دفعة تفعيل موحدة تمنحكم الاستفادة الكاملة من كافة خصائص ومميزات المنصة الذكية.')}
                 </p>
               </div>
 
@@ -446,10 +435,10 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                   </p>
                   <div className="pt-2 flex items-center justify-between text-[11px] opacity-80 border-t border-current/15 font-mono">
                     <span>
-                      {lang === 'fr' ? 'Réf :' : lang === 'en' ? 'Ref:' : 'رقم المعاملة:'} {latestPayment.transactionReference}
+                      {tr('رقم المعاملة:')} {latestPayment.transactionReference}
                     </span>
                     <span>
-                      {lang === 'fr' ? 'Date :' : lang === 'en' ? 'Submitted:' : 'تاريخ الإرسال:'} {formatDate(latestPayment.submittedAt)}
+                      {tr('تاريخ الإرسال:')} {formatDate(latestPayment.submittedAt)}
                     </span>
                   </div>
                 </div>
@@ -467,15 +456,11 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
                     </span>
                   </div>
                   <p className="text-xs leading-relaxed text-rose-800">
-                    {lang === 'fr'
-                      ? 'Impossible de vérifier le paiement soumis. Veuillez vérifier vos informations et soumettre à nouveau.'
-                      : lang === 'en'
-                      ? 'Could not verify the submitted payment. Please check your payment details and resubmit.'
-                      : 'تعذر التحقق من عملية الدفع المرسلة. يرجى مراجعة معلومات الدفع وإعادة تسديد الاشتراك لتفعيل المنصة.'}
+                    {tr('تعذر التحقق من عملية الدفع المرسلة. يرجى مراجعة معلومات الدفع وإعادة تسديد الاشتراك لتفعيل المنصة.')}
                   </p>
                   {latestPayment.rejectionReason && (
                     <p className="text-xs font-semibold text-rose-900 bg-rose-100/60 p-2.5 rounded-xl border border-rose-200">
-                      {lang === 'fr' ? 'Motif :' : lang === 'en' ? 'Reason:' : 'سبب الرفض من الإدارة:'} {latestPayment.rejectionReason}
+                      {tr('سبب الرفض من الإدارة:')} {latestPayment.rejectionReason}
                     </p>
                   )}
                 </div>

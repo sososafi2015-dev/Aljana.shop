@@ -212,9 +212,10 @@ class FirestoreSyncService {
         const docId = `${cleanTenant}_${act.id}`;
         keepDocIds.add(docId);
         const docRef = doc(col, docId);
+        const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...publicAct } = act as any;
         const payload = JSON.parse(
           JSON.stringify({
-            ...act,
+            ...publicAct,
             tenantId: cleanTenant,
             _updatedAt: new Date().toISOString(),
           })
@@ -252,8 +253,8 @@ class FirestoreSyncService {
       const snap = await getDocs(q);
       const items: ActivityItem[] = [];
       snap.forEach(d => {
-        const data = d.data() as ActivityItem;
-        items.push(data);
+        const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...publicData } = d.data() as any;
+        items.push(publicData as ActivityItem);
       });
       return items;
     } catch (err) {

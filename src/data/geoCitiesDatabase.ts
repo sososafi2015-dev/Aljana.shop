@@ -524,6 +524,26 @@ export const GEO_DATABASE: Record<string, CountryGeoData> = {
     ],
   },
 
+  SY: {
+    id: 'SY',
+    nameAr: 'سوريا',
+    nameEn: 'Syria',
+    nameFr: 'Syrie',
+    flag: '🇸🇾',
+    cities: [
+      { name: 'دمشق', nameFr: 'Damascus', region: 'محافظة دمشق', aliases: ['الشام', 'العاصمة', 'Damas'] },
+      { name: 'حلب', nameFr: 'Aleppo', region: 'محافظة حلب', aliases: ['الشهباء', 'Alep'] },
+      { name: 'حمص', nameFr: 'Homs', region: 'محافظة حمص' },
+      { name: 'اللاذقية', nameFr: 'Latakia', region: 'محافظة اللاذقية', aliases: ['Lattaquié'] },
+      { name: 'حماة', nameFr: 'Hama', region: 'محافظة حماة' },
+      { name: 'طرطوس', nameFr: 'Tartus', region: 'محافظة طرطوس' },
+      { name: 'دير الزور', nameFr: 'Deir ez-Zor', region: 'محافظة دير الزور' },
+      { name: 'درعا', nameFr: 'Daraa', region: 'محافظة درعا' },
+      { name: 'إدلب', nameFr: 'Idlib', region: 'محافظة إدلب' },
+      { name: 'السويداء', nameFr: 'As-Suwayda', region: 'محافظة السويداء' },
+    ],
+  },
+
   IQ: {
     id: 'IQ',
     nameAr: 'العراق',
@@ -886,6 +906,54 @@ export const GEO_DATABASE: Record<string, CountryGeoData> = {
       { name: 'هلسينغبورغ', nameFr: 'Helsingborg', region: 'Skåne län' },
       { name: 'يونشوبينغ', nameFr: 'Jönköping', region: 'Jönköpings län' },
       { name: 'لوند', nameFr: 'Lund', region: 'Skåne län' },
+    ],
+  },
+
+  PT: {
+    id: 'PT',
+    nameAr: 'البرتغال',
+    nameEn: 'Portugal',
+    nameFr: 'Portugal',
+    flag: '🇵🇹',
+    cities: [
+      { name: 'لشبونة', nameFr: 'Lisbon', region: 'Lisboa', aliases: ['Lisboa', 'Lisbonne', 'العاصمة'] },
+      { name: 'بورتو', nameFr: 'Porto', region: 'Norte' },
+      { name: 'كويمبرا', nameFr: 'Coimbra', region: 'Centro' },
+      { name: 'براغا', nameFr: 'Braga', region: 'Norte' },
+      { name: 'فارو', nameFr: 'Faro', region: 'Algarve' },
+      { name: 'فونشال', nameFr: 'Funchal', region: 'Madeira' },
+    ],
+  },
+
+  CN: {
+    id: 'CN',
+    nameAr: 'الصين',
+    nameEn: 'China',
+    nameFr: 'Chine',
+    flag: '🇨🇳',
+    cities: [
+      { name: 'بكين', nameFr: 'Beijing', region: 'Beijing', aliases: ['العاصمة', 'Pékin'] },
+      { name: 'شنغهاي', nameFr: 'Shanghai', region: 'Shanghai' },
+      { name: 'قوانغتشو', nameFr: 'Guangzhou', region: 'Guangdong' },
+      { name: 'شنتشن', nameFr: 'Shenzhen', region: 'Guangdong' },
+      { name: 'تشنغدو', nameFr: 'Chengdu', region: 'Sichuan' },
+      { name: 'هانغتشو', nameFr: 'Hangzhou', region: 'Zhejiang' },
+    ],
+  },
+
+  JP: {
+    id: 'JP',
+    nameAr: 'اليابان',
+    nameEn: 'Japan',
+    nameFr: 'Japon',
+    flag: '🇯🇵',
+    cities: [
+      { name: 'طوكيو', nameFr: 'Tokyo', region: 'Kantō', aliases: ['العاصمة'] },
+      { name: 'أوساكا', nameFr: 'Osaka', region: 'Kansai' },
+      { name: 'كيوتو', nameFr: 'Kyoto', region: 'Kansai' },
+      { name: 'يوكوهاما', nameFr: 'Yokohama', region: 'Kantō' },
+      { name: 'ناغويا', nameFr: 'Nagoya', region: 'Chūbu' },
+      { name: 'سابورو', nameFr: 'Sapporo', region: 'Hokkaido' },
     ],
   },
 };

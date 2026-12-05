@@ -18,10 +18,15 @@ import {
   applyCorsAndSecurityHeaders,
   sendSecureJson,
   resolveVerifiedCaller,
+  verifyTenantProofAccessCaller,
   validateSafeUploadedBuffer,
   resolveContainedPath,
   enforceRateLimit,
 } from './securityMiddleware';
+import {
+  getProtectedProofOwners,
+  registerProtectedProofFile,
+} from './proofAccessRegistry';
 
 function ensureImagesDir() {
   ensureStorageDirectories();
@@ -184,7 +189,10 @@ export async function handleImageApi(
       }
 
       const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
-      const filename = `img-${hash}${validation.ext}`;
+      const isProofCategory = category.trim().toLowerCase() === 'activity_proof';
+      const filename = isProofCategory
+        ? `activity_proof-${hash}${validation.ext}`
+        : `img-${hash}${validation.ext}`;
       const filePath = resolveContainedPath(IMAGES_DIR, filename);
       if (!filePath) {
         sendJson(res, 400, { success: false, error: 'اسم ملف غير صالح.' }, req);
@@ -198,6 +206,9 @@ export async function handleImageApi(
       }
 
       const imageUrl = `/api/images/${filename}`;
+      if (isProofCategory) {
+        registerProtectedProofFile(filename, tenantId);
+      }
 
       await persistFileToCloudFirestore(buffer, {
         filename,
@@ -277,13 +288,22 @@ export async function handleImageApi(
         return true;
       }
 
-      const permanentUrl = offloadBase64ToDisk(dataUrl, parsed.prefix || 'img');
+      const isProofCategory =
+        category.trim().toLowerCase() === 'activity_proof' ||
+        String(parsed.prefix || '').trim().toLowerCase() === 'activity_proof';
+      const permanentUrl = offloadBase64ToDisk(
+        dataUrl,
+        isProofCategory ? 'activity_proof' : parsed.prefix || 'img'
+      );
       if (!permanentUrl || permanentUrl.startsWith('data:')) {
         sendJson(res, 400, { success: false, error: 'تعذر معالجة وحفظ الملف المرفوع.' }, req);
         return true;
       }
 
       const filename = path.basename(permanentUrl.replace('/api/images/', ''));
+      if (isProofCategory) {
+        registerProtectedProofFile(filename, normalizeTenantId(rawTenant));
+      }
       const filePath = resolveContainedPath(IMAGES_DIR, filename);
       if (filePath && fs.existsSync(filePath)) {
         const buffer = fs.readFileSync(filePath);
@@ -344,6 +364,60 @@ export async function handleImageApi(
       return true;
     }
 
+    const proofProtection = getProtectedProofOwners(safeFilename);
+    if (proofProtection.isProtected) {
+      const caller = resolveVerifiedCaller(req);
+      if (!caller) {
+        sendJson(
+          res,
+          401,
+          {
+            success: false,
+            error: 'غير مصرح: معاينة وتحميل وثائق الإثبات مقتصر على المنخرطين الفعّالين وإدارة الجمعية فقط.',
+          },
+          req
+        );
+        return true;
+      }
+
+      let isAuthorized = false;
+      if (proofProtection.tenants.size > 0) {
+        for (const ownerTenant of proofProtection.tenants) {
+          if (verifyTenantProofAccessCaller(req, ownerTenant)) {
+            isAuthorized = true;
+            break;
+          }
+        }
+      } else {
+        let reqTenantRaw = (req.headers['x-tenant-id'] as string | undefined)?.trim();
+        if (!reqTenantRaw) {
+          try {
+            const parsedReqUrl = new URL(url, `http://${req.headers.host || 'localhost'}`);
+            reqTenantRaw = parsedReqUrl.searchParams.get('tenantId')?.trim() || undefined;
+          } catch {}
+        }
+        const fallbackTenant = reqTenantRaw
+          ? normalizeTenantId(reqTenantRaw)
+          : caller.tenantId && caller.tenantId !== '*'
+          ? caller.tenantId
+          : 'tenant_nour';
+        isAuthorized = Boolean(verifyTenantProofAccessCaller(req, fallbackTenant));
+      }
+
+      if (!isAuthorized) {
+        sendJson(
+          res,
+          403,
+          {
+            success: false,
+            error: 'ممنوع: لا تملك صلاحية الوصول إلى وثيقة الإثبات الخاصة بهذه الجمعية.',
+          },
+          req
+        );
+        return true;
+      }
+    }
+
     if (!fs.existsSync(filePath)) {
       const restored = await restoreFileFromCloudFirestore(safeFilename, IMAGES_DIR);
       if (!restored || !fs.existsSync(filePath)) {
@@ -360,7 +434,19 @@ export async function handleImageApi(
       applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
       res.setHeader('Content-Type', getMimeFromExt(ext));
       res.setHeader('Content-Length', stat.size);
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      if (proofProtection.isProtected) {
+        res.setHeader('Cache-Control', 'private, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        const parsedReqUrl = new URL(url, `http://${req.headers.host || 'localhost'}`);
+        if (
+          parsedReqUrl.searchParams.get('download') === '1' ||
+          parsedReqUrl.searchParams.get('download') === 'true'
+        ) {
+          res.setHeader('Content-Disposition', `attachment; filename="${safeFilename.replace(/"/g, '')}"`);
+        }
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      }
       fs.createReadStream(filePath).pipe(res);
       return true;
     } catch {

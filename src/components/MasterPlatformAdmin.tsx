@@ -85,6 +85,7 @@ import { apiLoginPlatformSubAdmin, apiLogPlatformAdminActivity } from '../api/pl
 import { getAllTenantPayments, getTenantsRequiringRenewal, syncPaymentsFromBackend } from '../paymentStorage';
 import { getCountryFlag, COUNTRIES_LIST } from './CreateAssociationWizardModal';
 import { getCitiesForCountry, isCityValidForCountry } from '../data/geoCitiesDatabase';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 interface MasterPlatformAdminProps {
   onBackToPortal: () => void;
@@ -974,6 +975,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5">
+            <LanguageSwitcher variant="dark" compact id="btn-master-admin-language-switcher" />
             {(isSuperAdmin || hasPermission('associations_manage')) && (
               <button
                 onClick={onOpenCreateWizard}

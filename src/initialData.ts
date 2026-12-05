@@ -1008,7 +1008,7 @@ export const initialUIElements: UIElementConfig[] = [
     descriptionEn: 'Control visibility of expense receipts and proof documents for non-members without deleting records.',
     category: 'home_sections',
     enabled: true,
-    visibleToNonMembers: true,
+    visibleToNonMembers: false,
     order: 3.2,
     iconName: 'FileText',
   },

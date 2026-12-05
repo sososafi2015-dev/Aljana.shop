@@ -10,6 +10,7 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', true);
   const port = Number(process.env.PORT) || 3000;
   const distPath = path.resolve(__dirname, 'dist');
   const indexHtmlPath = path.join(distPath, 'index.html');
@@ -24,7 +25,8 @@ async function startServer() {
     'www.syomax.com',
   ]);
 
-  // Automatic 301 redirect from legacy domains & www.syomax.com to https://syomax.com
+  // Automatic 301 redirect from legacy domains, www.syomax.com, and plain HTTP to https://syomax.com
+  // Exempts /.well-known/ (ACME SSL verification) and /api/ routes
   app.use((req, res, next) => {
     const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
       .split(',')[0]
@@ -32,18 +34,28 @@ async function startServer() {
       .toLowerCase()
       .replace(/:\d+$/, '');
 
-    if (
-      rawHost &&
-      rawHost !== CANONICAL_HOST &&
-      (LEGACY_REDIRECT_HOSTS.has(rawHost) || rawHost.endsWith('.ai.studio')) &&
-      !req.url.startsWith('/api/')
-    ) {
-      const targetUrl = `https://${CANONICAL_HOST}${req.originalUrl || '/'}`;
-      res.redirect(301, targetUrl);
-      return;
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+
+    const isAcmeChallenge = req.url.startsWith('/.well-known/');
+    const isApiRoute = req.url.startsWith('/api/');
+
+    if (!isAcmeChallenge && !isApiRoute && rawHost) {
+      const isLegacyOrWww =
+        LEGACY_REDIRECT_HOSTS.has(rawHost) || rawHost.endsWith('.ai.studio');
+      const isPlainHttpOnCanonical =
+        rawHost === CANONICAL_HOST && forwardedProto === 'http';
+
+      if (isLegacyOrWww || isPlainHttpOnCanonical) {
+        const targetUrl = `https://${CANONICAL_HOST}${req.originalUrl || '/'}`;
+        res.redirect(301, targetUrl);
+        return;
+      }
     }
 
-    const isApi = req.url.startsWith('/api/');
+    const isApi = isApiRoute;
     const isBinaryAsset = req.url.startsWith('/api/images/') || req.url.startsWith('/api/videos/stream/');
     applyCorsAndSecurityHeaders(req, res, { isApi, isBinaryAsset });
     if (req.method === 'OPTIONS') {

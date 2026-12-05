@@ -66,6 +66,7 @@ import {
 } from '../storage';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { isPaidCompletedContribution, resolveActualPaymentState } from '../utils/paymentStatus';
 
 interface CampaignsAdminManagerProps {
   campaigns: DonationCampaign[];
@@ -489,16 +490,11 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         );
         onContributionsUpdated(updatedContribs);
 
-        // Recalculate campaigns (excluding pending/unpaid/negative)
+        // Recalculate campaigns (strictly paid & completed only)
         const camp = campaigns.find((c) => c.id === contribToDelete.campaignId);
         if (camp) {
           const campContribs = updatedContribs.filter(
-            (c) =>
-              c.campaignId === camp.id &&
-              c.isFinancial &&
-              c.status !== 'pending' &&
-              c.status !== 'unpaid' &&
-              !c.isNegative
+            (c) => c.campaignId === camp.id && isPaidCompletedContribution(c)
           );
           const newCollected = campContribs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
           const rawPct = camp.targetAmount > 0 ? (newCollected / camp.targetAmount) * 100 : 0;
@@ -579,6 +575,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         const currentMemberContribs = getStoredContributions(targetTenant);
         const currentOps = getStoredOperations(targetTenant);
 
+        const isPaidNow = isPaidCompletedContribution(res.contribution);
+        const syncedStatus = res.contribution.status || (isPaidNow ? 'completed' : 'pending');
+        const syncedPaymentStatus = isPaidNow ? 'paid' : syncedStatus === 'unpaid' ? 'unpaid' : 'pending';
+
         let nextContribs = currentMemberContribs;
         if (!currentMemberContribs.some((c) => c.id === memberContribId || c.financialOperationId === newOpId)) {
           nextContribs = [
@@ -591,7 +591,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               date: res.contribution.date || new Date().toISOString().slice(0, 10),
               time: res.contribution.time || new Date().toTimeString().slice(0, 8),
               createdAt: res.contribution.createdAt || new Date().toISOString(),
-              status: 'pending',
+              status: syncedStatus as any,
+              isPaid: isPaidNow,
+              paymentStatus: syncedPaymentStatus as any,
               category: 'donation',
               paymentMethod: (res.contribution.paymentMethod as any) || 'cash',
               notes: `تبرع لحملة: ${res.contribution.campaignTitle}${res.contribution.notes ? ` - ${res.contribution.notes}` : ''}`,
@@ -621,6 +623,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               description: `مساهمة (${res.contribution.contributionTypeName || 'تبرع مالي'}) - طريقة الدفع: ${res.contribution.paymentMethod || 'نقداً'}`,
               amount: Number(res.contribution.amount) || 0,
               date: res.contribution.date || new Date().toISOString().slice(0, 10),
+              status: syncedStatus as any,
+              isPaid: isPaidNow,
+              paymentStatus: syncedPaymentStatus as any,
               addedBy: res.contribution.donorName || 'إدارة الجمعية',
               createdAt: res.contribution.createdAt || new Date().toISOString(),
               tenantId: targetTenant,
@@ -636,7 +641,12 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         console.warn('[CampaignsAdminManager] Sync to member contributions warning:', syncErr);
       }
 
-      addToast('success', 'تم تسجيل المساهمة يدوياً وتحديث الرصيد ونسبة الإنجاز بنجاح.');
+      addToast(
+        'success',
+        isPaidCompletedContribution(res.contribution)
+          ? 'تم تسجيل المساهمة المدفوعة يدوياً وتحديث الرصيد ونسبة الإنجاز بنجاح.'
+          : 'تم تسجيل المساهمة يدوياً بحالة «قيد المراجعة» (ولن تُحتسب في الرصيد إلا بعد تأكيد الدفع).'
+      );
       setIsManualContributionOpen(false);
     } else {
       addToast('error', res.error || 'فشل تسجيل المساهمة.');
@@ -645,19 +655,31 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
   // Export Contributions CSV
   const handleExportCSV = () => {
-    const headers = ['رقم الوصل', 'الحملة', 'المتبرع', 'الهاتف', 'نوع المساهمة', `المبلغ (${currLabel})`, 'طريقة الدفع', 'التاريخ', 'الوقت', 'ملاحظات'];
-    const rows = contributions.map((c) => [
-      `"${c.id}"`,
-      `"${c.campaignTitle.replace(/"/g, '""')}"`,
-      `"${c.donorName.replace(/"/g, '""')}"`,
-      `"${c.donorPhone || ''}"`,
-      `"${c.contributionTypeName}"`,
-      `"${c.amount}"`,
-      `"${c.paymentMethod === 'bank_transfer' ? 'تحويل بنكي' : c.paymentMethod === 'cash' ? 'نقداً' : 'شيك'}"`,
-      `"${c.date}"`,
-      `"${c.time || ''}"`,
-      `"${(c.notes || '').replace(/"/g, '""')}"`,
-    ]);
+    const headers = ['رقم الوصل', 'الحملة', 'المتبرع', 'الهاتف', 'نوع المساهمة', `المبلغ (${currLabel})`, 'الحالة', 'طريقة الدفع', 'التاريخ', 'الوقت', 'ملاحظات'];
+    const rows = contributions.map((c) => {
+      const st = resolveActualPaymentState(c as any);
+      const stLabel =
+        st === 'completed'
+          ? 'مكتملة ومدفوعة'
+          : st === 'unpaid'
+          ? 'لم يتم الدفع'
+          : st === 'rejected'
+          ? 'ملغاة'
+          : 'قيد المراجعة';
+      return [
+        `"${c.id}"`,
+        `"${c.campaignTitle.replace(/"/g, '""')}"`,
+        `"${c.donorName.replace(/"/g, '""')}"`,
+        `"${c.donorPhone || ''}"`,
+        `"${c.contributionTypeName}"`,
+        `"${st === 'unpaid' || st === 'rejected' ? `-${Math.abs(Number(c.amount) || 0)}` : `+${Math.abs(Number(c.amount) || 0)}`}"`,
+        `"${stLabel}"`,
+        `"${c.paymentMethod === 'bank_transfer' ? 'تحويل بنكي' : c.paymentMethod === 'cash' ? 'نقداً' : 'شيك'}"`,
+        `"${c.date}"`,
+        `"${c.time || ''}"`,
+        `"${(c.notes || '').replace(/"/g, '""')}"`,
+      ];
+    });
 
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -702,9 +724,19 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
     return true;
   });
 
-  // Calculate totals
+  // Calculate totals strictly from actually paid & completed contributions
   const totalTargetAll = campaigns.reduce((sum, c) => sum + c.targetAmount, 0);
-  const totalCollectedAll = campaigns.reduce((sum, c) => sum + c.collectedAmount, 0);
+  const completedContributionsList = contributions.filter((c) => isPaidCompletedContribution(c as any));
+  const totalCollectedAll = campaigns.reduce((sum, camp) => {
+    const hasCampContribs = contributions.some((c) => c && c.campaignId === camp.id);
+    if (hasCampContribs) {
+      const paidForCamp = completedContributionsList
+        .filter((c) => c.campaignId === camp.id)
+        .reduce((s, c) => s + (Number(c.amount) || 0), 0);
+      return sum + paidForCamp;
+    }
+    return sum + (Number(camp.collectedAmount) || 0);
+  }, 0);
   const overallProgress = totalTargetAll > 0 ? Math.round((totalCollectedAll / totalTargetAll) * 1000) / 10 : 0;
 
   return (
@@ -766,7 +798,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             </div>
           </div>
           <div className="bg-emerald-900/40 backdrop-blur-sm rounded-2xl p-3 border border-emerald-500/30">
-            <span className="text-xs text-emerald-200 block">إجمالي التبرعات المحصلة</span>
+            <span className="text-xs text-emerald-200 block">إجمالي التبرعات المحصلة فعلياً</span>
             <div className="mt-1">
               <SmartAmount
                 amount={totalCollectedAll}
@@ -778,9 +810,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             </div>
           </div>
           <div className="bg-emerald-900/40 backdrop-blur-sm rounded-2xl p-3 border border-emerald-500/30">
-            <span className="text-xs text-emerald-200 block">عدد المساهمات المسجلة</span>
+            <span className="text-xs text-emerald-200 block">المساهمات المعتمدة والمكتملة</span>
             <span className="text-lg sm:text-2xl font-bold text-emerald-100 mt-1 block">
-              {contributions.length} مساهمة
+              {completedContributionsList.length} / {contributions.length} مساهمة
             </span>
           </div>
         </div>
@@ -1288,15 +1320,26 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                             </span>
                           </td>
                           <td className="p-3.5">
-                            {c.isFinancial ? (
-                              <SmartAmount
-                                amount={c.amount}
-                                baseCurrencyCode={assocCurrency.code}
-                                layout="stacked"
-                                primaryClassName="font-bold text-emerald-600 dark:text-emerald-400 text-base"
-                                secondaryClassName="text-[10px] text-slate-500 font-semibold block"
-                              />
-                            ) : (
+                            {c.isFinancial ? (() => {
+                              const rowState = resolveActualPaymentState(c as any);
+                              const isNeg = rowState === 'unpaid' || rowState === 'rejected';
+                              return (
+                                <SmartAmount
+                                  amount={Math.abs(Number(c.amount) || 0)}
+                                  baseCurrencyCode={assocCurrency.code}
+                                  sign={isNeg ? '-' : '+'}
+                                  layout="stacked"
+                                  primaryClassName={`font-bold text-base ${
+                                    rowState === 'completed'
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : isNeg
+                                      ? 'text-rose-600 dark:text-rose-400'
+                                      : 'text-amber-600 dark:text-amber-400'
+                                  }`}
+                                  secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                                />
+                              );
+                            })() : (
                               <span className="text-slate-400 text-xs">مساهمة عينية / تطوعية</span>
                             )}
                           </td>
@@ -1327,21 +1370,28 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                             {c.time && <div className="text-[10px] text-slate-400">{c.time}</div>}
                           </td>
                           <td className="p-3.5 text-xs whitespace-nowrap">
-                            <span
-                              className={`px-2 py-0.5 rounded-md font-bold text-xs ${
-                                c.status === 'pending'
-                                  ? 'bg-amber-50 text-amber-800 border border-amber-300'
-                                  : c.status === 'unpaid'
-                                  ? 'bg-rose-50 text-rose-800 border border-rose-300'
-                                  : 'bg-emerald-50 text-emerald-800 border border-emerald-300'
-                              }`}
-                            >
-                              {c.status === 'pending'
-                                ? '⏳ قيد المراجعة'
-                                : c.status === 'unpaid'
-                                ? '🔴 لم يتم الدفع'
-                                : '🟢 مكتملة'}
-                            </span>
+                            {(() => {
+                              const rowState = resolveActualPaymentState(c as any);
+                              return (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md font-bold text-xs ${
+                                    rowState === 'pending'
+                                      ? 'bg-amber-50 text-amber-800 border border-amber-300'
+                                      : rowState === 'unpaid' || rowState === 'rejected'
+                                      ? 'bg-rose-50 text-rose-800 border border-rose-300'
+                                      : 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                                  }`}
+                                >
+                                  {rowState === 'pending'
+                                    ? '⏳ قيد المراجعة'
+                                    : rowState === 'unpaid'
+                                    ? '🔴 لم يتم الدفع'
+                                    : rowState === 'rejected'
+                                    ? '❌ ملغاة'
+                                    : '🟢 مكتملة'}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="p-3.5 text-xs max-w-xs truncate text-slate-500" title={c.notes}>
                             {c.notes || '-'}

@@ -27,6 +27,7 @@ import type {
 } from '../types';
 import { firestoreSyncService } from '../services/firestoreSyncService';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { isPaidCompletedContribution } from '../utils/paymentStatus';
 
 function normalizeCampaignTenant(tenantId?: string | null): string {
   const raw = (tenantId || '').trim();
@@ -493,7 +494,7 @@ export async function apiFetchContributions(params?: {
   }
 
   const totalAmount = local
-    .filter((c) => c.isFinancial)
+    .filter((c) => isPaidCompletedContribution(c))
     .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
 
   return {

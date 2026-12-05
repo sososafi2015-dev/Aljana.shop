@@ -39,7 +39,10 @@
       "createdAt": "2026-10-28T10:11:28.258Z",
       "tenantId": "tenant_1793118307992_urt8",
       "associationId": "tenant_1793118307992_urt8",
-      "balanceAfter": 1000
+      "balanceAfter": 1000,
+      "status": "completed",
+      "isPaid": true,
+      "paymentStatus": "paid"
     }
   ],
   "registrationFields": [

@@ -5,6 +5,7 @@ import type { ActivityItem } from '../types';
 import { initialActivities } from '../initialData';
 import {
   DATA_DIR,
+  IMAGES_DIR,
   ensureStorageDirectories,
   normalizeTenantId,
   offloadBase64ToDisk,
@@ -20,15 +21,23 @@ import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
   awaitPendingOffloadBackups,
+  restoreFileFromCloudFirestore,
 } from './firebaseServerStorage';
 import {
   applyCorsAndSecurityHeaders,
   sendSecureJson,
   resolveVerifiedCaller,
+  verifyTenantProofAccessCaller,
+  requireTenantMemberOrAdmin,
   requireTenantAdmin,
+  resolveContainedPath,
   stripSecretsDeep,
   validateSafeUploadedBuffer,
 } from './securityMiddleware';
+import {
+  extractImageFilenameFromUrl,
+  registerProtectedProofFile,
+} from './proofAccessRegistry';
 
 const activitiesCloudReconcileCache = new Map<string, number>();
 const ACTIVITIES_RECONCILE_TTL_MS = 2000;
@@ -50,7 +59,7 @@ function getTenantActivitiesFile(tenantId?: string | null): string {
   return path.join(DATA_DIR, `activities_database_${cleanTenant}.json`);
 }
 
-function sanitizeActivityMedia(activity: ActivityItem): ActivityItem {
+function sanitizeActivityMedia(activity: ActivityItem, tenantId?: string): ActivityItem {
   if (!activity || typeof activity !== 'object') return activity;
   const clone: ActivityItem = offloadEmbeddedMediaDeep({ ...activity }, 'activity');
 
@@ -71,6 +80,14 @@ function sanitizeActivityMedia(activity: ActivityItem): ActivityItem {
       url: offloadBase64ToDisk(clone.proofAttachment.url, 'activity_proof'),
     };
   }
+  if (tenantId) {
+    if (typeof clone.proofDocumentUrl === 'string' && clone.proofDocumentUrl.includes('/api/images/')) {
+      registerProtectedProofFile(clone.proofDocumentUrl, tenantId);
+    }
+    if (clone.proofAttachment?.url && clone.proofAttachment.url.includes('/api/images/')) {
+      registerProtectedProofFile(clone.proofAttachment.url, tenantId);
+    }
+  }
   if (clone.videoMetadata && typeof clone.videoMetadata.thumbnailUrl === 'string' && clone.videoMetadata.thumbnailUrl.startsWith('data:')) {
     clone.videoMetadata = {
       ...clone.videoMetadata,
@@ -79,6 +96,39 @@ function sanitizeActivityMedia(activity: ActivityItem): ActivityItem {
   }
   clone.isActive = activity.isActive !== false && (activity as any).isActive !== 'false';
   return clone;
+}
+
+function redactActivityProof(activity: ActivityItem): ActivityItem {
+  if (!activity || typeof activity !== 'object') return activity;
+  const { proofDocumentUrl: _proofDocumentUrl, proofAttachment: _proofAttachment, ...rest } = activity as any;
+  return rest as ActivityItem;
+}
+
+const PROOF_FORBIDDEN_EXT_REGEX = /\.(svg|svgz|html?|xhtml|xml|js|mjs|cjs|php\d?|phtml|exe|sh)$/i;
+
+function getProofMimeFromExt(ext: string, fallbackType?: string): string {
+  const e = ext.toLowerCase();
+  if (e === '.png') return 'image/png';
+  if (e === '.webp') return 'image/webp';
+  if (e === '.gif') return 'image/gif';
+  if (e === '.pdf') return 'application/pdf';
+  if (e === '.docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (e === '.doc') return 'application/msword';
+  if (e === '.jpg' || e === '.jpeg') return 'image/jpeg';
+  if (fallbackType && /^(image|application)\//.test(fallbackType)) {
+    return fallbackType.split(';')[0].trim();
+  }
+  return 'application/octet-stream';
+}
+
+function buildSafeContentDisposition(disposition: 'inline' | 'attachment', rawFileName: string, fallbackExt: string): string {
+  const cleaned = path
+    .basename(String(rawFileName || ''))
+    .replace(/[\r\n"\\/;]/g, '_')
+    .trim();
+  const baseName = cleaned || `proof-document${fallbackExt || ''}`;
+  const asciiFallback = baseName.replace(/[^\x20-\x7E]/g, '_') || `proof-document${fallbackExt || ''}`;
+  return `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(baseName)}`;
 }
 
 export function getMasterActivitiesOnServer(): {
@@ -92,7 +142,7 @@ export function getMasterActivitiesOnServer(): {
     const parsed = readJsonFileSync<ActivitiesDatabase | null>(masterFile, () => null);
     if (parsed && Array.isArray(parsed.activities) && parsed.activities.length > 0) {
       return {
-        activities: parsed.activities.map(sanitizeActivityMedia),
+        activities: parsed.activities.map((a) => sanitizeActivityMedia(a, 'tenant_nour')),
         referenceVersionId: parsed.referenceVersionId || 'v1.0.0',
         referencePublishedAt: parsed.referencePublishedAt || new Date().toISOString(),
         referencePublishedBy: parsed.referencePublishedBy || 'إدارة جمعية النور للتنمية والتضامن (النموذج المعتمد)',
@@ -157,7 +207,7 @@ export function loadActivitiesDatabase(tenantId?: string | null): ActivitiesData
       }
 
       return {
-        activities: parsed.activities.map(sanitizeActivityMedia),
+        activities: parsed.activities.map((a) => sanitizeActivityMedia(a, cleanTenant)),
         referenceVersionId: parsed.referenceVersionId || 'v1.0.0',
         referencePublishedAt: parsed.referencePublishedAt || new Date().toISOString(),
         referencePublishedBy: parsed.referencePublishedBy || 'إدارة جمعية النور للتنمية والتضامن',
@@ -199,7 +249,7 @@ export function saveActivitiesDatabase(
   const cleanTenant = normalizeTenantId(tenantId);
   const dbFile = getTenantActivitiesFile(cleanTenant);
   const sanitizedActivities = Array.isArray(db.activities)
-    ? db.activities.map((a) => sanitizeActivityMedia(a))
+    ? db.activities.map((a) => sanitizeActivityMedia(a, cleanTenant))
     : [];
   const cleanDb: ActivitiesDatabase = {
     ...db,
@@ -212,11 +262,17 @@ export function saveActivitiesDatabase(
     activitiesCloudReconcileCache.set(cleanTenant, Date.now());
   }
 
-  // Mirror activities (including galleryImages & deletions) permanently to Cloud Firestore
+  // Mirror activities (including galleryImages & deletions) permanently to Cloud Firestore without restricted proof documents
   if (syncFirestore) {
-    syncTenantCollectionToFirebaseServer('activities', cleanTenant, sanitizedActivities, [], {
-      reconcileDeletions,
-    }).catch(() => {});
+    syncTenantCollectionToFirebaseServer(
+      'activities',
+      cleanTenant,
+      sanitizedActivities.map(redactActivityProof),
+      [],
+      {
+        reconcileDeletions,
+      }
+    ).catch(() => {});
     saveDocToFirebaseServer('settings', `${cleanTenant}_activities_meta`, {
       tenantId: cleanTenant,
       lastUpdated: cleanDb.lastUpdated,
@@ -236,7 +292,7 @@ async function persistActivitiesDatabaseAndCloud(
   const nowIso = db.lastUpdated && db.lastUpdated !== COLD_SEED_EPOCH ? db.lastUpdated : new Date().toISOString();
   const sanitizedActivities = Array.isArray(db.activities)
     ? db.activities.map((a) => ({
-        ...sanitizeActivityMedia(a),
+        ...sanitizeActivityMedia(a, cleanTenant),
         tenantId: cleanTenant,
         associationId: cleanTenant,
       }))
@@ -252,9 +308,15 @@ async function persistActivitiesDatabaseAndCloud(
 
   await Promise.all([
     awaitPendingOffloadBackups(),
-    syncTenantCollectionToFirebaseServer('activities', cleanTenant, sanitizedActivities, removedIds, {
-      reconcileDeletions,
-    }),
+    syncTenantCollectionToFirebaseServer(
+      'activities',
+      cleanTenant,
+      sanitizedActivities.map(redactActivityProof),
+      removedIds,
+      {
+        reconcileDeletions,
+      }
+    ),
     saveDocToFirebaseServer('settings', `${cleanTenant}_activities_meta`, {
       tenantId: cleanTenant,
       lastUpdated: nowIso,
@@ -301,9 +363,29 @@ async function reconcileActivitiesFromCloudFirestore(
     const hasAuthoritativeMeta = Boolean(cloudMeta && (cloudMeta._updatedAt || cloudMeta.lastUpdated));
 
     if ((hasCloudActivities || hasAuthoritativeMeta) && (isColdLocal || maxCloudTs > localTs)) {
+      const localProofMap = new Map<
+        string,
+        { proofDocumentUrl?: string; proofAttachment?: ActivityItem['proofAttachment'] }
+      >();
+      for (const localAct of localDb.activities || []) {
+        if (localAct?.id) {
+          localProofMap.set(localAct.id, {
+            proofDocumentUrl: localAct.proofDocumentUrl,
+            proofAttachment: localAct.proofAttachment,
+          });
+        }
+      }
       const cleaned = (cloudActivities || [])
         .filter((a) => a && a.id)
-        .map((a) => sanitizeActivityMedia(a))
+        .map((a) => {
+          const localProof = localProofMap.get(a.id);
+          const merged: ActivityItem = {
+            ...a,
+            proofDocumentUrl: a.proofDocumentUrl || localProof?.proofDocumentUrl,
+            proofAttachment: a.proofAttachment || localProof?.proofAttachment,
+          };
+          return sanitizeActivityMedia(merged, cleanTenant);
+        })
         .sort((a, b) => new Date(b.date || (b as any).createdAt || 0).getTime() - new Date(a.date || (a as any).createdAt || 0).getTime());
       const reconciledDb: ActivitiesDatabase = {
         ...localDb,
@@ -366,16 +448,21 @@ export async function handleActivitiesApi(
 
   const forceCloud = parsedUrl.searchParams.get('force') === 'true';
 
-  // 1. GET /api/activities (Public showcase for association portal)
+  // 1. GET /api/activities (Public showcase for association portal; proof documents redacted for non-authorized callers)
   if (req.method === 'GET' && cleanPath === '/api/activities') {
     const db = await reconcileActivitiesFromCloudFirestore(tenantId, forceCloud);
+    const verifiedViewer = verifyTenantProofAccessCaller(req, tenantId);
+    const activitiesPayload = verifiedViewer
+      ? db.activities
+      : db.activities.map(redactActivityProof);
     sendJson(
       res,
       200,
       {
         success: true,
         tenantId,
-        activities: db.activities,
+        activities: activitiesPayload,
+        proofAccessGranted: Boolean(verifiedViewer),
         referenceVersionId: db.referenceVersionId,
         referencePublishedAt: db.referencePublishedAt,
         referencePublishedBy: db.referencePublishedBy,
@@ -383,6 +470,123 @@ export async function handleActivitiesApi(
       },
       req
     );
+    return true;
+  }
+
+  // 1b. GET /api/activities/:id/proof (Restricted proof document preview/download for active members & authorized admins only)
+  const proofPathMatch = cleanPath.match(/^\/api\/activities\/([^/]+)\/proof$/);
+  if (req.method === 'GET' && proofPathMatch) {
+    const caller = requireTenantMemberOrAdmin(req, res, tenantId);
+    if (!caller) return true;
+
+    const activityId = decodeURIComponent(proofPathMatch[1]);
+    const db = await reconcileActivitiesFromCloudFirestore(tenantId, forceCloud);
+    const act = db.activities.find((a) => a && a.id === activityId);
+    if (!act) {
+      sendJson(res, 404, { success: false, error: 'النشاط غير موجود.' }, req);
+      return true;
+    }
+
+    const proofUrl = String(act.proofAttachment?.url || act.proofDocumentUrl || '').trim();
+    if (!proofUrl) {
+      sendJson(res, 404, { success: false, error: 'لا توجد وثيقة إثبات مرفقة لهذا النشاط.' }, req);
+      return true;
+    }
+
+    const wantsDownload =
+      parsedUrl.searchParams.get('download') === '1' ||
+      parsedUrl.searchParams.get('download') === 'true';
+    const disposition: 'inline' | 'attachment' = wantsDownload ? 'attachment' : 'inline';
+    const attachmentName = String(act.proofAttachment?.name || '').trim();
+
+    const localFilename = extractImageFilenameFromUrl(proofUrl);
+    if (localFilename) {
+      const filePath = resolveContainedPath(IMAGES_DIR, localFilename);
+      if (!filePath) {
+        sendJson(res, 400, { success: false, error: 'مسار الوثيقة غير صالح.' }, req);
+        return true;
+      }
+      const safeFilename = path.basename(filePath);
+      if (PROOF_FORBIDDEN_EXT_REGEX.test(safeFilename)) {
+        sendJson(res, 403, { success: false, error: 'نوع الملف غير مسموح به.' }, req);
+        return true;
+      }
+
+      if (!fs.existsSync(filePath)) {
+        const restored = await restoreFileFromCloudFirestore(safeFilename, IMAGES_DIR);
+        if (!restored || !fs.existsSync(filePath)) {
+          sendJson(res, 404, { success: false, error: 'تعذر العثور على ملف وثيقة الإثبات على الخادم.' }, req);
+          return true;
+        }
+      }
+
+      try {
+        const stat = fs.statSync(filePath);
+        const ext = path.extname(safeFilename);
+        const mime = getProofMimeFromExt(ext, act.proofAttachment?.type);
+        res.statusCode = 200;
+        applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Content-Length', stat.size);
+        res.setHeader('Cache-Control', 'private, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader(
+          'Content-Disposition',
+          buildSafeContentDisposition(disposition, attachmentName || safeFilename, ext)
+        );
+        fs.createReadStream(filePath).pipe(res);
+        return true;
+      } catch {
+        sendJson(res, 500, { success: false, error: 'تعذر قراءة ملف وثيقة الإثبات.' }, req);
+        return true;
+      }
+    }
+
+    if (proofUrl.startsWith('data:')) {
+      const commaIdx = proofUrl.indexOf(',');
+      const header = commaIdx !== -1 ? proofUrl.slice(0, commaIdx) : '';
+      const b64 = commaIdx !== -1 ? proofUrl.slice(commaIdx + 1) : '';
+      const mimeMatch = header.match(/^data:([^;]+);base64$/i);
+      if (!mimeMatch || !b64) {
+        sendJson(res, 400, { success: false, error: 'صيغة وثيقة الإثبات غير صالحة.' }, req);
+        return true;
+      }
+      const buffer = Buffer.from(b64, 'base64');
+      const check = validateSafeUploadedBuffer(buffer, mimeMatch[1], attachmentName, { allowVideo: false });
+      if (!check.ok || !check.mime) {
+        sendJson(res, 400, { success: false, error: check.error || 'ملف وثيقة الإثبات غير آمن.' }, req);
+        return true;
+      }
+      res.statusCode = 200;
+      applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
+      res.setHeader('Content-Type', check.mime);
+      res.setHeader('Content-Length', buffer.length);
+      res.setHeader('Cache-Control', 'private, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader(
+        'Content-Disposition',
+        buildSafeContentDisposition(disposition, attachmentName, check.ext || '')
+      );
+      res.end(buffer);
+      return true;
+    }
+
+    if (proofUrl.startsWith('https://') || proofUrl.startsWith('http://')) {
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          externalUrl: proofUrl,
+          fileName: attachmentName || 'proof-document',
+          mimeType: act.proofAttachment?.type || '',
+        },
+        req
+      );
+      return true;
+    }
+
+    sendJson(res, 404, { success: false, error: 'رابط وثيقة الإثبات غير مدعوم.' }, req);
     return true;
   }
 
@@ -422,7 +626,7 @@ export async function handleActivitiesApi(
         }
 
         const nowIso = new Date().toISOString();
-        const incomingAct = sanitizeActivityMedia({ ...body.activity, updatedAt: nowIso } as ActivityItem);
+        const incomingAct = sanitizeActivityMedia({ ...body.activity, updatedAt: nowIso } as ActivityItem, targetTenant);
         if (!incomingAct.id) {
           incomingAct.id = `act-${Date.now()}`;
         }
@@ -457,7 +661,7 @@ export async function handleActivitiesApi(
 
       const nowIso = new Date().toISOString();
       targetDb.activities = body.activities.map((a: ActivityItem) =>
-        sanitizeActivityMedia({ ...a, updatedAt: (a as any)?.updatedAt || nowIso } as ActivityItem)
+        sanitizeActivityMedia({ ...a, updatedAt: (a as any)?.updatedAt || nowIso } as ActivityItem, targetTenant)
       );
       targetDb.lastUpdated = nowIso;
       if (body.referenceVersionId) {
@@ -500,7 +704,7 @@ export async function handleActivitiesApi(
       const body = await readLargeJsonBody(req);
       const masterDb = await reconcileActivitiesFromCloudFirestore('tenant_nour', true);
       if (Array.isArray(body.activities)) {
-        masterDb.activities = body.activities.map((a: ActivityItem) => sanitizeActivityMedia(a));
+        masterDb.activities = body.activities.map((a: ActivityItem) => sanitizeActivityMedia(a, 'tenant_nour'));
       }
       const nextNum =
         (parseInt((masterDb.referenceVersionId || 'v1.0.0').replace(/[^0-9]/g, ''), 10) || 100) + 1;

@@ -117,7 +117,7 @@ const APP_CSP_DIRECTIVES = [
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: https:",
-  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.cloudfunctions.net wss://*.firebaseio.com https://api-m.paypal.com https://api-m.sandbox.paypal.com https://www.paypal.com https://www.sandbox.paypal.com https://dns.google https://cloudflare-dns.com https://ipapi.co https://api.exchangerate-api.com https://open.er-api.com",
+  "connect-src 'self' https://*.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com https://*.cloudfunctions.net wss://*.firebaseio.com https://api-m.paypal.com https://api-m.sandbox.paypal.com https://www.paypal.com https://www.sandbox.paypal.com https://dns.google https://cloudflare-dns.com https://ipapi.co https://api.exchangerate-api.com https://open.er-api.com",
   "frame-src 'self' https://www.paypal.com https://www.sandbox.paypal.com https://www.youtube.com https://player.vimeo.com https://*.firebaseapp.com",
 ].join('; ');
 
@@ -468,6 +468,38 @@ export function requireTenantAdmin(
   return null;
 }
 
+export function verifyTenantProofAccessCaller(
+  req: IncomingMessage,
+  targetTenantId?: string
+): VerifiedCaller | null {
+  const caller = resolveVerifiedCaller(req);
+  if (!caller) return null;
+
+  if (caller.role === 'master_super_admin') return caller;
+  if (
+    caller.role === 'platform_sub_admin' &&
+    Boolean(
+      caller.platformPermissions?.associations_view ||
+        caller.platformPermissions?.associations_manage ||
+        caller.platformPermissions?.content_manage
+    )
+  ) {
+    return caller;
+  }
+
+  const cleanTarget = String(targetTenantId || '').trim();
+  if (!cleanTarget) return null;
+
+  if (
+    (caller.role === 'admin' || caller.role === 'sub_admin' || caller.role === 'member') &&
+    caller.tenantId === cleanTarget
+  ) {
+    return caller;
+  }
+
+  return null;
+}
+
 export function requireTenantMemberOrAdmin(
   req: IncomingMessage,
   res: ServerResponse,
@@ -483,17 +515,9 @@ export function requireTenantMemberOrAdmin(
     return null;
   }
 
-  if (caller.role === 'master_super_admin') return caller;
-  if (caller.role === 'platform_sub_admin' && caller.platformPermissions?.associations_view) {
-    return caller;
-  }
-
-  const cleanTarget = String(targetTenantId || '').trim();
-  if (
-    (caller.role === 'admin' || caller.role === 'sub_admin' || caller.role === 'member') &&
-    caller.tenantId === cleanTarget
-  ) {
-    return caller;
+  const authorized = verifyTenantProofAccessCaller(req, targetTenantId);
+  if (authorized) {
+    return authorized;
   }
 
   sendSecureJson(req, res, 403, {

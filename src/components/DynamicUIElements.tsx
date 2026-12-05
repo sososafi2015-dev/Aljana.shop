@@ -34,6 +34,7 @@ import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
 import { getLocalizedCityName, getLocalizedText } from '../utils/languageEngine';
+import { isPaidIncomeOperation, isApprovedExpenseOperation } from '../utils/paymentStatus';
 
 interface DynamicUIElementsProps {
   category?: string;
@@ -358,7 +359,9 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
         }
 
         if (el.id === 'recent_operations_preview') {
-          const recentOps = operations.slice(0, 3);
+          const recentOps = (operations || [])
+            .filter((op) => isPaidIncomeOperation(op) || isApprovedExpenseOperation(op))
+            .slice(0, 3);
           return (
             <div key={el.id} className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
               <div className="flex items-center justify-between">

@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { X, Printer, CheckCircle2, Building2, Phone, Mail, FileCheck, Shield, QrCode, UserCheck } from 'lucide-react';
+import { X, Printer, CheckCircle2, Clock, XCircle, Building2, Phone, Mail, FileCheck, Shield, QrCode, UserCheck } from 'lucide-react';
 import { Member, FinancialOperation, AssociationSettings, Language, MemberCardSettings, MemberCardField, MemberContribution } from '../types';
 import { translations } from '../translations';
 import { initialMemberCardSettings } from '../initialData';
@@ -15,6 +15,12 @@ import {
   getLocalizedText,
   formatLocalizedDate,
 } from '../utils/languageEngine';
+import {
+  isPaidCompletedContribution,
+  isPaidIncomeOperation,
+  isApprovedExpenseOperation,
+  resolveActualPaymentState,
+} from '../utils/paymentStatus';
 
 interface ReceiptModalProps {
   isOpen: boolean;
@@ -63,11 +69,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     window.print();
   };
 
-  const fallbackOps = calculateFinancials(operations);
+  const fallbackPaidIncomes = (operations || [])
+    .filter((op) => isPaidIncomeOperation(op))
+    .reduce((sum, op) => sum + Math.abs(Number(op.amount) || 0), 0);
   const fallbackExpenses = calculateApprovedExpenses(operations);
-  const totalIncomes = unifiedFinancials ? unifiedFinancials.totalIncomes : fallbackOps.totalIncomes;
+  const totalIncomes = unifiedFinancials ? unifiedFinancials.totalIncomes : fallbackPaidIncomes;
   const totalExpenses = unifiedFinancials ? unifiedFinancials.totalExpenses : fallbackExpenses.totalApprovedExpenses;
-  const balance = unifiedFinancials ? unifiedFinancials.currentBalance : fallbackOps.currentBalance;
+  const balance = unifiedFinancials ? unifiedFinancials.currentBalance : totalIncomes - totalExpenses;
 
   // Theme styling helpers
   const getThemeClasses = (theme?: string) => {
@@ -138,23 +146,21 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   const themeStyle = getThemeClasses(cardSettings.cardTheme);
 
-  // Helper to compute member's total completed contributions (confirmed/paid)
+  // Helper to compute member's total completed & actually paid contributions
   const getMemberTotalPaidContributions = (m: Member) => {
-    const memberPaidContribs = contributions.filter((c) => {
-      const isMember =
+    const memberContribsAll = contributions.filter(
+      (c) =>
         c.memberId === m.id ||
         (c.memberCode && c.memberCode === m.memberCode) ||
-        (c.memberName && c.memberName.trim().toLowerCase() === m.fullName.trim().toLowerCase());
-      
-      const isPaid = c.status === 'completed' || !c.status;
-      return isMember && isPaid;
-    });
+        (c.memberName && c.memberName.trim().toLowerCase() === m.fullName.trim().toLowerCase())
+    );
+    const memberPaidContribs = memberContribsAll.filter((c) => isPaidCompletedContribution(c));
 
     if (memberPaidContribs.length > 0) {
       return memberPaidContribs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
     }
 
-    return Number(m.annualFee) || 0;
+    return 0;
   };
 
   // Field value resolver
@@ -192,14 +198,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         const localizedStatic = getLocalizedText(field as any, 'staticContent', lang);
         return localizedStatic === field.staticContentAr ? tr(field.staticContentAr, lang) : localizedStatic;
       }
-      if (t.transparencyPledge) return t.transparencyPledge;
-      if (lang === 'fr') {
-        return `La direction de ${assocName} atteste que toutes les cotisations et contributions des membres sont enregistrées et vérifiées dans le registre financier public avec une transparence totale pour soutenir les actions caritatives et les projets de développement.`;
-      }
-      if (lang === 'en') {
-        return `The management of ${assocName} confirms that all member contributions and subscriptions are recorded and verified in the public financial ledger with full transparency to support charitable actions and development projects.`;
-      }
-      return `تؤكد إدارة ${assocName} أن جميع مساهمات واشتراكات المنخرطين مسجلة وموثقة في السجل المالي العام وموجهة بشفافية تامة لدعم الأعمال الخيرية والمشاريع التنموية.`;
+      if (t.transparencyPledge && lang !== 'ar') return t.transparencyPledge;
+      return tr('تعهد الشفافية المالي الرسمي للجمعية ({assoc})', lang, { assoc: assocName });
     }
 
     if (m.customFields && m.customFields[key] !== undefined) {
@@ -233,7 +233,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   ? (cardSettings.titleAr || tr('وصل وبطاقة انخراط رسمية', lang))
                   : lang === 'fr'
                   ? (cardSettings.titleFr || tr('وصل وبطاقة انخراط رسمية', lang))
-                  : ((cardSettings as any).titleEn || tr('وصل وبطاقة انخراط رسمية', lang))
+                  : lang === 'en'
+                  ? ((cardSettings as any).titleEn || tr('وصل وبطاقة انخراط رسمية', lang))
+                  : tr(cardSettings.titleAr || 'وصل وبطاقة انخراط رسمية', lang)
               )}
               {type === 'operation_receipt' && tr('وصل معاملة مالية معتمد', lang)}
               {type === 'financial_statement' && tr('الكشف المالي والتقرير العام', lang)}
@@ -341,9 +343,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                           {(() => {
                             const f = activeCardFields.find((item) => item.key === 'annualFee');
                             if (!f) return tr('مبلغ الإشتراك والمساهمات', lang);
+                            if (lang === 'ar') return f.labelAr || tr('مبلغ الإشتراك والمساهمات', lang);
                             if (lang === 'fr') return f.labelFr || tr(f.labelAr || 'مبلغ الإشتراك والمساهمات', lang);
                             if (lang === 'en') return f.labelEn || tr(f.labelAr || 'مبلغ الإشتراك والمساهمات', lang);
-                            return f.labelAr || tr('مبلغ الإشتراك والمساهمات', lang);
+                            return tr(f.labelAr || 'مبلغ الإشتراك والمساهمات', lang);
                           })()}
                         </span>
                         <SmartAmount
@@ -373,7 +376,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       }`}
                     >
                       <span className="text-slate-500 block text-xs mb-1 font-medium">
-                        {lang === 'fr' ? (field.labelFr || tr(field.labelAr, lang)) : lang === 'en' ? (field.labelEn || tr(field.labelAr, lang)) : field.labelAr}:
+                        {lang === 'ar' ? field.labelAr : lang === 'fr' ? (field.labelFr || tr(field.labelAr, lang)) : lang === 'en' ? (field.labelEn || tr(field.labelAr, lang)) : tr(field.labelAr, lang)}:
                       </span>
                       <span className="font-semibold text-slate-800">
                         {resolveFieldValue(field, member)}
@@ -447,20 +450,50 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                                 <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
                                   {c.date}
                                 </td>
-                                <td className="py-2 px-3 font-mono font-bold text-emerald-800 whitespace-nowrap">
-                                  <SmartAmount
-                                    amount={c.amount}
-                                    baseCurrencyCode={assocCurrency.code}
-                                    lang={lang}
-                                    layout="stacked"
-                                    primaryClassName="font-mono font-bold text-emerald-800"
-                                    secondaryClassName="text-[10px] text-slate-500 font-semibold block"
-                                  />
+                                <td className="py-2 px-3 font-mono font-bold whitespace-nowrap">
+                                  {(() => {
+                                    const rowState = resolveActualPaymentState(c);
+                                    const isRowNeg = rowState === 'unpaid' || rowState === 'rejected';
+                                    return (
+                                      <SmartAmount
+                                        amount={Math.abs(Number(c.amount) || 0)}
+                                        baseCurrencyCode={assocCurrency.code}
+                                        lang={lang}
+                                        sign={isRowNeg ? '-' : '+'}
+                                        layout="stacked"
+                                        primaryClassName={`font-mono font-bold ${
+                                          rowState === 'completed'
+                                            ? 'text-emerald-800'
+                                            : isRowNeg
+                                            ? 'text-rose-700'
+                                            : 'text-amber-700'
+                                        }`}
+                                        secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                                      />
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-2 px-3 text-center whitespace-nowrap">
-                                  <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                                    {c.status === 'completed' || c.status === 'approved' ? tr('مكتملة وموثقة', lang) : tr('قيد المعالجة', lang)}
-                                  </span>
+                                  {(() => {
+                                    const actualState = resolveActualPaymentState(c);
+                                    return (
+                                      <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                        actualState === 'completed'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : actualState === 'unpaid' || actualState === 'rejected'
+                                          ? 'bg-rose-100 text-rose-800'
+                                          : 'bg-amber-100 text-amber-800'
+                                      }`}>
+                                        {actualState === 'completed'
+                                          ? tr('مكتملة وموثقة', lang)
+                                          : actualState === 'unpaid'
+                                          ? tr('لم يتم الدفع', lang)
+                                          : actualState === 'rejected'
+                                          ? tr('ملغاة', lang)
+                                          : tr('قيد المعالجة', lang)}
+                                      </span>
+                                    );
+                                  })()}
                                 </td>
                               </tr>
                             ))}
@@ -487,7 +520,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   >
                     <p className={`font-semibold ${themeStyle.headerText} mb-1 flex items-center gap-1.5`}>
                       <Shield className="w-4 h-4" />
-                      <span>{lang === 'fr' ? (field.labelFr || tr(field.labelAr, lang)) : lang === 'en' ? (field.labelEn || tr(field.labelAr, lang)) : field.labelAr}:</span>
+                      <span>{lang === 'ar' ? field.labelAr : lang === 'fr' ? (field.labelFr || tr(field.labelAr, lang)) : lang === 'en' ? (field.labelEn || tr(field.labelAr, lang)) : tr(field.labelAr, lang)}:</span>
                     </p>
                     <p>{resolveFieldValue(field, member)}</p>
                   </div>
@@ -496,76 +529,120 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           )}
 
           {/* Type 2: Operation Receipt */}
-          {type === 'operation_receipt' && operation && (
-            <div className="space-y-6">
-              <div className={`p-5 rounded-2xl border ${
-                operation.type === 'income'
-                  ? 'bg-emerald-50/70 border-emerald-200'
-                  : 'bg-rose-50/70 border-rose-200'
-              }`}>
-                <div className="flex justify-between items-center mb-3">
-                  <span className="text-xs font-mono text-slate-600">{tr('رقم الوصل:', lang)} {operation.code}</span>
-                  <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                    operation.type === 'income'
-                      ? 'bg-emerald-200 text-emerald-900'
-                      : 'bg-rose-200 text-rose-900'
-                  }`}>
-                    {operation.type === 'income' ? (t.incomeType || tr('مدخول', lang)) : (t.expenseType || tr('مصروف', lang))}
-                  </span>
-                </div>
-                <h2 className="text-xl font-black text-slate-900">{getLocalizedText(operation, 'title', lang)}</h2>
-                <p className="text-xs text-slate-600 mt-1">{getLocalizedText(operation, 'description', lang)}</p>
-                <div className="mt-4 pt-3 border-t border-slate-200/80 flex items-center justify-between">
-                  <span className="text-sm text-slate-600">{tr('المبلغ المالي المؤدى:', lang)}</span>
-                  <SmartAmount
-                    amount={operation.amount}
-                    baseCurrencyCode={assocCurrency.code}
-                    lang={lang}
-                    sign={operation.type === 'income' ? '+' : '-'}
-                    layout="stacked"
-                    primaryClassName={`text-2xl font-black font-mono ${
-                      operation.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
-                    }`}
-                    secondaryClassName="text-xs text-slate-500 font-semibold block text-end"
-                  />
-                </div>
-              </div>
+          {type === 'operation_receipt' && operation && (() => {
+            const isIncome = operation.type === 'income';
+            const opActualState = isIncome
+              ? resolveActualPaymentState(operation as any)
+              : isApprovedExpenseOperation(operation)
+              ? 'completed'
+              : 'pending';
+            const isCompletedPaid = isIncome && opActualState === 'completed';
+            const isPendingOp = opActualState === 'pending';
+            const isUnpaidOrRejectedIncome = isIncome && (opActualState === 'unpaid' || opActualState === 'rejected');
 
-              <div className="grid grid-cols-2 gap-4 text-xs sm:text-sm">
-                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
-                  <span className="text-slate-500 block text-xs mb-1">{tr('تاريخ المعاملة:', lang)}</span>
-                  <span className="font-semibold text-slate-800">{operation.date}</span>
+            return (
+              <div className="space-y-6">
+                <div className={`p-5 rounded-2xl border ${
+                  !isIncome || isUnpaidOrRejectedIncome
+                    ? 'bg-rose-50/70 border-rose-200'
+                    : isPendingOp
+                    ? 'bg-amber-50/70 border-amber-200'
+                    : 'bg-emerald-50/70 border-emerald-200'
+                }`}>
+                  <div className="flex justify-between items-center mb-3 gap-2 flex-wrap">
+                    <span className="text-xs font-mono text-slate-600">{tr('رقم الوصل:', lang)} {operation.code}</span>
+                    <div className="flex items-center gap-2">
+                      <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                        !isIncome || isUnpaidOrRejectedIncome
+                          ? 'bg-rose-200 text-rose-900'
+                          : isPendingOp
+                          ? 'bg-amber-200 text-amber-900'
+                          : 'bg-emerald-200 text-emerald-900'
+                      }`}>
+                        {isIncome
+                          ? isCompletedPaid
+                            ? (t.incomeType || tr('مدخول معتمد', lang))
+                            : opActualState === 'rejected'
+                            ? tr('ملغاة', lang)
+                            : opActualState === 'unpaid'
+                            ? tr('لم يتم الدفع', lang)
+                            : tr('في انتظار الدفع/التحقق', lang)
+                          : (t.expenseType || tr('مصروف', lang))}
+                      </span>
+                    </div>
+                  </div>
+                  <h2 className="text-xl font-black text-slate-900">{getLocalizedText(operation, 'title', lang)}</h2>
+                  <p className="text-xs text-slate-600 mt-1">{getLocalizedText(operation, 'description', lang)}</p>
+                  <div className="mt-4 pt-3 border-t border-slate-200/80 flex items-center justify-between">
+                    <span className="text-sm text-slate-600">
+                      {isCompletedPaid || !isIncome ? tr('المبلغ المالي المؤدى:', lang) : tr('المبلغ المسجل بالطلب:', lang)}
+                    </span>
+                    <SmartAmount
+                      amount={Math.abs(Number(operation.amount) || 0)}
+                      baseCurrencyCode={assocCurrency.code}
+                      lang={lang}
+                      sign={isIncome && !isUnpaidOrRejectedIncome ? '+' : '-'}
+                      layout="stacked"
+                      primaryClassName={`text-2xl font-black font-mono ${
+                        !isIncome || isUnpaidOrRejectedIncome
+                          ? 'text-rose-700'
+                          : isPendingOp
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                      }`}
+                      secondaryClassName="text-xs text-slate-500 font-semibold block text-end"
+                    />
+                  </div>
                 </div>
-                {canViewBalance && (
+
+                <div className="grid grid-cols-2 gap-4 text-xs sm:text-sm">
                   <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
-                    <span className="text-slate-500 block text-xs mb-1">{tr('الرصيد بعد المعاملة:', lang)}</span>
-                    {operation.balanceAfter !== undefined ? (
-                      <SmartAmount
-                        amount={operation.balanceAfter}
-                        baseCurrencyCode={assocCurrency.code}
-                        lang={lang}
-                        layout="stacked"
-                        primaryClassName="font-semibold text-slate-800 font-mono"
-                        secondaryClassName="text-[10px] text-slate-500 font-semibold block"
-                      />
+                    <span className="text-slate-500 block text-xs mb-1">{tr('تاريخ المعاملة:', lang)}</span>
+                    <span className="font-semibold text-slate-800">{operation.date}</span>
+                  </div>
+                  {canViewBalance && (
+                    <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+                      <span className="text-slate-500 block text-xs mb-1">{tr('الرصيد بعد المعاملة:', lang)}</span>
+                      {operation.balanceAfter !== undefined && (!isIncome || isCompletedPaid) ? (
+                        <SmartAmount
+                          amount={operation.balanceAfter}
+                          baseCurrencyCode={assocCurrency.code}
+                          lang={lang}
+                          layout="stacked"
+                          primaryClassName="font-semibold text-slate-800 font-mono"
+                          secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                        />
+                      ) : (
+                        <span className="font-semibold text-slate-500 font-mono">
+                          {isIncome && !isCompletedPaid ? tr('غير محتسب في الرصيد', lang) : `--- ${currLabel}`}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+                    <span className="text-slate-500 block text-xs mb-1">{tr('المسؤول عن التسجيل:', lang)}</span>
+                    <span className="font-semibold text-slate-800">{operation.addedBy}</span>
+                  </div>
+                  <div className={`p-3.5 bg-slate-50 rounded-xl border border-slate-200 ${!canViewBalance ? 'col-span-2' : ''}`}>
+                    <span className="text-slate-500 block text-xs mb-1">{tr('حالة التوثيق:', lang)}</span>
+                    {isPendingOp ? (
+                      <span className="font-semibold text-amber-700 flex items-center gap-1">
+                        <Clock className="w-4 h-4 flex-shrink-0" /> {tr('قيد المراجعة والتحقق — غير محتسب في الرصيد', lang)}
+                      </span>
+                    ) : isUnpaidOrRejectedIncome ? (
+                      <span className="font-semibold text-rose-700 flex items-center gap-1">
+                        <XCircle className="w-4 h-4 flex-shrink-0" /> {tr('لم يتم التحصيل — مستبعد من الرصيد', lang)}
+                      </span>
                     ) : (
-                      <span className="font-semibold text-slate-800 font-mono">--- {currLabel}</span>
+                      <span className="font-semibold text-emerald-700 flex items-center gap-1">
+                        <CheckCircle2 className="w-4 h-4 flex-shrink-0" /> {tr('موثق ومطابق للسجلات', lang)}
+                      </span>
                     )}
                   </div>
-                )}
-                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
-                  <span className="text-slate-500 block text-xs mb-1">{tr('المسؤول عن التسجيل:', lang)}</span>
-                  <span className="font-semibold text-slate-800">{operation.addedBy}</span>
-                </div>
-                <div className={`p-3.5 bg-slate-50 rounded-xl border border-slate-200 ${!canViewBalance ? 'col-span-2' : ''}`}>
-                  <span className="text-slate-500 block text-xs mb-1">{tr('حالة التوثيق:', lang)}</span>
-                  <span className="font-semibold text-emerald-700 flex items-center gap-1">
-                    <CheckCircle2 className="w-4 h-4" /> {tr('موثق ومطابق للسجلات', lang)}
-                  </span>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Type 3: Comprehensive Financial Statement */}
           {type === 'financial_statement' && (
@@ -628,7 +705,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {operations.map((op) => (
+                    {operations
+                      .filter((op) => (op.type === 'income' ? isPaidIncomeOperation(op) : isApprovedExpenseOperation(op)))
+                      .map((op) => (
                       <tr key={op.id} className="hover:bg-slate-50">
                         <td className="p-2 text-slate-600 whitespace-nowrap">{op.date}</td>
                         <td className="p-2 font-medium text-slate-800">{getLocalizedText(op, 'title', lang)}</td>

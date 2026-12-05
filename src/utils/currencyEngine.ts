@@ -393,6 +393,51 @@ export const CURRENCY_DEFINITIONS: Record<string, CurrencyDefinition> = {
     localeFr: 'fr-FR',
     localeEn: 'en-US',
   },
+  SYP: {
+    code: 'SYP',
+    nameAr: 'ليرة سورية',
+    nameFr: 'Livre syrienne',
+    nameEn: 'Syrian Pound',
+    shortAr: 'ل.س',
+    shortFr: 'SYP',
+    shortEn: 'SYP',
+    symbol: 'ل.س',
+    decimals: 0,
+    countryCode: 'SY',
+    localeAr: 'ar-SY-u-nu-latn',
+    localeFr: 'fr-FR',
+    localeEn: 'en-US',
+  },
+  CNY: {
+    code: 'CNY',
+    nameAr: 'يوان صيني',
+    nameFr: 'Yuan chinois',
+    nameEn: 'Chinese Yuan',
+    shortAr: '¥',
+    shortFr: 'CNY',
+    shortEn: 'CNY',
+    symbol: '¥',
+    decimals: 2,
+    countryCode: 'CN',
+    localeAr: 'ar-MA',
+    localeFr: 'fr-FR',
+    localeEn: 'zh-CN',
+  },
+  JPY: {
+    code: 'JPY',
+    nameAr: 'ين ياباني',
+    nameFr: 'Yen japonais',
+    nameEn: 'Japanese Yen',
+    shortAr: '¥',
+    shortFr: 'JPY',
+    shortEn: 'JPY',
+    symbol: '¥',
+    decimals: 0,
+    countryCode: 'JP',
+    localeAr: 'ar-MA',
+    localeFr: 'fr-FR',
+    localeEn: 'ja-JP',
+  },
 };
 
 export const COUNTRY_TO_CURRENCY: Record<string, SupportedCurrency> = {
@@ -411,6 +456,7 @@ export const COUNTRY_TO_CURRENCY: Record<string, SupportedCurrency> = {
   MR: 'MRU',
   PS: 'JOD',
   LB: 'LBP',
+  SY: 'SYP',
   IQ: 'IQD',
   SD: 'SDG',
   YE: 'YER',
@@ -433,6 +479,8 @@ export const COUNTRY_TO_CURRENCY: Record<string, SupportedCurrency> = {
   US: 'USD',
   CA: 'CAD',
   TR: 'TRY',
+  CN: 'CNY',
+  JP: 'JPY',
 };
 
 const EXTRA_COUNTRY_ALIASES: Array<{ aliases: string[]; iso: string }> = [
@@ -451,21 +499,25 @@ const EXTRA_COUNTRY_ALIASES: Array<{ aliases: string[]; iso: string }> = [
   { aliases: ['موريتانيا', 'mauritania', 'mauritanie', 'mr'], iso: 'MR' },
   { aliases: ['فلسطين', 'palestine', 'ps'], iso: 'PS' },
   { aliases: ['لبنان', 'lebanon', 'liban', 'lb'], iso: 'LB' },
+  { aliases: ['سوريا', 'سورية', 'الجمهورية العربية السورية', 'syria', 'syrie', 'sy'], iso: 'SY' },
   { aliases: ['العراق', 'iraq', 'irak', 'iq'], iso: 'IQ' },
   { aliases: ['السودان', 'sudan', 'soudan', 'sd'], iso: 'SD' },
   { aliases: ['اليمن', 'yemen', 'ye'], iso: 'YE' },
   { aliases: ['فرنسا', 'france', 'fr'], iso: 'FR' },
-  { aliases: ['اسبانيا', 'إسبانيا', 'spain', 'espagne', 'es'], iso: 'ES' },
-  { aliases: ['ايطاليا', 'إيطاليا', 'italy', 'italie', 'it'], iso: 'IT' },
+  { aliases: ['اسبانيا', 'إسبانيا', 'spain', 'espagne', 'espana', 'es'], iso: 'ES' },
+  { aliases: ['البرتغال', 'portugal', 'pt'], iso: 'PT' },
+  { aliases: ['ايطاليا', 'إيطاليا', 'italy', 'italie', 'italia', 'it'], iso: 'IT' },
   { aliases: ['بلجيكا', 'belgium', 'belgique', 'be'], iso: 'BE' },
-  { aliases: ['المانيا', 'ألمانيا', 'germany', 'allemagne', 'de'], iso: 'DE' },
+  { aliases: ['المانيا', 'ألمانيا', 'germany', 'allemagne', 'deutschland', 'de'], iso: 'DE' },
   { aliases: ['هولندا', 'netherlands', 'pays bas', 'nl'], iso: 'NL' },
-  { aliases: ['المملكة المتحدة', 'بريطانيا', 'انجلترا', 'uk', 'united kingdom', 'great britain', 'gb'], iso: 'GB' },
+  { aliases: ['المملكة المتحدة', 'بريطانيا', 'انجلترا', 'إنجلترا', 'england', 'uk', 'united kingdom', 'great britain', 'gb'], iso: 'GB' },
   { aliases: ['سويسرا', 'switzerland', 'suisse', 'ch'], iso: 'CH' },
   { aliases: ['السويد', 'sweden', 'suede', 'se'], iso: 'SE' },
   { aliases: ['الولايات المتحدة', 'امريكا', 'أمريكا', 'usa', 'united states', 'us'], iso: 'US' },
   { aliases: ['كندا', 'canada', 'ca'], iso: 'CA' },
   { aliases: ['تركيا', 'turkey', 'turkiye', 'turquie', 'tr'], iso: 'TR' },
+  { aliases: ['الصين', 'china', 'chine', 'cn'], iso: 'CN' },
+  { aliases: ['اليابان', 'japan', 'japon', 'jp'], iso: 'JP' },
 ];
 
 /**
@@ -497,6 +549,9 @@ export const DEFAULT_USD_RATES: Record<string, number> = {
   SEK: 10.65,
   CAD: 1.39,
   TRY: 34.4,
+  SYP: 13000,
+  CNY: 7.25,
+  JPY: 152,
 };
 
 export function resolveCountryIsoCode(countryNameOrIso?: string): string {
@@ -609,15 +664,15 @@ export function resolveAssociationCurrency(
 }
 
 export function getCurrencyLabel(def: CurrencyDefinition, lang: Language = 'ar'): string {
+  if (lang === 'ar') return def.shortAr;
   if (lang === 'fr') return def.shortFr;
-  if (lang === 'en') return def.shortEn;
-  return def.shortAr;
+  return def.shortEn;
 }
 
 export function getCurrencyFullName(def: CurrencyDefinition, lang: Language = 'ar'): string {
+  if (lang === 'ar') return def.nameAr;
   if (lang === 'fr') return def.nameFr;
-  if (lang === 'en') return def.nameEn;
-  return def.nameAr;
+  return def.nameEn;
 }
 
 /**
@@ -664,7 +719,19 @@ export function formatCurrencyValue(
   const maxFrac = def.decimals;
   const minFrac = forceDecimals ? def.decimals : (isWhole && compactZeroDecimals ? 0 : Math.min(2, def.decimals));
 
-  const locale = lang === 'fr' ? def.localeFr : lang === 'en' ? def.localeEn : def.localeAr;
+  const localeMap: Partial<Record<Language, string>> = {
+    ar: def.localeAr,
+    fr: def.localeFr,
+    en: def.localeEn,
+    es: 'es-ES',
+    de: 'de-DE',
+    it: 'it-IT',
+    tr: 'tr-TR',
+    pt: 'pt-PT',
+    zh: 'zh-CN',
+    ja: 'ja-JP',
+  };
+  const locale = localeMap[lang] || def.localeEn;
 
   let formattedNumber: string;
   try {
@@ -679,8 +746,8 @@ export function formatCurrencyValue(
   if (!showSymbol) return formattedNumber;
 
   const label = getCurrencyLabel(def, lang);
-  // Put prefix symbol ($ / € / £) before number in Latin locales, or cleanly formatted in Arabic
-  if (lang !== 'ar' && (label === '$' || label === '€' || label === '£' || label === 'C$' || label === '₺')) {
+  // Put prefix symbol ($ / € / £) before number in Latin/CJK locales, or cleanly formatted in Arabic
+  if (lang !== 'ar' && (label === '$' || label === '€' || label === '£' || label === 'C$' || label === '₺' || label === '¥')) {
     return `${label}${formattedNumber}`;
   }
   return `${formattedNumber} ${label}`;
@@ -707,6 +774,7 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'Asia/Gaza': 'PS',
   'Asia/Hebron': 'PS',
   'Asia/Beirut': 'LB',
+  'Asia/Damascus': 'SY',
   'Asia/Baghdad': 'IQ',
   'Africa/Khartoum': 'SD',
   'Asia/Aden': 'YE',
@@ -714,22 +782,45 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'Europe/Madrid': 'ES',
   'Africa/Ceuta': 'ES',
   'Atlantic/Canary': 'ES',
+  'Europe/Lisbon': 'PT',
+  'Atlantic/Madeira': 'PT',
+  'Atlantic/Azores': 'PT',
   'Europe/Rome': 'IT',
   'Europe/Brussels': 'BE',
   'Europe/Berlin': 'DE',
+  'Europe/Busingen': 'DE',
+  'Europe/Vienna': 'AT',
   'Europe/Amsterdam': 'NL',
   'Europe/London': 'GB',
+  'Europe/Belfast': 'GB',
+  'Europe/Dublin': 'IE',
   'Europe/Zurich': 'CH',
   'Europe/Stockholm': 'SE',
+  'Europe/Luxembourg': 'LU',
+  'Europe/Helsinki': 'FI',
+  'Europe/Athens': 'GR',
   'America/Toronto': 'CA',
   'America/Vancouver': 'CA',
   'America/Montreal': 'CA',
+  'America/Edmonton': 'CA',
+  'America/Winnipeg': 'CA',
+  'America/Halifax': 'CA',
+  'America/St_Johns': 'CA',
   'America/New_York': 'US',
   'America/Chicago': 'US',
   'America/Denver': 'US',
   'America/Los_Angeles': 'US',
+  'America/Phoenix': 'US',
+  'America/Detroit': 'US',
+  'America/Anchorage': 'US',
+  'Pacific/Honolulu': 'US',
   'Europe/Istanbul': 'TR',
   'Asia/Istanbul': 'TR',
+  'Asia/Shanghai': 'CN',
+  'Asia/Chongqing': 'CN',
+  'Asia/Harbin': 'CN',
+  'Asia/Urumqi': 'CN',
+  'Asia/Tokyo': 'JP',
 };
 
 /**

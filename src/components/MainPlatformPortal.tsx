@@ -47,7 +47,7 @@ import { PlatformTutorialsSection } from './PlatformTutorialsSection';
 import { hexToRgba } from './WatchVideosColorSettingsPanel';
 import { SmartAmount, VisitorCurrencySelector } from './SmartAmount';
 import { useCurrency } from '../context/CurrencyContext';
-import { resolveAssociationCurrency } from '../utils/currencyEngine';
+import { getCurrencyFullName, resolveAssociationCurrency } from '../utils/currencyEngine';
 import { useLanguage } from '../context/LanguageContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { tr } from '../i18n/tr';
@@ -250,12 +250,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
 
   const masterTemplate = tenants.find((t) => t.isTemplate || t.id === MASTER_TEMPLATE_TENANT_ID) || tenants[0];
 
-  const localizedCurrencyName =
-    lang === 'ar'
-      ? visitorCurrency.nameAr
-      : lang === 'fr'
-        ? visitorCurrency.nameFr || visitorCurrency.nameEn
-        : visitorCurrency.nameEn;
+  const localizedCurrencyName = getCurrencyFullName(visitorCurrency, lang);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col" dir={dir}>
@@ -722,7 +717,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                         );
                         const totalTarget = assocCampaigns.reduce((acc, c) => acc + (Number(c.targetAmount) || 0), 0);
                         const totalCollected = assocCampaigns.reduce((acc, c) => acc + (Number(c.collectedAmount) || 0), 0);
-                        const totalBalance = Number(assoc.stats?.totalBalance ?? 46250);
+                        const totalBalance = Number(assoc.stats?.totalBalance ?? 0);
                         return (
                           <div className="pt-2 space-y-2.5">
                             <div className="flex items-center justify-between flex-wrap gap-2 text-[11px]">
@@ -972,7 +967,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                           </span>
                         </div>
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold text-[10px] border border-slate-200">
-                          {lang === 'fr' ? 'Devise :' : lang === 'en' ? 'Currency:' : 'العملة الرسمية:'} {lang === 'ar' ? assocCurr.shortAr : assocCurr.code} ({assocCurr.code})
+                          {tr('العملة الرسمية:', lang)} {lang === 'ar' ? assocCurr.shortAr : assocCurr.code} ({assocCurr.code})
                         </span>
                       </div>
 
@@ -1444,9 +1439,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               <div className="text-slate-500 text-[11px]">
                 {lang === 'ar'
                   ? (texts.footerCopyrightText || `جميع الحقوق محفوظة © ${new Date().getFullYear()} • القالب المعتمد: جمعية النور للتنمية والتضامن`)
-                  : lang === 'fr'
-                    ? `Tous droits réservés © ${new Date().getFullYear()} • Modèle certifié : Association Al-Nour`
-                    : `All rights reserved © ${new Date().getFullYear()} • Certified Template: Al-Nour Association`}
+                  : tr('جميع الحقوق محفوظة © {year} • القالب المعتمد: جمعية النور للتنمية والتضامن', lang, { year: new Date().getFullYear() })}
               </div>
             </div>
           </div>

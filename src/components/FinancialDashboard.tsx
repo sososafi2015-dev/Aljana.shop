@@ -26,6 +26,7 @@ import { BackToHomeButton } from './BackToHomeButton';
 import { isCurrentBalanceVisibleForUser } from '../utils/visibilityRules';
 import { calculateFinancials } from '../storage';
 import { calculateApprovedExpenses, UnifiedAssociationFinancials } from '../utils/transparencyUtils';
+import { isPaidIncomeOperation } from '../utils/paymentStatus';
 import { SmartAmount } from './SmartAmount';
 import { getCurrencyLabel, resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
@@ -73,22 +74,27 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
     uiElements,
   });
 
-  // Calculate numbers using the single unified financial engine
-  const financials = calculateFinancials(operations);
+  // Calculate numbers using the single unified financial engine (strictly paid incomes & approved expenses)
+  const paidOpsTotalIncomes = (operations || [])
+    .filter((op) => isPaidIncomeOperation(op))
+    .reduce((sum, op) => sum + Math.abs(Number(op.amount) || 0), 0);
   const approvedExpensesInfo = unifiedFinancials
     ? {
         approvedCompletedExpenses: unifiedFinancials.approvedCompletedExpenses,
         totalApprovedExpenses: unifiedFinancials.totalExpenses,
       }
     : calculateApprovedExpenses(operations);
-  const totalIncomes = unifiedFinancials ? unifiedFinancials.totalIncomes : financials.totalIncomes;
+  const totalIncomes = unifiedFinancials ? unifiedFinancials.totalIncomes : paidOpsTotalIncomes;
   const totalExpenses = approvedExpensesInfo.totalApprovedExpenses;
   const currentBalance =
     unifiedCurrentBalance !== undefined
       ? unifiedCurrentBalance
       : unifiedFinancials
       ? unifiedFinancials.currentBalance
-      : financials.currentBalance;
+      : totalIncomes - totalExpenses;
+  const approvedIncomesCount = unifiedFinancials
+    ? unifiedFinancials.metrics.approvedCount
+    : (operations || []).filter((op) => isPaidIncomeOperation(op)).length;
   const categoryTotals: Record<string, number> = {};
   approvedExpensesInfo.approvedCompletedExpenses.forEach((op) => {
     const cat = op.category || 'other';
@@ -206,8 +212,8 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
             </span>
           </div>
           <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-            <span>{tr('مجموع الاشتراكات والمساهمات', lang)}</span>
-            <span className="text-emerald-700 font-bold font-mono">{membersCount} {tr('منخرط', lang)}</span>
+            <span>{tr('المساهمات المدفوعة فعلياً والمعتمدة فقط', lang)}</span>
+            <span className="text-emerald-700 font-bold font-mono">{approvedIncomesCount} {tr('عملية معتمدة', lang)}</span>
           </div>
         </motion.div>
 
@@ -280,37 +286,31 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
         )}
       </div>
 
-      {/* Concrete Transparency Equation Block (Matching User Requirement) */}
+      {/* Live Balance Equation Block */}
       <div className="bg-slate-900 text-white p-5 rounded-2xl border border-slate-800 shadow-sm">
         <div className="flex items-center gap-2 mb-3">
           <Sparkles className="w-4 h-4 text-emerald-400" />
           <h3 className="text-sm font-bold text-emerald-300">
-            {tr('مثال توضيحي مباشر لشفافية الحسابات (معادلة الرصيد):', lang)}
+            {tr('معادلة الرصيد المالي المباشرة (المساهمات المحصلة فعلياً − المصاريف المعتمدة):', lang)}
           </h3>
         </div>
         
-        <div className={`grid grid-cols-1 sm:grid-cols-2 ${isBalanceVisible ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3 text-xs`}>
+        <div className={`grid grid-cols-1 sm:grid-cols-2 ${isBalanceVisible ? 'lg:grid-cols-3' : 'lg:grid-cols-2'} gap-3 text-xs`}>
           <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700">
-            <span className="text-slate-400 block mb-1">{tr('1. مجموع الاشتراكات:', lang)}</span>
+            <span className="text-slate-400 block mb-1">{tr('1. المساهمات المعتمدة والمكتملة (المدفوعة فعلياً):', lang)}</span>
             <span className="text-base font-bold text-emerald-400 font-mono">
               <SmartAmount amount={totalIncomes} baseCurrencyCode={assocCurrency.code} lang={lang} sign="+" />
             </span>
           </div>
           <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700">
-            <span className="text-slate-400 block mb-1">{tr('2. عملية تشجير:', lang)}</span>
-            <span className="text-base font-bold text-rose-400 font-mono">-2,500 {currLabel}</span>
-          </div>
-          <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700">
-            <span className="text-slate-400 block mb-1">{tr('3. شراء معدات:', lang)}</span>
-            <span className="text-base font-bold text-rose-400 font-mono">-1,000 {currLabel}</span>
-          </div>
-          <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700">
-            <span className="text-slate-400 block mb-1">{tr('4. مساعدة اجتماعية:', lang)}</span>
-            <span className="text-base font-bold text-rose-400 font-mono">-1,500 {currLabel}</span>
+            <span className="text-slate-400 block mb-1">{tr('2. إجمالي المصاريف المعتمدة والمكتملة:', lang)}</span>
+            <span className="text-base font-bold text-rose-400 font-mono">
+              <SmartAmount amount={totalExpenses} baseCurrencyCode={assocCurrency.code} lang={lang} sign="-" />
+            </span>
           </div>
           {isBalanceVisible && (
             <div className="p-3 bg-emerald-950/80 rounded-xl border border-emerald-600/50">
-              <span className="text-emerald-300 block mb-1 font-bold">{tr('الرصيد الحالي المتبقي:', lang)}</span>
+              <span className="text-emerald-300 block mb-1 font-bold">{tr('3. الرصيد الحالي المتبقي بالخزينة:', lang)}</span>
               <span className="text-base font-black text-emerald-200 font-mono">
                 = <SmartAmount amount={currentBalance} baseCurrencyCode={assocCurrency.code} lang={lang} />
               </span>

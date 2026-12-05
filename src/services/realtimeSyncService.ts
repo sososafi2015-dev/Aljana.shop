@@ -9,6 +9,7 @@ import {
 import {
   db,
   auth,
+  BOOTSTRAP_ADMIN_EMAIL,
   handleFirestoreError,
   FirestoreOperationType,
 } from '../firebase';
@@ -154,11 +155,17 @@ export function subscribePlatformRealtime(): Unsubscribe {
     )
   );
 
-  // 4. Live Ad Campaigns
+  // 4. Live Ad Campaigns (Pillar 8: non-bootstrap callers query only active campaigns)
   let adCampaignsSawData = false;
+  const isBootstrapAdminSession = Boolean(
+    auth.currentUser?.email === BOOTSTRAP_ADMIN_EMAIL && auth.currentUser?.emailVerified
+  );
+  const adCampaignsQuery = isBootstrapAdminSession
+    ? collection(db, 'ad_campaigns')
+    : query(collection(db, 'ad_campaigns'), where('isActive', '==', true));
   unsubscribers.push(
     onSnapshot(
-      collection(db, 'ad_campaigns'),
+      adCampaignsQuery,
       (snap) => {
         const list: PlatformAdCampaign[] = [];
         snap.forEach((docSnap) => {
@@ -281,7 +288,8 @@ export function subscribeTenantRealtime(
           const deletedIds = new Set(getDeletedActivityIds(cleanTenant));
           const list: ActivityItem[] = [];
           snap.forEach((docSnap) => {
-            const data = docSnap.data() as ActivityItem;
+            const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...publicData } = (docSnap.data() || {}) as any;
+            const data = publicData as ActivityItem;
             if (data && data.id && !deletedIds.has(data.id)) {
               list.push({
                 ...data,
@@ -573,8 +581,8 @@ export function subscribeTenantRealtime(
     );
   }
 
-  // 9. UI Elements Configuration
-  if (handlers.onUIElements) {
+  // 9. UI Elements Configuration (Verified Firebase sessions only; Express API handles public reads)
+  if (handlers.onUIElements && isVerifiedFirebaseSession()) {
     const path = `ui_elements/${cleanTenant}`;
     unsubscribers.push(
       onSnapshot(

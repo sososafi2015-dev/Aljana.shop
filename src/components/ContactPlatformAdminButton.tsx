@@ -32,12 +32,9 @@ export function openPlatformAdminWhatsApp(tenantName?: string, customWhatsApp?: 
   const currentIdentity = getCachedPlatformIdentity();
   const rawNumber = customWhatsApp || currentIdentity.associationsWhatsapp || currentIdentity.whatsapp || DEFAULT_PLATFORM_ADMIN_WHATSAPP;
   const digits = sanitizeWhatsAppDigits(rawNumber);
-  const rawMsg =
-    lang === 'fr'
-      ? `Bonjour, nous vous contactons depuis le tableau de bord de l'association${tenantName ? ` « ${tenantName} »` : ''} pour obtenir de l'assistance auprès de l'administration de la plateforme.`
-      : lang === 'en'
-      ? `Hello, we are contacting you from the association dashboard${tenantName ? ` "${tenantName}"` : ''} to request support from the platform administration.`
-      : `السلام عليكم ورحمة الله وبركاته، نتواصل معكم من لوحة تحكم الجمعية${tenantName ? ` الخاصة بـ «${tenantName}»` : ''} للاستفسار وطلب الدعم من إدارة المنصة.`;
+  const rawMsg = tenantName
+    ? tr('مرحبًا، نتواصل معكم من لوحة تحكم جمعية «{tenant}» للاستفسار وطلب الدعم من إدارة المنصة.', lang, { tenant: tenantName })
+    : tr('مرحبًا، نتواصل معكم من لوحة تحكم الجمعية للاستفسار وطلب الدعم من إدارة المنصة.', lang);
   const message = encodeURIComponent(rawMsg);
   const whatsappUrl = `https://wa.me/${digits}?text=${message}`;
   window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
@@ -54,11 +51,9 @@ export const ContactPlatformAdminButton: React.FC<ContactPlatformAdminButtonProp
   const lang = propLang || ctxLang;
   const { identity } = usePlatformIdentity();
   const platformTitle =
-    lang === 'fr'
-      ? (identity.platformNameFr || identity.platformName || 'SYOMAX')
-      : lang === 'en'
-      ? (identity.platformNameEn || identity.platformName || 'SYOMAX')
-      : (identity.platformName || 'SYOMAX منصة العمل الجمعوي');
+    lang === 'ar'
+      ? (identity.platformName || 'SYOMAX منصة العمل الجمعوي')
+      : (tr(identity.platformName || 'SYOMAX منصة العمل الجمعوي', lang) || 'SYOMAX');
   const effectiveWhatsApp = customWhatsApp || identity.associationsWhatsapp || identity.whatsapp || DEFAULT_PLATFORM_ADMIN_WHATSAPP;
 
   const handleClick = () => {

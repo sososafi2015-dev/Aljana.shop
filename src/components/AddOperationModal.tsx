@@ -20,7 +20,7 @@ import { FinancialOperation, ExpenseCategory, OperationType, Language, Member, P
 import { translations } from '../translations';
 import { processInvoiceDocument, formatFileSize, OptimizedProofFile } from '../utils/documentOptimizer';
 import { SmartAmount } from './SmartAmount';
-import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { resolveAssociationCurrency, getCurrencyFullName, getCurrencyLabel } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -47,7 +47,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
   const t = translations[lang];
   const assocCurrency = resolveAssociationCurrency(settings);
   const currLabel = getCurrencyLabel(assocCurrency, lang);
-  const currName = lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr;
+  const currName = getCurrencyFullName(assocCurrency, lang);
 
   const [type, setType] = useState<OperationType>('expense');
   const [title, setTitle] = useState('');
@@ -57,6 +57,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
   const [amount, setAmount] = useState<number | ''>('');
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [memberId, setMemberId] = useState('');
+  const [paymentStatus, setPaymentStatus] = useState<'completed' | 'pending' | 'unpaid'>('completed');
   const [addedBy, setAddedBy] = useState('إدارة الجمعية');
 
   // File Upload State for Invoices / Receipts
@@ -134,6 +135,8 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
       : `DEP-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
 
     const selectedMember = members.find((m) => m.id === memberId);
+    const resolvedOpStatus = type === 'income' ? paymentStatus : 'completed';
+    const isPaidIncome = resolvedOpStatus === 'completed';
 
     onSave({
       code: opCode,
@@ -148,7 +151,12 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
       memberName: selectedMember ? selectedMember.fullName : undefined,
       proofUrls: proofFile ? [proofFile.dataUrl] : [],
       addedBy: addedBy || 'إدارة الجمعية',
-    });
+      status: resolvedOpStatus,
+      isPaid: isPaidIncome,
+      paymentStatus: isPaidIncome ? 'paid' : resolvedOpStatus,
+      isNegative: resolvedOpStatus === 'unpaid',
+      amountSign: resolvedOpStatus === 'unpaid' ? '-' : '+',
+    } as any);
 
     onClose();
   };
@@ -322,24 +330,41 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
             </select>
           </div>
 
-          {/* Link to Member (if income) */}
+          {/* Link to Member & Actual Payment Status (if income) */}
           {type === 'income' && (
-            <div>
-              <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1.5">
-                {tr('ربط بالمنخرط (اختياري)', lang)}
-              </label>
-              <select
-                value={memberId}
-                onChange={(e) => setMemberId(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
-              >
-                <option value="">{tr('-- بدون تحديد منخرط --', lang)}</option>
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.fullName} ({m.memberCode}) - {m.annualFee} {currLabel}
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1.5">
+                  {tr('حالة الدفع الفعلية للمساهمة / المدخول *', lang)}
+                </label>
+                <select
+                  value={paymentStatus}
+                  onChange={(e) => setPaymentStatus(e.target.value as 'completed' | 'pending' | 'unpaid')}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm font-bold focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
+                >
+                  <option value="completed">{tr('مدفوعة فعلياً ومعتمدة ومكتملة (تُحتسب في الرصيد)', lang)}</option>
+                  <option value="pending">{tr('في انتظار الدفع / قيد التحقق (مستبعدة من الرصيد المحصل)', lang)}</option>
+                  <option value="unpaid">{tr('لم يتم الدفع (مستبعدة من الرصيد المحصل)', lang)}</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1.5">
+                  {tr('ربط بالمنخرط (اختياري)', lang)}
+                </label>
+                <select
+                  value={memberId}
+                  onChange={(e) => setMemberId(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm focus:border-emerald-600 focus:bg-white outline-hidden transition-all"
+                >
+                  <option value="">{tr('-- بدون تحديد منخرط --', lang)}</option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.fullName} ({m.memberCode}) - {m.annualFee} {currLabel}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           )}
 

@@ -7,6 +7,7 @@ import {
   ExpenseCategory,
   PaymentMethodType,
   AssociationSettings,
+  Language,
 } from '../types';
 import {
   TrendingUp,
@@ -42,6 +43,11 @@ import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
+import {
+  isPaidIncomeOperation,
+  isApprovedExpenseOperation,
+  resolveActualPaymentState,
+} from '../utils/paymentStatus';
 
 interface ManageOperationsProps {
   operations: FinancialOperation[];
@@ -61,7 +67,7 @@ interface ManageOperationsProps {
   approvedIncomesCount?: number;
   approvedExpensesCount?: number;
   settings?: AssociationSettings;
-  lang?: 'ar' | 'fr' | 'en';
+  lang?: Language;
 }
 
 export const ManageOperations: React.FC<ManageOperationsProps> = ({
@@ -180,9 +186,12 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
     minAmount !== '' ||
     maxAmount !== '';
 
-  // Filtered operations
+  // Filtered operations (excluding synthetic bookkeeping deduction offsets)
   const filteredOperations = useMemo(() => {
     return operations.filter((op) => {
+      if (op.isUnpaidContributionDeduction || String(op.id || '').startsWith('op-unpaid-deduction-')) {
+        return false;
+      }
       // 1. Text search
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase().trim();
@@ -244,14 +253,14 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
     maxAmount,
   ]);
 
-  // Aggregate stats of filtered operations
+  // Aggregate stats of filtered operations (strictly actually paid incomes & approved expenses)
   const filteredStats = useMemo(() => {
     let inc = 0;
     let exp = 0;
     filteredOperations.forEach((op) => {
       const amt = Number(op.amount) || 0;
-      if (op.type === 'income') inc += amt;
-      else exp += amt;
+      if (op.type === 'income' && isPaidIncomeOperation(op)) inc += amt;
+      else if (op.type === 'expense' && isApprovedExpenseOperation(op)) exp += amt;
     });
     return {
       incomes: inc,
@@ -395,7 +404,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
               />
             </div>
             <span className="text-[10px] text-emerald-600 font-medium block mt-1">
-              {approvedIncomesCount ?? operations.filter((o) => o.type === 'income').length} {tr('عملية معتمدة ومستخلصة', lang)}
+              {approvedIncomesCount ?? operations.filter((o) => isPaidIncomeOperation(o)).length} {tr('عملية معتمدة ومستخلصة', lang)}
             </span>
           </div>
 
@@ -419,7 +428,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
               />
             </div>
             <span className="text-[10px] text-rose-600 font-medium block mt-1">
-              {approvedExpensesCount ?? operations.filter((o) => o.type === 'expense' && !o.isUnpaidContributionDeduction && !String(o.id || '').startsWith('op-unpaid-deduction-')).length} {tr('عمليات مصروف خيري معتمدة', lang)}
+              {approvedExpensesCount ?? operations.filter((o) => isApprovedExpenseOperation(o)).length} {tr('عمليات مصروف خيري معتمدة', lang)}
             </span>
           </div>
 
@@ -735,37 +744,74 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
 
                         {/* 2. Type */}
                         <td className="py-3 px-4 whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                              isIncome
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {isIncome ? (
-                              <>
-                                <TrendingUp className="w-3 h-3" />
-                                <span>مدخول (+)</span>
-                              </>
-                            ) : (
-                              <>
-                                <TrendingDown className="w-3 h-3" />
-                                <span>مصروف (-)</span>
-                              </>
-                            )}
-                          </span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                                isIncome
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              }`}
+                            >
+                              {isIncome ? (
+                                <>
+                                  <TrendingUp className="w-3 h-3" />
+                                  <span>مدخول (+)</span>
+                                </>
+                              ) : (
+                                <>
+                                  <TrendingDown className="w-3 h-3" />
+                                  <span>مصروف (-)</span>
+                                </>
+                              )}
+                            </span>
+                            {isIncome && !isPaidIncomeOperation(op) && (() => {
+                              const pState = resolveActualPaymentState(op);
+                              return (
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                    pState === 'pending'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-rose-50 text-rose-800 border-rose-200'
+                                  }`}
+                                >
+                                  {pState === 'pending' ? '⏳ بانتظار الدفع/المراجعة' : pState === 'rejected' ? '❌ ملغاة' : '🔴 لم يتم الدفع'}
+                                </span>
+                              );
+                            })()}
+                          </div>
                         </td>
 
                         {/* 3. Amount */}
                         <td className="py-3 px-4 whitespace-nowrap">
-                          <SmartAmount
-                            amount={Number(op.amount)}
-                            baseCurrencyCode={assocCurrency.code}
-                            sign={isIncome ? '+' : '-'}
-                            layout="stacked"
-                            primaryClassName={`font-mono font-bold text-sm ${isIncome ? 'text-emerald-700' : 'text-rose-700'}`}
-                            secondaryClassName="text-[10px] text-slate-500 font-semibold block"
-                          />
+                          {(() => {
+                            const isPaidIncome = !isIncome || isPaidIncomeOperation(op);
+                            const pState = isIncome && !isPaidIncome ? resolveActualPaymentState(op) : null;
+                            const isUnpaidOrRejected = isIncome && (pState === 'unpaid' || pState === 'rejected');
+                            const isPendingIncome = isIncome && pState === 'pending';
+                            return (
+                              <div>
+                                <SmartAmount
+                                  amount={Math.abs(Number(op.amount))}
+                                  baseCurrencyCode={assocCurrency.code}
+                                  sign={isIncome && !isUnpaidOrRejected ? '+' : '-'}
+                                  layout="stacked"
+                                  primaryClassName={`font-mono font-bold text-sm ${
+                                    !isIncome || isUnpaidOrRejected
+                                      ? 'text-rose-700'
+                                      : isPendingIncome
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
+                                  }`}
+                                  secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                                />
+                                {(isPendingIncome || isUnpaidOrRejected) && (
+                                  <span className="text-[9px] font-bold text-slate-500 block mt-0.5">
+                                    (غير محتسب في الرصيد)
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* 4. Date */}
@@ -930,21 +976,52 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                           >
                             {isIncome ? 'مدخول (+)' : 'مصروف (-)'}
                           </span>
+                          {isIncome && !isPaidIncomeOperation(op) && (() => {
+                            const pState = resolveActualPaymentState(op);
+                            return (
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                  pState === 'pending'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-rose-50 text-rose-800 border-rose-200'
+                                }`}
+                              >
+                                {pState === 'pending' ? '⏳ بانتظار الدفع/المراجعة' : pState === 'rejected' ? '❌ ملغاة' : '🔴 لم يتم الدفع'}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <h4 className="font-bold text-slate-900 text-sm mt-1.5">{op.title}</h4>
                       </div>
 
                       <div className="text-left font-mono shrink-0">
-                        <SmartAmount
-                          amount={Number(op.amount)}
-                          baseCurrencyCode={assocCurrency.code}
-                          sign={isIncome ? '+' : '-'}
-                          layout="stacked"
-                          primaryClassName={`text-base font-black ${
-                            isIncome ? 'text-emerald-700' : 'text-rose-700'
-                          }`}
-                          secondaryClassName="text-[10px] text-slate-500 font-semibold block"
-                        />
+                        {(() => {
+                          const isPaidIncome = !isIncome || isPaidIncomeOperation(op);
+                          const pState = isIncome && !isPaidIncome ? resolveActualPaymentState(op) : null;
+                          const isUnpaidOrRejected = isIncome && (pState === 'unpaid' || pState === 'rejected');
+                          const isPendingIncome = isIncome && pState === 'pending';
+                          return (
+                            <>
+                              <SmartAmount
+                                amount={Math.abs(Number(op.amount))}
+                                baseCurrencyCode={assocCurrency.code}
+                                sign={isIncome && !isUnpaidOrRejected ? '+' : '-'}
+                                layout="stacked"
+                                primaryClassName={`text-base font-black ${
+                                  !isIncome || isUnpaidOrRejected
+                                    ? 'text-rose-700'
+                                    : isPendingIncome
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }`}
+                                secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                              />
+                              {(isPendingIncome || isUnpaidOrRejected) && (
+                                <div className="text-[9px] font-bold text-slate-500">(غير محتسب)</div>
+                              )}
+                            </>
+                          );
+                        })()}
                         <div className="text-[10px] text-slate-400 font-mono mt-0.5">{op.date}</div>
                       </div>
                     </div>

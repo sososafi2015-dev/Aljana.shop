@@ -35,7 +35,7 @@ import {
 } from '../adCampaignStorage';
 import { SmartAmount, VisitorCurrencySelector } from './SmartAmount';
 import { useCurrency } from '../context/CurrencyContext';
-import { resolveAssociationCurrency } from '../utils/currencyEngine';
+import { getCurrencyFullName, resolveAssociationCurrency } from '../utils/currencyEngine';
 import { useLanguage } from '../context/LanguageContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { tr } from '../i18n/tr';
@@ -194,12 +194,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
 
   const { visitorCurrency } = useCurrency();
   const { lang, dir } = useLanguage();
-  const localizedCurrencyName =
-    lang === 'ar'
-      ? visitorCurrency.nameAr
-      : lang === 'fr'
-        ? visitorCurrency.nameFr || visitorCurrency.nameEn
-        : visitorCurrency.nameEn;
+  const localizedCurrencyName = getCurrencyFullName(visitorCurrency, lang);
   const [assocCampaignsMap, setAssocCampaignsMap] = useState<Record<string, DonationCampaign[]>>(() => {
     const map: Record<string, DonationCampaign[]> = {};
     for (const t of tenants) {
@@ -666,12 +661,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                 {tr('عملة العرض:', lang)} {localizedCurrencyName} ({visitorCurrency.code})
               </span>
               <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                {filteredAssociations.length}{' '}
-                {lang === 'ar'
-                  ? 'جمعية متاحة'
-                  : lang === 'fr'
-                    ? 'associations disponibles'
-                    : 'available associations'}
+                {filteredAssociations.length} {tr('جمعية متاحة', lang)}
               </span>
             </div>
           </div>
@@ -756,14 +746,10 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                 >
                   <span className="truncate">
                     {selectedDomains.length === 0
-                      ? `${lang === 'ar' ? 'كل مجالات الجمعية' : lang === 'fr' ? 'Tous les domaines' : 'All Domains'} (${availableDomainOptions.length})`
+                      ? `${tr('كل مجالات الجمعية', lang)} (${availableDomainOptions.length})`
                       : selectedDomains.length === 1
                       ? tr(selectedDomains[0], lang)
-                      : lang === 'ar'
-                        ? `تم تحديد ${selectedDomains.length} مجالات`
-                        : lang === 'fr'
-                          ? `${selectedDomains.length} domaines sélectionnés`
-                          : `${selectedDomains.length} domains selected`}
+                      : tr('تم تحديد {count} مجالات', lang, { count: selectedDomains.length })}
                   </span>
                 </button>
 
@@ -800,11 +786,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                         <span className="text-[11px] font-black text-slate-700">
                           {selectedDomains.length === 0
                             ? tr('اختر مجالاً أو أكثر للتصفية', lang)
-                            : lang === 'ar'
-                              ? `تم تحديد ${selectedDomains.length} مجالات`
-                              : lang === 'fr'
-                                ? `${selectedDomains.length} sélectionné(s)`
-                                : `${selectedDomains.length} selected`}
+                            : tr('{count} محدد', lang, { count: selectedDomains.length })}
                         </span>
                         {selectedDomains.length > 0 && (
                           <button
@@ -985,10 +967,10 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                 const localizedCity = getLocalizedCityName(assoc.city, assoc.country, lang);
                 const localizedCountry = getLocalizedCountryName(assoc.country, lang);
                 const stats = assoc.stats || {
-                  membersCount: 12,
-                  activitiesCount: 5,
-                  totalBalance: 35000,
-                  campaignsCount: 2,
+                  membersCount: 0,
+                  activitiesCount: 0,
+                  totalBalance: 0,
+                  campaignsCount: 0,
                 };
 
                 return (
@@ -1169,7 +1151,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                           const assocCurr = resolveAssociationCurrency(null, assoc);
                           return (
                             <span className="px-2 py-0.5 rounded-md font-bold bg-emerald-50 text-emerald-800 border border-emerald-200/70 text-[10px] shrink-0">
-                              {lang === 'fr' ? 'Devise :' : lang === 'en' ? 'Currency:' : 'عملة الجمعية:'} {lang === 'ar' ? assocCurr.shortAr : assocCurr.code} ({assocCurr.code})
+                              {tr('عملة الجمعية:', lang)} {lang === 'ar' ? assocCurr.shortAr : assocCurr.code} ({assocCurr.code})
                             </span>
                           );
                         })()}

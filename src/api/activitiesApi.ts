@@ -7,7 +7,7 @@ import {
 } from '../storage';
 import type { ActivityItem, CurrentAdminSession } from '../types';
 import { firestoreSyncService } from '../services/firestoreSyncService';
-import { buildBearerAuthHeaders, getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { buildBearerAuthHeaders, getEffectiveAuthTokenForTenant, getMasterAuthToken } from '../authSessionClient';
 
 function getAdminHeader(_session?: CurrentAdminSession | null, tenantId?: string): Record<string, string> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
@@ -500,13 +500,14 @@ export interface ActivitiesWithMeta {
 export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<ActivitiesWithMeta | null> {
   const rawTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
   const activeTenant = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
+  const hasAuthToken = Boolean(getEffectiveAuthTokenForTenant(activeTenant) || getMasterAuthToken());
   try {
     const [res, firestoreActivities] = await Promise.all([
       fetch(`/api/activities?ts=${Date.now()}&force=true&tenantId=${encodeURIComponent(activeTenant)}`, {
         method: 'GET',
         headers: {
           'Accept': 'application/json',
-          'x-tenant-id': activeTenant,
+          ...buildBearerAuthHeaders({ tenantId: activeTenant, includeTenantHeader: true }),
         },
         cache: 'no-store',
       }).catch(() => null),
@@ -518,12 +519,22 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
     if (res && res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.activities)) {
+        const allowProofFields = Boolean(data.proofAccessGranted || hasAuthToken);
         const serverActivities: ActivityItem[] = data.activities
           .filter((a: ActivityItem) => !deletedIds.includes(a.id))
-          .map((a: ActivityItem) => ({
-            ...a,
-            isActive: a.isActive !== false && (a as any).isActive !== 'false',
-          }));
+          .map((a: ActivityItem) => {
+            if (!allowProofFields) {
+              const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...rest } = a as any;
+              return {
+                ...rest,
+                isActive: a.isActive !== false && (a as any).isActive !== 'false',
+              } as ActivityItem;
+            }
+            return {
+              ...a,
+              isActive: a.isActive !== false && (a as any).isActive !== 'false',
+            };
+          });
 
         // Reconcile any newly added or updated activities from Firestore that aren't in deletedIds
         if (Array.isArray(firestoreActivities) && firestoreActivities.length > 0) {
@@ -536,8 +547,9 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
           }
           for (const fa of firestoreActivities) {
             if (fa && fa.id && !deletedIds.includes(fa.id)) {
+              const { proofDocumentUrl: _faDoc, proofAttachment: _faAtt, ...safeFa } = fa as any;
               const normalizedFa: ActivityItem = {
-                ...fa,
+                ...safeFa,
                 isActive: fa.isActive !== false && (fa as any).isActive !== 'false',
               };
               const existing = map.get(fa.id);
@@ -559,10 +571,19 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
 
                 if (faItemTime > serverItemTime + 1500) {
                   const { _updatedAt, ...cleanFa } = normalizedFa as any;
-                  map.set(fa.id, { ...existing, ...cleanFa });
+                  map.set(fa.id, {
+                    ...existing,
+                    ...cleanFa,
+                    ...(allowProofFields && existing.proofDocumentUrl
+                      ? { proofDocumentUrl: existing.proofDocumentUrl }
+                      : {}),
+                    ...(allowProofFields && existing.proofAttachment
+                      ? { proofAttachment: existing.proofAttachment }
+                      : {}),
+                  });
                   firestoreHadNewer = true;
                 } else if (faGalleryLen > serverGalleryLen && faItemTime >= serverItemTime - 5000) {
-                  // Preserve server's authoritative isActive while rescuing any additional gallery photos
+                  // Preserve server's authoritative isActive and proofs while rescuing any additional gallery photos
                   map.set(fa.id, {
                     ...existing,
                     galleryImages: normalizedFa.galleryImages,
@@ -614,10 +635,13 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
       return {
         activities: firestoreActivities
           .filter((a) => !deletedIds.includes(a.id))
-          .map((a) => ({
-            ...a,
-            isActive: a.isActive !== false && (a as any).isActive !== 'false',
-          })),
+          .map((a) => {
+            const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...safeA } = a as any;
+            return {
+              ...safeA,
+              isActive: a.isActive !== false && (a as any).isActive !== 'false',
+            } as ActivityItem;
+          }),
         lastUpdated: new Date().toISOString(),
       };
     }
@@ -625,6 +649,165 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
     console.warn('[activitiesApi] Failed to fetch server activities:', err);
   }
   return null;
+}
+
+export interface AuthorizedProofBlobResult {
+  ok: boolean;
+  blobUrl?: string;
+  externalUrl?: string;
+  mimeType?: string;
+  fileName?: string;
+  error?: string;
+  status?: number;
+}
+
+function parseFilenameFromContentDisposition(headerValue: string | null): string | undefined {
+  if (!headerValue) return undefined;
+  const utfMatch = headerValue.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utfMatch && utfMatch[1]) {
+    try {
+      return decodeURIComponent(utfMatch[1].trim());
+    } catch {}
+  }
+  const basicMatch = headerValue.match(/filename="?([^";]+)"?/i);
+  if (basicMatch && basicMatch[1]) {
+    return basicMatch[1].trim();
+  }
+  return undefined;
+}
+
+export async function fetchAuthorizedActivityProofBlob(params: {
+  activityId?: string;
+  proofUrl?: string;
+  tenantId?: string;
+  download?: boolean;
+}): Promise<AuthorizedProofBlobResult> {
+  const rawTenant = params.tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+  const activeTenant = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
+
+  let endpoint = '';
+  if (params.activityId && !String(params.proofUrl || '').startsWith('data:')) {
+    endpoint = `/api/activities/${encodeURIComponent(params.activityId)}/proof?tenantId=${encodeURIComponent(activeTenant)}${
+      params.download ? '&download=1' : ''
+    }`;
+  } else if (params.proofUrl && params.proofUrl.startsWith('/api/')) {
+    const sep = params.proofUrl.includes('?') ? '&' : '?';
+    endpoint = `${params.proofUrl}${sep}tenantId=${encodeURIComponent(activeTenant)}${
+      params.download ? '&download=1' : ''
+    }`;
+  } else if (params.proofUrl && (params.proofUrl.startsWith('data:') || params.proofUrl.startsWith('http://') || params.proofUrl.startsWith('https://'))) {
+    return {
+      ok: true,
+      externalUrl: params.proofUrl,
+    };
+  } else {
+    return {
+      ok: false,
+      error: 'لا توجد وثيقة إثبات صالحة للعرض.',
+    };
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        ...buildBearerAuthHeaders({ tenantId: activeTenant, includeTenantHeader: true }),
+      },
+      cache: 'no-store',
+    });
+
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+
+    if (!res.ok) {
+      let errMsg = 'غير مصرح بالوصول إلى وثيقة الإثبات.';
+      if (contentType.includes('application/json')) {
+        try {
+          const errJson = await res.json();
+          if (errJson?.error) errMsg = errJson.error;
+        } catch {}
+      } else if (res.status === 404) {
+        errMsg = 'تعذر العثور على وثيقة الإثبات المطلوبة.';
+      }
+      return { ok: false, status: res.status, error: errMsg };
+    }
+
+    if (contentType.includes('application/json')) {
+      const json = await res.json();
+      if (json?.externalUrl) {
+        return {
+          ok: true,
+          externalUrl: json.externalUrl,
+          fileName: json.fileName,
+          mimeType: json.mimeType,
+        };
+      }
+      return { ok: false, error: json?.error || 'تعذر فتح وثيقة الإثبات.' };
+    }
+
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const fileName = parseFilenameFromContentDisposition(res.headers.get('content-disposition'));
+    return {
+      ok: true,
+      blobUrl,
+      mimeType: blob.type || contentType || undefined,
+      fileName,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'حدث خطأ أثناء تحميل وثيقة الإثبات.',
+    };
+  }
+}
+
+export async function downloadAuthorizedActivityProof(params: {
+  activityId?: string;
+  proofUrl?: string;
+  tenantId?: string;
+  fileName?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const result = await fetchAuthorizedActivityProofBlob({
+    activityId: params.activityId,
+    proofUrl: params.proofUrl,
+    tenantId: params.tenantId,
+    download: true,
+  });
+
+  if (!result.ok) {
+    return { ok: false, error: result.error };
+  }
+
+  const finalName = params.fileName || result.fileName || 'وثيقة-الإثبات';
+
+  if (result.blobUrl) {
+    const link = document.createElement('a');
+    link.href = result.blobUrl;
+    link.download = finalName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => {
+      try {
+        URL.revokeObjectURL(result.blobUrl!);
+      } catch {}
+    }, 2500);
+    return { ok: true };
+  }
+
+  if (result.externalUrl) {
+    const link = document.createElement('a');
+    link.href = result.externalUrl;
+    link.download = finalName;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return { ok: true };
+  }
+
+  return { ok: false, error: 'تعذر تنزيل وثيقة الإثبات.' };
 }
 
 /**

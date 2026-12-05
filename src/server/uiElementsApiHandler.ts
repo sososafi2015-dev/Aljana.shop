@@ -51,7 +51,7 @@ export function readUIElementsFromDisk(tenantId?: string | null): UIElementConfi
     const seeded = initialUIElements
       .filter((el) => el.id !== 'pillars_section' && el.id !== 'gateway_financials')
       .map((el) => {
-        if (el.id === 'current_financial_balance') {
+        if (el.id === 'current_financial_balance' || el.id === 'proof_document_preview') {
           return { ...el, enabled: true, visibleToNonMembers: false };
         }
         return { ...el };
@@ -72,7 +72,10 @@ export function readUIElementsFromDisk(tenantId?: string | null): UIElementConfi
       if (item && item.id && item.id !== 'pillars_section' && item.id !== 'gateway_financials') {
         const existing = map.get(item.id) || ({} as UIElementConfig);
         const merged = { ...existing, ...item };
-        if (merged.id === 'current_financial_balance') {
+        if (merged.id === 'current_financial_balance' || merged.id === 'proof_document_preview') {
+          if (merged.enabled !== true || merged.visibleToNonMembers !== false) {
+            didMigrateElement = true;
+          }
           merged.enabled = true;
           merged.visibleToNonMembers = false;
         }
@@ -101,7 +104,7 @@ export function readUIElementsFromDisk(tenantId?: string | null): UIElementConfi
   return initialUIElements
     .filter((el) => el.id !== 'pillars_section' && el.id !== 'gateway_financials')
     .map((el) =>
-      el.id === 'current_financial_balance'
+      el.id === 'current_financial_balance' || el.id === 'proof_document_preview'
         ? { ...el, enabled: true, visibleToNonMembers: false }
         : { ...el }
     );
@@ -118,7 +121,7 @@ export function writeUIElementsToDisk(
   const cleaned = (Array.isArray(elements) ? elements : [])
     .filter((el) => el && el.id !== 'pillars_section' && el.id !== 'gateway_financials')
     .map((el) => {
-      if (el.id === 'current_financial_balance') {
+      if (el.id === 'current_financial_balance' || el.id === 'proof_document_preview') {
         return { ...el, enabled: true, visibleToNonMembers: false };
       }
       if (el.id === 'gateway_members' && !el._gatewayMembersDefaultHiddenV2) {

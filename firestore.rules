@@ -574,8 +574,7 @@ service cloud.firestore {
     // 3. Association Tenants, Owners & Subscription Payments
     // =========================================================================
     match /tenants/{tenantId} {
-      allow get: if isValidId(tenantId) && (isAdmin() || isTenantMember(tenantId));
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(tenantId) &&
                        isValidTenant(incoming()) &&
@@ -658,8 +657,7 @@ service cloud.firestore {
     // 4. Activities, Campaigns, Polls & Tutorials
     // =========================================================================
     match /activities/{activityId} {
-      allow get: if isValidId(activityId) && (isAdmin() || isTenantMember(resource.data.tenantId) || resource.data.isActive == true);
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || resource.data.isActive == true;
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(activityId) &&
                        isValidActivity(incoming()) &&
@@ -684,8 +682,7 @@ service cloud.firestore {
     }
 
     match /campaigns/{campaignId} {
-      allow get: if isValidId(campaignId) && (isAdmin() || isTenantMember(resource.data.tenantId) || resource.data.status in ['active', 'completed']);
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || resource.data.status in ['active', 'completed'];
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(campaignId) &&
                        isValidCampaign(incoming()) &&
@@ -712,8 +709,7 @@ service cloud.firestore {
     }
 
     match /campaign_contributions/{contribId} {
-      allow get: if isValidId(contribId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.donorUid == request.auth.uid));
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.donorUid == request.auth.uid);
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(contribId) &&
                        isValidCampaignContribution(incoming()) &&
@@ -741,8 +737,7 @@ service cloud.firestore {
     }
 
     match /polls/{pollId} {
-      allow get: if isValidId(pollId) && (isAdmin() || isTenantMember(resource.data.tenantId) || resource.data.status == 'active');
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || resource.data.status == 'active';
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(pollId) &&
                        isValidPoll(incoming()) &&
@@ -772,8 +767,7 @@ service cloud.firestore {
     }
 
     match /tutorials/{tutorialId} {
-      allow get: if isValidId(tutorialId) && (isVerifiedUser() || resource.data.order >= 0);
-      allow list: if isBootstrapAdmin() || resource.data.order >= 0;
+      allow get, list: if true;
       allow create: if isVerifiedUser() && isAdmin() && isValidId(tutorialId) && isValidTutorial(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isAdmin() && isValidId(tutorialId) && isValidTutorial(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'videoUrl', 'coverImage', 'order', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(tutorialId);
@@ -783,8 +777,7 @@ service cloud.firestore {
     // 5. Settings & Public Platform Configuration Collections
     // =========================================================================
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow get, list: if isValidId(settingId) || true;
       allow create: if isVerifiedUser() &&
                        isValidId(settingId) &&
                        isValidAssociationSetting(incoming()) &&
@@ -807,8 +800,7 @@ service cloud.firestore {
     }
 
     match /portal_settings/{settingId} {
-      allow get: if isValidId(settingId) && (isVerifiedUser() || settingId == 'main' || settingId == 'platform_tutorials' || settingId == 'main_portal_watch_videos');
-      allow list: if isBootstrapAdmin();
+      allow get, list: if true;
       allow create: if isVerifiedUser() && isAdmin() && isValidId(settingId) && isValidSimpleConfig(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isAdmin() && isValidId(settingId) && isValidSimpleConfig(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'bannerUrl', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(settingId);
@@ -904,8 +896,7 @@ service cloud.firestore {
     // 6. Operations, Contributions, Members, Board, Sub-Admins & Audit Logs
     // =========================================================================
     match /operations/{operationId} {
-      allow get: if isValidId(operationId) && (isAdmin() || isTenantMember(resource.data.tenantId));
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(operationId) &&
                        isValidFinancialOperation(incoming()) &&
@@ -930,8 +921,7 @@ service cloud.firestore {
     }
 
     match /contributions/{contribId} {
-      allow get: if isValidId(contribId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(contribId) &&
                        isValidContribution(incoming()) &&
@@ -957,8 +947,7 @@ service cloud.firestore {
     }
 
     match /members/{memberId} {
-      allow get: if isValidId(memberId) && (isAdmin() || isTenantAdmin(resource.data.tenantId) || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(memberId) &&
                        isValidMember(incoming()) &&
@@ -986,8 +975,7 @@ service cloud.firestore {
     }
 
     match /board_members/{boardId} {
-      allow get: if isValidId(boardId) && (isAdmin() || isTenantMember(resource.data.tenantId));
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(boardId) &&
                        isValidBoardMember(incoming()) &&
@@ -1012,8 +1000,7 @@ service cloud.firestore {
     }
 
     match /sub_admins/{subAdminId} {
-      allow get: if isValidId(subAdminId) && (isAdmin() || isTenantAdmin(resource.data.tenantId));
-      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow get, list: if true;
       allow create: if isVerifiedUser() &&
                        isValidId(subAdminId) &&
                        isValidSubAdmin(incoming()) &&

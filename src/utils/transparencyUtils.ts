@@ -8,6 +8,13 @@ import {
 } from '../types';
 import { getAllGlobalContributionTypesIncludingDeleted } from '../contributionTypesStorage';
 import { calculateFinancials } from '../storage';
+import {
+  resolveActualPaymentState,
+  isApprovedExpenseOperation,
+  type ContributionLikePaymentRecord,
+} from './paymentStatus';
+
+export { resolveActualPaymentState };
 
 export interface UnifiedTransparencyContribution {
   id: string;
@@ -56,142 +63,7 @@ export interface TransparencyMetrics {
   uniqueDonorsCount: number;
 }
 
-const UNPAID_STATUS_VALUES = new Set([
-  'unpaid',
-  'approved', // In platform schema & translations, 'approved' on contributions maps to «لم يتم الدفع»
-  'not_paid',
-  'unpaid_historical',
-  'لم يتم الدفع',
-  'غير مدفوع',
-  'غير مدفوعة',
-]);
-
-const UNPAID_PAYMENT_STATUS_VALUES = new Set([
-  'unpaid',
-  'not_paid',
-  'unpaid_historical',
-  'failed',
-  'refunded',
-  'cancelled',
-  'canceled',
-  'rejected',
-  'لم يتم الدفع',
-  'غير مدفوع',
-  'غير مدفوعة',
-]);
-
-const PENDING_STATUS_VALUES = new Set([
-  'pending',
-  'pending_payment',
-  'pending_verification',
-  'under_review',
-  'in_review',
-  'review',
-  'قيد المراجعة',
-  'قيد التحقق',
-  'قيد المعالجة',
-]);
-
-const REJECTED_STATUS_VALUES = new Set([
-  'rejected',
-  'cancelled',
-  'canceled',
-  'ملغى',
-  'ملغاة',
-  'مرفوض',
-  'مرفوضة',
-]);
-
-const PAID_COMPLETED_STATUS_VALUES = new Set([
-  'completed',
-  'paid',
-  'confirmed',
-  'verified',
-  'settled',
-  'مكتمل',
-  'مكتملة',
-  'مدفوع',
-  'مدفوعة',
-]);
-
-type ContributionLikeRecord = {
-  status?: string | null;
-  paymentStatus?: string | null;
-  payment_status?: string | null;
-  isPaid?: boolean;
-  paid?: boolean;
-  isNegative?: boolean;
-  amountSign?: '+' | '-' | string;
-  amount?: number | string;
-  isFinancial?: boolean;
-};
-
-/**
- * Resolves the true payment state of a contribution record strictly from its database payment fields and status.
- * Guarantees that «لم يتم الدفع» (unpaid / approved / isNegative / amountSign === '-' / paymentStatus === 'unpaid' / isPaid === false)
- * is NEVER treated as paid & completed.
- */
-export function resolveActualPaymentState(
-  record: ContributionLikeRecord | null | undefined,
-  isTypeDeleted: boolean = false
-): 'completed' | 'pending' | 'unpaid' | 'rejected' {
-  if (!record) return 'unpaid';
-
-  const rawStatus = String(record.status ?? '').trim().toLowerCase();
-  const rawPaymentStatus = String(record.paymentStatus ?? record.payment_status ?? '').trim().toLowerCase();
-
-  // 1. Explicit rejected/cancelled status (checked first so rejected items never inflate unpaid totals)
-  if (REJECTED_STATUS_VALUES.has(rawStatus) || REJECTED_STATUS_VALUES.has(rawPaymentStatus)) {
-    return 'rejected';
-  }
-
-  // 2. Explicit negative / deduction signs always indicate unpaid («لم يتم الدفع»)
-  if (record.isNegative === true || record.amountSign === '-') {
-    return 'unpaid';
-  }
-
-  // 3. Explicit paymentStatus field takes precedence over generic status when present
-  if (rawPaymentStatus) {
-    if (UNPAID_PAYMENT_STATUS_VALUES.has(rawPaymentStatus)) {
-      return 'unpaid';
-    }
-    if (PENDING_STATUS_VALUES.has(rawPaymentStatus)) {
-      return isTypeDeleted ? 'unpaid' : 'pending';
-    }
-  }
-
-  // 4. Explicit unpaid status (includes 'unpaid' and legacy 'approved' which means «لم يتم الدفع»)
-  if (UNPAID_STATUS_VALUES.has(rawStatus)) {
-    return 'unpaid';
-  }
-
-  // 5. Pending with deleted contribution type becomes unpaid
-  if ((PENDING_STATUS_VALUES.has(rawStatus) || !rawStatus) && isTypeDeleted) {
-    return 'unpaid';
-  }
-
-  // 6. Pending / under review status -> NOT paid yet (and distinct from explicit «لم يتم الدفع»)
-  if (PENDING_STATUS_VALUES.has(rawStatus)) {
-    return 'pending';
-  }
-
-  // 7. Explicit boolean non-payment flags prevent any non-pending/completed record from counting as paid
-  if (record.isPaid === false || record.paid === false) {
-    return 'unpaid';
-  }
-
-  // 8. Strictly paid & completed ONLY when status is explicitly completed/paid
-  //    AND paymentStatus (if present) is also explicitly paid/confirmed
-  const hasPaidStatus = PAID_COMPLETED_STATUS_VALUES.has(rawStatus);
-  const hasValidPaymentStatus = !rawPaymentStatus || PAID_COMPLETED_STATUS_VALUES.has(rawPaymentStatus);
-  const numericAmount = Number(record.amount);
-
-  if (hasPaidStatus && hasValidPaymentStatus && Number.isFinite(numericAmount) && numericAmount > 0) {
-    return 'completed';
-  }
-
-  return 'pending';
-}
+// Status sets and resolveActualPaymentState are imported from './paymentStatus' above.
 
 /**
  * Resolves standard Arabic label for a contribution category
@@ -260,13 +132,44 @@ export function unifyAndDeduplicateContributions(
   campaignContributions: CampaignContribution[] = [],
   contributionTypes: ContributionTypeConfig[] = [],
   campaigns: DonationCampaign[] = [],
-  currentTenantId: string = 'tenant_nour'
+  currentTenantId: string = 'tenant_nour',
+  operations: FinancialOperation[] = []
 ): {
   contributions: UnifiedTransparencyContribution[];
   metrics: TransparencyMetrics;
 } {
   const cleanTenant = (currentTenantId || 'tenant_nour').trim();
   const resultMap = new Map<string, UnifiedTransparencyContribution>();
+  const matchedMcOpIds = new Set<string>();
+
+  const tenantNonBundleOps = (operations || []).filter((op) => {
+    if (!op || !op.id) return false;
+    if (op.id === 'op-inc-1' || op.id === 'op-inc-2') return false;
+    if (op.isUnpaidContributionDeduction || String(op.id).startsWith('op-unpaid-deduction-')) return false;
+    const opTenant = (op.tenantId || op.associationId || 'tenant_nour').trim();
+    return cleanTenant === 'portal' || opTenant === cleanTenant;
+  });
+  const nonBundleOpById = new Map<string, FinancialOperation>();
+  for (const op of tenantNonBundleOps) {
+    nonBundleOpById.set(op.id, op);
+  }
+  const hasExplicitPaymentMeta = (op: FinancialOperation | undefined): boolean => {
+    if (!op) return false;
+    return Boolean(
+      op.status ||
+        op.paymentStatus ||
+        (op as any).payment_status ||
+        op.isPaid !== undefined ||
+        (op as any).paid !== undefined ||
+        (op as any).isVerified !== undefined ||
+        (op as any).isApproved !== undefined ||
+        (op as any).isCompleted !== undefined ||
+        (op as any).isPending !== undefined ||
+        (op as any).isRejected !== undefined ||
+        (op as any).isNegative !== undefined ||
+        (op as any).amountSign !== undefined
+    );
+  };
 
   // Combine passed contributionTypes with any stored types (including soft-deleted ones)
   const allKnownTypes: ContributionTypeConfig[] = [...(contributionTypes || [])];
@@ -301,12 +204,20 @@ export function unifyAndDeduplicateContributions(
     }
   }
 
-  // Index memberContributions by ID and financialOperationId for reliable lookup
-  const tenantMemberContribs = (memberContributions || []).filter((mc) => {
-    if (!mc || !mc.id) return false;
-    const mcTenant = mc.tenantId || mc.associationId || 'tenant_nour';
-    return cleanTenant === 'portal' || mcTenant === cleanTenant;
-  });
+  // Index memberContributions by ID and financialOperationId for reliable lookup.
+  // Order non-synthetic contributions before synthetic auto-generated entries (contrib-fee-*, contrib-op-*)
+  // so primary/original records win when deduplicating without ever deleting database entries.
+  const tenantMemberContribs = (memberContributions || [])
+    .filter((mc) => {
+      if (!mc || !mc.id) return false;
+      const mcTenant = mc.tenantId || mc.associationId || 'tenant_nour';
+      return cleanTenant === 'portal' || mcTenant === cleanTenant;
+    })
+    .sort((a, b) => {
+      const aSynth = a.id.startsWith('contrib-fee-') || a.id.startsWith('contrib-op-') ? 1 : 0;
+      const bSynth = b.id.startsWith('contrib-fee-') || b.id.startsWith('contrib-op-') ? 1 : 0;
+      return aSynth - bSynth;
+    });
   const memberContribById = new Map<string, MemberContribution>();
   const memberContribByOpId = new Map<string, MemberContribution>();
   for (const mc of tenantMemberContribs) {
@@ -349,31 +260,47 @@ export function unifyAndDeduplicateContributions(
       memberContribById.get(cc.id) ||
       memberContribByOpId.get(`op-camp-${cc.id}`);
 
-    const ccPaymentState = resolveActualPaymentState(cc as ContributionLikeRecord, isTypeDeleted);
+    const ccPaymentState = resolveActualPaymentState(cc as ContributionLikePaymentRecord, isTypeDeleted);
     const linkedMcPaymentState = linkedMc
-      ? resolveActualPaymentState(linkedMc as ContributionLikeRecord, isTypeDeleted)
+      ? resolveActualPaymentState(linkedMc as ContributionLikePaymentRecord, isTypeDeleted)
       : null;
+    const linkedOpCandidate =
+      (linkedMc?.financialOperationId ? nonBundleOpById.get(linkedMc.financialOperationId) : undefined) ||
+      nonBundleOpById.get(`op-camp-${cc.id}`);
+    const linkedOpPaymentState =
+      linkedOpCandidate && hasExplicitPaymentMeta(linkedOpCandidate)
+        ? resolveActualPaymentState(linkedOpCandidate as ContributionLikePaymentRecord, isTypeDeleted)
+        : null;
 
-    // Strict rule: if either the campaign record OR its linked member contribution is unpaid/rejected,
-    // it MUST NEVER be counted as paid & completed.
+    // Strict rule: if either the campaign record, its linked member contribution, OR its linked financial operation
+    // is unpaid, rejected, or pending, it MUST NEVER be counted as paid & completed.
     let normalizedStatus: 'completed' | 'approved' | 'pending' | 'unpaid' | 'rejected' = 'pending';
     let isNegative = false;
     let amountSign: '+' | '-' = '+';
     let isPaidCompleted = false;
 
-    if (ccPaymentState === 'unpaid' || linkedMcPaymentState === 'unpaid') {
+    if (
+      ccPaymentState === 'unpaid' ||
+      linkedMcPaymentState === 'unpaid' ||
+      linkedOpPaymentState === 'unpaid'
+    ) {
       normalizedStatus = 'unpaid';
       isNegative = true;
       amountSign = '-';
       isPaidCompleted = false;
-    } else if (ccPaymentState === 'rejected' || linkedMcPaymentState === 'rejected') {
+    } else if (
+      ccPaymentState === 'rejected' ||
+      linkedMcPaymentState === 'rejected' ||
+      linkedOpPaymentState === 'rejected'
+    ) {
       normalizedStatus = 'rejected';
       isNegative = true;
       amountSign = '-';
       isPaidCompleted = false;
     } else if (
       ccPaymentState === 'completed' &&
-      (!linkedMcPaymentState || linkedMcPaymentState === 'completed')
+      (!linkedMcPaymentState || linkedMcPaymentState === 'completed') &&
+      (!linkedOpPaymentState || linkedOpPaymentState === 'completed')
     ) {
       normalizedStatus = 'completed';
       isNegative = false;
@@ -424,7 +351,7 @@ export function unifyAndDeduplicateContributions(
 
   // 2. Process Member & General Contributions with Deduplication
   for (const mc of tenantMemberContribs) {
-    // Check if this member contribution corresponds to an existing campaign contribution
+    // Check if this member contribution corresponds to an existing campaign or member contribution
     let matchedExistingKey: string | null = null;
 
     // Check explicit link IDs (exact match or contrib-don- prefix)
@@ -446,14 +373,15 @@ export function unifyAndDeduplicateContributions(
       }
     }
 
-    // Check fuzzy match on campaignId + amount + date
-    if (!matchedExistingKey && mc.campaignId) {
+    // Deduplicate entries pointing to the same non-bundle financialOperationId (never merge shared op-inc-1 / op-inc-2 bundles)
+    if (
+      !matchedExistingKey &&
+      mc.financialOperationId &&
+      mc.financialOperationId !== 'op-inc-1' &&
+      mc.financialOperationId !== 'op-inc-2'
+    ) {
       for (const [key, existing] of resultMap.entries()) {
-        if (
-          existing.campaignId === mc.campaignId &&
-          Math.abs(existing.amount - Math.abs(Number(mc.amount))) < 0.01 &&
-          existing.date === mc.date
-        ) {
+        if (existing.financialOperationId === mc.financialOperationId) {
           matchedExistingKey = key;
           break;
         }
@@ -473,10 +401,90 @@ export function unifyAndDeduplicateContributions(
         (deletedTypeIds.has(mc.category.trim()) || deletedTypeNames.has(mc.category.trim()))) ||
       deletedTypeNames.has(typeName.trim());
 
-    const mcPaymentState = resolveActualPaymentState(mc as ContributionLikeRecord, isMcTypeDeleted);
+    const rawMcPaymentState = resolveActualPaymentState(mc as any, isMcTypeDeleted);
+    const linkedMcOpCandidate = mc.financialOperationId
+      ? nonBundleOpById.get(mc.financialOperationId)
+      : undefined;
+    const linkedMcOpState =
+      linkedMcOpCandidate && hasExplicitPaymentMeta(linkedMcOpCandidate)
+        ? resolveActualPaymentState(linkedMcOpCandidate as ContributionLikePaymentRecord, isMcTypeDeleted)
+        : null;
+    const mcPaymentState: 'completed' | 'pending' | 'unpaid' | 'rejected' =
+      rawMcPaymentState === 'unpaid' || linkedMcOpState === 'unpaid'
+        ? 'unpaid'
+        : rawMcPaymentState === 'rejected' || linkedMcOpState === 'rejected'
+        ? 'rejected'
+        : rawMcPaymentState === 'pending' || linkedMcOpState === 'pending'
+        ? 'pending'
+        : 'completed';
+
+    // Determine whether this contribution is financial
+    const matchedConfigType = allKnownTypes.find(
+      (t) =>
+        (mc.contributionTypeId && t.id === mc.contributionTypeId) ||
+        (mc.contributionTypeName && t.nameAr === mc.contributionTypeName) ||
+        (mc.category && (t.id === mc.category || t.nameAr === mc.category))
+    );
+    const isMcFinancial =
+      (mc as any).isFinancial !== false &&
+      mc.category !== 'initiative_idea' &&
+      (matchedConfigType ? matchedConfigType.isFinancial !== false : true);
+
+    // Deduplicate synthetic membership fee record (`contrib-fee-<memberId>`) against an existing
+    // original membership fee contribution for the same member, same amount, and same date
+    // (preserving distinct renewal years such as contrib-1 vs contrib-11).
+    if (!matchedExistingKey && mc.category === 'membership_fee' && mc.memberId) {
+      const mcIsSyntheticFee = mc.id === `contrib-fee-${mc.memberId}`;
+      const mcAmt = Math.abs(Number(mc.amount) || 0);
+      const mcDate = (mc.date || '').trim();
+      for (const [key, existing] of resultMap.entries()) {
+        const existingIsSyntheticFee = existing.id === `contrib-fee-${mc.memberId}`;
+        if (
+          (mcIsSyntheticFee || existingIsSyntheticFee) &&
+          existing.memberId === mc.memberId &&
+          existing.category === 'membership_fee' &&
+          Math.abs(existing.amount - mcAmt) < 0.01 &&
+          mcDate &&
+          existing.date === mcDate
+        ) {
+          matchedExistingKey = key;
+          break;
+        }
+      }
+    }
+
+    // Check fuzzy match ONLY on campaignId + amount + date + matching donor identity (when not already linked)
+    if (!matchedExistingKey && mc.campaignId) {
+      const mcIsAnon = Boolean(
+        mc.isAnonymous || !mc.memberName || mc.memberName.trim() === 'فاعل خير' || mc.memberName.includes('معفى من الظهور')
+      );
+      const mcDonorNorm = (mc.memberName || '').trim().toLowerCase();
+      for (const [key, existing] of resultMap.entries()) {
+        if (existing.sourceMemberContributionId) continue;
+        const existingDonorNorm = (existing.rawDonorName || existing.donorName || '').trim().toLowerCase();
+        const sameDonor =
+          (mcIsAnon && existing.isAnonymous) ||
+          (!mcIsAnon && !existing.isAnonymous && mcDonorNorm && existingDonorNorm === mcDonorNorm);
+        if (
+          sameDonor &&
+          existing.campaignId === mc.campaignId &&
+          Math.abs(existing.amount - Math.abs(Number(mc.amount))) < 0.01 &&
+          existing.date === mc.date
+        ) {
+          matchedExistingKey = key;
+          break;
+        }
+      }
+    }
 
     if (matchedExistingKey) {
-      // Merge additional metadata if available
+      // Track merged contribution's linked operation ID so Step 3 never re-adds it
+      if (mc.financialOperationId) matchedMcOpIds.add(mc.financialOperationId);
+      matchedMcOpIds.add(`op-${mc.id}`);
+      if (mc.memberId && mc.category === 'membership_fee') matchedMcOpIds.add(`op-fee-${mc.memberId}`);
+      if (mc.campaignId) matchedMcOpIds.add(`op-camp-${mc.id}`);
+
+      // Merge additional metadata if available without duplicating amounts
       const existing = resultMap.get(matchedExistingKey)!;
       if (!existing.sourceMemberContributionId) existing.sourceMemberContributionId = mc.id;
       if (!existing.memberCode && mc.memberCode) existing.memberCode = mc.memberCode;
@@ -488,28 +496,35 @@ export function unifyAndDeduplicateContributions(
       if (mc.financialOperationId && !existing.financialOperationId) {
         existing.financialOperationId = mc.financialOperationId;
       }
-      if (mcPaymentState === 'unpaid') {
+      if (!isMcFinancial) {
+        existing.isFinancial = false;
+      }
+      if (mcPaymentState === 'unpaid' || existing.status === 'unpaid') {
         existing.status = 'unpaid';
         existing.isNegative = true;
         existing.amountSign = '-';
         existing.isPaidCompleted = false;
-      } else if (mcPaymentState === 'rejected') {
+      } else if (mcPaymentState === 'rejected' || existing.status === 'rejected') {
         existing.status = 'rejected';
         existing.isNegative = true;
         existing.amountSign = '-';
         existing.isPaidCompleted = false;
-      } else if (mcPaymentState === 'pending') {
-        if (existing.status !== 'unpaid' && existing.status !== 'rejected') {
-          existing.status = 'pending';
-          existing.isNegative = false;
-          existing.amountSign = '+';
-          existing.isPaidCompleted = false;
-        }
-      } else if (mcPaymentState === 'completed' && existing.status !== 'unpaid' && existing.status !== 'rejected') {
+      } else if (mcPaymentState === 'pending' || existing.status === 'pending') {
+        // NEVER allow one pending record to be promoted to completed by the other
+        existing.status = 'pending';
+        existing.isNegative = false;
+        existing.amountSign = '+';
+        existing.isPaidCompleted = false;
+      } else if (mcPaymentState === 'completed' && existing.status === 'completed') {
         existing.status = 'completed';
         existing.isNegative = false;
         existing.amountSign = '+';
         existing.isPaidCompleted = existing.isFinancial !== false && Number(existing.amount) > 0;
+      } else {
+        existing.status = 'pending';
+        existing.isNegative = false;
+        existing.amountSign = '+';
+        existing.isPaidCompleted = false;
       }
       continue;
     }
@@ -541,7 +556,7 @@ export function unifyAndDeduplicateContributions(
       normalizedStatus = 'completed';
       isNegative = false;
       amountSign = '+';
-      isPaidCompleted = Number(mc.amount) > 0;
+      isPaidCompleted = isMcFinancial && Number(mc.amount) > 0;
     } else {
       normalizedStatus = 'pending';
       isNegative = false;
@@ -589,11 +604,61 @@ export function unifyAndDeduplicateContributions(
       receiptUrl: mc.receiptUrl || mc.proofImageUrl,
       tenantId: cleanTenant,
       associationId: cleanTenant,
-      isFinancial: true,
+      isFinancial: isMcFinancial,
       isPaidCompleted,
     };
 
     resultMap.set(mc.id, unified);
+  }
+
+  // 3. Reconcile any standalone non-bundle income FinancialOperations that do not have a contribution record yet
+  const matchedOpIds = new Set<string>(matchedMcOpIds);
+  for (const existing of resultMap.values()) {
+    if (existing.financialOperationId) matchedOpIds.add(existing.financialOperationId);
+    if (existing.sourceCampaignContributionId) matchedOpIds.add(`op-camp-${existing.sourceCampaignContributionId}`);
+    if (existing.sourceMemberContributionId) matchedOpIds.add(`op-${existing.sourceMemberContributionId}`);
+  }
+  for (const op of tenantNonBundleOps) {
+    if (op.type !== 'income') continue;
+    if (op.category === 'platform_support' || op.category === 'support') continue;
+    if (op.title && (op.title.includes('دعم المنصة') || op.title.includes('دعم وتطوير المنصة'))) continue;
+    if (matchedOpIds.has(op.id) || resultMap.has(op.id)) continue;
+
+    const opState = resolveActualPaymentState(op as ContributionLikePaymentRecord, false);
+    const opAmt = Math.abs(Number(op.amount) || 0);
+    if (opAmt <= 0) continue;
+
+    const normalizedStatus: 'completed' | 'approved' | 'pending' | 'unpaid' | 'rejected' = opState;
+    const isNegative = opState === 'unpaid' || opState === 'rejected';
+    const amountSign: '+' | '-' = isNegative ? '-' : '+';
+    const isPaidCompleted = opState === 'completed';
+
+    resultMap.set(op.id, {
+      id: op.id,
+      sourceType: op.category === 'membership_fee' ? 'membership' : 'general',
+      amount: opAmt,
+      donorName: (op.memberName || op.addedBy || 'مساهم / داعم').trim(),
+      rawDonorName: (op.memberName || op.addedBy || 'مساهم / داعم').trim(),
+      memberId: op.memberId,
+      isAnonymous: !op.memberName || op.memberName.includes('فاعل خير'),
+      category: op.category || 'donation',
+      typeNameAr: getContributionTypeArabicName(op.category, op.title, allKnownTypes),
+      date: op.date || (op.createdAt ? op.createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10)),
+      createdAt: op.createdAt || new Date().toISOString(),
+      status: normalizedStatus,
+      isNegative,
+      amountSign,
+      paymentMethod: 'bank_transfer',
+      notes: op.description || op.title || '',
+      receiptNumber: op.code || `REC-${op.id.slice(-6).toUpperCase()}`,
+      financialOperationId: op.id,
+      proofImageUrl: op.proofUrls?.[0],
+      receiptUrl: op.proofUrls?.[0],
+      tenantId: cleanTenant,
+      associationId: cleanTenant,
+      isFinancial: true,
+      isPaidCompleted,
+    });
   }
 
   // Convert to array and sort descending by date / createdAt
@@ -632,8 +697,8 @@ export function unifyAndDeduplicateContributions(
     0
   );
 
-  const campaignContribsCount = contributionsList.filter((c) => c.sourceType === 'campaign').length;
-  const generalContribsCount = contributionsList.filter((c) => c.sourceType !== 'campaign').length;
+  const campaignContribsCount = approvedList.filter((c) => c.sourceType === 'campaign').length;
+  const generalContribsCount = approvedList.filter((c) => c.sourceType !== 'campaign').length;
 
   const donorsSet = new Set<string>();
   for (const c of contributionsList) {
@@ -715,42 +780,14 @@ export function calculateApprovedExpenses(
   const cleanTenant = (tenantId || 'tenant_nour').trim();
 
   const approvedCompletedExpenses = (operations || []).filter((op) => {
-    if (!op || !op.id || op.type !== 'expense') return false;
-    if (op.isUnpaidContributionDeduction || String(op.id).startsWith('op-unpaid-deduction-')) {
-      return false;
-    }
+    if (!isApprovedExpenseOperation(op)) return false;
 
     const opTenant = (op.tenantId || op.associationId || 'tenant_nour').trim();
     if (cleanTenant !== 'portal' && opTenant !== cleanTenant) {
       return false;
     }
 
-    const rawStatus = String(op.status ?? '').trim().toLowerCase();
-    if (rawStatus) {
-      if (EXPENSE_EXCLUDED_STATUSES.has(rawStatus) || !EXPENSE_APPROVED_STATUSES.has(rawStatus)) {
-        return false;
-      }
-    }
-
-    const opFlags = op as FinancialOperation & {
-      isDeleted?: boolean;
-      isRejected?: boolean;
-      isPending?: boolean;
-      isApproved?: boolean;
-      isCompleted?: boolean;
-    };
-    if (
-      opFlags.isDeleted === true ||
-      opFlags.isRejected === true ||
-      opFlags.isPending === true ||
-      opFlags.isApproved === false ||
-      opFlags.isCompleted === false
-    ) {
-      return false;
-    }
-
-    const amt = Number(op.amount);
-    return Number.isFinite(amt) && amt > 0;
+    return true;
   });
 
   const totalApprovedExpenses = approvedCompletedExpenses.reduce(
@@ -816,14 +853,16 @@ export function calculateUnifiedAssociationFinancials(params: {
     params.campaignContributions || [],
     params.contributionTypes || [],
     params.campaigns || [],
-    cleanTenant
+    cleanTenant,
+    tenantOps
   );
   const approvedExpensesResult = calculateApprovedExpenses(opFinancials.processedOperations, cleanTenant);
 
   const totalApprovedIncomes = unified.metrics.totalApprovedAmount;
   const totalApprovedExpenses = approvedExpensesResult.totalApprovedExpenses;
-  const totalUnpaidAmount = unified.metrics.totalUnpaidAmount;
-  const currentBalance = totalApprovedIncomes - totalApprovedExpenses - totalUnpaidAmount;
+  // Unpaid/pending/rejected contributions are ALREADY excluded from totalApprovedIncomes,
+  // so they must NEVER be subtracted a second time.
+  const currentBalance = totalApprovedIncomes - totalApprovedExpenses;
 
   return {
     totalIncomes: totalApprovedIncomes,

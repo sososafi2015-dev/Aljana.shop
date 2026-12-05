@@ -1,4 +1,4 @@
-export type Language = 'ar' | 'fr' | 'en';
+export type Language = 'ar' | 'fr' | 'en' | 'es' | 'de' | 'it' | 'tr' | 'pt' | 'zh' | 'ja';
 export type UserRole = 'member' | 'admin';
 
 export type MemberStatus = 'active' | 'pending' | 'inactive' | 'honorary';
@@ -186,6 +186,10 @@ export interface FinancialOperation {
   linkedContributionId?: string; // Linked contribution ID when this is an unpaid deduction
   isUnpaidContributionDeduction?: boolean; // True when this operation deducts an unpaid contribution
   status?: 'completed' | 'approved' | 'pending' | 'rejected' | 'incomplete' | 'cancelled' | (string & {});
+  isPaid?: boolean;
+  paymentStatus?: string;
+  isNegative?: boolean;
+  amountSign?: '+' | '-';
 }
 
 export interface ActivityProofAttachment {
@@ -928,6 +932,9 @@ export type SupportedCurrency =
   | 'SEK'
   | 'TRY'
   | 'ILS'
+  | 'SYP'
+  | 'CNY'
+  | 'JPY'
   | string;
 
 export interface TenantPaymentRecord {

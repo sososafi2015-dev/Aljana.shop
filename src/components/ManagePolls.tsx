@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { Poll, PollStatus, Language, Member, CurrentAdminSession } from '../types';
 import { translations } from '../translations';
+import { tr } from '../i18n/tr';
 import {
   apiCreatePoll,
   apiUpdatePoll,
@@ -253,12 +254,10 @@ export const ManagePolls: React.FC<ManagePollsProps> = ({
               <span>{t.managePolls || 'إدارة التصويت والقرارات'}</span>
             </div>
             <h2 className="text-xl sm:text-2xl font-black tracking-tight">
-              {lang === 'ar' ? 'نظام القرارات وتصويت المنخرطين' : lang === 'fr' ? 'Système de vote et résolutions' : 'Resolutions & Members Voting Platform'}
+              {tr('نظام القرارات وتصويت المنخرطين', lang)}
             </h2>
             <p className="text-slate-300 text-xs sm:text-sm max-w-2xl mt-1 leading-relaxed">
-              {lang === 'ar' 
-                ? 'إنشاء وإدارة المواضيع والقرارات المصيرية المعروضة للتصويت على المنخرطين مع تتبع فوري للأصوات المؤيدة والمعارضة والنسب المئوية.'
-                : 'Créez et gérez les résolutions soumises au vote des adhérents avec suivi en direct des voix Pour / Contre et des pourcentages.'}
+              {tr('إنشاء وإدارة المواضيع والقرارات المصيرية المعروضة للتصويت على المنخرطين مع تتبع فوري للأصوات المؤيدة والمعارضة والنسب المئوية.', lang)}
             </p>
           </div>
 

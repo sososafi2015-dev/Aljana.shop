@@ -1,0 +1,41 @@
+# Hostinger Apache / LiteSpeed Configuration for SYOMAX (https://syomax.com)
+# Copied automatically to dist/.htaccess during `npm run build`.
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # 1. Never rewrite Let's Encrypt / Hostinger AutoSSL ACME verification paths
+  RewriteRule ^\.well-known/ - [L]
+
+  # 2. Do not rewrite backend /api/ requests if proxied to Node.js
+  RewriteCond %{REQUEST_URI} ^/api/ [NC]
+  RewriteRule ^ - [L]
+
+  # 3. Canonical redirect: www.syomax.com -> https://syomax.com (301)
+  RewriteCond %{HTTP_HOST} ^www\.syomax\.com$ [NC]
+  RewriteRule ^(.*)$ https://syomax.com/$1 [R=301,L]
+
+  # 4. Force HTTPS on syomax.com after SSL certificate is active
+  # (ACME /.well-known/ is already excluded above; Hostinger hPanel Force HTTPS is also compatible)
+  RewriteCond %{HTTP_HOST} ^syomax\.com$ [NC]
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+  RewriteRule ^(.*)$ https://syomax.com/$1 [R=301,L]
+
+  # 5. SPA Fallback for React Router / Vite client routes
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule . /index.html [L]
+</IfModule>
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+
+  <FilesMatch "\.(html)$">
+    Header set Cache-Control "no-cache, no-store, must-revalidate"
+    Header set Pragma "no-cache"
+    Header set Expires "0"
+  </FilesMatch>
+</IfModule>

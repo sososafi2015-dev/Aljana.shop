@@ -34,6 +34,7 @@ import {
   stripSecretsDeep,
   validateSafeUploadedBuffer,
 } from './securityMiddleware';
+import { isPaidCompletedContribution, resolveActualPaymentState } from '../utils/paymentStatus';
 
 export interface CampaignsDatabase {
   campaigns: DonationCampaign[];
@@ -287,9 +288,33 @@ export function reconcileDeletedContributionTypesAcrossAllTenants(
               recordsChanged = true;
             }
           } else if (linkedMc) {
+            const ccState = resolveActualPaymentState(cc as any, isTypeDeleted);
+            const mcState = resolveActualPaymentState(linkedMc as any, isTypeDeleted);
             const ccTs = new Date(cc.updatedAt || cc._updatedAt || cc.createdAt || 0).getTime() || 0;
             const mcTs = new Date(linkedMc.updatedAt || linkedMc._updatedAt || linkedMc.createdAt || 0).getTime() || 0;
-            if (cc.status === 'pending' && linkedMc.status === 'completed' && ccTs > mcTs) {
+            if (ccState === 'rejected' || mcState === 'rejected') {
+              if (cc.status !== 'rejected' || cc.isPaid !== false) {
+                campChanged = true;
+                cc = {
+                  ...cc,
+                  status: 'rejected',
+                  isNegative: true,
+                  amountSign: '-',
+                  paymentStatus: 'rejected',
+                  isPaid: false,
+                };
+              }
+              if (linkedMc.status !== 'rejected' || linkedMc.isPaid !== false) {
+                Object.assign(linkedMc, {
+                  status: 'rejected',
+                  isNegative: true,
+                  amountSign: '-',
+                  paymentStatus: 'rejected',
+                  isPaid: false,
+                });
+                recordsChanged = true;
+              }
+            } else if (ccState === 'pending' && mcState === 'completed' && ccTs >= mcTs) {
               Object.assign(linkedMc, {
                 status: 'pending',
                 isNegative: false,
@@ -299,6 +324,43 @@ export function reconcileDeletedContributionTypesAcrossAllTenants(
                 updatedAt: cc.updatedAt || cc._updatedAt,
               });
               recordsChanged = true;
+            } else if (mcState === 'pending' && ccState === 'completed' && mcTs > ccTs) {
+              campChanged = true;
+              cc = {
+                ...cc,
+                status: 'pending',
+                isNegative: false,
+                amountSign: '+',
+                paymentStatus: 'pending',
+                isPaid: false,
+                updatedAt: linkedMc.updatedAt || linkedMc._updatedAt,
+              };
+            }
+          }
+
+          // Sync linked FinancialOperation (op-camp-<cc.id>) status if it exists so split-brain never happens
+          if (Array.isArray(recordsDb?.operations)) {
+            const resolvedState = resolveActualPaymentState(cc as any, isTypeDeleted);
+            const targetIsPaid = resolvedState === 'completed';
+            const targetPayStatus = targetIsPaid ? 'paid' : resolvedState;
+            const linkedOpIdx = recordsDb.operations.findIndex(
+              (op: any) => op && op.id === `op-camp-${cc.id}`
+            );
+            if (linkedOpIdx !== -1) {
+              const existingOp = recordsDb.operations[linkedOpIdx];
+              if (
+                existingOp.status !== resolvedState ||
+                existingOp.isPaid !== targetIsPaid ||
+                existingOp.paymentStatus !== targetPayStatus
+              ) {
+                recordsDb.operations[linkedOpIdx] = {
+                  ...existingOp,
+                  status: resolvedState,
+                  isPaid: targetIsPaid,
+                  paymentStatus: targetPayStatus,
+                };
+                recordsChanged = true;
+              }
             }
           }
 
@@ -312,6 +374,9 @@ export function reconcileDeletedContributionTypesAcrossAllTenants(
               !deletedContribSet.has(memberContribId) &&
               !deletedOpSet.has(newOpId)
             ) {
+              const actualState = resolveActualPaymentState(cc as any, isTypeDeleted);
+              const isPaidNow = actualState === 'completed';
+              const isNegNow = actualState === 'unpaid' || actualState === 'rejected';
               const newMc = {
                 id: memberContribId,
                 memberId: cc.isAnonymous ? 'anonymous-donor' : `donor-${cc.id}`,
@@ -321,9 +386,11 @@ export function reconcileDeletedContributionTypesAcrossAllTenants(
                 date: cc.date || new Date().toISOString().slice(0, 10),
                 time: cc.time || '12:00:00',
                 createdAt: cc.createdAt || new Date().toISOString(),
-                status: isTypeDeleted || cc.status === 'unpaid' ? 'unpaid' : cc.status || 'pending',
-                isNegative: isTypeDeleted || cc.status === 'unpaid' ? true : undefined,
-                amountSign: isTypeDeleted || cc.status === 'unpaid' ? '-' : undefined,
+                status: actualState,
+                isPaid: isPaidNow,
+                paymentStatus: isPaidNow ? 'paid' : actualState,
+                isNegative: isNegNow ? true : undefined,
+                amountSign: isNegNow ? '-' : undefined,
                 category: 'donation',
                 paymentMethod: cc.paymentMethod || 'bank_transfer',
                 notes: `تبرع لحملة: ${cc.campaignTitle || ''}${cc.notes ? ` - ${cc.notes}` : ''}`,
@@ -531,15 +598,7 @@ function recalculateCampaignTotals(
     let collected: number;
     if (hasRecordsForCamp || forceZeroIfNoContributions) {
       const campContribs = contribsList.filter(
-        (c) =>
-          c &&
-          c.campaignId === camp.id &&
-          c.isFinancial !== false &&
-          c.status === 'completed' &&
-          (c as any).isPaid !== false &&
-          (c as any).paymentStatus !== 'unpaid' &&
-          !c.isNegative &&
-          c.amountSign !== '-'
+        (c) => c && c.campaignId === camp.id && isPaidCompletedContribution(c as any)
       );
       collected = campContribs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
     } else {
@@ -1184,21 +1243,14 @@ export async function handleCampaignsApi(
         const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant);
         const nowIso = new Date().toISOString();
         const initTarget = Number(rawCamp.targetAmount) || 0;
-        const initCollected = Number(rawCamp.collectedAmount) || 0;
-        const initProgress =
-          rawCamp.progressPercentage !== undefined
-            ? Number(rawCamp.progressPercentage) || 0
-            : initTarget > 0
-            ? Math.round((initCollected / initTarget) * 1000) / 10
-            : 0;
         const newCamp: DonationCampaign = {
           id: rawCamp.id || `camp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           title: String(rawCamp.title || '').trim(),
           description: String(rawCamp.description || '').trim(),
           targetProject: String(rawCamp.targetProject || '').trim(),
           targetAmount: initTarget,
-          collectedAmount: initCollected,
-          progressPercentage: initProgress,
+          collectedAmount: 0,
+          progressPercentage: 0,
           coverImage:
             rawCamp.coverImage && String(rawCamp.coverImage).trim()
               ? String(rawCamp.coverImage).trim()
@@ -1219,7 +1271,11 @@ export async function handleCampaignsApi(
         };
 
         targetDb.deletedCampaignIds = (targetDb.deletedCampaignIds || []).filter((id) => id !== newCamp.id);
-        targetDb.campaigns = [newCamp, ...targetDb.campaigns.filter((c) => c.id !== newCamp.id)];
+        targetDb.campaigns = recalculateCampaignTotals(
+          [newCamp, ...targetDb.campaigns.filter((c) => c.id !== newCamp.id)],
+          targetDb.contributions || [],
+          true
+        );
         targetDb.lastUpdated = nowIso;
         saveCampaignsDatabase(targetDb, targetTenant, false);
         await syncTenantCollectionToFirebaseServer(
@@ -1320,7 +1376,11 @@ export async function handleCampaignsApi(
         }
       }
       targetDb.deletedCampaignIds = Array.from(deletedSet);
-      targetDb.campaigns = recalculateCampaignTotals(targetDb.campaigns || [], targetDb.contributions || [], false);
+      targetDb.campaigns = recalculateCampaignTotals(
+        targetDb.campaigns || [],
+        targetDb.contributions || [],
+        Array.isArray(body?.contributions)
+      );
       targetDb.lastUpdated = new Date().toISOString();
       saveCampaignsDatabase(targetDb, targetTenant, false);
       await Promise.all([
@@ -1382,7 +1442,7 @@ export async function handleCampaignsApi(
       }
 
       const totalAmount = list
-        .filter((c) => c.isFinancial !== false && c.status === 'completed')
+        .filter((c) => isPaidCompletedContribution(c as any))
         .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
 
       sendJson(
@@ -1467,6 +1527,9 @@ export async function handleCampaignsApi(
 
         // Security: unauthenticated / non-admin donors CANNOT self-approve a contribution as 'completed'
         const enforcedStatus = isAdminCaller && body?.status ? body.status : 'pending';
+        const isEnforcedPaid = enforcedStatus === 'completed';
+        const isEnforcedUnpaidOrRejected = enforcedStatus === 'unpaid' || enforcedStatus === 'rejected';
+        const enforcedPaymentStatus = isEnforcedPaid ? 'paid' : enforcedStatus;
 
         const now = new Date();
         const newContribution: CampaignContribution = {
@@ -1484,6 +1547,10 @@ export async function handleCampaignsApi(
           time: now.toTimeString().slice(0, 8),
           createdAt: now.toISOString(),
           status: enforcedStatus as any,
+          isPaid: isEnforcedPaid,
+          paymentStatus: enforcedPaymentStatus,
+          isNegative: isEnforcedUnpaidOrRejected,
+          amountSign: isEnforcedUnpaidOrRejected ? '-' : '+',
           paymentMethod: body?.paymentMethod || 'bank_transfer',
           notes: body?.notes ? String(body.notes).trim() : '',
           proofImageUrl: cleanProofUrl,
@@ -1525,6 +1592,10 @@ export async function handleCampaignsApi(
                 time: newContribution.time,
                 createdAt: newContribution.createdAt,
                 status: enforcedStatus,
+                isPaid: isEnforcedPaid,
+                paymentStatus: enforcedPaymentStatus,
+                isNegative: isEnforcedUnpaidOrRejected,
+                amountSign: isEnforcedUnpaidOrRejected ? '-' : '+',
                 category: 'donation',
                 contributionTypeId: newContribution.contributionTypeId,
                 contributionTypeName: newContribution.contributionTypeName,
@@ -1562,6 +1633,9 @@ export async function handleCampaignsApi(
                   createdAt: newContribution.createdAt,
                   tenantId: targetTenant,
                   associationId: targetTenant,
+                  status: 'completed',
+                  isPaid: true,
+                  paymentStatus: 'paid',
                 };
                 recordsDb.operations = [newOperation, ...recordsDb.operations];
               }
@@ -1614,6 +1688,8 @@ export async function handleCampaignsApi(
         ? {
             ...c,
             status: 'unpaid',
+            paymentStatus: 'unpaid',
+            isPaid: false,
             isNegative: true,
             amountSign: '-',
           }
@@ -1628,20 +1704,37 @@ export async function handleCampaignsApi(
     ]);
 
     try {
-      const recordsPath = getTenantRecordsFileForCampaigns(tenantId);
-      if (fs.existsSync(recordsPath)) {
-        const recordsDb = readJsonFileSync<any>(recordsPath, null);
-        if (recordsDb && Array.isArray(recordsDb.contributions)) {
-          recordsDb.contributions = recordsDb.contributions.map((mc: any) =>
-            mc.id === `contrib-don-${contribId}` || mc.id === contribId
-              ? { ...mc, status: 'unpaid', isNegative: true, amountSign: '-' }
-              : mc
-          );
-          recordsDb.lastUpdated = new Date().toISOString();
-          writeJsonFileAtomicSync(recordsPath, recordsDb, `records_${tenantId}`);
-          syncTenantCollectionToFirebaseServer('contributions', tenantId, recordsDb.contributions).catch(() => {});
-        }
-      }
+      const recordsDb = readTenantRecordsFromDisk(tenantId);
+      const linkedOpId = `op-camp-${contribId}`;
+      recordsDb.contributions = (recordsDb.contributions || []).map((mc: any) =>
+        mc && (mc.id === `contrib-don-${contribId}` || mc.id === contribId || mc.financialOperationId === linkedOpId)
+          ? {
+              ...mc,
+              status: 'unpaid',
+              paymentStatus: 'unpaid',
+              isPaid: false,
+              isNegative: true,
+              amountSign: '-',
+            }
+          : mc
+      );
+      recordsDb.operations = (recordsDb.operations || []).map((op: any) =>
+        op && op.id === linkedOpId
+          ? {
+              ...op,
+              status: 'unpaid',
+              paymentStatus: 'unpaid',
+              isPaid: false,
+              isNegative: true,
+              amountSign: '-',
+            }
+          : op
+      );
+      const savedRecords = writeTenantRecordsToDisk(recordsDb, tenantId, true);
+      await Promise.all([
+        syncTenantCollectionToFirebaseServer('contributions', tenantId, savedRecords.contributions).catch(() => {}),
+        syncTenantCollectionToFirebaseServer('operations', tenantId, savedRecords.operations).catch(() => {}),
+      ]);
     } catch {}
 
     sendJson(
@@ -1808,21 +1901,11 @@ export async function handleCampaignsApi(
 
         const nowIso = new Date().toISOString();
         const nextTarget = incoming.targetAmount !== undefined ? Number(incoming.targetAmount) : currentCamp.targetAmount;
-        const nextCollected = incoming.collectedAmount !== undefined ? Number(incoming.collectedAmount) : currentCamp.collectedAmount;
-        const computedPct = nextTarget > 0 ? Math.round((nextCollected / nextTarget) * 1000) / 10 : 0;
-        const nextProgress =
-          incoming.progressPercentage !== undefined &&
-          incoming.targetAmount === undefined &&
-          incoming.collectedAmount === undefined
-            ? Number(incoming.progressPercentage)
-            : computedPct;
         const updatedRecord: DonationCampaign = {
           ...currentCamp,
           ...incoming,
           coverImage: resolvedCoverImage,
           videoUrl: resolvedVideoUrl,
-          collectedAmount: nextCollected,
-          progressPercentage: nextProgress,
           targetAmount: nextTarget,
           id: campaignId,
           tenantId: targetTenant,
@@ -1832,6 +1915,7 @@ export async function handleCampaignsApi(
         delete (updatedRecord as any).clearVideo;
 
         targetDb.campaigns[idx] = updatedRecord;
+        targetDb.campaigns = recalculateCampaignTotals(targetDb.campaigns, targetDb.contributions || [], true);
         targetDb.lastUpdated = nowIso;
         saveCampaignsDatabase(targetDb, targetTenant, false);
         await syncTenantCollectionToFirebaseServer(

@@ -56,7 +56,15 @@ interface ManageActivitiesProps {
   onAddGalleryImages?: (activityId: string, newUrls: string[]) => Promise<boolean | void> | void;
   onDeleteGalleryImage?: (activityId: string, imageIndex: number, imageUrl?: string) => Promise<boolean> | void;
   onDeleteAllGalleryImages?: (activityId: string) => Promise<boolean> | void;
-  onOpenMediaModal: (media: { title: string; url: string; type: 'image' | 'video' | 'document'; description?: string }) => void;
+  onOpenMediaModal: (media: {
+    title: string;
+    url: string;
+    type: 'image' | 'video' | 'document';
+    description?: string;
+    activityId?: string;
+    tenantId?: string;
+    isProofDocument?: boolean;
+  }) => void;
   lang: Language;
   canAdd?: boolean;
   canEdit?: boolean;
@@ -978,6 +986,9 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
                                   url: act.proofAttachment?.url || act.proofDocumentUrl!,
                                   type: act.proofAttachment?.type === 'image' ? 'image' : 'document',
                                   description: act.proofAttachment?.name ? `${act.title} - ${act.proofAttachment.name}` : act.description,
+                                  activityId: act.id,
+                                  tenantId: activeTenantId,
+                                  isProofDocument: true,
                                 })
                               }
                               className="p-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold flex items-center gap-1 shadow-md transition-colors cursor-pointer"
@@ -1061,6 +1072,9 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
                               url: act.proofAttachment?.url || act.proofDocumentUrl!,
                               type: act.proofAttachment?.type === 'image' ? 'image' : 'document',
                               description: act.proofAttachment?.name ? `${act.title} - ${act.proofAttachment.name}` : act.description,
+                              activityId: act.id,
+                              tenantId: activeTenantId,
+                              isProofDocument: true,
                             })
                           }
                           className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shrink-0 transition-colors cursor-pointer"
@@ -1239,6 +1253,9 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
                                     url: act.proofAttachment?.url || act.proofDocumentUrl!,
                                     type: act.proofAttachment?.type === 'image' ? 'image' : 'document',
                                     description: act.proofAttachment?.name ? `${act.title} - ${act.proofAttachment.name}` : act.description,
+                                    activityId: act.id,
+                                    tenantId: activeTenantId,
+                                    isProofDocument: true,
                                   })
                                 }
                                 className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-2 py-0.5 rounded-md border border-emerald-200 transition-colors cursor-pointer"

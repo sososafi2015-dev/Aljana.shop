@@ -1,8 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import fs from 'fs';
 import path from 'path';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { serverDb } from './firebaseServerStorage';
 import type {
   AdminSectionKey,
   AssociationSectionsConfig,
@@ -66,70 +64,9 @@ const DB_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DB_DIR, 'association_sections_database.json');
 
 let inMemorySectionsConfig: AssociationSectionsConfig | null = null;
-let firestoreInitialSyncPromise: Promise<void> | null = null;
 
 export async function syncFromFirestoreIfNeeded(): Promise<void> {
-  if (firestoreInitialSyncPromise) return firestoreInitialSyncPromise;
-  firestoreInitialSyncPromise = (async () => {
-    try {
-      const snap = await getDoc(doc(serverDb, 'portal_settings', 'association_sections_config'));
-      if (snap.exists()) {
-        const firestoreData = snap.data() as any;
-        if (firestoreData && firestoreData.sectionsVisibility) {
-          const firestoreVer = typeof firestoreData.version === 'number' ? firestoreData.version : 1;
-          const currentVer = inMemorySectionsConfig?.version || 0;
-          if (firestoreVer >= currentVer) {
-            const mergedVisibility: AssociationSectionsVisibilityMap = {
-              ...getDefaultServerSectionsVisibilityMap(),
-              ...(firestoreData.sectionsVisibility || {}),
-            };
-            const synced: AssociationSectionsConfig = {
-              sectionsVisibility: mergedVisibility,
-              sectionTitles: {
-                ...(firestoreData.sectionTitles || {}),
-                donationsBenefit: 'اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية',
-              },
-              sectionBrandNames: {
-                ...(firestoreData.sectionBrandNames || {}),
-                donationsBenefit: 'SYOMAX',
-              },
-              hideBoardMembersPublicContact: true,
-              lastUpdated: firestoreData.lastUpdated || new Date().toISOString(),
-              updatedBy: firestoreData.updatedBy || 'الإدارة العامة للمنصة',
-              version: firestoreVer,
-            };
-            inMemorySectionsConfig = synced;
-            if (!fs.existsSync(DB_DIR)) {
-              fs.mkdirSync(DB_DIR, { recursive: true });
-            }
-            fs.writeFileSync(DB_FILE, JSON.stringify(synced, null, 2), 'utf-8');
-          } else if (inMemorySectionsConfig) {
-            // Local database version is newer (e.g. updated section title or brand name), push to Firestore
-            setDoc(
-              doc(serverDb, 'portal_settings', 'association_sections_config'),
-              {
-                ...inMemorySectionsConfig,
-                updatedAt: new Date().toISOString(),
-              },
-              { merge: true }
-            ).catch(() => {});
-          }
-        }
-      } else if (inMemorySectionsConfig) {
-        setDoc(
-          doc(serverDb, 'portal_settings', 'association_sections_config'),
-          {
-            ...inMemorySectionsConfig,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        ).catch(() => {});
-      }
-    } catch {
-      // Fallback silently to local disk database if Firestore is temporarily unreachable
-    }
-  })();
-  return firestoreInitialSyncPromise;
+  // Persistence is handled via data/association_sections_database.json on disk.
 }
 
 export function loadAssociationSectionsDatabase(forceFresh = false): AssociationSectionsConfig {
@@ -165,8 +102,6 @@ export function loadAssociationSectionsDatabase(forceFresh = false): Association
           updatedBy: parsed.updatedBy || 'الإدارة العامة للمنصة',
           version: typeof parsed.version === 'number' ? parsed.version : 1,
         };
-        // Trigger non-blocking cloud check in background
-        syncFromFirestoreIfNeeded().catch(() => {});
         return inMemorySectionsConfig;
       }
     }
@@ -186,7 +121,6 @@ export function loadAssociationSectionsDatabase(forceFresh = false): Association
     hideBoardMembersPublicContact: true,
   };
   saveAssociationSectionsDatabase(inMemorySectionsConfig);
-  syncFromFirestoreIfNeeded().catch(() => {});
   return inMemorySectionsConfig;
 }
 
@@ -216,16 +150,6 @@ export function saveAssociationSectionsDatabase(config: AssociationSectionsConfi
     };
     fs.writeFileSync(DB_FILE, JSON.stringify(normalized, null, 2), 'utf-8');
     inMemorySectionsConfig = normalized;
-
-    // Asynchronously mirror to Firestore so it is permanently preserved in Firebase
-    setDoc(
-      doc(serverDb, 'portal_settings', 'association_sections_config'),
-      {
-        ...normalized,
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    ).catch(() => {});
 
     return normalized;
   } catch (err) {

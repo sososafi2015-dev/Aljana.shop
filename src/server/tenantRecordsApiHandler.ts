@@ -43,6 +43,12 @@ import {
   type VerifiedCaller,
 } from './securityMiddleware';
 import type { AdminSectionKey } from '../types';
+import {
+  resolveActualPaymentState,
+  isPaidCompletedContribution,
+  isPaidIncomeOperation,
+  isApprovedExpenseOperation,
+} from '../utils/paymentStatus';
 
 const tenantRecordsCloudReconcileCache = new Map<string, number>();
 const TENANT_RECORDS_RECONCILE_TTL_MS = 2000;
@@ -570,20 +576,8 @@ function reconcileServerUnpaidContributionsAndOperations(
   );
   const deletedContribSet = new Set(deletedContributionIds.filter(Boolean));
 
-  const isUnpaid = (status?: string | null) => status === 'approved' || status === 'unpaid';
-  const isUnpaidRecord = (c: any) => {
-    if (!c || typeof c !== 'object') return false;
-    if (c.status === 'rejected') return false;
-    const ps = String(c.paymentStatus || '').trim().toLowerCase();
-    return (
-      isUnpaid(c.status) ||
-      c.isNegative === true ||
-      c.amountSign === '-' ||
-      ps === 'unpaid' ||
-      ps === 'not_paid'
-    );
-  };
-  const unpaidMap = new Map<string, any>();
+  // Remove synthetic unpaid deduction ops from the operations ledger while preserving all real records
+  const expectedOpStatusByOpId = new Map<string, 'completed' | 'pending' | 'unpaid' | 'rejected'>();
 
   // 1. Normalize and filter contributions
   const baseContribs: any[] = [];
@@ -628,11 +622,12 @@ function reconcileServerUnpaidContributionsAndOperations(
     });
   }
 
-  // 3. Ensure every financial contribution (amount > 0, not rejected, not initial aggregated op-inc-1/op-inc-2) has its income operation in baseOps
+  // 3. Ensure every financial contribution (excluding aggregated op-inc-1/op-inc-2) syncs its ACTUAL payment state onto its linked operation
   for (let i = 0; i < baseContribs.length; i++) {
     const c = baseContribs[i];
     const amt = Number(c.amount) || 0;
-    if (amt <= 0 || c.status === 'rejected') continue;
+    if (amt <= 0) continue;
+    const cState = resolveActualPaymentState(c);
     if (c.financialOperationId === 'op-inc-1' || c.financialOperationId === 'op-inc-2') continue;
 
     const expectedOpId =
@@ -643,14 +638,16 @@ function reconcileServerUnpaidContributionsAndOperations(
         ? String(c.id).replace(/^contrib-op-/, '')
         : `op-contrib-${c.id}`);
 
+    expectedOpStatusByOpId.set(expectedOpId, cState);
+
     if (deletedOpSet.has(expectedOpId)) continue;
 
-    if (!c.financialOperationId) {
+    if (!c.financialOperationId && cState !== 'rejected') {
       baseContribs[i] = { ...c, financialOperationId: expectedOpId };
       didChange = true;
     }
 
-    if (!seenOpIds.has(expectedOpId)) {
+    if (!seenOpIds.has(expectedOpId) && cState !== 'rejected') {
       seenOpIds.add(expectedOpId);
       didChange = true;
       baseOps.unshift({
@@ -672,11 +669,14 @@ function reconcileServerUnpaidContributionsAndOperations(
         createdAt: c.createdAt || new Date().toISOString(),
         tenantId: cleanTenant,
         associationId: cleanTenant,
+        status: cState,
+        isPaid: cState === 'completed',
+        paymentStatus: cState === 'completed' ? 'paid' : cState,
       });
     }
   }
 
-  // 4. Ensure every income FinancialOperation (resources, financial aid, donations, membership fees) has a corresponding MemberContribution in «سجل المساهمات والانخراطات»
+  // 4. Ensure every non-synthetic income FinancialOperation has a corresponding MemberContribution in «سجل المساهمات والانخراطات»
   for (const op of baseOps) {
     if (!op || op.type !== 'income') continue;
     const amt = Number(op.amount) || 0;
@@ -710,6 +710,7 @@ function reconcileServerUnpaidContributionsAndOperations(
       if (!deletedContribSet.has(derivedContribId) && !seenContribIds.has(derivedContribId)) {
         seenContribIds.add(derivedContribId);
         didChange = true;
+        const derivedStatus = resolveActualPaymentState(op);
         baseContribs.unshift({
           id: derivedContribId,
           memberId: op.memberId || `donor-${op.id}`,
@@ -719,7 +720,9 @@ function reconcileServerUnpaidContributionsAndOperations(
           date: op.date || new Date().toISOString().slice(0, 10),
           time: op.createdAt ? new Date(op.createdAt).toTimeString().slice(0, 8) : '12:00:00',
           createdAt: op.createdAt || new Date().toISOString(),
-          status: op.category === 'membership_fee' ? 'pending' : 'completed',
+          status: derivedStatus,
+          isPaid: derivedStatus === 'completed',
+          paymentStatus: derivedStatus === 'completed' ? 'paid' : derivedStatus,
           category: op.category === 'membership_fee' ? 'membership_fee' : 'donation',
           paymentMethod: op.paymentMethod || 'bank_transfer',
           notes: op.description ? `${op.title} - ${op.description}` : op.title || 'موارد ومساعدات مالية للجمعية',
@@ -739,40 +742,62 @@ function reconcileServerUnpaidContributionsAndOperations(
 
   const reconciledContribs = baseContribs.map((c) => {
     if (!c || typeof c !== 'object') return c;
-    const deductionOpId = `op-unpaid-deduction-${c.id}`;
-    if (isUnpaidRecord(c) && Number(c.amount) > 0) {
-      const normalizedUnpaid = {
+    const actualState = resolveActualPaymentState(c);
+    if (actualState === 'unpaid' && Number(c.amount) > 0) {
+      const normalizedUnpaid: any = {
         ...c,
         status: 'unpaid',
         isNegative: true,
         amountSign: '-',
         paymentStatus: 'unpaid',
         isPaid: false,
-        unpaidDeductionOperationId: deductionOpId,
       };
-      unpaidMap.set(c.id, normalizedUnpaid);
+      delete normalizedUnpaid.unpaidDeductionOperationId;
       if (
         c.status !== 'unpaid' ||
         c.isNegative !== true ||
         c.amountSign !== '-' ||
         c.paymentStatus !== 'unpaid' ||
         c.isPaid !== false ||
-        c.unpaidDeductionOperationId !== deductionOpId
+        c.unpaidDeductionOperationId
       ) {
         didChange = true;
         return normalizedUnpaid;
       }
       return c;
-    } else {
-      const hasPendingPaymentDrift =
-        c.status === 'completed' &&
-        (String(c.paymentStatus || '').trim().toLowerCase() === 'pending' || c.isPaid === false);
-      if (c.unpaidDeductionOperationId || hasPendingPaymentDrift) {
+    } else if (actualState === 'pending') {
+      const hasPendingDrift =
+        c.status !== 'pending' ||
+        c.isNegative === true ||
+        c.amountSign === '-' ||
+        c.isPaid === true ||
+        Boolean(c.unpaidDeductionOperationId);
+      if (hasPendingDrift) {
         didChange = true;
         const clone = {
           ...c,
-          ...(hasPendingPaymentDrift ? { status: 'pending' } : {}),
+          status: 'pending',
+          isNegative: false,
+          amountSign: '+',
+          paymentStatus: 'pending',
+          isPaid: false,
         };
+        delete clone.unpaidDeductionOperationId;
+        return clone;
+      }
+      return c;
+    } else if (actualState === 'rejected') {
+      if (c.unpaidDeductionOperationId) {
+        didChange = true;
+        const clone = { ...c, isPaid: false, paymentStatus: 'rejected' };
+        delete clone.unpaidDeductionOperationId;
+        return clone;
+      }
+      return c;
+    } else {
+      if (c.unpaidDeductionOperationId) {
+        didChange = true;
+        const clone = { ...c };
         delete clone.unpaidDeductionOperationId;
         return clone;
       }
@@ -780,99 +805,54 @@ function reconcileServerUnpaidContributionsAndOperations(
     }
   });
 
-  const seenDeductionForContrib = new Set<string>();
   const nextOps: any[] = [];
-
   for (const op of baseOps) {
     if (!op || typeof op !== 'object') continue;
-    const isDeductionOp =
+    const isSyntheticDeductionOp =
       Boolean(op.isUnpaidContributionDeduction) ||
       Boolean(op.linkedContributionId) ||
       String(op.id || '').startsWith('op-unpaid-deduction-');
 
-    if (!isDeductionOp) {
-      nextOps.push(op);
-      continue;
-    }
-
-    const linkedId =
-      op.linkedContributionId ||
-      String(op.id || '').replace(/^op-unpaid-deduction-/, '');
-
-    const matchingUnpaid = unpaidMap.get(linkedId);
-    if (!matchingUnpaid || seenDeductionForContrib.has(linkedId)) {
+    if (isSyntheticDeductionOp) {
       didChange = true;
       if (op.id) removedOperationIds.push(op.id);
       continue;
     }
 
-    seenDeductionForContrib.add(linkedId);
-    const expectedAmount = Number(matchingUnpaid.amount) || 0;
-    const expectedTitle = `خصم مساهمة لم يتم دفعها: ${matchingUnpaid.memberName} (${matchingUnpaid.memberCode})`;
-    const expectedDesc = `خصم تلقائي من الرصيد المالي للجمعية بسبب تغيير حالة المساهمة (${matchingUnpaid.id}) إلى «لم يتم الدفع» للمنخرط ${matchingUnpaid.memberName}`;
-
-    if (
-      Number(op.amount) !== expectedAmount ||
-      op.type !== 'expense' ||
-      op.linkedContributionId !== linkedId ||
-      !op.isUnpaidContributionDeduction
-    ) {
-      didChange = true;
-      nextOps.push({
-        ...op,
-        id: `op-unpaid-deduction-${linkedId}`,
-        title: op.title || expectedTitle,
-        description: op.description || expectedDesc,
-        type: 'expense',
-        category: 'membership_fee',
-        amount: expectedAmount,
-        linkedContributionId: linkedId,
-        isUnpaidContributionDeduction: true,
-        tenantId: op.tenantId || cleanTenant,
-        associationId: op.associationId || cleanTenant,
-      });
-    } else {
-      nextOps.push(op);
+    const expectedState = expectedOpStatusByOpId.get(op.id);
+    if (expectedState && op.type === 'income' && op.id !== 'op-inc-1' && op.id !== 'op-inc-2') {
+      const expectedIsPaid = expectedState === 'completed';
+      const expectedPayStatus = expectedState === 'completed' ? 'paid' : expectedState;
+      if (
+        op.status !== expectedState ||
+        op.isPaid !== expectedIsPaid ||
+        op.paymentStatus !== expectedPayStatus
+      ) {
+        didChange = true;
+        nextOps.push({
+          ...op,
+          status: expectedState,
+          isPaid: expectedIsPaid,
+          paymentStatus: expectedPayStatus,
+        });
+        continue;
+      }
     }
+    nextOps.push(op);
   }
 
-  for (const [contribId, c] of unpaidMap.entries()) {
-    if (!seenDeductionForContrib.has(contribId)) {
-      didChange = true;
-      const deductionOpId = `op-unpaid-deduction-${contribId}`;
-      const shortCode = String(contribId).replace(/^contrib-/, '').slice(-6).toUpperCase();
-      nextOps.unshift({
-        id: deductionOpId,
-        code: `DED-${shortCode}`,
-        title: `خصم مساهمة لم يتم دفعها: ${c.memberName} (${c.memberCode})`,
-        description: `خصم تلقائي من الرصيد المالي للجمعية بسبب تغيير حالة المساهمة (${c.id}) إلى «لم يتم الدفع» للمنخرط ${c.memberName}`,
-        type: 'expense',
-        category: 'membership_fee',
-        amount: Number(c.amount) || 0,
-        date: c.date || new Date().toISOString().slice(0, 10),
-        paymentMethod: c.paymentMethod,
-        memberId: c.memberId,
-        memberName: c.memberName,
-        addedBy: 'إدارة الجمعية',
-        createdAt: new Date().toISOString(),
-        tenantId: c.tenantId || cleanTenant,
-        associationId: c.associationId || cleanTenant,
-        linkedContributionId: c.id,
-        isUnpaidContributionDeduction: true,
-      });
-    }
-  }
-
-  // Recompute running balanceAfter chronologically
+  // Recompute running balanceAfter chronologically ONLY over actually paid incomes & approved expenses
   const sortedOps = [...nextOps].sort(
     (a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime()
   );
   let runningBalance = 0;
   const processedOps = sortedOps.map((op) => {
-    const amt = Number(op.amount) || 0;
+    const amt = Math.abs(Number(op.amount) || 0);
     if (op.type === 'income') {
-      runningBalance += amt;
-    } else {
+      if (isPaidIncomeOperation(op)) {
+        runningBalance += amt;
+      }
+    } else if (isApprovedExpenseOperation(op)) {
       runningBalance -= amt;
     }
     return {
@@ -1564,8 +1544,36 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         associationId: targetTenant,
       };
 
-      const nextContributions = [...current.contributions];
-      nextContributions[targetIdx] = updatedContrib;
+      const nextContributions = current.contributions.map((c: any, idx: number) => {
+        if (idx === targetIdx) {
+          return updatedContrib;
+        }
+        // Keep synthetic/original duplicate membership_fee pairs for the exact same member/amount/date coherent
+        if (
+          c &&
+          existingContrib.category === 'membership_fee' &&
+          c.category === 'membership_fee' &&
+          existingContrib.memberId &&
+          c.memberId === existingContrib.memberId &&
+          Math.abs(Number(c.amount) - Number(existingContrib.amount)) < 0.01 &&
+          c.date &&
+          c.date === existingContrib.date &&
+          (c.id === `contrib-fee-${existingContrib.memberId}` ||
+            existingContrib.id === `contrib-fee-${existingContrib.memberId}`)
+        ) {
+          return {
+            ...c,
+            status: nextStatus,
+            isNegative: isNowNegative,
+            amountSign: nextAmountSign,
+            paymentStatus: nextPaymentStatus,
+            isPaid: nextIsPaid,
+            updatedAt: nowIso,
+            _updatedAt: nowIso,
+          };
+        }
+        return c;
+      });
       current.contributions = nextContributions;
       current.updatedAt = nowIso;
 
@@ -1586,21 +1594,72 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         }),
       ];
 
-      // Always keep Firestore unpaid deduction op consistent on any transition involving unpaid
-      if (wasUnpaid !== isNowUnpaid || isNowUnpaid || !isNowUnpaid) {
-        const deductionOpId = `op-unpaid-deduction-${resolvedContribId}`;
-        if (isNowUnpaid) {
-          const deductionOp = saved.operations.find((op: any) => op && op.id === deductionOpId);
-          if (deductionOp) {
-            cloudTasks.push(
-              saveSingleTenantDocToFirebaseServer('operations', targetTenant, deductionOp, nowIso)
-            );
+      // Sync linked CampaignContribution & campaign totals when toggling a campaign donation status
+      const ccIdCandidate = String(resolvedContribId).startsWith('contrib-don-')
+        ? String(resolvedContribId).replace(/^contrib-don-/, '')
+        : String(savedContrib.financialOperationId || '').startsWith('op-camp-')
+        ? String(savedContrib.financialOperationId).replace(/^op-camp-/, '')
+        : '';
+      if (ccIdCandidate) {
+        try {
+          const campFile =
+            targetTenant === 'tenant_nour'
+              ? path.join(DATA_DIR, 'campaigns_database.json')
+              : path.join(DATA_DIR, `campaigns_database_${targetTenant}.json`);
+          if (fs.existsSync(campFile)) {
+            const campDb = readJsonFileSync<any>(campFile, null);
+            if (campDb && Array.isArray(campDb.contributions)) {
+              let campChanged = false;
+              campDb.contributions = campDb.contributions.map((cc: any) => {
+                if (!cc || cc.id !== ccIdCandidate) return cc;
+                campChanged = true;
+                return {
+                  ...cc,
+                  status: nextStatus,
+                  isNegative: isNowNegative,
+                  amountSign: nextAmountSign,
+                  paymentStatus: nextPaymentStatus,
+                  isPaid: nextIsPaid,
+                  updatedAt: nowIso,
+                };
+              });
+              if (campChanged) {
+                if (Array.isArray(campDb.campaigns)) {
+                  campDb.campaigns = campDb.campaigns.map((camp: any) => {
+                    const campPaid = campDb.contributions.filter(
+                      (c: any) => c && c.campaignId === camp.id && isPaidCompletedContribution(c)
+                    );
+                    const collected = campPaid.reduce((s: number, c: any) => s + (Number(c.amount) || 0), 0);
+                    const targetAmt = Number(camp.targetAmount) || 0;
+                    const progress = targetAmt > 0 ? Math.round((collected / targetAmt) * 1000) / 10 : 0;
+                    return { ...camp, collectedAmount: collected, progressPercentage: progress };
+                  });
+                }
+                campDb.lastUpdated = nowIso;
+                writeJsonFileAtomicSync(campFile, campDb, `campaigns_${targetTenant}`);
+                cloudTasks.push(
+                  syncTenantCollectionToFirebaseServer('campaign_contributions', targetTenant, campDb.contributions).catch(() => {}),
+                  syncTenantCollectionToFirebaseServer('campaigns', targetTenant, campDb.campaigns || [], campDb.deletedCampaignIds || []).catch(() => {})
+                );
+              }
+            }
           }
-        } else if (wasUnpaid) {
-          const docId = `${targetTenant}_${deductionOpId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-          cloudTasks.push(deleteDocFromFirebaseServer('operations', docId));
+        } catch {}
+      }
+
+      // Keep linked FinancialOperation payment status in sync in Firestore & delete any legacy synthetic offset doc
+      const linkedOpId = savedContrib.financialOperationId;
+      if (linkedOpId && linkedOpId !== 'op-inc-1' && linkedOpId !== 'op-inc-2') {
+        const linkedOp = saved.operations.find((op: any) => op && op.id === linkedOpId);
+        if (linkedOp) {
+          cloudTasks.push(
+            saveSingleTenantDocToFirebaseServer('operations', targetTenant, linkedOp, nowIso)
+          );
         }
       }
+      const deductionOpId = `op-unpaid-deduction-${resolvedContribId}`;
+      const docId = `${targetTenant}_${deductionOpId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+      cloudTasks.push(deleteDocFromFirebaseServer('operations', docId).catch(() => {}));
 
       await Promise.all(cloudTasks);
 

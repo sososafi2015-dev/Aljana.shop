@@ -49,20 +49,110 @@ export const SUPPORTED_LANGUAGES: Record<Language, LanguageMetadata> = {
     dir: 'ltr',
     locale: 'en-US',
   },
+  es: {
+    code: 'es',
+    nativeName: 'Español',
+    shortLabel: 'ES',
+    labelAr: 'الإسبانية',
+    labelFr: 'Espagnol',
+    labelEn: 'Spanish',
+    flag: '🇪🇸',
+    dir: 'ltr',
+    locale: 'es-ES',
+  },
+  de: {
+    code: 'de',
+    nativeName: 'Deutsch',
+    shortLabel: 'DE',
+    labelAr: 'الألمانية',
+    labelFr: 'Allemand',
+    labelEn: 'German',
+    flag: '🇩🇪',
+    dir: 'ltr',
+    locale: 'de-DE',
+  },
+  it: {
+    code: 'it',
+    nativeName: 'Italiano',
+    shortLabel: 'IT',
+    labelAr: 'الإيطالية',
+    labelFr: 'Italien',
+    labelEn: 'Italian',
+    flag: '🇮🇹',
+    dir: 'ltr',
+    locale: 'it-IT',
+  },
+  tr: {
+    code: 'tr',
+    nativeName: 'Türkçe',
+    shortLabel: 'TR',
+    labelAr: 'التركية',
+    labelFr: 'Turc',
+    labelEn: 'Turkish',
+    flag: '🇹🇷',
+    dir: 'ltr',
+    locale: 'tr-TR',
+  },
+  pt: {
+    code: 'pt',
+    nativeName: 'Português',
+    shortLabel: 'PT',
+    labelAr: 'البرتغالية',
+    labelFr: 'Portugais',
+    labelEn: 'Portuguese',
+    flag: '🇵🇹',
+    dir: 'ltr',
+    locale: 'pt-PT',
+  },
+  zh: {
+    code: 'zh',
+    nativeName: '中文',
+    shortLabel: '中文',
+    labelAr: 'الصينية',
+    labelFr: 'Chinois',
+    labelEn: 'Chinese',
+    flag: '🇨🇳',
+    dir: 'ltr',
+    locale: 'zh-CN',
+  },
+  ja: {
+    code: 'ja',
+    nativeName: '日本語',
+    shortLabel: '日本語',
+    labelAr: 'اليابانية',
+    labelFr: 'Japonais',
+    labelEn: 'Japanese',
+    flag: '🇯🇵',
+    dir: 'ltr',
+    locale: 'ja-JP',
+  },
 };
 
 export const LANGUAGE_LIST: LanguageMetadata[] = [
   SUPPORTED_LANGUAGES.ar,
   SUPPORTED_LANGUAGES.fr,
   SUPPORTED_LANGUAGES.en,
+  SUPPORTED_LANGUAGES.es,
+  SUPPORTED_LANGUAGES.de,
+  SUPPORTED_LANGUAGES.it,
+  SUPPORTED_LANGUAGES.tr,
+  SUPPORTED_LANGUAGES.pt,
+  SUPPORTED_LANGUAGES.zh,
+  SUPPORTED_LANGUAGES.ja,
 ];
+
+export const ALL_SUPPORTED_LANGUAGE_CODES: Language[] = LANGUAGE_LIST.map((l) => l.code);
 
 /**
  * Primary official / default platform language per country ISO-3166-1 alpha-2 code.
  */
 export const COUNTRY_TO_LANGUAGE: Record<string, Language> = {
-  // Arab States -> Arabic
+  // Arab States -> Arabic (RTL) automatically
   MA: 'ar',
+  DZ: 'ar',
+  TN: 'ar',
+  EG: 'ar',
+  MR: 'ar',
   SA: 'ar',
   AE: 'ar',
   QA: 'ar',
@@ -70,55 +160,69 @@ export const COUNTRY_TO_LANGUAGE: Record<string, Language> = {
   BH: 'ar',
   OM: 'ar',
   JO: 'ar',
-  PS: 'ar',
-  EG: 'ar',
-  DZ: 'ar',
-  TN: 'ar',
-  LY: 'ar',
-  MR: 'ar',
-  LB: 'ar',
+  SY: 'ar',
   IQ: 'ar',
+  PS: 'ar',
+  LB: 'ar',
+  LY: 'ar',
   SD: 'ar',
   YE: 'ar',
-  // Francophone Europe -> French
+  // Francophone -> French
   FR: 'fr',
   BE: 'fr',
   CH: 'fr',
   LU: 'fr',
+  // Spanish -> Spanish
+  ES: 'es',
+  MX: 'es',
+  AR: 'es',
+  CO: 'es',
+  CL: 'es',
+  PE: 'es',
+  // German -> German
+  DE: 'de',
+  AT: 'de',
+  // Italian -> Italian
+  IT: 'it',
+  // Turkish -> Turkish
+  TR: 'tr',
+  // Portuguese -> Portuguese
+  PT: 'pt',
+  BR: 'pt',
+  // Chinese -> Chinese
+  CN: 'zh',
+  TW: 'zh',
+  HK: 'zh',
+  // Japanese -> Japanese
+  JP: 'ja',
   // Anglophone & International -> English
   GB: 'en',
   UK: 'en',
   US: 'en',
   CA: 'en',
   IE: 'en',
-  DE: 'en',
-  ES: 'en',
-  IT: 'en',
+  AU: 'en',
+  NZ: 'en',
   NL: 'en',
   SE: 'en',
-  AT: 'en',
-  PT: 'en',
   FI: 'en',
   GR: 'en',
-  TR: 'en',
 };
 
 /**
- * Countries with multiple commonly used official/business languages supported by the platform.
+ * Non-Arab multilingual countries where visitor's supported browser language preference is respected
+ * while maintaining the country's primary official language as default.
  */
 export const MULTILINGUAL_COUNTRIES: Record<string, { primary: Language; secondary: Language[] }> = {
-  MA: { primary: 'ar', secondary: ['fr', 'en'] },
-  DZ: { primary: 'ar', secondary: ['fr', 'en'] },
-  TN: { primary: 'ar', secondary: ['fr', 'en'] },
-  LB: { primary: 'ar', secondary: ['fr', 'en'] },
-  FR: { primary: 'fr', secondary: ['en', 'ar'] },
-  BE: { primary: 'fr', secondary: ['en'] },
-  CH: { primary: 'fr', secondary: ['en'] },
+  US: { primary: 'en', secondary: ['es'] },
   CA: { primary: 'en', secondary: ['fr'] },
+  FR: { primary: 'fr', secondary: ['en'] },
+  BE: { primary: 'fr', secondary: ['en'] },
+  CH: { primary: 'fr', secondary: ['de', 'it', 'en'] },
 };
 
 export function isSupportedLanguage(val: unknown): val is Language {
-  return val === 'ar' || val === 'fr' || val === 'en';
+  return typeof val === 'string' && Object.prototype.hasOwnProperty.call(SUPPORTED_LANGUAGES, val);
 }
 
 export function getDirectionForLanguage(lang: Language): 'rtl' | 'ltr' {
@@ -131,7 +235,7 @@ export function hasArabicText(text?: string | null): boolean {
 }
 
 /**
- * Extracts supported base language preferences (ar | fr | en) in priority order from browser/Accept-Language tags.
+ * Extracts supported base language preferences in priority order from browser/Accept-Language tags.
  */
 export function extractPreferredSupportedLanguages(
   languagesInput?: readonly string[] | string | null
@@ -160,8 +264,8 @@ export function extractPreferredSupportedLanguages(
 
 /**
  * Determines the appropriate default language for a country.
- * - For association creation (`isVisitorDetection = false`): uses the country's primary official/standard language.
- * - For visitor auto-detection (`isVisitorDetection = true`): for multilingual countries, respects the user's primary browser language if it is one of that country's official/common languages.
+ * - Arab countries always default to 'ar' automatically unless the user manually changes language.
+ * - US & CA default to 'en', while respecting matching browser language preferences (e.g. 'fr' in CA, 'es' in US).
  */
 export function getDefaultLanguageForCountry(
   countryNameOrIso?: string,
@@ -178,8 +282,14 @@ export function getDefaultLanguageForCountry(
   }
 
   const iso = resolveCountryIsoCode(cleanQuery);
-  const multi = MULTILINGUAL_COUNTRIES[iso];
+  const mappedLang = COUNTRY_TO_LANGUAGE[iso];
 
+  // Arab states: always default to Arabic automatically for visitors
+  if (mappedLang === 'ar') {
+    return 'ar';
+  }
+
+  const multi = MULTILINGUAL_COUNTRIES[iso];
   if (isVisitorDetection && multi) {
     const preferred = extractPreferredSupportedLanguages(navigatorLanguages);
     if (preferred.length > 0) {
@@ -191,7 +301,7 @@ export function getDefaultLanguageForCountry(
     return multi.primary;
   }
 
-  return COUNTRY_TO_LANGUAGE[iso] || 'en';
+  return mappedLang || 'en';
 }
 
 /**
@@ -200,7 +310,6 @@ export function getDefaultLanguageForCountry(
 export function hasExplicitBrowserCountrySignal(): boolean {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    // Any known non-empty timezone other than generic UTC/GMT gives a country/continent signal
     if (tz && tz !== 'UTC' && tz !== 'Etc/UTC' && tz !== 'GMT') {
       return true;
     }
@@ -224,21 +333,24 @@ export function hasExplicitBrowserCountrySignal(): boolean {
  */
 export function detectAutoVisitorLanguage(
   serverCountryIso?: string | null,
-  serverCountrySource?: string | null
+  serverCountrySource?: string | null,
+  navigatorLanguagesOverride?: readonly string[] | string | null
 ): Language {
   try {
     const navLangs =
-      typeof navigator !== 'undefined'
-        ? navigator.languages?.length
-          ? navigator.languages
-          : navigator.language
-            ? [navigator.language]
-            : []
-        : [];
+      navigatorLanguagesOverride !== undefined
+        ? navigatorLanguagesOverride
+        : typeof navigator !== 'undefined'
+          ? navigator.languages?.length
+            ? navigator.languages
+            : navigator.language
+              ? [navigator.language]
+              : []
+          : [];
 
     if (serverCountryIso && serverCountrySource) {
       const upper = serverCountryIso.trim().toUpperCase();
-      if (serverCountrySource.startsWith('header:')) {
+      if (serverCountrySource.startsWith('header:') || serverCountrySource.startsWith('ip:')) {
         return getDefaultLanguageForCountry(upper, navLangs, true);
       }
       if (serverCountrySource !== 'default' && !hasExplicitBrowserCountrySignal()) {
@@ -247,7 +359,6 @@ export function detectAutoVisitorLanguage(
     }
 
     const clientCountry = detectAutoCountryCode();
-    // If browser has no explicit timezone/region signal (fell back to 'MA'), rely on browser language directly if available
     if (clientCountry === 'MA' && !hasExplicitBrowserCountrySignal()) {
       const preferred = extractPreferredSupportedLanguages(navLangs);
       if (preferred.length > 0) return preferred[0];
@@ -260,21 +371,62 @@ export function detectAutoVisitorLanguage(
 }
 
 /**
- * Resolves localized text cleanly with fallback (target lang -> en -> ar / fr).
+ * Resolves localized text cleanly supporting both positional `(lang, ar, fr, en)`
+ * and object `(obj, field, lang)` signatures across all supported languages.
  */
 export function getLocalizedText(
   lang: Language,
   ar?: string | null,
   fr?: string | null,
   en?: string | null
+): string;
+export function getLocalizedText(
+  obj: Record<string, any> | null | undefined,
+  field: string,
+  lang?: Language
+): string;
+export function getLocalizedText(
+  langOrObj: Language | Record<string, any> | null | undefined,
+  arOrField?: string | null,
+  frOrLang?: string | Language | null,
+  en?: string | null
 ): string {
-  const cleanAr = (ar || '').trim();
-  const cleanFr = (fr || '').trim();
+  if (langOrObj === null || langOrObj === undefined) {
+    return '';
+  }
+
+  if (typeof langOrObj === 'object') {
+    const obj = langOrObj;
+    const field = (arOrField || '').trim();
+    if (!field) return '';
+    const lang: Language = isSupportedLanguage(frOrLang) ? frOrLang : 'ar';
+
+    const langSuffix = lang.charAt(0).toUpperCase() + lang.slice(1);
+    const exactLangVal = obj[`${field}${langSuffix}`];
+    if (typeof exactLangVal === 'string' && exactLangVal.trim()) {
+      return exactLangVal.trim();
+    }
+
+    const arRaw = obj[`${field}Ar`] ?? obj[field];
+    const frRaw = obj[`${field}Fr`];
+    const enRaw = obj[`${field}En`];
+    const cleanAr = typeof arRaw === 'string' ? arRaw.trim() : '';
+    const cleanFr = typeof frRaw === 'string' ? frRaw.trim() : '';
+    const cleanEn = typeof enRaw === 'string' ? enRaw.trim() : '';
+
+    if (lang === 'ar') return cleanAr || cleanEn || cleanFr;
+    if (lang === 'fr') return cleanFr || cleanEn || cleanAr;
+    return cleanEn || cleanFr || cleanAr;
+  }
+
+  const lang: Language = isSupportedLanguage(langOrObj) ? langOrObj : 'ar';
+  const cleanAr = (arOrField || '').trim();
+  const cleanFr = (typeof frOrLang === 'string' ? frOrLang : '').trim();
   const cleanEn = (en || '').trim();
 
+  if (lang === 'ar') return cleanAr || cleanEn || cleanFr;
   if (lang === 'fr') return cleanFr || cleanEn || cleanAr;
-  if (lang === 'en') return cleanEn || cleanFr || cleanAr;
-  return cleanAr || cleanEn || cleanFr;
+  return cleanEn || cleanFr || cleanAr;
 }
 
 /**
@@ -301,28 +453,39 @@ export function getLocalizedAssociationTagline(
 }
 
 /**
- * Returns a localized country display name across all 30+ supported countries.
+ * Returns a localized country display name across all supported languages and countries.
  */
 export function getLocalizedCountryName(
   countryCodeOrName?: string | null,
   lang: Language = 'ar'
 ): string {
   const raw = (countryCodeOrName || '').trim();
+  const iso = raw ? resolveCountryIsoCode(raw) : 'MA';
+
+  if (lang !== 'ar' && lang !== 'fr' && lang !== 'en') {
+    try {
+      const locale = SUPPORTED_LANGUAGES[lang]?.locale || 'en-US';
+      const displayNames = new Intl.DisplayNames([locale], { type: 'region' });
+      const regionCode = iso === 'UK' ? 'GB' : iso;
+      const localized = displayNames.of(regionCode);
+      if (localized && localized !== regionCode) return localized;
+    } catch {}
+  }
+
   if (!raw) {
-    return lang === 'fr' ? 'Maroc' : lang === 'en' ? 'Morocco' : 'المغرب';
+    return lang === 'fr' ? 'Maroc' : lang === 'ar' ? 'المغرب' : 'Morocco';
   }
   const geo = resolveCountryGeoData(raw);
   if (geo) {
+    if (lang === 'ar') return geo.nameAr;
     if (lang === 'fr') return geo.nameFr || geo.nameEn || geo.nameAr;
-    if (lang === 'en') return geo.nameEn || geo.nameFr || geo.nameAr;
-    return geo.nameAr;
+    return geo.nameEn || geo.nameFr || geo.nameAr;
   }
-  const iso = resolveCountryIsoCode(raw);
   const geoByIso = GEO_DATABASE[iso];
   if (geoByIso) {
+    if (lang === 'ar') return geoByIso.nameAr;
     if (lang === 'fr') return geoByIso.nameFr || geoByIso.nameEn || geoByIso.nameAr;
-    if (lang === 'en') return geoByIso.nameEn || geoByIso.nameFr || geoByIso.nameAr;
-    return geoByIso.nameAr;
+    return geoByIso.nameEn || geoByIso.nameFr || geoByIso.nameAr;
   }
   const fallback = SUPPORTED_PAYMENT_COUNTRIES.find((c) => c.id === iso);
   if (fallback) {

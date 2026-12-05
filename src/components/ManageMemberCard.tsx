@@ -53,6 +53,7 @@ import { resolveEffectiveBankSettings } from '../storage';
 import { translations } from '../translations';
 import { initialMemberCardSettings } from '../initialData';
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import { isPaidCompletedContribution } from '../utils/paymentStatus';
 
 interface ManageMemberCardProps {
   cardSettings: MemberCardSettings;
@@ -523,21 +524,23 @@ export const ManageMemberCard: React.FC<ManageMemberCardProps> = ({
 
   const currentTheme = getThemeClasses(draftSettings.cardTheme || 'emerald');
 
-  // Helper to compute preview member's total completed contributions
+  // Helper to compute preview member's total actually paid & completed contributions
   const getMemberTotalPaidContributions = (m: Member) => {
-    const memberPaidContribs = (contributions || []).filter((c) => {
-      const isMember =
+    const memberContribsAll = (contributions || []).filter(
+      (c) =>
         c.memberId === m.id ||
         (c.memberCode && c.memberCode === m.memberCode) ||
-        (c.memberName && c.memberName.trim().toLowerCase() === m.fullName.trim().toLowerCase());
-      const isPaid = c.status === 'completed' || c.status === 'approved' || !c.status;
-      return isMember && isPaid;
-    });
+        (c.memberName && c.memberName.trim().toLowerCase() === m.fullName.trim().toLowerCase())
+    );
+    const memberPaidContribs = memberContribsAll.filter((c) => isPaidCompletedContribution(c));
 
     if (memberPaidContribs.length > 0) {
       return memberPaidContribs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
     }
-    return Number(m.annualFee) || 0;
+    if (memberContribsAll.length > 0) {
+      return 0;
+    }
+    return m.status === 'active' ? Number(m.annualFee) || 0 : 0;
   };
 
   // Dynamic field value resolver

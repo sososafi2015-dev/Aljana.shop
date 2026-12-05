@@ -142,11 +142,7 @@ export const PaymentMethodCountrySelector: React.FC<PaymentMethodCountrySelector
               {tr('تخصيص ظهور طريقة الدفع حسب الدولة', lang)}
             </span>
             <span className="text-[10px] text-slate-500 block">
-              {lang === 'ar'
-                ? `تحديد الدول التي تظهر فيها (${methodName}) للمستخدمين والداعمين`
-                : lang === 'fr'
-                ? `Pays où « ${methodName} » est affiché aux utilisateurs`
-                : `Countries where "${methodName}" is displayed to users`}
+              {tr('تحديد الدول التي تظهر فيها ({method}) للمستخدمين والداعمين', lang, { method: methodName })}
             </span>
           </div>
         </div>
@@ -198,11 +194,7 @@ export const PaymentMethodCountrySelector: React.FC<PaymentMethodCountrySelector
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>
-              {lang === 'ar'
-                ? 'طريقة الدفع هذه تظهر تلقائياً لجميع المستخدمين في كافة الدول حول العالم.'
-                : lang === 'fr'
-                ? 'Ce moyen de paiement est affiché automatiquement dans tous les pays.'
-                : 'This payment method is automatically visible to users in all countries.'}
+              {tr('طريقة الدفع هذه تظهر تلقائياً لجميع المستخدمين في كافة الدول حول العالم.', lang)}
             </span>
           </div>
           <span className="font-bold text-[10px] bg-emerald-100 px-2 py-0.5 rounded-md text-emerald-800">
@@ -285,11 +277,7 @@ export const PaymentMethodCountrySelector: React.FC<PaymentMethodCountrySelector
             <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-[11px] flex items-center gap-2 font-bold animate-pulse">
               <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
-                {lang === 'ar'
-                  ? 'تنبيه: لم يتم تحديد أي دولة. لن تظهر طريقة الدفع هذه لأي مستخدم حتى تقوم باختيار دولة واحدة على الأقل.'
-                  : lang === 'fr'
-                  ? 'Attention : aucun pays sélectionné. Ce mode restera masqué jusqu’à la sélection d’au moins un pays.'
-                  : 'Notice: No countries selected. This method will be hidden until you select at least one country.'}
+                {tr('تنبيه: لم يتم تحديد أي دولة. لن تظهر طريقة الدفع هذه لأي مستخدم حتى تقوم باختيار دولة واحدة على الأقل.', lang)}
               </span>
             </div>
           )}

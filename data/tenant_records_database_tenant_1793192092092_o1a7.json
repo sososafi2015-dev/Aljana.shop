@@ -40,7 +40,6 @@
       "category": "membership_fee",
       "id": "contrib-fee-m-1793641975467",
       "paymentMethod": "cash",
-      "unpaidDeductionOperationId": "op-unpaid-deduction-contrib-fee-m-1793641975467",
       "notes": "واجب الانخراط السنوي - تسجيل إلكتروني جديد (قيد المراجعة)",
       "_updatedAt": "2026-11-03T10:30:38.814Z",
       "amount": 1000,
@@ -49,26 +48,6 @@
     }
   ],
   "operations": [
-    {
-      "id": "op-unpaid-deduction-contrib-fee-m-1793641975467",
-      "code": "DED-975467",
-      "title": "خصم مساهمة لم يتم دفعها: Yoyo (ACH-001)",
-      "description": "خصم تلقائي من الرصيد المالي للجمعية بسبب تغيير حالة المساهمة (contrib-fee-m-1793641975467) إلى «لم يتم الدفع» للمنخرط Yoyo",
-      "type": "expense",
-      "category": "membership_fee",
-      "amount": 1000,
-      "date": "2026-11-02",
-      "paymentMethod": "cash",
-      "memberId": "m-1793641975467",
-      "memberName": "Yoyo",
-      "addedBy": "إدارة الجمعية",
-      "createdAt": "2026-11-29T09:39:02.379Z",
-      "tenantId": "tenant_1793192092092_o1a7",
-      "associationId": "tenant_1793192092092_o1a7",
-      "linkedContributionId": "contrib-fee-m-1793641975467",
-      "isUnpaidContributionDeduction": true,
-      "balanceAfter": -1000
-    },
     {
       "updatedAt": "2026-11-03T11:30:57.233Z",
       "code": "REC-2026-ACH-001",
@@ -87,7 +66,10 @@
       "memberName": "Yoyo",
       "balanceAfter": 0,
       "category": "membership_fee",
-      "date": "2026-11-02"
+      "date": "2026-11-02",
+      "status": "unpaid",
+      "isPaid": false,
+      "paymentStatus": "unpaid"
     }
   ],
   "registrationFields": [

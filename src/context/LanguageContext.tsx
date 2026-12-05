@@ -30,6 +30,7 @@ interface SetLanguageOptions {
 
 interface LanguageContextValue {
   lang: Language;
+  language: Language;
   dir: 'rtl' | 'ltr';
   isRtl: boolean;
   isManualOverride: boolean;
@@ -116,16 +117,15 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         document.body.dir = dir;
         if (lang === 'ar') {
           document.body.style.fontFamily = "'Cairo', sans-serif";
+        } else if (lang === 'zh') {
+          document.body.style.fontFamily = "'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
+        } else if (lang === 'ja') {
+          document.body.style.fontFamily = "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Noto Sans JP', 'Plus Jakarta Sans', sans-serif";
         } else {
           document.body.style.fontFamily = "'Plus Jakarta Sans', 'Cairo', sans-serif";
         }
       }
-      document.title =
-        lang === 'fr'
-          ? 'SYOMAX • Plateforme Associative'
-          : lang === 'en'
-          ? 'SYOMAX • Association Platform'
-          : 'SYOMAX • منصة العمل الجمعوي';
+      document.title = translatePhrase('SYOMAX • منصة العمل الجمعوي', lang);
     }
   }, [lang]);
 
@@ -163,7 +163,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           ? (data.defaultLanguage as Language)
           : undefined;
 
-        if (source.startsWith('header:') && COUNTRY_TO_LANGUAGE[serverIso]) {
+        if ((source.startsWith('header:') || source.startsWith('ip:')) && COUNTRY_TO_LANGUAGE[serverIso]) {
           const nextLang =
             serverDefaultLang || detectAutoVisitorLanguage(serverIso, source);
           setLangState(nextLang);
@@ -273,6 +273,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const value = useMemo<LanguageContextValue>(
     () => ({
       lang,
+      language: lang,
       dir,
       isRtl,
       isManualOverride,
@@ -310,6 +311,7 @@ export function useLanguage(): LanguageContextValue {
   const fallbackLang: Language = getSavedManualLanguage() || 'ar';
   return {
     lang: fallbackLang,
+    language: fallbackLang,
     dir: getDirectionForLanguage(fallbackLang),
     isRtl: fallbackLang === 'ar',
     isManualOverride: false,

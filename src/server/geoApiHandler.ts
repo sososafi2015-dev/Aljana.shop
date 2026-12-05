@@ -12,14 +12,92 @@ import {
   getCountryDisplayName,
   getCurrencyForCountry,
 } from '../utils/currencyEngine';
-import { getDefaultLanguageForCountry } from '../utils/languageEngine';
+import {
+  COUNTRY_TO_LANGUAGE,
+  getDefaultLanguageForCountry,
+  getDirectionForLanguage,
+} from '../utils/languageEngine';
 import { applyCorsAndSecurityHeaders, sendSecureJson } from './securityMiddleware';
 
 function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
   sendSecureJson(req, res, statusCode, data);
 }
 
-function detectCountryFromRequestHeaders(req: IncomingMessage): { countryCode: string; source: string } {
+const IP_GEO_CACHE = new Map<string, { countryCode: string; expiresAt: number }>();
+
+function isValidKnownCountry(code: string): boolean {
+  return Boolean(
+    /^[A-Z]{2}$/.test(code) &&
+      code !== 'XX' &&
+      code !== 'T1' &&
+      (COUNTRY_TO_CURRENCY[code] || COUNTRY_TO_LANGUAGE[code])
+  );
+}
+
+function isPublicIpAddress(ip: string): boolean {
+  if (!ip) return false;
+  const clean = ip.replace(/^::ffff:/i, '').trim();
+  if (!clean || clean === '127.0.0.1' || clean === '::1' || clean === 'localhost') return false;
+  if (
+    clean.startsWith('10.') ||
+    clean.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(clean) ||
+    clean.startsWith('169.254.') ||
+    clean.startsWith('fc') ||
+    clean.startsWith('fd') ||
+    clean.startsWith('fe80:')
+  ) {
+    return false;
+  }
+  return /^[0-9a-fA-F:.]{3,45}$/.test(clean);
+}
+
+function extractClientIp(req: IncomingMessage): string {
+  const xff = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(xff) ? xff[0] : xff;
+  if (raw) {
+    const first = String(raw).split(',')[0].trim();
+    if (first) return first.replace(/^::ffff:/i, '');
+  }
+  const xri = req.headers['x-real-ip'];
+  const realIp = Array.isArray(xri) ? xri[0] : xri;
+  if (realIp) return String(realIp).trim().replace(/^::ffff:/i, '');
+  return String(req.socket?.remoteAddress || '').replace(/^::ffff:/i, '').trim();
+}
+
+async function lookupCountryByIpCached(ip: string): Promise<string | null> {
+  if (!isPublicIpAddress(ip)) return null;
+  const now = Date.now();
+  const cached = IP_GEO_CACHE.get(ip);
+  if (cached && cached.expiresAt > now) {
+    return cached.countryCode;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 900);
+    const resp = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}?fields=success,country_code`, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const json: any = await resp.json();
+    const cc = String(json?.country_code || '').trim().toUpperCase();
+    if (json?.success !== false && /^[A-Z]{2}$/.test(cc) && cc !== 'XX') {
+      if (IP_GEO_CACHE.size > 2000) {
+        IP_GEO_CACHE.clear();
+      }
+      IP_GEO_CACHE.set(ip, { countryCode: cc, expiresAt: now + 6 * 60 * 60 * 1000 });
+      return cc;
+    }
+  } catch {
+    // Silent fallback when offline or blocked
+  }
+  return null;
+}
+
+async function detectCountryFromRequest(req: IncomingMessage): Promise<{ countryCode: string; source: string }> {
   const geoHeaderNames = [
     'cf-ipcountry',
     'x-vercel-ip-country',
@@ -27,17 +105,27 @@ function detectCountryFromRequestHeaders(req: IncomingMessage): { countryCode: s
     'cloudfront-viewer-country',
     'x-country-code',
     'x-geo-country',
+    'x-client-country',
   ];
 
   for (const hName of geoHeaderNames) {
     const raw = req.headers[hName];
     const val = (Array.isArray(raw) ? raw[0] : raw || '').trim().toUpperCase();
-    if (/^[A-Z]{2}$/.test(val) && val !== 'XX' && val !== 'T1' && COUNTRY_TO_CURRENCY[val]) {
+    if (isValidKnownCountry(val)) {
       return { countryCode: val, source: `header:${hName}` };
     }
   }
 
-  // Fallback to Accept-Language region subtag (e.g. ar-SA, fr-FR)
+  // Fallback to real public client IP lookup (cached, fast 900ms timeout) when running without CDN geo header
+  const clientIp = extractClientIp(req);
+  if (isPublicIpAddress(clientIp)) {
+    const ipCountry = await lookupCountryByIpCached(clientIp);
+    if (ipCountry && /^[A-Z]{2}$/.test(ipCountry)) {
+      return { countryCode: ipCountry, source: 'ip:geoip' };
+    }
+  }
+
+  // Fallback to Accept-Language region subtag (e.g. ar-SA, fr-FR, zh-CN, ja-JP)
   const acceptLang = String(req.headers['accept-language'] || '');
   const parts = acceptLang.split(',');
   for (const part of parts) {
@@ -45,7 +133,7 @@ function detectCountryFromRequestHeaders(req: IncomingMessage): { countryCode: s
     const subParts = tag.split('-');
     if (subParts.length >= 2) {
       const region = subParts[subParts.length - 1].toUpperCase();
-      if (/^[A-Z]{2}$/.test(region) && COUNTRY_TO_CURRENCY[region]) {
+      if (isValidKnownCountry(region)) {
         return { countryCode: region, source: 'accept-language' };
       }
     }
@@ -72,13 +160,14 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
   const pathname = urlObj.pathname;
   const method = req.method || 'GET';
 
-  // 0. GET /api/geo/detect -> Detect visitor country, default language, and official currency
+  // 0. GET /api/geo/detect -> Detect visitor country, default language, direction, and official currency
   if (method === 'GET' && pathname === '/api/geo/detect') {
-    const { countryCode, source } = detectCountryFromRequestHeaders(req);
+    const { countryCode, source } = await detectCountryFromRequest(req);
     const currency = getCurrencyForCountry(countryCode);
     const geoData = resolveCountryGeoData(countryCode);
     const acceptLangHeader = String(req.headers['accept-language'] || '');
     const defaultLanguage = getDefaultLanguageForCountry(countryCode, acceptLangHeader, true);
+    const dir = getDirectionForLanguage(defaultLanguage);
     sendJson(
       res,
       200,
@@ -90,6 +179,7 @@ export async function handleGeoApi(req: IncomingMessage, res: ServerResponse): P
         countryNameEn: geoData?.nameEn || getCountryDisplayName(countryCode, 'en'),
         flag: geoData?.flag || '🌐',
         defaultLanguage,
+        dir,
         currencyCode: currency.code,
         currencyShortAr: currency.shortAr,
         currencyShortFr: currency.shortFr,

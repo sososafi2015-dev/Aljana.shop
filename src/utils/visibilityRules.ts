@@ -335,8 +335,8 @@ export function isSectionVisibleForUser(
     return false;
   }
 
-  // Current financial balance is strictly visible ONLY to logged-in members and admins, and hidden from visitors/non-members
-  if (canonicalId === 'current_financial_balance') {
+  // Current financial balance & proof document previews are strictly visible ONLY to authorized active members and admins, and hidden from visitors/non-members
+  if (canonicalId === 'current_financial_balance' || canonicalId === 'proof_document_preview') {
     return Boolean(isAdmin || isMember);
   }
 
@@ -369,18 +369,20 @@ export function isSectionVisibleForUser(
  */
 export function getNonMemberVisibilityMap(uiElements: UIElementConfig[]): Record<string, boolean> {
   const map: Record<string, boolean> = {};
-  
+  const strictlyRestrictedIds = new Set(['current_financial_balance', 'proof_document_preview']);
+
   // Start with canonical defaults
   CANONICAL_SECTIONS.forEach((section) => {
-    map[section.id] = section.id === 'current_financial_balance' ? false : true;
+    map[section.id] = strictlyRestrictedIds.has(section.id) ? false : true;
   });
 
   // Overlay with uiElements configuration
   uiElements.forEach((el) => {
-    map[el.id] = el.id === 'current_financial_balance' ? false : (el.visibleToNonMembers !== false);
+    map[el.id] = strictlyRestrictedIds.has(el.id) ? false : (el.visibleToNonMembers !== false);
   });
 
   map['current_financial_balance'] = false;
+  map['proof_document_preview'] = false;
 
   return map;
 }
@@ -393,7 +395,7 @@ export function applyVisibilityMapToUIElements(
   visibilityMap: Record<string, boolean>
 ): UIElementConfig[] {
   return uiElements.map((el) => {
-    if (el.id === 'current_financial_balance') {
+    if (el.id === 'current_financial_balance' || el.id === 'proof_document_preview') {
       return {
         ...el,
         enabled: true,
@@ -410,15 +412,15 @@ export function applyVisibilityMapToUIElements(
 
 /**
  * Checks specifically whether proof/invoice previews in featured activities are visible to the user.
- * - Admin or Logged-in Members: Always visible (full access).
- * - Non-Members / Visitors: Visible ONLY if `proof_document_preview` is enabled.
+ * - Authorized Association/Platform Admin or Active Logged-in Member of the association: Visible.
+ * - Non-Members / Visitors / Inactive or Pending Members: Completely hidden.
  */
 export function isProofPreviewVisibleForUser(options: {
   uiElements?: UIElementConfig[];
   isMember?: boolean;
   isAdmin?: boolean;
 }): boolean {
-  return isSectionVisibleForUser('proof_document_preview', options);
+  return Boolean(options.isAdmin || options.isMember);
 }
 
 /**

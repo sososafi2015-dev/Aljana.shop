@@ -137,6 +137,14 @@ export const ManageNonMemberVisibility: React.FC<ManageNonMemberVisibilityProps>
 
   // Toggle single element visibility for non-members
   const handleToggleNonMemberVisibility = async (id: string) => {
+    if (id === 'proof_document_preview' || id === 'current_financial_balance') {
+      addToast(
+        'info',
+        'هذا الخيار مقيد أمنياً ومخصص حصرياً للمنخرطين الفعّالين وإدارة الجمعية ولا يمكن إظهاره للزوار غير المنخرطين.'
+      );
+      return;
+    }
+
     const target = elements.find((e) => e.id === id);
     let updated: UIElementConfig[];
     let currentNameAr = '';
@@ -192,8 +200,9 @@ export const ManageNonMemberVisibility: React.FC<ManageNonMemberVisibilityProps>
     }
   };
 
-  // Batch action: Show all to non-members
+  // Batch action: Show all to non-members (strictly keeping proof_document_preview and current_financial_balance private)
   const handleShowAllToNonMembers = async () => {
+    const strictlyPrivateIds = new Set(['current_financial_balance', 'proof_document_preview']);
     // Ensure all canonical sections are included
     const allKnownIds = new Set(elements.map((e) => e.id));
     const merged = [...elements];
@@ -210,7 +219,7 @@ export const ManageNonMemberVisibility: React.FC<ManageNonMemberVisibilityProps>
           descriptionEn: '',
           category: canonical.category as any,
           enabled: true,
-          visibleToNonMembers: true,
+          visibleToNonMembers: !strictlyPrivateIds.has(canonical.id),
           order: 99,
           iconName: canonical.iconName,
         });
@@ -219,11 +228,11 @@ export const ManageNonMemberVisibility: React.FC<ManageNonMemberVisibilityProps>
 
     const updated = merged.map((e) => ({
       ...e,
-      visibleToNonMembers: true,
+      visibleToNonMembers: strictlyPrivateIds.has(e.id) ? false : true,
     }));
     onUpdateElements(updated);
     await syncWithServer(updated);
-    addToast('success', 'تم تفعيل إظهار كافة الأقسام والتصنيفات لجميع الزوار والغير المنخرطين.');
+    addToast('success', 'تم تفعيل إظهار الأقسام العامة للزوار مع الإبقاء على حصر وثائق الإثبات والرصيد للمنخرطين والإدارة.');
   };
 
   // Batch action: Privacy / Safe Mode (Restricts sensitive ledgers, financial details, and voting to members only)

@@ -31,7 +31,7 @@ import { AssociationSettings, Language, PaymentMethodType } from '../types';
 import { SmartAmount } from './SmartAmount';
 import { getCurrencyLabel, resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
-import { getLocalizedText } from '../utils/languageEngine';
+import { getLocalizedText, SUPPORTED_LANGUAGES } from '../utils/languageEngine';
 
 interface TransparencyContributionsViewProps {
   contributions: UnifiedTransparencyContribution[];
@@ -71,13 +71,25 @@ export const TransparencyContributionsView: React.FC<TransparencyContributionsVi
           (item.receiptNumber && item.receiptNumber.toLowerCase().includes(term)) ||
           item.id.toLowerCase().includes(term);
 
-        // Status filter
+        // Status filter (strictly bound to actual payment status)
+        const isPaidCompletedItem =
+          item.status === 'completed' &&
+          item.isPaidCompleted !== false &&
+          !item.isNegative &&
+          item.amountSign !== '-';
+        const isUnpaidItem =
+          item.status === 'unpaid' ||
+          item.status === 'approved' ||
+          ((item.isNegative || item.amountSign === '-') && item.status !== 'rejected');
+        const isRejectedItem = item.status === 'rejected';
+        const isPendingItem = !isPaidCompletedItem && !isUnpaidItem && !isRejectedItem;
+
         const matchesStatus =
           statusFilter === 'all' ||
-          (statusFilter === 'approved' && (item.status === 'approved' || item.status === 'completed')) ||
-          (statusFilter === 'pending' && item.status === 'pending') ||
-          (statusFilter === 'unpaid' && item.status === 'unpaid') ||
-          (statusFilter === 'rejected' && item.status === 'rejected');
+          (statusFilter === 'approved' && isPaidCompletedItem) ||
+          (statusFilter === 'pending' && isPendingItem) ||
+          (statusFilter === 'unpaid' && isUnpaidItem) ||
+          (statusFilter === 'rejected' && isRejectedItem);
 
         // Source filter
         const matchesSource = sourceFilter === 'all' || item.sourceType === sourceFilter;
@@ -91,7 +103,7 @@ export const TransparencyContributionsView: React.FC<TransparencyContributionsVi
         if (sortBy === 'amount_desc') return b.amount - a.amount;
         if (sortBy === 'amount_asc') return a.amount - b.amount;
         if (sortBy === 'donor') {
-          const localeTag = lang === 'fr' ? 'fr' : lang === 'en' ? 'en' : 'ar';
+          const localeTag = SUPPORTED_LANGUAGES[lang]?.locale || 'ar';
           return a.donorName.localeCompare(b.donorName, localeTag);
         }
         // Default: date descending
@@ -101,14 +113,35 @@ export const TransparencyContributionsView: React.FC<TransparencyContributionsVi
       });
   }, [contributions, searchTerm, statusFilter, sourceFilter, paymentFilter, sortBy, lang]);
 
-  // Counts for pills
-  const counts = useMemo(() => {
+  // Counts & verified totals for pills and summary bar (strictly bound to actual payment status)
+  const { counts, paymentTotals } = useMemo(() => {
     const total = contributions.length;
-    const approved = contributions.filter((c) => c.status === 'approved' || c.status === 'completed').length;
-    const pending = contributions.filter((c) => c.status === 'pending').length;
-    const unpaid = contributions.filter((c) => c.status === 'unpaid').length;
-    const rejected = contributions.filter((c) => c.status === 'rejected').length;
-    return { total, approved, pending, unpaid, rejected };
+    let approved = 0;
+    let pending = 0;
+    let unpaid = 0;
+    let rejected = 0;
+    let approvedTotal = 0;
+    let pendingTotal = 0;
+    let unpaidTotal = 0;
+    for (const c of contributions) {
+      const amt = Math.abs(Number(c.amount) || 0);
+      if (c.status === 'rejected') {
+        rejected++;
+      } else if (c.status === 'unpaid' || c.status === 'approved' || c.isNegative || c.amountSign === '-') {
+        unpaid++;
+        if (c.isFinancial !== false) unpaidTotal += amt;
+      } else if (c.status === 'completed' && c.isPaidCompleted !== false) {
+        approved++;
+        if (c.isFinancial !== false) approvedTotal += amt;
+      } else {
+        pending++;
+        if (c.isFinancial !== false) pendingTotal += amt;
+      }
+    }
+    return {
+      counts: { total, approved, pending, unpaid, rejected },
+      paymentTotals: { approvedTotal, pendingTotal, unpaidTotal },
+    };
   }, [contributions]);
 
   // CSV Export handler
@@ -129,16 +162,17 @@ export const TransparencyContributionsView: React.FC<TransparencyContributionsVi
       tr('ملاحظات', lang),
     ];
     const rows = filteredContributions.map((c) => {
-      const isNegative = c.status === 'unpaid' || c.status === 'rejected' || c.isNegative || c.amountSign === '-';
+      const isPaidComp = c.status === 'completed' && c.isPaidCompleted !== false && !c.isNegative && c.amountSign !== '-';
+      const isUnpaidRow = c.status === 'unpaid' || c.status === 'approved' || ((c.isNegative || c.amountSign === '-') && c.status !== 'rejected');
+      const isNegative = isUnpaidRow || c.status === 'rejected';
       const signedAmount = isNegative ? `-${Math.abs(c.amount)}` : `+${Math.abs(c.amount)}`;
-      const statusText =
-        c.status === 'approved' || c.status === 'completed'
-          ? tr('معتمدة ومكتملة', lang)
-          : c.status === 'unpaid'
-          ? tr('لم يتم الدفع', lang)
-          : c.status === 'pending'
-          ? tr('قيد المراجعة', lang)
-          : tr('ملغاة / مرفوضة', lang);
+      const statusText = isPaidComp
+        ? tr('معتمدة ومكتملة', lang)
+        : isUnpaidRow
+        ? tr('لم يتم الدفع', lang)
+        : c.status === 'rejected'
+        ? tr('ملغاة / مرفوضة', lang)
+        : tr('قيد المراجعة', lang);
       return [
         c.receiptNumber || c.id,
         c.isAnonymous ? tr('فاعل خير (معفى من الظهور)', lang) : c.donorName,
@@ -159,7 +193,7 @@ export const TransparencyContributionsView: React.FC<TransparencyContributionsVi
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    const filePrefix = lang === 'fr' ? 'registre_transparence_contributions' : lang === 'en' ? 'transparency_contributions_ledger' : 'سجل_الشفافية_المساهمات';
+    const filePrefix = tr('سجل_الشفافية_المساهمات', lang);
     link.setAttribute('download', `${filePrefix}_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
@@ -309,6 +343,34 @@ export const TransparencyContributionsView: React.FC<TransparencyContributionsVi
             </select>
           </div>
         </div>
+
+        {/* Paid-only balance verification strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-100 text-xs">
+          <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200/80">
+            <span className="font-bold text-emerald-900">
+              {tr('رصيد المساهمات المعتمدة والمكتملة (المدفوعة فعلياً):', lang)}
+            </span>
+            <span className="font-black font-mono text-emerald-800 whitespace-nowrap ms-2">
+              <SmartAmount amount={paymentTotals.approvedTotal} baseCurrencyCode={assocCurrency.code} lang={lang} />
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-amber-50 border border-amber-200/80">
+            <span className="font-semibold text-amber-900">
+              {tr('بانتظار الدفع/التحقق (مستبعدة من الرصيد):', lang)}
+            </span>
+            <span className="font-bold font-mono text-amber-800 whitespace-nowrap ms-2">
+              <SmartAmount amount={paymentTotals.pendingTotal} baseCurrencyCode={assocCurrency.code} lang={lang} />
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-50 border border-rose-200/80">
+            <span className="font-semibold text-rose-900">
+              {tr('غير مدفوعة (مستبعدة من الرصيد):', lang)}
+            </span>
+            <span className="font-bold font-mono text-rose-800 whitespace-nowrap ms-2">
+              <SmartAmount amount={paymentTotals.unpaidTotal} baseCurrencyCode={assocCurrency.code} lang={lang} />
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* Contributions Table / Cards */}
@@ -331,11 +393,18 @@ export const TransparencyContributionsView: React.FC<TransparencyContributionsVi
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredContributions.map((item) => {
-                  const isApproved = item.status === 'approved' || item.status === 'completed';
-                  const isPending = item.status === 'pending';
-                  const isUnpaid = item.status === 'unpaid';
+                  const isApproved =
+                    item.status === 'completed' &&
+                    item.isPaidCompleted !== false &&
+                    !item.isNegative &&
+                    item.amountSign !== '-';
                   const isRejected = item.status === 'rejected';
-                  const isNegative = isUnpaid || isRejected || item.isNegative || item.amountSign === '-';
+                  const isUnpaid =
+                    !isApproved &&
+                    !isRejected &&
+                    (item.status === 'unpaid' || item.status === 'approved' || item.isNegative || item.amountSign === '-');
+                  const isPending = !isApproved && !isUnpaid && !isRejected;
+                  const isNegative = isUnpaid || isRejected;
                   const displaySign = isNegative ? '-' : '+';
 
                   return (

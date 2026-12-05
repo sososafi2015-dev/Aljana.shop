@@ -166,12 +166,12 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
 
       const actionId = linkedMc?.id || linkedCc?.id || uc.id;
       const normalizedStatus: ContributionStatus =
-        uc.status === 'approved' || uc.status === 'completed'
-          ? 'completed'
-          : uc.status === 'unpaid'
-          ? 'unpaid'
-          : uc.status === 'rejected'
+        uc.status === 'rejected'
           ? 'rejected'
+          : uc.status === 'unpaid' || uc.status === 'approved' || uc.isNegative || uc.amountSign === '-'
+          ? 'unpaid'
+          : uc.status === 'completed' && uc.isPaidCompleted !== false
+          ? 'completed'
           : 'pending';
 
       const normalizedCategory: ContributionCategory =
@@ -228,7 +228,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
     const matchesStatus =
       statusFilter === 'all' ||
       item.status === statusFilter ||
-      ((statusFilter === 'approved' || statusFilter === 'unpaid') && isUnpaidContributionStatus(item.status));
+      (statusFilter === 'unpaid' && isUnpaidContributionStatus(item.status));
 
     const matchesCategory =
       categoryFilter === 'all' ||
@@ -272,6 +272,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
 
     const now = new Date();
     const effectiveStatus: ContributionStatus = formCategory === 'membership_fee' ? 'pending' : formStatus;
+    const isEffectivePaid = effectiveStatus === 'completed';
     onAddContribution({
       memberId: targetMember.id,
       memberCode: targetMember.memberCode,
@@ -280,6 +281,8 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
       date: formDate || now.toISOString().slice(0, 10),
       time: now.toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       status: effectiveStatus,
+      isPaid: isEffectivePaid,
+      paymentStatus: isEffectivePaid ? 'paid' : effectiveStatus,
       category: formCategory,
       paymentMethod: formPaymentMethod,
       notes: formNotes.trim() || undefined,
@@ -467,7 +470,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
 
           <div className="p-4 rounded-2xl bg-teal-50 border border-teal-200">
             <span className="text-xs text-teal-800 font-semibold block">
-              {t.totalContributionsCollected || 'إجمالي المساهمات المستخلصة'}
+              {t.totalContributionsCollected || 'رصيد المساهمات المعتمدة والمكتملة'}
             </span>
             <div className="mt-1">
               <SmartAmount
@@ -478,6 +481,11 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                 secondaryClassName="text-[11px] text-teal-700 font-semibold mt-0.5 block"
               />
             </div>
+            {(effectiveUnified.metrics.totalPendingAmount > 0 || effectiveUnified.metrics.totalUnpaidAmount > 0) && (
+              <span className="text-[10px] text-teal-700/90 mt-1 block font-medium">
+                المدفوعة فعلياً فقط (مستبعد: {(effectiveUnified.metrics.totalPendingAmount + effectiveUnified.metrics.totalUnpaidAmount).toLocaleString()} بانتظار الدفع/غير مدفوعة)
+              </span>
+            )}
           </div>
 
           <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
@@ -617,13 +625,30 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
 
                       {/* Amount */}
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <SmartAmount
-                          amount={item.amount}
-                          baseCurrencyCode={assocCurrency.code}
-                          layout="stacked"
-                          primaryClassName="font-mono font-bold text-emerald-700 text-sm"
-                          secondaryClassName="text-[10px] text-slate-500 font-semibold block"
-                        />
+                        {(() => {
+                          const isCompletedItem = item.status === 'completed' && !item.isNegative && item.amountSign !== '-';
+                          const isUnpaidOrRejected =
+                            item.status === 'rejected' ||
+                            isUnpaidContributionStatus(item.status) ||
+                            item.isNegative ||
+                            item.amountSign === '-';
+                          return (
+                            <SmartAmount
+                              amount={Math.abs(item.amount)}
+                              baseCurrencyCode={assocCurrency.code}
+                              sign={isUnpaidOrRejected ? '-' : '+'}
+                              layout="stacked"
+                              primaryClassName={`font-mono font-bold text-sm ${
+                                isCompletedItem
+                                  ? 'text-emerald-700'
+                                  : isUnpaidOrRejected
+                                  ? 'text-rose-700'
+                                  : 'text-amber-700'
+                              }`}
+                              secondaryClassName="text-[10px] text-slate-500 font-semibold block"
+                            />
+                          );
+                        })()}
                       </td>
 
                       {/* Category */}

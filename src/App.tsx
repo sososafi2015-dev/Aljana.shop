@@ -534,7 +534,11 @@ export default function App() {
           needsCloudBackfill = finalCampaigns.length > 0;
         }
         if (finalCampaigns.length > 0) {
-          finalCampaigns = recalculateCampaignsFromContributions(finalCampaigns, mergedContribs, false);
+          finalCampaigns = recalculateCampaignsFromContributions(
+            finalCampaigns,
+            mergedContribs,
+            remoteContribsOk || (Array.isArray(firestoreContribs) && firestoreContribs.length > 0)
+          );
         }
 
         if (remoteCampaignsOk || (firestoreCampaigns && firestoreCampaigns.length > 0) || finalCampaigns.length > 0) {
@@ -689,7 +693,11 @@ export default function App() {
               Array.isArray(remoteCampaignContribs) && remoteCampaignContribs.length > 0
                 ? remoteCampaignContribs
                 : getStoredCampaignContributions(currentActive);
-            const recalculated = recalculateCampaignsFromContributions(nextCamps, contribsToApply, false);
+            const recalculated = recalculateCampaignsFromContributions(
+              nextCamps,
+              contribsToApply,
+              Array.isArray(remoteCampaignContribs)
+            );
             saveCampaigns(recalculated, currentActive, false);
             setCampaigns(recalculated);
           }
@@ -769,7 +777,8 @@ export default function App() {
           const { reconciledOperations, reconciledContributions, didUpdate } = reconcileMemberFinancialOperations(
             authoritativeMembers,
             authoritativeOps,
-            authoritativeContribs
+            authoritativeContribs,
+            currentActive
           );
 
           if (didUpdate) {
@@ -1220,6 +1229,8 @@ export default function App() {
         time: taggedContrib.time || new Date().toTimeString().slice(0, 8),
         createdAt: taggedContrib.createdAt || new Date().toISOString(),
         status: 'pending', // تلقائياً «قيد المراجعة» لعمليات التبرع الجديدة
+        isPaid: false,
+        paymentStatus: 'pending',
         category: 'donation',
         paymentMethod: (taggedContrib.paymentMethod as any) || 'bank_transfer',
         notes: `تبرع لحملة: ${taggedContrib.campaignTitle}${taggedContrib.notes ? ` - ${taggedContrib.notes}` : ''}`,
@@ -1258,6 +1269,9 @@ export default function App() {
         amount: Number(taggedContrib.amount),
         date: taggedContrib.date || new Date().toISOString().slice(0, 10),
         paymentMethod: (taggedContrib.paymentMethod as any) || 'bank_transfer',
+        status: 'pending',
+        isPaid: false,
+        paymentStatus: 'pending',
         proofUrls: cleanProofUrl ? [cleanProofUrl] : undefined,
         addedBy: taggedContrib.donorName || 'فاعل خير',
         createdAt: new Date().toISOString(),
@@ -1449,7 +1463,8 @@ export default function App() {
     const { reconciledOperations, reconciledContributions, didUpdate } = reconcileMemberFinancialOperations(
       tenantMembers,
       tenantOps,
-      tenantContribs
+      tenantContribs,
+      newTenantId
     );
     if (didUpdate) {
       saveOperations(reconciledOperations, newTenantId, false);
@@ -1558,7 +1573,11 @@ export default function App() {
         saveCampaignContributions(fsContribs, newTenantId);
       }
       if (finalCamps.length > 0 || deletedIds.size > 0) {
-        const recalculated = recalculateCampaignsFromContributions(finalCamps, contribsToUse, false);
+        const recalculated = recalculateCampaignsFromContributions(
+          finalCamps,
+          contribsToUse,
+          Boolean(fsContribs && fsContribs.length > 0)
+        );
         setCampaigns(recalculated);
         saveCampaigns(recalculated, newTenantId, false);
       }
@@ -1969,6 +1988,16 @@ export default function App() {
   const canAccessBoardMembers = Boolean(
     (!loggedInMember && isValidAdminSessionForTenant(currentAdminSession, role, activeTenantId, subAdmins)) ||
     (loggedInMember && loggedInMember.status === 'active')
+  );
+
+  const canAccessLedger = Boolean(
+    (role === 'admin' && isValidAdminSessionForTenant(currentAdminSession, role, activeTenantId, subAdmins) &&
+     (currentAdminSession?.type !== 'sub_admin' || checkAdminPermission(currentAdminSession, subAdmins, 'operations', 'canView').allowed)) ||
+    (currentAdminSession?.isMasterPlatformAdmin === true) ||
+    (currentAdminSession?.type === 'super_admin') ||
+    (loggedInMember &&
+     loggedInMember.status === 'active' &&
+     (!loggedInMember.tenantId || loggedInMember.tenantId === activeTenantId))
   );
 
   // Keep loggedInMember synced with members list updates & enforce strict portal/tenant isolation
@@ -2588,7 +2617,7 @@ export default function App() {
       const updatedOps = [newOperation, ...operations.filter((o) => o.id !== newOperation.id)];
 
       // If this is an income operation (e.g. financial contribution, resources, financial aid, subscription),
-      // also register a linked MemberContribution in «سجل المساهمات والانخراطات» so both ledgers stay permanently in sync!
+      // also register a linked MemberContribution bound strictly to its ACTUAL payment state!
       let updatedContribs = [...contributions];
       if (newOperation.type === 'income' && Number(newOperation.amount) > 0) {
         const linkedContribId = `contrib-op-${newOperation.id}`;
@@ -2596,6 +2625,9 @@ export default function App() {
           (c) => c.id === linkedContribId || c.financialOperationId === newOperation.id
         );
         if (!alreadyHasContrib) {
+          const opPaymentState = resolveActualPaymentState(newOperation as any);
+          const isOpPaid = opPaymentState === 'completed';
+          const isOpNegative = opPaymentState === 'unpaid' || opPaymentState === 'rejected';
           const newContrib: MemberContribution = {
             id: linkedContribId,
             memberId: newOperation.memberId || `donor-${newOperation.id}`,
@@ -2605,7 +2637,11 @@ export default function App() {
             date: newOperation.date || new Date().toISOString().slice(0, 10),
             time: new Date().toTimeString().slice(0, 8),
             createdAt: newOperation.createdAt || new Date().toISOString(),
-            status: 'completed',
+            status: opPaymentState,
+            isPaid: isOpPaid,
+            paymentStatus: isOpPaid ? 'paid' : opPaymentState,
+            isNegative: isOpNegative,
+            amountSign: isOpNegative ? '-' : '+',
             category: newOperation.category === 'membership_fee' ? 'membership_fee' : 'donation',
             paymentMethod: (newOperation.paymentMethod as any) || 'bank_transfer',
             notes: newOperation.description
@@ -2661,7 +2697,9 @@ export default function App() {
       );
       setAuditLogs(updatedLogs);
 
-      if (newOperation.type === 'income') {
+      const isConfirmedIncome =
+        newOperation.type === 'income' && resolveActualPaymentState(newOperation as any) === 'completed';
+      if (isConfirmedIncome) {
         try {
           confetti({
             particleCount: 80,
@@ -2671,7 +2709,12 @@ export default function App() {
         } catch (e) {}
       }
 
-      addToast('success', 'تم تسجيل العملية المالية بنجاح وتحديث الرصيد المالي!');
+      addToast(
+        'success',
+        newOperation.type === 'income' && !isConfirmedIncome
+          ? 'تم تسجيل العملية المالية بحالة قيد المراجعة/غير مدفوعة — لن تُضاف للرصيد إلا بعد تأكيد الدفع والتحصيل.'
+          : 'تم تسجيل العملية المالية بنجاح وتحديث الرصيد المالي!'
+      );
       return { success: true, operation: newOperation };
     }
   };
@@ -2800,6 +2843,14 @@ export default function App() {
       );
 
       if (newFee > 0) {
+        const linkedContribState: ContributionStatus =
+          existingContribIndex >= 0
+            ? resolveActualPaymentState(updatedContribs[existingContribIndex] as any)
+            : existingOpIndex >= 0
+            ? resolveActualPaymentState(updatedOps[existingOpIndex] as any)
+            : 'pending';
+        const isLinkedFeePaid = linkedContribState === 'completed';
+
         if (existingOpIndex >= 0) {
           const targetOp = updatedOps[existingOpIndex];
           updatedOps[existingOpIndex] = {
@@ -2826,6 +2877,9 @@ export default function App() {
             memberId: editingMember.id,
             memberName: memberData.fullName,
             paymentMethod: chosenPaymentMethod,
+            status: linkedContribState,
+            isPaid: isLinkedFeePaid,
+            paymentStatus: isLinkedFeePaid ? 'paid' : linkedContribState,
             addedBy: currentAdminSession?.fullName || 'إدارة الجمعية',
             createdAt: new Date().toISOString(),
             proofUrls: (memberData as any).proofImageUrl ? [(memberData as any).proofImageUrl] : undefined,
@@ -2858,10 +2912,16 @@ export default function App() {
             date: feeDate,
             time: '12:00:00',
             createdAt: new Date().toISOString(),
-            status: 'pending',
+            status: linkedContribState,
+            isPaid: isLinkedFeePaid,
+            paymentStatus: isLinkedFeePaid ? 'paid' : linkedContribState,
+            isNegative: linkedContribState === 'unpaid' || linkedContribState === 'rejected',
+            amountSign: linkedContribState === 'unpaid' || linkedContribState === 'rejected' ? '-' : '+',
             category: 'membership_fee',
             paymentMethod: chosenPaymentMethod,
-            notes: `واجب الانخراط السنوي (${feeDate}) - قيد المراجعة`,
+            notes: isLinkedFeePaid
+              ? `واجب الانخراط السنوي (${feeDate})`
+              : `واجب الانخراط السنوي (${feeDate}) - قيد المراجعة والتحقق`,
             financialOperationId: opId,
             proofImageUrl: (memberData as any).proofImageUrl || (memberData as any).receiptUrl,
             receiptUrl: (memberData as any).proofImageUrl || (memberData as any).receiptUrl,
@@ -2871,17 +2931,30 @@ export default function App() {
       } else {
         // If fee was set to 0, remove previous fee op & contribution so balance is not inflated
         if (existingOpIndex >= 0) {
+          const removedOp = updatedOps[existingOpIndex];
+          if (removedOp?.id) recordDeletedOperationId(removedOp.id, activeTenantId);
           updatedOps = updatedOps.filter((_, idx) => idx !== existingOpIndex);
         }
         if (existingContribIndex >= 0) {
+          const removedC = updatedContribs[existingContribIndex];
+          if (removedC?.id) recordDeletedContributionId(removedC.id, activeTenantId);
           updatedContribs = updatedContribs.filter((_, idx) => idx !== existingContribIndex);
         }
       }
 
-      const calculated = calculateFinancials(updatedOps);
+      const reconciledEdit = reconcileUnpaidContributionDeductions(
+        updatedContribs,
+        updatedOps,
+        activeTenantId
+      );
       const [okMembers, okFin] = await Promise.all([
         saveMembers(updated),
-        saveContributionsAndOperations(updatedContribs, calculated.processedOperations, activeTenantId),
+        saveContributionsAndOperations(
+          reconciledEdit.reconciledContributions,
+          reconciledEdit.reconciledOperations,
+          activeTenantId,
+          reconciledEdit.removedOperationIds
+        ),
       ]);
 
       if (!okMembers || !okFin) {
@@ -2890,8 +2963,8 @@ export default function App() {
       }
 
       setMembers(updated);
-      setContributions(updatedContribs);
-      setOperations(calculated.processedOperations);
+      setContributions(reconciledEdit.reconciledContributions);
+      setOperations(reconciledEdit.reconciledOperations);
       setEditingMember(null);
 
       const updatedLogs = addAuditLog(
@@ -2901,7 +2974,7 @@ export default function App() {
         currentAdminSession?.fullName || 'إدارة الجمعية'
       );
       setAuditLogs(updatedLogs);
-      addToast('success', 'تم تعديل بيانات المنخرط وتحديث السجل المالي والرصيد بنجاح!');
+      addToast('success', 'تم تعديل بيانات المنخرط ومزامنة السجل المالي وفق حالة الدفع الفعلية بنجاح!');
     } else {
       // Create
       const newFee = Number(memberData.annualFee) || 0;
@@ -2934,6 +3007,9 @@ export default function App() {
           memberId: newMember.id,
           memberName: newMember.fullName,
           paymentMethod: chosenPaymentMethod,
+          status: 'pending',
+          isPaid: false,
+          paymentStatus: 'pending',
           addedBy: currentAdminSession?.fullName || 'إدارة الجمعية',
           createdAt: new Date().toISOString(),
           proofUrls: newMember.proofImageUrl ? [newMember.proofImageUrl] : (newMember.receiptUrl ? [newMember.receiptUrl] : undefined),
@@ -2949,6 +3025,8 @@ export default function App() {
           time: new Date().toTimeString().slice(0, 8),
           createdAt: new Date().toISOString(),
           status: 'pending',
+          isPaid: false,
+          paymentStatus: 'pending',
           category: 'membership_fee',
           paymentMethod: chosenPaymentMethod,
           notes: `واجب الانخراط السنوي عند التسجيل (${feeDate}) - قيد المراجعة`,
@@ -2961,10 +3039,19 @@ export default function App() {
         updatedContribs = [newContrib, ...contributions];
       }
 
-      const calculated = calculateFinancials(updatedOps);
+      const reconciledCreate = reconcileUnpaidContributionDeductions(
+        updatedContribs,
+        updatedOps,
+        activeTenantId
+      );
       const [okMembers, okFin] = await Promise.all([
         saveMembers(updatedMembers),
-        saveContributionsAndOperations(updatedContribs, calculated.processedOperations, activeTenantId),
+        saveContributionsAndOperations(
+          reconciledCreate.reconciledContributions,
+          reconciledCreate.reconciledOperations,
+          activeTenantId,
+          reconciledCreate.removedOperationIds
+        ),
       ]);
 
       if (!okMembers || !okFin) {
@@ -2973,13 +3060,13 @@ export default function App() {
       }
 
       setMembers(updatedMembers);
-      setContributions(updatedContribs);
-      setOperations(calculated.processedOperations);
+      setContributions(reconciledCreate.reconciledContributions);
+      setOperations(reconciledCreate.reconciledOperations);
 
       const updatedLogs = addAuditLog(
         'create',
         'member',
-        `تسجيل منخرط جديد: ${newMember.fullName} (${newMember.memberCode}) وتقييد واجب الانخراط السنوي بمبلغ +${newFee} ${assocCurrLabel}`,
+        `تسجيل منخرط جديد: ${newMember.fullName} (${newMember.memberCode}) وتقييد واجب الانخراط السنوي بمبلغ +${newFee} ${assocCurrLabel} (قيد المراجعة حتى تأكيد الدفع)`,
         currentAdminSession?.fullName || 'إدارة الجمعية'
       );
       setAuditLogs(updatedLogs);
@@ -2994,7 +3081,12 @@ export default function App() {
         } catch (e) {}
       }
 
-      addToast('success', `تم تسجيل المنخرط الجديد بنجاح وتقييد مبلغ الانخراط (+${newFee.toLocaleString()} ${assocCurrLabel}) في السجل المالي والرصيد!`);
+      addToast(
+        'success',
+        newFee > 0
+          ? `تم تسجيل المنخرط الجديد وتقييد واجب الانخراط (${newFee.toLocaleString()} ${assocCurrLabel}) بحالة قيد المراجعة حتى تأكيد الدفع.`
+          : 'تم تسجيل المنخرط الجديد بنجاح!'
+      );
     }
   };
 
@@ -3009,9 +3101,17 @@ export default function App() {
     const memberToDelete = members.find((m) => m.id === id);
     const updatedMembers = members.filter((m) => m.id !== id);
 
-    // Remove any linked financial operations and contributions for this member!
+    // Remove any linked financial operations and contributions for this member cleanly
     const feeOpId = `op-fee-${id}`;
     const feeContribId = `contrib-fee-${id}`;
+    const currentTenantId = (!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
+    const removedOps = operations.filter((op) => op.id === feeOpId || op.memberId === id);
+    const removedContribs = contributions.filter((c) => c.id === feeContribId || c.memberId === id);
+    const removedOpIds = removedOps.map((o) => o.id).filter(Boolean);
+    const removedContribIds = removedContribs.map((c) => c.id).filter(Boolean);
+    removedOpIds.forEach((opId) => recordDeletedOperationId(opId, currentTenantId));
+    removedContribIds.forEach((cId) => recordDeletedContributionId(cId, currentTenantId));
+
     const updatedOps = operations.filter(
       (op) => op.id !== feeOpId && op.memberId !== id
     );
@@ -3019,22 +3119,30 @@ export default function App() {
       (c) => c.id !== feeContribId && c.memberId !== id
     );
 
-    const currentTenantId = (!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
-    const calculated = calculateFinancials(updatedOps);
-    const [okMembers, okContribs, okOps] = await Promise.all([
+    const reconciledDel = reconcileUnpaidContributionDeductions(
+      updatedContribs,
+      updatedOps,
+      currentTenantId
+    );
+    const [okMembers, okFin] = await Promise.all([
       saveMembers(updatedMembers, currentTenantId, true, [id]),
-      saveContributions(updatedContribs, currentTenantId),
-      saveOperations(calculated.processedOperations, currentTenantId),
+      saveContributionsAndOperations(
+        reconciledDel.reconciledContributions,
+        reconciledDel.reconciledOperations,
+        currentTenantId,
+        Array.from(new Set([...removedOpIds, ...reconciledDel.removedOperationIds])),
+        removedContribIds
+      ),
     ]);
 
-    if (!okMembers || !okContribs || !okOps) {
+    if (!okMembers || !okFin) {
       addToast('error', 'تعذر حذف المنخرط من قاعدة البيانات الدائمة. يرجى إعادة المحاولة.');
       return;
     }
 
     setMembers(updatedMembers);
-    setContributions(updatedContribs);
-    setOperations(calculated.processedOperations);
+    setContributions(reconciledDel.reconciledContributions);
+    setOperations(reconciledDel.reconciledOperations);
 
     const updatedLogs = addAuditLog(
       'delete',
@@ -3586,6 +3694,9 @@ export default function App() {
         memberId: newMember.id,
         memberName: newMember.fullName,
         paymentMethod: chosenPaymentMethod,
+        status: 'pending',
+        isPaid: false,
+        paymentStatus: 'pending',
         addedBy: 'التسجيل الذاتي للمنخرط',
         createdAt: new Date().toISOString(),
         proofUrls: newMember.proofImageUrl ? [newMember.proofImageUrl] : (newMember.receiptUrl ? [newMember.receiptUrl] : undefined),
@@ -3601,6 +3712,8 @@ export default function App() {
         time: new Date().toTimeString().slice(0, 8),
         createdAt: new Date().toISOString(),
         status: 'pending',
+        isPaid: false,
+        paymentStatus: 'pending',
         category: 'membership_fee',
         paymentMethod: chosenPaymentMethod,
         notes: `واجب الانخراط السنوي - تسجيل إلكتروني جديد (قيد المراجعة)`,
@@ -3611,11 +3724,16 @@ export default function App() {
 
       const updatedOps = [newOperation, ...operations];
       const updatedContribs = [newContrib, ...contributions];
-      const calculated = calculateFinancials(updatedOps);
+      const reconciled = reconcileUnpaidContributionDeductions(updatedContribs, updatedOps, cleanTenant);
 
-      await saveContributionsAndOperations(updatedContribs, calculated.processedOperations, cleanTenant);
-      setContributions(updatedContribs);
-      setOperations(calculated.processedOperations);
+      await saveContributionsAndOperations(
+        reconciled.reconciledContributions,
+        reconciled.reconciledOperations,
+        cleanTenant,
+        reconciled.removedOperationIds
+      );
+      setContributions(reconciled.reconciledContributions);
+      setOperations(reconciled.reconciledOperations);
     }
 
     // Add audit log
@@ -4036,10 +4154,24 @@ export default function App() {
 
     const id = `contrib-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
     const newOpId = `op-contrib-${Date.now()}`;
+    const resolvedState = resolveActualPaymentState({
+      status: finalStatus,
+      amount: contributionData.amount,
+      isPaid: (contributionData as any).isPaid,
+      paymentStatus: (contributionData as any).paymentStatus,
+    });
+    const isNowPaid = resolvedState === 'completed';
+    const nextPayStatus = isNowPaid ? 'paid' : resolvedState;
+    const isNowNeg = resolvedState === 'unpaid' || resolvedState === 'rejected';
+
     const newContribution: MemberContribution = {
       ...contributionData,
       id,
       status: finalStatus,
+      isPaid: isNowPaid,
+      paymentStatus: nextPayStatus as any,
+      isNegative: isNowNeg,
+      amountSign: isNowNeg ? '-' : '+',
       financialOperationId: newOpId,
       tenantId: contributionData.tenantId || activeTenantId,
       associationId: contributionData.associationId || activeTenantId,
@@ -4048,18 +4180,22 @@ export default function App() {
 
     const updatedContribs = [newContribution, ...contributions];
 
-    // Also register the income operation in the general financial ledger
+    // Also register the linked income operation with synchronized actual payment status
     const newOperation: FinancialOperation = {
       id: newOpId,
       code: `OP-${new Date().getFullYear()}-${String(operations.length + 1).padStart(3, '0')}`,
       type: 'income',
-      category: 'membership_fee',
+      category: (contributionData.category as any) || 'membership_fee',
       title: `مساهمة/انخراط: ${contributionData.memberName} (${contributionData.memberCode})`,
       description: contributionData.notes || `مساهمة ذاتية من حساب المنخرط (${contributionData.paymentMethod})`,
       amount: Number(contributionData.amount),
       date: contributionData.date || new Date().toISOString().slice(0, 10),
       memberId: contributionData.memberId,
       memberName: contributionData.memberName,
+      paymentMethod: contributionData.paymentMethod,
+      status: resolvedState,
+      isPaid: isNowPaid,
+      paymentStatus: nextPayStatus as any,
       addedBy: contributionData.memberName,
       createdAt: new Date().toISOString(),
       tenantId: activeTenantId,
@@ -4067,7 +4203,7 @@ export default function App() {
     };
     const updatedOps = [newOperation, ...operations];
 
-    // Reconcile unpaid contribution deductions if initial status is 'لم يتم الدفع'
+    // Reconcile operation payment statuses and balance calculation
     const {
       reconciledContributions,
       reconciledOperations,
@@ -4087,7 +4223,7 @@ export default function App() {
     const updatedLogs = addAuditLog(
       'create',
       'member',
-      `تسجيل مساهمة/انخراط جديد للمنخرط ${contributionData.memberName} (${contributionData.memberCode}) بمبلغ ${contributionData.amount} ${assocCurrLabel}`,
+      `تسجيل مساهمة/انخراط جديد للمنخرط ${contributionData.memberName} (${contributionData.memberCode}) بمبلغ ${contributionData.amount} ${assocCurrLabel} (${isNowPaid ? 'مكتملة وموثقة' : 'قيد المراجعة والتحقق'})`,
       contributionData.memberName,
       undefined,
       undefined,
@@ -4095,8 +4231,19 @@ export default function App() {
     );
     setAuditLogs(updatedLogs);
 
-    addToast('success', `تم تسجيل وتوثيق مساهمتك بمبلغ ${contributionData.amount} ${assocCurrLabel} بنجاح!`);
-    return { success: true, message: 'تم تسجيل وتوثيق المساهمة بنجاح!', contribution: newContribution };
+    addToast(
+      'success',
+      isNowPaid
+        ? `تم تسجيل وتوثيق مساهمتك بمبلغ ${contributionData.amount} ${assocCurrLabel} بنجاح!`
+        : `تم تسجيل مساهمتك بمبلغ ${contributionData.amount} ${assocCurrLabel} وهي الآن «قيد المراجعة» حتى التحقق من الدفع.`
+    );
+    return {
+      success: true,
+      message: isNowPaid
+        ? 'تم تسجيل وتوثيق المساهمة بنجاح!'
+        : 'تم تسجيل المساهمة بنجاح وهي قيد المراجعة حتى تأكيد الدفع.',
+      contribution: newContribution,
+    };
   };
 
   const handleUpdateContributionStatus = async (id: string, newStatus: ContributionStatus) => {
@@ -4187,8 +4334,6 @@ export default function App() {
       return;
     }
 
-    const wasUnpaid = isUnpaidContributionRecord(targetContrib);
-
     const statusPatch: Partial<MemberContribution> & { status: ContributionStatus } = {
       status: normalizedTargetState,
       isNegative: isNowNegative,
@@ -4211,18 +4356,14 @@ export default function App() {
 
     const updatedContribs = contributions.map((c) => (c.id === resolvedId ? updatedTargetContrib : c));
 
-    // Reconcile financial operations when unpaid deduction presence changes or needs repair
-    const hasDeductionOp = operations.some((op) => op.id === `op-unpaid-deduction-${resolvedId}`);
-    const needsOpReconcile = wasUnpaid !== isNowUnpaid || (isNowUnpaid && !hasDeductionOp) || (!isNowUnpaid && hasDeductionOp);
-    let nextReconciledContribs = updatedContribs;
-    let nextReconciledOps = operations;
-    if (needsOpReconcile) {
-      const reconciled = reconcileUnpaidContributionDeductions(updatedContribs, operations, targetTenant);
-      nextReconciledContribs = reconciled.reconciledContributions;
-      nextReconciledOps = reconciled.reconciledOperations;
-      setOperations(nextReconciledOps);
-      saveData(getScopedKey(KEYS.OPERATIONS, targetTenant), nextReconciledOps);
-    }
+    // Always reconcile linked FinancialOperation payment fields across every status transition
+    // (completed <-> pending <-> unpaid <-> rejected) so operational balances stay synchronized.
+    const needsOpReconcile = true;
+    const reconciled = reconcileUnpaidContributionDeductions(updatedContribs, operations, targetTenant);
+    const nextReconciledContribs = reconciled.reconciledContributions;
+    const nextReconciledOps = reconciled.reconciledOperations;
+    setOperations(nextReconciledOps);
+    saveData(getScopedKey(KEYS.OPERATIONS, targetTenant), nextReconciledOps);
 
     // Immediate optimistic state update using functional updater so rapid edits never clobber each other
     setContributions((prev) =>
@@ -4342,32 +4483,20 @@ export default function App() {
     });
     const adminActorName = currentAdminSession?.fullName || 'إدارة الجمعية';
 
-    if (!wasUnpaid && isNowUnpaid) {
+    const statusLabel =
+      newStatus === 'completed'
+        ? 'مكتملة وموثقة'
+        : newStatus === 'pending'
+        ? 'قيد المراجعة'
+        : isNowUnpaid
+        ? 'لم يتم الدفع'
+        : 'مرفوضة';
+
+    if (newStatus === 'completed' && resolvedCurrentState !== 'completed') {
       const updatedLogs = addAuditLog(
         'update',
         'operation',
-        `تغيير حالة مساهمة المنخرط ${targetContrib.memberName} (${targetContrib.memberCode}) إلى «لم يتم الدفع» وخصم مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} من الرصيد المالي للجمعية (الرصيد الجديد: ${newFinancials.currentBalance.toLocaleString()} ${assocCurrLabel})`,
-        adminActorName,
-        currentAdminSession?.type,
-        currentAdminSession?.phone,
-        targetTenant
-      );
-      setAuditLogs(updatedLogs);
-      addToast(
-        'info',
-        `تم تغيير الحالة إلى «لم يتم الدفع» وخصم مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} من الرصيد المالي للجمعية وتوثيقه في السجل المالي.`
-      );
-    } else if (wasUnpaid && !isNowUnpaid) {
-      const statusLabel =
-        newStatus === 'completed'
-          ? 'مكتملة وموثقة'
-          : newStatus === 'pending'
-          ? 'قيد المراجعة'
-          : 'مرفوضة';
-      const updatedLogs = addAuditLog(
-        'update',
-        'operation',
-        `تغيير حالة مساهمة المنخرط ${targetContrib.memberName} (${targetContrib.memberCode}) من «لم يتم الدفع» إلى «${statusLabel}» وإلغاء خصم مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} (الرصيد الجديد: ${newFinancials.currentBalance.toLocaleString()} ${assocCurrLabel})`,
+        `اعتماد وتأكيد دفع مساهمة المنخرط ${targetContrib.memberName} (${targetContrib.memberCode}) بمبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} وإدراجها في رصيد المساهمات المعتمدة والمكتملة (الرصيد الجديد: ${newFinancials.currentBalance.toLocaleString()} ${assocCurrLabel})`,
         adminActorName,
         currentAdminSession?.type,
         currentAdminSession?.phone,
@@ -4376,10 +4505,25 @@ export default function App() {
       setAuditLogs(updatedLogs);
       addToast(
         'success',
-        `تم تحديث حالة المساهمة إلى «${statusLabel}» واسترجاع مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} إلى الرصيد المالي للجمعية.`
+        `تم تأكيد الدفع وإدراج مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} ضمن رصيد المساهمات المعتمدة والمكتملة.`
+      );
+    } else if (resolvedCurrentState === 'completed' || isNowUnpaid) {
+      const updatedLogs = addAuditLog(
+        'update',
+        'operation',
+        `تغيير حالة مساهمة المنخرط ${targetContrib.memberName} (${targetContrib.memberCode}) إلى «${statusLabel}» واستبعاد مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} من رصيد المساهمات المعتمدة والمكتملة (الرصيد الجديد: ${newFinancials.currentBalance.toLocaleString()} ${assocCurrLabel})`,
+        adminActorName,
+        currentAdminSession?.type,
+        currentAdminSession?.phone,
+        targetTenant
+      );
+      setAuditLogs(updatedLogs);
+      addToast(
+        'info',
+        `تم تحديث الحالة إلى «${statusLabel}» واستبعاد مبلغ ${amountNum.toLocaleString()} ${assocCurrLabel} من رصيد المساهمات المعتمدة والمكتملة.`
       );
     } else {
-      addToast('success', 'تم تحديث وحفظ حالة المساهمة بنجاح');
+      addToast('success', `تم تحديث وحفظ حالة المساهمة إلى «${statusLabel}» بنجاح`);
     }
   };
 
@@ -5226,10 +5370,33 @@ export default function App() {
                 <ShieldCheck className="w-8 h-8" />
               </div>
               <h3 className="text-xl font-bold text-slate-800">
-                {tr('قسم «سجل الشفافية المباشر» متاح حصرياً للمنخرطين')}
+                {tr('قسم «سجل الشفافية المباشر» مخفي حالياً')}
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                {tr('تم تخصيص هذا القسم ليكون مرئياً ومتاحاً فقط للمنخرطين المسجلين في الجمعية. إذا كنت منخرطاً، يرجى تسجيل الدخول إلى حسابك لعرض هذا القسم فوراً.')}
+                {tr('تم إخفاء هذا القسم بصرياً من واجهة المنصة مع الحفاظ الكامل على جميع البيانات والسجلات وإمكانيات الإدارة.')}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
+                <button
+                  onClick={() => {
+                    setActiveTab('home');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-all shadow-sm cursor-pointer"
+                >
+                  {tr('العودة للواجهة الرئيسية')}
+                </button>
+              </div>
+            </div>
+          ) : !canAccessLedger ? (
+            <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 text-center max-w-xl mx-auto my-12 shadow-sm space-y-4" dir={dir}>
+              <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto shadow-sm">
+                <ShieldCheck className="w-8 h-8" />
+              </div>
+              <h3 className="text-xl font-bold text-slate-800">
+                {tr('سجل الشفافية والحكامة المالية المباشرة متاح حصرياً للمنخرطين')}
+              </h3>
+              <p className="text-base text-slate-700 leading-relaxed font-medium">
+                {tr('هذا السجل المالي مخصص لمنخرطي الجمعية فقط. يرجى التسجيل كمنخرط لتتمكن من الدخول والاطلاع على سجل الشفافية والحكامة المالية.')}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
                 <button
@@ -5238,6 +5405,13 @@ export default function App() {
                 >
                   <UserCheck className="w-4 h-4" />
                   <span>{tr('تسجيل الدخول كمنخرط')}</span>
+                </button>
+                <button
+                  onClick={() => setIsMemberRegistrationOpen(true)}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-sm transition-all flex items-center gap-2 cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>{tr('التسجيل كمنخرط')}</span>
                 </button>
                 <button
                   onClick={() => {
@@ -5275,16 +5449,39 @@ export default function App() {
               }}
               onOpenReceiptModal={(op) => setReceiptModalData({ type: 'operation_receipt', operation: op })}
               onOpenContributionReceipt={(c) => {
-                const isUnpaid = c.status === 'unpaid' || c.isNegative || c.amountSign === '-';
+                const isPaidComp =
+                  c.status === 'completed' &&
+                  c.isPaidCompleted !== false &&
+                  !c.isNegative &&
+                  c.amountSign !== '-';
+                const isRejected = c.status === 'rejected';
+                const isUnpaid =
+                  !isPaidComp &&
+                  !isRejected &&
+                  (c.status === 'unpaid' || c.status === 'approved' || c.isNegative || c.amountSign === '-');
+                const resolvedOpStatus = isPaidComp
+                  ? 'completed'
+                  : isRejected
+                  ? 'rejected'
+                  : isUnpaid
+                  ? 'unpaid'
+                  : 'pending';
                 const syntheticOp: FinancialOperation = {
                   id: c.financialOperationId || `op-${c.id}`,
                   code: c.receiptNumber || `REC-${c.id.slice(-6).toUpperCase()}`,
-                  type: isUnpaid ? 'expense' : 'income',
+                  type: 'income',
                   category: c.category as any,
                   title: `${c.typeNameAr}: ${c.donorName}`,
                   description: c.campaignTitle
                     ? `مساهمة موجهة لصالح: ${c.campaignTitle}${c.notes ? ` • ${c.notes}` : ''}`
-                    : c.notes || (isUnpaid ? 'لم يتم الدفع' : 'مساهمة مالية معتمدة وموثقة بالجمعية'),
+                    : c.notes ||
+                      (isPaidComp
+                        ? 'مساهمة مالية مدفوعة فعلياً ومعتمدة وموثقة بالجمعية'
+                        : isUnpaid
+                        ? 'لم يتم الدفع — غير محتسب في رصيد المساهمات المعتمدة'
+                        : isRejected
+                        ? 'مساهمة ملغاة — مستبعدة من الرصيد'
+                        : 'مساهمة في انتظار الدفع أو التحقق — غير محتسبة في الرصيد'),
                   amount: c.amount,
                   date: c.date,
                   memberId: c.id,
@@ -5293,6 +5490,11 @@ export default function App() {
                   createdAt: c.createdAt,
                   tenantId: c.tenantId,
                   associationId: c.tenantId,
+                  status: resolvedOpStatus,
+                  isPaid: isPaidComp,
+                  paymentStatus: isPaidComp ? 'paid' : resolvedOpStatus,
+                  isNegative: isUnpaid || isRejected,
+                  amountSign: isUnpaid || isRejected ? '-' : '+',
                 };
                 setReceiptModalData({ type: 'operation_receipt', operation: syntheticOp });
               }}
@@ -5370,20 +5572,38 @@ export default function App() {
             onToggleMemberStatus={handleToggleMemberStatus}
             onPrintMemberCard={(member) => setReceiptModalData({ type: 'member_card', member })}
             onPrintContributionReceipt={(contribution) => {
-              const op = operations.find((o) => o.id === contribution.financialOperationId) || {
-                id: contribution.financialOperationId || `op-${contribution.id}`,
-                code: `OP-${contribution.id.slice(-6)}`,
-                type: 'income' as const,
-                category: contribution.category as any,
-                title: `مساهمة: ${contribution.memberName}`,
-                description: `مساهمة ${contribution.category === 'donation' ? 'تبرع' : 'انخراط'} (${contribution.status === 'pending' ? 'قيد المراجعة' : contribution.status === 'completed' ? 'مكتملة وموثقة' : isUnpaidContributionStatus(contribution.status) ? 'لم يتم الدفع' : 'مرفوضة'}) - ${contribution.notes || ''}`,
-                amount: contribution.amount,
-                date: contribution.date,
-                addedBy: contribution.memberName,
-                createdAt: contribution.createdAt,
-                tenantId: contribution.tenantId,
-                associationId: contribution.associationId,
-              };
+              const contribState = resolveActualPaymentState(contribution as any);
+              const isPaidComp = contribState === 'completed';
+              const isNeg = contribState === 'unpaid' || contribState === 'rejected';
+              const matchedOp = operations.find((o) => o.id === contribution.financialOperationId);
+              const op: FinancialOperation = matchedOp
+                ? {
+                    ...matchedOp,
+                    status: matchedOp.status || contribState,
+                    isPaid: matchedOp.isPaid !== undefined ? matchedOp.isPaid : isPaidComp,
+                    paymentStatus: matchedOp.paymentStatus || (isPaidComp ? 'paid' : contribState),
+                    isNegative: matchedOp.isNegative !== undefined ? matchedOp.isNegative : isNeg,
+                    amountSign: matchedOp.amountSign || (isNeg ? '-' : '+'),
+                  }
+                : {
+                    id: contribution.financialOperationId || `op-${contribution.id}`,
+                    code: `OP-${contribution.id.slice(-6)}`,
+                    type: 'income' as const,
+                    category: contribution.category as any,
+                    title: `مساهمة: ${contribution.memberName}`,
+                    description: `مساهمة ${contribution.category === 'donation' ? 'تبرع' : 'انخراط'} (${contribState === 'pending' ? 'قيد المراجعة' : contribState === 'completed' ? 'مكتملة وموثقة' : contribState === 'unpaid' ? 'لم يتم الدفع' : 'مرفوضة'})${contribution.notes ? ` - ${contribution.notes}` : ''}`,
+                    amount: contribution.amount,
+                    date: contribution.date,
+                    addedBy: contribution.memberName,
+                    createdAt: contribution.createdAt,
+                    tenantId: contribution.tenantId,
+                    associationId: contribution.associationId,
+                    status: contribState,
+                    isPaid: isPaidComp,
+                    paymentStatus: isPaidComp ? 'paid' : contribState,
+                    isNegative: isNeg,
+                    amountSign: isNeg ? '-' : '+',
+                  };
               setReceiptModalData({ type: 'operation_receipt', operation: op });
             }}
             onOpenAddOperation={() => setIsAddOperationOpen(true)}
@@ -5624,9 +5844,9 @@ export default function App() {
                   );
                 })()}
                 <p className="text-slate-400 text-[11px] leading-relaxed">
-                  {lang === 'fr' ? 'Tél :' : lang === 'en' ? 'Phone:' : 'الهاتف:'} {settings.phone}{' '}
+                  {tr('الهاتف:')} {settings.phone}{' '}
                   {settings.whatsapp && settings.whatsapp !== settings.phone ? `| ${tr('واتساب')}: ${settings.whatsapp} ` : ''}
-                  | {lang === 'fr' ? 'Siège :' : lang === 'en' ? 'HQ:' : 'المقر:'}{' '}
+                  | {tr('المقر:')}{' '}
                   {getLocalizedCityName(settings.city || settings.address, settings.country, lang) || getLocalizedCountryName(settings.country, lang)}
                 </p>
               </div>
@@ -5636,7 +5856,7 @@ export default function App() {
           <div className="pt-6 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
             <p>
               © {new Date().getFullYear()} {getLocalizedAssociationName(settings, lang) || tr('الجمعية')}.{' '}
-              {lang === 'fr' ? 'Tous droits réservés.' : lang === 'en' ? 'All rights reserved.' : 'جميع الحقوق محفوظة.'}
+              {tr('جميع الحقوق محفوظة.')}
             </p>
             <div className="flex items-center gap-4 text-[11px]">
               <span className="text-emerald-400 font-medium">{tr('نظام شفافية ومسؤولية معتمد')}</span>

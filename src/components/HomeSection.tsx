@@ -72,10 +72,19 @@ interface HomeSectionProps {
   onVote?: (pollId: string, vote: PollVote) => void;
   setActiveTab: (tab: string) => void;
   onSelectActivity?: (activityId: string) => void;
-  onOpenMediaModal: (media: { title: string; url: string; type: 'image' | 'video' | 'document'; description?: string }) => void;
+  onOpenMediaModal: (media: {
+    title: string;
+    url: string;
+    type: 'image' | 'video' | 'document';
+    description?: string;
+    activityId?: string;
+    tenantId?: string;
+    isProofDocument?: boolean;
+  }) => void;
   onOpenReportModal: () => void;
   onOpenDonationModal?: (campaign: DonationCampaign) => void;
   canViewBoardMembers?: boolean;
+  canViewProofDocuments?: boolean;
   highlightedCampaignId?: string | null;
 }
 
@@ -102,6 +111,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
   onOpenReportModal,
   onOpenDonationModal,
   canViewBoardMembers: canViewBoardMembersProp,
+  canViewProofDocuments: canViewProofDocumentsProp,
   highlightedCampaignId = null,
 }) => {
   const t = translations[lang] as any;
@@ -142,31 +152,80 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
   const isBoardGatewayEnabled =
     (uiElements || []).find((e) => e.id === 'board_members')?.enabled !== false;
 
+  const cleanActiveTenant =
+    !activeTenantId || activeTenantId === 'portal' ? 'tenant_nour' : activeTenantId;
+
+  const isAuthorizedActiveMember = Boolean(
+    loggedInMember &&
+      loggedInMember.status === 'active' &&
+      (!loggedInMember.tenantId || loggedInMember.tenantId === cleanActiveTenant)
+  );
+
+  const isAuthorizedAdmin = Boolean(
+    role === 'admin' &&
+      !loggedInMember &&
+      (!currentAdminSession ||
+        currentAdminSession.isMasterPlatformAdmin ||
+        currentAdminSession.type === 'super_admin' ||
+        !currentAdminSession.tenantId ||
+        currentAdminSession.tenantId === cleanActiveTenant)
+  );
+
   const isVisible = (id: string) => {
     return isSectionVisibleForUser(id, {
-      isAdmin: role === 'admin',
-      isMember: !!loggedInMember,
+      isAdmin: isAuthorizedAdmin,
+      isMember: isAuthorizedActiveMember,
       uiElements: uiElements || [],
     });
   };
 
-  const canViewProof = isProofPreviewVisibleForUser({
-    isAdmin: role === 'admin',
-    isMember: !!loggedInMember,
-    uiElements: uiElements || [],
-  });
+  const canViewProof =
+    canViewProofDocumentsProp !== undefined
+      ? Boolean(
+          canViewProofDocumentsProp &&
+            isProofPreviewVisibleForUser({
+              isAdmin: isAuthorizedAdmin,
+              isMember: isAuthorizedActiveMember,
+              uiElements: uiElements || [],
+            })
+        )
+      : isProofPreviewVisibleForUser({
+          isAdmin: isAuthorizedAdmin,
+          isMember: isAuthorizedActiveMember,
+          uiElements: uiElements || [],
+        });
 
   const getElementTitle = (id: string, fallback: string): string => {
     const el = uiElements?.find((e) => e.id === id);
     if (!el) return tr(fallback, lang);
-    const name = lang === 'ar' ? el.nameAr : lang === 'fr' ? (el.nameFr || tr(el.nameAr, lang)) : (el.nameEn || tr(el.nameAr, lang));
+    const translated = tr(el.nameAr, lang);
+    const name =
+      lang === 'ar'
+        ? el.nameAr
+        : lang === 'fr'
+        ? (el.nameFr || translated)
+        : lang === 'en'
+        ? (el.nameEn || translated)
+        : translated !== el.nameAr
+        ? translated
+        : (el.nameEn || el.nameAr);
     return name?.trim() || tr(fallback, lang);
   };
 
   const getElementDesc = (id: string, fallback: string): string => {
     const el = uiElements?.find((e) => e.id === id);
     if (!el) return tr(fallback, lang);
-    const desc = lang === 'ar' ? el.descriptionAr : lang === 'fr' ? (el.descriptionFr || tr(el.descriptionAr, lang)) : (el.descriptionEn || tr(el.descriptionAr, lang));
+    const translated = tr(el.descriptionAr, lang);
+    const desc =
+      lang === 'ar'
+        ? el.descriptionAr
+        : lang === 'fr'
+        ? (el.descriptionFr || translated)
+        : lang === 'en'
+        ? (el.descriptionEn || translated)
+        : translated !== el.descriptionAr
+        ? translated
+        : (el.descriptionEn || el.descriptionAr);
     return desc?.trim() || tr(fallback, lang);
   };
 
@@ -669,6 +728,9 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                               description: homeFeaturedActivity.proofAttachment?.name
                                 ? `${featuredTitle} - ${homeFeaturedActivity.proofAttachment.name}`
                                 : featuredDesc,
+                              activityId: homeFeaturedActivity.id,
+                              tenantId: cleanActiveTenant,
+                              isProofDocument: true,
                             });
                           }}
                           className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"

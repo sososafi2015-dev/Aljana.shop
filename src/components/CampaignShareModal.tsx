@@ -16,7 +16,7 @@ export function buildCampaignDirectUrl(
   campaign: DonationCampaign,
   activeTenantId?: string
 ): string {
-  const fallbackOrigin = 'https://syomax.app';
+  const fallbackOrigin = 'https://syomax.com';
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin

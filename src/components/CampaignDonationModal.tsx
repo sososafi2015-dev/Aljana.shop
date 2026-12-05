@@ -22,7 +22,7 @@ import {
   Trash2,
   RefreshCw,
 } from 'lucide-react';
-import type { DonationCampaign, ContributionTypeConfig, AssociationSettings, CampaignContribution } from '../types';
+import type { DonationCampaign, ContributionTypeConfig, AssociationSettings, CampaignContribution, Language } from '../types';
 import { DEFAULT_DONATION_PRESETS } from '../types';
 import { apiSubmitDonationContribution } from '../api/campaignsApi';
 import { ensurePermanentImageUrl } from '../api/imageApi';
@@ -31,13 +31,14 @@ import { resolveEffectiveBankSettings } from '../storage';
 import {
   CurrencyDefinition,
   formatCurrencyValue,
+  getCurrencyFullName,
   getCurrencyLabel,
   resolveAssociationCurrency,
 } from '../utils/currencyEngine';
 import { useCurrency } from '../context/CurrencyContext';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
-import { getLocalizedText, formatLocalizedDate } from '../utils/languageEngine';
+import { getLocalizedText, formatLocalizedDate, SUPPORTED_LANGUAGES } from '../utils/languageEngine';
 import { SmartAmount } from './SmartAmount';
 
 interface CampaignDonationModalProps {
@@ -65,15 +66,11 @@ function normalizeNumericInput(raw: string): string {
 function validateDonationAmountValue(
   val: string,
   currencyDef: CurrencyDefinition | undefined,
-  lang: 'ar' | 'fr' | 'en'
+  lang: Language
 ): { valid: boolean; amount: number; error: string | null } {
   const currName = !currencyDef
     ? tr('درهم', lang)
-    : lang === 'fr'
-    ? currencyDef.nameFr || currencyDef.code
-    : lang === 'en'
-    ? currencyDef.nameEn || currencyDef.code
-    : currencyDef.nameAr;
+    : getCurrencyFullName(currencyDef, lang);
   const minText =
     !currencyDef || currencyDef.code === 'MAD'
       ? tr('الحد الأدنى للتبرع هو 50 درهمًا.', lang)
@@ -139,11 +136,9 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
   const { lang, isRtl } = useLanguage();
   const assocCurrency = resolveAssociationCurrency(settings);
   const assocCurrencyShort = getCurrencyLabel(assocCurrency, lang);
-  const assocCurrencyName =
-    lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr;
+  const assocCurrencyName = getCurrencyFullName(assocCurrency, lang);
   const { visitorCurrency, convertFromTo } = useCurrency();
-  const visitorCurrencyName =
-    lang === 'fr' ? visitorCurrency.nameFr : lang === 'en' ? visitorCurrency.nameEn : visitorCurrency.nameAr;
+  const visitorCurrencyName = getCurrencyFullName(visitorCurrency, lang);
   const minDonationErrorText =
     assocCurrency.code === 'MAD'
       ? tr('الحد الأدنى للتبرع هو 50 درهمًا.', lang)
@@ -216,6 +211,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
     time: string;
     campaignTitle: string;
     typeName: string;
+    status?: string;
     proofImageUrl?: string;
   } | null>(null);
 
@@ -479,7 +475,8 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
 
       if (result.success && result.contribution) {
         const resolvedTenant = result.tenantId || targetAssociationId;
-        const localeCode = lang === 'fr' ? 'fr-FR' : lang === 'en' ? 'en-US' : 'ar-MA';
+        const localeCode = SUPPORTED_LANGUAGES[lang]?.locale || 'ar-MA';
+        const isPaidImmediately = result.contribution.status === 'completed';
         setSuccessReceipt({
           id: result.contribution.id,
           amount: result.contribution.amount,
@@ -488,12 +485,18 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
           time: result.contribution.time || new Date().toLocaleTimeString(localeCode),
           campaignTitle: getLocalizedText(campaign, 'title', lang),
           typeName: tr(result.contribution.contributionTypeName, lang),
+          status: result.contribution.status,
           proofImageUrl: result.contribution.proofImageUrl || resolvedProofUrl,
         });
 
         onDonationSuccess(result.contribution, result.campaign, resolvedTenant);
 
-        addToast('success', tr('جزاكم الله خيراً! تم تسجيل وتوثيق مساهمتكم بنجاح.', lang));
+        addToast(
+          'success',
+          isPaidImmediately
+            ? tr('جزاكم الله خيراً! تم تسجيل وتوثيق مساهمتكم بنجاح.', lang)
+            : tr('جزاكم الله خيراً! تم تسجيل مساهمتكم بحالة قيد المراجعة حتى تأكيد التحصيل.', lang)
+        );
       } else {
         addToast('error', result.error || tr('تعذر تسجيل المساهمة، يرجى المحاولة لاحقاً.', lang));
       }
@@ -601,7 +604,11 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
           {successReceipt ? (
             /* Success Receipt Screen */
             <div className="text-center py-6 space-y-5 animate-fadeIn">
-              <div className="w-16 h-16 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto border-4 border-emerald-200 dark:border-emerald-800">
+              <div className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto border-4 ${
+                successReceipt.status === 'completed'
+                  ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-amber-100 dark:bg-amber-900/60 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800'
+              }`}>
                 <Check className="w-8 h-8 stroke-[3]" />
               </div>
 
@@ -610,7 +617,9 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                   {tr('تقبل الله منكم صالح الأعمال!', lang)}
                 </h3>
                 <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                  {tr('تم تسجيل مساهمتكم الكريمة في الحملة وتحديث رصيد المشروع بنجاح.', lang)}
+                  {successReceipt.status === 'completed'
+                    ? tr('تم تسجيل مساهمتكم الكريمة في الحملة وتحديث رصيد المشروع بنجاح.', lang)
+                    : tr('تم تسجيل طلب مساهمتكم بحالة قيد المراجعة والتحقق، وسيُدرج ضمن رصيد المشروع فور تأكيد الدفع.', lang)}
                 </p>
               </div>
 

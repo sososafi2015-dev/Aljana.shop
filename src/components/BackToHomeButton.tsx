@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowRight, ArrowLeft, Store, Home } from 'lucide-react';
 import { Language } from '../types';
 import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
 
 interface BackToHomeButtonProps {
   onBack: () => void;
@@ -29,15 +30,11 @@ export const BackToHomeButton: React.FC<BackToHomeButtonProps> = ({
   const isRtl = lang === 'ar';
   const BackArrow = isRtl ? ArrowRight : ArrowLeft;
 
-  const defaultButtonText = lang === 'fr' 
-    ? "Retour à l'accueil" 
-    : lang === 'en' 
-    ? 'Back to Store Home' 
-    : 'الرجوع إلى واجهة المتجر الرئيسية';
+  const defaultButtonText = tr('الرجوع إلى واجهة المتجر الرئيسية', lang);
 
   const buttonText = customText || defaultButtonText;
 
-  const homeLabel = lang === 'fr' ? 'Accueil' : lang === 'en' ? 'Home' : 'الرئيسية';
+  const homeLabel = tr('الرئيسية', lang);
 
   return (
     <div className={`flex flex-wrap items-center justify-between gap-3 mb-5 sm:mb-6 ${className}`}>

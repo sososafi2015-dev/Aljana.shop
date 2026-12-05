@@ -47,12 +47,18 @@ import { ensurePermanentImageUrl } from '../api/imageApi';
 import { SmartAmount } from './SmartAmount';
 import {
   formatCurrencyValue,
+  getCurrencyFullName,
   getCurrencyLabel,
   resolveAssociationCurrency,
 } from '../utils/currencyEngine';
 import { useCurrency } from '../context/CurrencyContext';
 import { tr } from '../i18n/tr';
-import { formatLocalizedDate, getLocalizedAssociationName, getLocalizedText } from '../utils/languageEngine';
+import { formatLocalizedDate, getLocalizedAssociationName, getLocalizedText, SUPPORTED_LANGUAGES } from '../utils/languageEngine';
+import {
+  isPaidCompletedContribution,
+  isPaidIncomeOperation,
+  resolveActualPaymentState,
+} from '../utils/paymentStatus';
 
 interface MyAccountSectionProps {
   member: Member;
@@ -139,8 +145,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
   const resolvedAssociationSettings = settings || getStoredSettings();
   const assocCurrency = resolveAssociationCurrency(resolvedAssociationSettings);
   const assocCurrLabel = getCurrencyLabel(assocCurrency, lang);
-  const assocCurrencyName =
-    lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr;
+  const assocCurrencyName = getCurrencyFullName(assocCurrency, lang);
   const { visitorCurrency, convertFromTo } = useCurrency();
   const effectiveBank = resolveEffectiveBankSettings(resolvedAssociationSettings);
   const [copiedContributionRib, setCopiedContributionRib] = useState(false);
@@ -224,12 +229,19 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
     return matchesCat && matchesStatus && matchesSearch;
   });
 
-  const completedMemberContributions = memberContributionsList.filter(
-    (c) => c.status === 'completed' || !c.status
+  const completedMemberContributions = memberContributionsList.filter((c) =>
+    isPaidCompletedContribution(c)
   );
   const totalContributionsAmount = completedMemberContributions.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
-  const totalMemberPayments = memberOperations.reduce((sum, op) => sum + (op.type === 'income' ? op.amount : -op.amount), 0) + (memberContributionsList.length > 0 ? 0 : 0);
-  const effectivePaidFee = totalContributionsAmount > 0 ? totalContributionsAmount : (Number(member.annualFee) || 0);
+  const totalMemberPayments = memberOperations
+    .filter((op) => isPaidIncomeOperation(op))
+    .reduce((sum, op) => sum + (Number(op.amount) || 0), 0);
+  const effectivePaidFee =
+    totalContributionsAmount > 0
+      ? totalContributionsAmount
+      : memberContributionsList.length === 0
+      ? totalMemberPayments
+      : 0;
 
   // Category resolver helper
   const getCategoryDetails = (cat: string) => {
@@ -306,8 +318,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
     try {
       if (onAddContribution) {
         const now = new Date();
-        const isMembershipFee = contributionCategory === 'membership_fee';
-        const localeCode = lang === 'fr' ? 'fr-FR' : lang === 'en' ? 'en-US' : 'ar-MA';
+        const localeCode = SUPPORTED_LANGUAGES[lang]?.locale || 'ar-MA';
         const res = await onAddContribution({
           memberId: member.id,
           memberCode: member.memberCode,
@@ -315,7 +326,9 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
           amount: Number(amount),
           date: now.toISOString().slice(0, 10),
           time: now.toLocaleTimeString(localeCode, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-          status: isMembershipFee ? 'pending' : 'completed',
+          status: 'pending',
+          isPaid: false,
+          paymentStatus: 'pending',
           category: contributionCategory,
           paymentMethod: paymentMethod,
           notes: notes.trim() || undefined,
@@ -332,7 +345,9 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
 
           setContributionMessage({
             type: 'success',
-            text: res.message || t.contributionSuccessMsg || tr('تم تسجيل وتوثيق مساهمتك الجديدة بنجاح! شكراً لدعمك المتواصل للجمعية.', lang)
+            text:
+              res.message ||
+              tr('تم استلام مساهمتك بحالة قيد المراجعة والتحقق، ولن تُضاف للرصيد المعتمد إلا بعد تأكيد الدفع.', lang),
           });
 
           if (selectedPreset === 'other') {
@@ -1083,8 +1098,10 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredMemberContributions.map((contrib) => {
                   const catInfo = getCategoryDetails(contrib.category);
-                  const isCompleted = contrib.status === 'completed';
-                  const isUnpaid = contrib.status === 'approved' || contrib.status === 'unpaid';
+                  const actualState = resolveActualPaymentState(contrib);
+                  const isCompleted = actualState === 'completed';
+                  const isUnpaid = actualState === 'unpaid';
+                  const isRejected = actualState === 'rejected';
                   return (
                     <tr key={contrib.id} className="hover:bg-slate-50/80 transition-colors">
                       {/* Member Full Name */}
@@ -1105,12 +1122,21 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
 
                       {/* Amount */}
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <span className="font-mono text-sm font-black text-emerald-800">
+                        <span
+                          className={`font-mono text-sm font-black ${
+                            isCompleted
+                              ? 'text-emerald-800'
+                              : isUnpaid || isRejected
+                              ? 'text-rose-700'
+                              : 'text-amber-700'
+                          }`}
+                        >
                           {Number(contrib.amount) > 0 ? (
                             <SmartAmount
-                              amount={Number(contrib.amount)}
+                              amount={Math.abs(Number(contrib.amount))}
                               baseCurrencyCode={assocCurrency.code}
                               lang={lang}
+                              sign={isUnpaid || isRejected ? '-' : '+'}
                               layout="stacked"
                             />
                           ) : (
@@ -1141,7 +1167,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                         <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${
                           isCompleted
                             ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                            : isUnpaid || contrib.status === 'rejected'
+                            : isUnpaid || isRejected
                             ? 'bg-rose-100 text-rose-800 border border-rose-200'
                             : 'bg-amber-100 text-amber-800 border border-amber-200'
                         }`}>
@@ -1149,7 +1175,7 @@ export const MyAccountSection: React.FC<MyAccountSectionProps> = ({
                             ? `🟢 ${tr('مكتملة وموثقة', lang)}`
                             : isUnpaid
                             ? `🔴 ${tr('لم يتم الدفع', lang)}`
-                            : contrib.status === 'rejected'
+                            : isRejected
                             ? `❌ ${tr('ملغاة', lang)}`
                             : `⏳ ${tr('قيد المعالجة', lang)}`}
                         </span>

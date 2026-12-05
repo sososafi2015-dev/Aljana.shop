@@ -80,20 +80,24 @@ export async function uploadImageToServer(
     throw new Error('حجم الملف كبير جداً (الحد الأقصى المسموح به هو 50 ميجابايت).');
   }
 
-  // 1. Try Firebase Cloud Storage first via uploadBytesResumable
-  try {
-    const cleanName = (file.name || 'image.jpg').replace(/[^a-zA-Z0-9_.-]/g, '_');
-    const category = options?.category || 'images';
-    const firebaseUrl = await uploadToFirebaseStorage(file, category, {
-      ...options,
-      fileName: cleanName,
-      contentType: file.type || 'image/jpeg',
-    });
-    if (firebaseUrl && (firebaseUrl.startsWith('http') || firebaseUrl.startsWith('/api/'))) {
-      return firebaseUrl;
+  const isRestrictedProof = String(options?.category || '').trim().toLowerCase() === 'activity_proof';
+
+  // 1. Try Firebase Cloud Storage first via uploadBytesResumable (skipped for restricted activity_proof)
+  if (!isRestrictedProof) {
+    try {
+      const cleanName = (file.name || 'image.jpg').replace(/[^a-zA-Z0-9_.-]/g, '_');
+      const category = options?.category || 'images';
+      const firebaseUrl = await uploadToFirebaseStorage(file, category, {
+        ...options,
+        fileName: cleanName,
+        contentType: file.type || 'image/jpeg',
+      });
+      if (firebaseUrl && (firebaseUrl.startsWith('http') || firebaseUrl.startsWith('/api/'))) {
+        return firebaseUrl;
+      }
+    } catch (fbErr) {
+      console.warn('[imageApi] Firebase Storage direct upload notice, falling back to server disk storage:', fbErr);
     }
-  } catch (fbErr) {
-    console.warn('[imageApi] Firebase Storage direct upload notice, falling back to server disk storage:', fbErr);
   }
 
   // 2. Fallback to permanent server endpoint
@@ -129,13 +133,15 @@ export async function uploadImageToServer(
       const data = await res.json();
       if (data.success && data.url) {
         options?.onProgress?.(100, file.size, file.size);
-        await indexFallbackMediaInFirestore({
-          url: data.url,
-          fileName: file.name || 'thumbnail.jpg',
-          contentType: file.type || 'image/jpeg',
-          size: file.size,
-          options,
-        });
+        if (!isRestrictedProof) {
+          await indexFallbackMediaInFirestore({
+            url: data.url,
+            fileName: file.name || 'thumbnail.jpg',
+            contentType: file.type || 'image/jpeg',
+            size: file.size,
+            options,
+          });
+        }
         return data.url;
       }
     }
@@ -170,18 +176,21 @@ export async function uploadBase64ImageToServer(
 
   const cleanName = (filename || options?.fileName || 'image.jpg').replace(/[^a-zA-Z0-9_.-]/g, '_');
   const category = options?.category || 'images';
+  const isRestrictedProof = category.trim().toLowerCase() === 'activity_proof';
 
-  // 1. Try Firebase Cloud Storage first via uploadBytesResumable
-  try {
-    const firebaseUrl = await uploadToFirebaseStorage(dataUrl, category, {
-      ...options,
-      fileName: cleanName,
-    });
-    if (firebaseUrl && (firebaseUrl.startsWith('http') || firebaseUrl.startsWith('/api/'))) {
-      return firebaseUrl;
+  // 1. Try Firebase Cloud Storage first via uploadBytesResumable (skipped for restricted activity_proof)
+  if (!isRestrictedProof) {
+    try {
+      const firebaseUrl = await uploadToFirebaseStorage(dataUrl, category, {
+        ...options,
+        fileName: cleanName,
+      });
+      if (firebaseUrl && (firebaseUrl.startsWith('http') || firebaseUrl.startsWith('/api/'))) {
+        return firebaseUrl;
+      }
+    } catch (fbErr) {
+      console.warn('[imageApi] Firebase Storage base64 upload notice, falling back to server disk storage:', fbErr);
     }
-  } catch (fbErr) {
-    console.warn('[imageApi] Firebase Storage base64 upload notice, falling back to server disk storage:', fbErr);
   }
 
   // 2. Fallback to permanent server endpoint
@@ -202,6 +211,7 @@ export async function uploadBase64ImageToServer(
         fileName: cleanName,
         tenantId,
         category,
+        prefix: isRestrictedProof ? 'activity_proof' : undefined,
         recordId: options?.recordId,
         uploadedBy: userInfo.email,
         uploadedByUid: userInfo.uid,
@@ -213,13 +223,15 @@ export async function uploadBase64ImageToServer(
       if (data.success && data.url) {
         const approxSize = Math.round(((dataUrl.length - (dataUrl.indexOf(',') + 1)) * 3) / 4);
         options?.onProgress?.(100, approxSize, approxSize);
-        await indexFallbackMediaInFirestore({
-          url: data.url,
-          fileName: cleanName,
-          contentType: data.mimeType || 'image/jpeg',
-          size: data.size || approxSize,
-          options,
-        });
+        if (!isRestrictedProof) {
+          await indexFallbackMediaInFirestore({
+            url: data.url,
+            fileName: cleanName,
+            contentType: data.mimeType || 'image/jpeg',
+            size: data.size || approxSize,
+            options,
+          });
+        }
         return data.url;
       }
     }

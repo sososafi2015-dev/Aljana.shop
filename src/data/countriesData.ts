@@ -7,7 +7,7 @@ export interface SupportedCountryItem {
   nameAr: string;
   nameEn: string;
   flag: string;
-  group: 'maghreb' | 'gulf' | 'middle_east' | 'europe' | 'americas' | 'other';
+  group: 'maghreb' | 'gulf' | 'middle_east' | 'europe' | 'americas' | 'asia' | 'other';
 }
 
 export const SUPPORTED_PAYMENT_COUNTRIES: SupportedCountryItem[] = [
@@ -31,6 +31,7 @@ export const SUPPORTED_PAYMENT_COUNTRIES: SupportedCountryItem[] = [
   { id: 'JO', nameAr: 'الأردن', nameEn: 'Jordan', flag: '🇯🇴', group: 'middle_east' },
   { id: 'PS', nameAr: 'فلسطين', nameEn: 'Palestine', flag: '🇵🇸', group: 'middle_east' },
   { id: 'LB', nameAr: 'لبنان', nameEn: 'Lebanon', flag: '🇱🇧', group: 'middle_east' },
+  { id: 'SY', nameAr: 'سوريا', nameEn: 'Syria', flag: '🇸🇾', group: 'middle_east' },
   { id: 'IQ', nameAr: 'العراق', nameEn: 'Iraq', flag: '🇮🇶', group: 'middle_east' },
   { id: 'SD', nameAr: 'السودان', nameEn: 'Sudan', flag: '🇸🇩', group: 'middle_east' },
   { id: 'YE', nameAr: 'اليمن', nameEn: 'Yemen', flag: '🇾🇪', group: 'middle_east' },
@@ -38,6 +39,7 @@ export const SUPPORTED_PAYMENT_COUNTRIES: SupportedCountryItem[] = [
   // أوروبا
   { id: 'FR', nameAr: 'فرنسا', nameEn: 'France', flag: '🇫🇷', group: 'europe' },
   { id: 'ES', nameAr: 'إسبانيا', nameEn: 'Spain', flag: '🇪🇸', group: 'europe' },
+  { id: 'PT', nameAr: 'البرتغال', nameEn: 'Portugal', flag: '🇵🇹', group: 'europe' },
   { id: 'IT', nameAr: 'إيطاليا', nameEn: 'Italy', flag: '🇮🇹', group: 'europe' },
   { id: 'BE', nameAr: 'بلجيكا', nameEn: 'Belgium', flag: '🇧🇪', group: 'europe' },
   { id: 'DE', nameAr: 'ألمانيا', nameEn: 'Germany', flag: '🇩🇪', group: 'europe' },
@@ -45,6 +47,10 @@ export const SUPPORTED_PAYMENT_COUNTRIES: SupportedCountryItem[] = [
   { id: 'GB', nameAr: 'المملكة المتحدة', nameEn: 'United Kingdom', flag: '🇬🇧', group: 'europe' },
   { id: 'CH', nameAr: 'سويسرا', nameEn: 'Switzerland', flag: '🇨🇭', group: 'europe' },
   { id: 'SE', nameAr: 'السويد', nameEn: 'Sweden', flag: '🇸🇪', group: 'europe' },
+
+  // آسيا
+  { id: 'CN', nameAr: 'الصين', nameEn: 'China', flag: '🇨🇳', group: 'asia' },
+  { id: 'JP', nameAr: 'اليابان', nameEn: 'Japan', flag: '🇯🇵', group: 'asia' },
 
   // الأمريكتان ودول أخرى
   { id: 'US', nameAr: 'الولايات المتحدة', nameEn: 'United States', flag: '🇺🇸', group: 'americas' },
@@ -58,6 +64,7 @@ export const COUNTRY_GROUPS_LABELS: Record<SupportedCountryItem['group'], string
   middle_east: 'الشرق الأوسط وبقية الدول العربية',
   europe: 'الدول الأوروبية',
   americas: 'أمريكا الشمالية',
+  asia: 'آسيا',
   other: 'دول أخرى',
 };
 

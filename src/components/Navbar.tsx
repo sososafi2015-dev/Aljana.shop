@@ -167,8 +167,8 @@ export const Navbar: React.FC<NavbarProps> = ({
             backgroundColor: settings.themeColors?.secondaryColor || '#0f172a',
           }}
         >
-          <div className="max-w-7xl mx-auto flex items-center justify-between">
-            <div className="flex items-center gap-4">
+          <div className="max-w-7xl mx-auto flex items-center justify-between flex-wrap gap-y-1.5 gap-x-2">
+            <div className="flex items-center gap-4 min-w-0">
               <span className="hidden sm:inline-flex items-center gap-1.5 text-emerald-400 font-medium">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                 {t.financialHealth}
@@ -178,7 +178,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               </span>
             </div>
 
-            <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex items-center flex-wrap justify-end gap-2 sm:gap-2.5">
               {/* Member Auth Button in Top Bar */}
               {loggedInMember ? (
                 <div className="flex items-center gap-1.5 bg-emerald-950/80 border border-emerald-700/60 rounded-lg px-2 py-0.5">

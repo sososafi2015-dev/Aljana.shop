@@ -1,4 +1,11 @@
 import { Language } from './types';
+import { UI_ES } from './i18n/locales/ui_es';
+import { UI_DE } from './i18n/locales/ui_de';
+import { UI_IT } from './i18n/locales/ui_it';
+import { UI_TR } from './i18n/locales/ui_tr';
+import { UI_PT } from './i18n/locales/ui_pt';
+import { UI_ZH } from './i18n/locales/ui_zh';
+import { UI_JA } from './i18n/locales/ui_ja';
 
 export const translations = {
   ar: {
@@ -1784,8 +1791,8 @@ export const translations = {
     contributionStatus: 'Contribution Status',
     contribStatusCompleted: 'Completed & Documented',
     contribStatusPending: 'Pending Review',
-    contribStatusApproved: 'لم يتم الدفع',
-    contribStatusUnpaid: 'لم يتم الدفع',
+    contribStatusApproved: 'Unpaid',
+    contribStatusUnpaid: 'Unpaid',
     contribStatusRejected: 'Rejected',
     viewOfficialReceipt: 'View & Download Official Receipt',
     manageContributionsTitle: 'Member Contributions & Subscriptions Ledger',
@@ -1854,5 +1861,12 @@ export const translations = {
     boardMemberRoleTreasurer: 'Treasurer',
     boardMemberRoleViceTreasurer: 'Deputy Treasurer',
     boardMemberRoleAdvisor: 'Board Advisor',
-  }
-};
+  },
+  es: UI_ES,
+  de: UI_DE,
+  it: UI_IT,
+  tr: UI_TR,
+  pt: UI_PT,
+  zh: UI_ZH,
+  ja: UI_JA,
+} satisfies Record<Language, Record<string, string>>;

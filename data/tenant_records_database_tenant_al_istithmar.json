@@ -86,12 +86,15 @@
       "associationId": "tenant_al_istithmar",
       "tenantId": "tenant_al_istithmar",
       "addedBy": "Yousef",
-      "description": "مساهمة (مساهمة مالية في إنجاز مشروع عمل خيري) - طريقة الدفع: bank_transfer"
+      "description": "مساهمة (مساهمة مالية في إنجاز مشروع عمل خيري) - طريقة الدفع: bank_transfer",
+      "status": "completed",
+      "isPaid": true,
+      "paymentStatus": "paid"
     },
     {
       "id": "op-fee-m-1793279539619",
       "type": "income",
-      "balanceAfter": 300,
+      "balanceAfter": 200,
       "category": "membership_fee",
       "code": "REC-2026-ACH-001",
       "date": "2026-10-29",
@@ -106,7 +109,10 @@
       "addedBy": "الأدمين الرئيسي (Super Admin)",
       "updatedAt": "2026-11-14T10:34:45.572Z",
       "createdAt": "2026-10-29T13:12:19.619Z",
-      "title": "واجب انخراط سنوي: Said (ACH-001)"
+      "title": "واجب انخراط سنوي: Said (ACH-001)",
+      "status": "rejected",
+      "isPaid": false,
+      "paymentStatus": "rejected"
     }
   ],
   "registrationFields": [

@@ -216,11 +216,13 @@ export const BoardMembersPage: React.FC<BoardMembersPageProps> = ({
             const isTreasurer = bm.roleAr.includes('أمين المال');
 
             // Format Role text according to lang
-            const roleTitle = lang === 'fr' 
-              ? (bm.roleFr || bm.roleAr) 
-              : lang === 'en' 
-              ? (bm.roleEn || bm.roleAr) 
-              : bm.roleAr;
+            const roleTitle = lang === 'ar'
+              ? bm.roleAr
+              : lang === 'fr'
+              ? (bm.roleFr || tr(bm.roleAr, lang))
+              : lang === 'en'
+              ? (bm.roleEn || tr(bm.roleAr, lang))
+              : tr(bm.roleAr, lang);
 
             return (
               <motion.div

@@ -492,36 +492,60 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
   }
 
   let dnsFatalError = '';
+  let sawNxDomain = false;
+  const DNS_TYPE_CODES: Record<string, number> = { A: 1, NS: 2, CNAME: 5, AAAA: 28 };
+  const queryDoH = async (host: string, type: string): Promise<string[]> => {
+    try {
+      const resp = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(host)}&type=${encodeURIComponent(type)}`);
+      if (!resp.ok) return [];
+      const data: any = await resp.json();
+      if (data?.Status === 3) {
+        sawNxDomain = true;
+        return [];
+      }
+      if (!Array.isArray(data?.Answer)) return [];
+      const expectedCode = DNS_TYPE_CODES[type];
+      return data.Answer
+        .filter((a: any) => !expectedCode || a?.type === expectedCode)
+        .map((a: any) => String(a?.data || '').trim())
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+
   const safeResolveNs = async () => {
     try {
-      return await dns.promises.resolveNs(domain);
+      const res = await dns.promises.resolveNs(domain);
+      if (res.length > 0) return res;
     } catch (err: any) {
       if (err?.code === 'ESERVFAIL' || err?.code === 'EREFUSED' || err?.code === 'EFORMERR') {
         dnsFatalError = err.code;
       }
-      return [] as string[];
     }
+    return queryDoH(domain, 'NS');
   };
   const safeResolve4 = async (host: string) => {
     try {
-      return await dns.promises.resolve4(host);
+      const res = await dns.promises.resolve4(host);
+      if (res.length > 0) return res;
     } catch (err: any) {
       if (err?.code === 'ESERVFAIL' || err?.code === 'EREFUSED') {
         dnsFatalError = dnsFatalError || err.code;
       }
-      return [] as string[];
     }
+    return queryDoH(host, 'A');
   };
   const safeResolve6 = async () => {
     try {
-      return await dns.promises.resolve6(domain);
-    } catch {
-      return [] as string[];
-    }
+      const res = await dns.promises.resolve6(domain);
+      if (res.length > 0) return res;
+    } catch {}
+    return queryDoH(domain, 'AAAA');
   };
   const safeResolveCname = async () => {
-    const rootCname = await dns.promises.resolveCname(domain).catch(() => [] as string[]);
-    const wwwCname = await dns.promises.resolveCname(`www.${domain}`).catch(() => [] as string[]);
+    const rootCname = await dns.promises.resolveCname(domain).catch(() => queryDoH(domain, 'CNAME'));
+    const wwwCname = await dns.promises.resolveCname(`www.${domain}`).catch(() => queryDoH(`www.${domain}`, 'CNAME'));
     return Array.from(new Set([...rootCname, ...wwwCname]));
   };
   const safeResolveTxt = async () => {
@@ -529,7 +553,7 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
       const txt = await dns.promises.resolveTxt(domain);
       return txt.map((chunks) => chunks.join('')).slice(0, 20);
     } catch {
-      return [] as string[];
+      return [];
     }
   };
   const safeResolveMx = async () => {
@@ -537,7 +561,7 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
       const mx = await dns.promises.resolveMx(domain);
       return mx.map((m) => ({ exchange: m.exchange, priority: m.priority })).slice(0, 10);
     } catch {
-      return [] as Array<{ exchange: string; priority: number }>;
+      return [];
     }
   };
 
@@ -557,6 +581,7 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     }
   } catch {}
 
+  const wwwHost = `www.${domain}`;
   const [
     resolvedNameserversRaw,
     resolvedARecords,
@@ -564,6 +589,7 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     resolvedCnameRecordsRaw,
     resolvedTxtRecords,
     resolvedMxRecords,
+    wwwResolvedARecords,
     targetResolvedARecords,
   ] = await Promise.all([
     withTimeout(safeResolveNs(), 5000, [] as string[]),
@@ -572,13 +598,33 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     withTimeout(safeResolveCname(), 5000, [] as string[]),
     withTimeout(safeResolveTxt(), 5000, [] as string[]),
     withTimeout(safeResolveMx(), 5000, [] as Array<{ exchange: string; priority: number }>),
-    targetHost && !isLocalTarget
+    withTimeout(safeResolve4(wwwHost), 5000, [] as string[]),
+    targetHost && !isLocalTarget && targetHost !== domain
       ? withTimeout(safeResolve4(targetHost), 5000, [] as string[])
       : Promise.resolve([] as string[]),
   ]);
 
   const resolvedNameservers = resolvedNameserversRaw.map((ns) => normalizeDomainName(ns)).filter(Boolean);
   const resolvedCnameRecords = resolvedCnameRecordsRaw.map((c) => normalizeDomainName(c)).filter(Boolean);
+
+  // If domain has NXDOMAIN / no nameservers, inspect RDAP for registrar clientHold suspension
+  let registrarClientHold = false;
+  if (resolvedNameservers.length === 0 && domain.endsWith('.com')) {
+    try {
+      const rdapResp = await withTimeout(
+        fetch(`https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(domain)}`),
+        4500,
+        null as Response | null
+      );
+      if (rdapResp && rdapResp.ok) {
+        const rdapJson: any = await rdapResp.json();
+        const statuses: string[] = Array.isArray(rdapJson?.status) ? rdapJson.status : [];
+        if (statuses.some((s) => String(s).toLowerCase().includes('client hold'))) {
+          registrarClientHold = true;
+        }
+      }
+    } catch {}
+  }
 
   const configuredNs = (domainConfig.nameservers || [])
     .map((ns) => normalizeDomainName(ns))
@@ -597,7 +643,8 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
   // SSRF Guard: Refuse TLS/HTTP outbound connections if any resolved IP is private/loopback/link-local/metadata
   const hasPrivateResolvedIp =
     resolvedARecords.some((ip) => isPrivateOrReservedIp(ip)) ||
-    resolvedAaaaRecords.some((ip) => isPrivateOrReservedIp(ip));
+    resolvedAaaaRecords.some((ip) => isPrivateOrReservedIp(ip)) ||
+    wwwResolvedARecords.some((ip) => isPrivateOrReservedIp(ip));
 
   if (hasPrivateResolvedIp) {
     return {
@@ -658,14 +705,32 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     }
   }
 
+  const hasWwwResolution = wwwResolvedARecords.length > 0 || resolvedCnameRecords.length > 0;
+  if (hasAnyDnsResolution && !hasWwwResolution) {
+    issuesAr.push(`النطاق الفرعي ${wwwHost} غير موجّه بعد بسجل CNAME أو A.`);
+  } else if (hasWwwResolution && !hasPrivateResolvedIp) {
+    const wwwTls = await probeTlsCertificate(wwwHost, 4500);
+    if (!wwwTls.sslEnabled) {
+      issuesAr.push(`شهادة SSL للنطاق الفرعي ${wwwHost} غير مفعلة أو غير مكتملة (${wwwTls.error || 'خطأ TLS'}).`);
+    }
+  }
+
   if (isLocalTarget) {
     issuesAr.push(
       `عنوان الموقع المستهدف (${domainConfig.targetUrl}) هو رابط تطوير محلي؛ لكي يكتمل الربط الحي على الإنترنت يجب استبداله برابط المنصة الفعلي المنشور.`
     );
   }
 
-  if (configuredNs.length > 0 && resolvedNameservers.length === 0) {
-    issuesAr.push('لم تُنشر خوادم الأسماء (Nameservers) بعد في شبكة DNS العالمية.');
+  if (registrarClientHold) {
+    issuesAr.unshift(
+      'تنبيه حرج: الدومين في حالة تعليق (clientHold) لدى مسجل النطاق (Squarespace/Google Cloud Domains)، مما يوقف حل جميع سجلات DNS عالمياً (NXDOMAIN). يجب تفعيل/تأكيد الدومين لدى المسجل أولاً.'
+    );
+  } else if (configuredNs.length > 0 && resolvedNameservers.length === 0) {
+    issuesAr.push(
+      sawNxDomain
+        ? 'الدومين يعيد NXDOMAIN في شبكة DNS العالمية — تحقق من حالة الدومين وخوادم الأسماء لدى مسجل النطاق.'
+        : 'لم تُنشر خوادم الأسماء (Nameservers) بعد في شبكة DNS العالمية.'
+    );
   } else if (configuredNs.length > 0 && !nameserversMatch) {
     issuesAr.push(
       `خوادم الأسماء الفعلية الحالية (${resolvedNameservers.join(', ')}) تختلف عن القيم المضبوطة (${configuredNs.join(', ')}).`
@@ -704,16 +769,21 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     !isLocalTarget &&
     (ipMatchesTarget ||
       cnameMatchesTargetOrConfig ||
-      (configuredARecords.length > 0 && ipMatchesConfiguredA && nameserversMatch));
+      (configuredARecords.length > 0 && ipMatchesConfiguredA && nameserversMatch) ||
+      (targetHost === domain && configuredARecords.length === 0 && nameserversMatch));
 
-  if (dnsFatalError) {
+  if (registrarClientHold) {
+    status = 'dns_error';
+    summaryAr =
+      'الدومين معلّق حالياً لدى مسجل النطاق بحالة (clientHold)، لذا لا يعمل DNS أو Hostinger أو SSL حتى يتم رفع التعليق لدى المسجل وتوجيه Nameservers إلى Hostinger.';
+  } else if (dnsFatalError) {
     status = 'dns_error';
     summaryAr = `تعذر الاستعلام عن DNS للدومين (${dnsFatalError}). يوجد خطأ في إعدادات DNS لدى مزود النطاق.`;
   } else if (!hasAnyDnsResolution && resolvedNameservers.length === 0) {
     status = 'pending_dns';
     summaryAr =
       'الدومين محفوظ داخل المنصة، لكن سجلات DNS لم تنشر بعد أو أن التغييرات في Hostinger ما زالت في مرحلة الانتشار (DNS Propagation).';
-  } else if (hasAnyDnsResolution && !isLocalTarget && !pointsToConfiguredOrTarget && (targetResolvedARecords.length > 0 || configuredARecords.length > 0)) {
+  } else if (hasAnyDnsResolution && !isLocalTarget && !pointsToConfiguredOrTarget && (targetResolvedARecords.length > 0 || configuredARecords.length > 0 || (configuredNs.length > 0 && !nameserversMatch))) {
     status = 'dns_error';
     summaryAr =
       'الدومين يشير حالياً إلى خادم مختلف أو توجد سجلات DNS متعارضة مع الموقع المستهدف وإعدادات المنصة.';

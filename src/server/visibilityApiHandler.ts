@@ -31,7 +31,7 @@ const DEFAULT_VISIBILITY: Record<string, boolean> = {
   bottom_records_section: true,
   bank_rib_card: true,
   nav_report_button: true,
-  proof_document_preview: true,
+  proof_document_preview: false,
   current_financial_balance: false,
 };
 
@@ -71,6 +71,7 @@ export function loadVisibilityDatabase(): VisibilityDatabase {
           ...DEFAULT_VISIBILITY,
           ...parsed,
           board_members: false,
+          proof_document_preview: false,
           current_financial_balance: false,
         };
         return inMemoryVisibility;
@@ -83,6 +84,7 @@ export function loadVisibilityDatabase(): VisibilityDatabase {
   const initialDb: VisibilityDatabase = {
     ...DEFAULT_VISIBILITY,
     board_members: false,
+    proof_document_preview: false,
     current_financial_balance: false,
     lastUpdated: new Date().toISOString(),
     updatedBy: 'System Initialization',
@@ -101,6 +103,7 @@ export function saveVisibilityDatabase(db: VisibilityDatabase): boolean {
     delete (db as any).pillars_section;
     delete (db as any).gateway_financials;
     db.board_members = false;
+    db.proof_document_preview = false;
     db.current_financial_balance = false;
     db.lastUpdated = new Date().toISOString();
     fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
@@ -131,7 +134,13 @@ export function isSectionAllowedOnServer(sectionId: string, req: IncomingMessage
   let isVerifiedActiveMember = false;
 
   if (caller) {
-    if (caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin') {
+    if (
+      caller.role === 'master_super_admin' ||
+      (caller.role === 'platform_sub_admin' &&
+        (caller.platformPermissions?.associations_view ||
+          caller.platformPermissions?.associations_manage ||
+          caller.platformPermissions?.content_manage))
+    ) {
       isVerifiedAdmin = true;
     } else if (caller.role === 'admin' || caller.role === 'sub_admin') {
       if (!reqTenant || caller.tenantId === reqTenant) {
@@ -144,8 +153,8 @@ export function isSectionAllowedOnServer(sectionId: string, req: IncomingMessage
     }
   }
 
-  // Board members section is strictly reserved for verified active logged-in members and verified admins
-  if (canonicalId === 'board_members') {
+  // Board members and proof document previews are strictly reserved for verified active logged-in members and verified admins
+  if (canonicalId === 'board_members' || canonicalId === 'proof_document_preview') {
     return isVerifiedAdmin || isVerifiedActiveMember;
   }
 

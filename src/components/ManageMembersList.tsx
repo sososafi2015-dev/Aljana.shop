@@ -45,6 +45,11 @@ import { Member, MemberStatus, Language, FinancialOperation, MemberRegistrationF
 import { translations } from '../translations';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import {
+  isPaidCompletedContribution,
+  isPaidIncomeOperation,
+  resolveActualPaymentState,
+} from '../utils/paymentStatus';
 
 interface ManageMembersListProps {
   members: Member[];
@@ -139,25 +144,27 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
     }
   };
 
-  // Calculate member-specific financial payments
+  // Calculate member-specific financial payments (strictly actually paid & completed)
   const getMemberPaymentsSummary = (member: Member) => {
     const memberContribs = getMemberContributions(member);
-    const memberOps = operations.filter(
+    const paidContribs = memberContribs.filter((c) => isPaidCompletedContribution(c));
+    const paidOps = operations.filter(
       (op) =>
-        (op.memberId && op.memberId === member.id) ||
-        (op.memberName && op.memberName.trim().toLowerCase() === member.fullName.trim().toLowerCase())
+        isPaidIncomeOperation(op) &&
+        ((op.memberId && op.memberId === member.id) ||
+          (op.memberName && op.memberName.trim().toLowerCase() === member.fullName.trim().toLowerCase()))
     );
-    
-    // Total from contributions list if available, else from operations
-    const totalFromContribs = memberContribs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
-    const totalFromOps = memberOps.reduce((sum, op) => sum + (Number(op.amount) || 0), 0);
-    const count = Math.max(memberContribs.length, memberOps.length);
-    const totalPaid = Math.max(totalFromContribs, totalFromOps);
+
+    const totalFromContribs = paidContribs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+    const totalFromOps = paidOps.reduce((sum, op) => sum + (Number(op.amount) || 0), 0);
+    const hasContribRecords = memberContribs.length > 0;
+    const count = hasContribRecords ? paidContribs.length : paidOps.length;
+    const totalPaid = hasContribRecords ? totalFromContribs : totalFromOps;
 
     return {
       count,
       totalPaid,
-      contributionsCount: memberContribs.length
+      contributionsCount: paidContribs.length,
     };
   };
 
@@ -1210,7 +1217,9 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
                             <tbody className="divide-y divide-slate-100">
                               {filtered.map((c) => {
                                 const catInfo = getCategoryDetails(c.category);
-                                const isComp = c.status === 'completed' || c.status === 'approved';
+                                const actualState = resolveActualPaymentState(c);
+                                const isComp = actualState === 'completed';
+                                const isUnpaid = actualState === 'unpaid' || actualState === 'rejected';
                                 return (
                                   <tr key={c.id} className="hover:bg-slate-50">
                                     <td className="py-2.5 px-3 whitespace-nowrap">
@@ -1242,9 +1251,19 @@ export const ManageMembersList: React.FC<ManageMembersListProps> = ({
                                     </td>
                                     <td className="py-2.5 px-3 whitespace-nowrap">
                                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                        isComp ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                                        isComp
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : isUnpaid
+                                          ? 'bg-rose-100 text-rose-800'
+                                          : 'bg-amber-100 text-amber-800'
                                       }`}>
-                                        {isComp ? '🟢 موثقة' : '⏳ قيد المعالجة'}
+                                        {isComp
+                                          ? '🟢 مكتملة وموثقة'
+                                          : actualState === 'unpaid'
+                                          ? '🔴 لم يتم الدفع'
+                                          : actualState === 'rejected'
+                                          ? '❌ ملغاة'
+                                          : '⏳ قيد المراجعة'}
                                       </span>
                                     </td>
                                     <td className="py-2.5 px-3 text-slate-600 max-w-xs truncate">

@@ -5,6 +5,7 @@ import {
   formatCurrencyValue,
   getCurrencyByCode,
   getCurrencyForCountry,
+  getCurrencyFullName,
   getCurrencyLabel,
 } from '../utils/currencyEngine';
 import { useCurrency } from '../context/CurrencyContext';
@@ -93,11 +94,7 @@ export const SmartAmount: React.FC<SmartAmountProps> = ({
     (isVisitorPrimary ? absNum >= 0 : absNum > 0);
 
   const secondaryPrefix = isVisitorPrimary
-    ? lang === 'ar'
-      ? 'الأصل: '
-      : lang === 'fr'
-      ? 'Orig. '
-      : 'Orig. '
+    ? `${tr('الأصل:', lang)} `
     : '≈ ';
 
   if (layout === 'stacked') {
@@ -211,13 +208,10 @@ export const VisitorCurrencySelector: React.FC<VisitorCurrencySelectorProps> = (
         aria-expanded={isOpen}
         onClick={() => setIsOpen((prev) => !prev)}
         className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${buttonClasses}`}
-        title={
-          lang === 'ar'
-            ? `عملة العرض الحالية: ${visitorCurrency.nameAr} (${visitorCurrency.code})`
-            : lang === 'fr'
-            ? `Devise d'affichage : ${visitorCurrency.nameFr} (${visitorCurrency.code})`
-            : `Display currency: ${visitorCurrency.nameEn} (${visitorCurrency.code})`
-        }
+        title={tr('عملة العرض الحالية: {name} ({code})', lang, {
+          name: getCurrencyFullName(visitorCurrency, lang),
+          code: visitorCurrency.code,
+        })}
       >
         <span className="text-sm leading-none">{currentCountry?.flag || '🌐'}</span>
         <span className="font-bold whitespace-nowrap">
@@ -230,7 +224,7 @@ export const VisitorCurrencySelector: React.FC<VisitorCurrencySelectorProps> = (
         <div
           id="visitor-currency-dropdown"
           role="listbox"
-          className={`absolute top-full mt-2 w-72 bg-white border border-slate-200 rounded-2xl shadow-2xl z-[120] p-2 text-slate-800 ${
+          className={`absolute top-full mt-2 w-72 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-2xl shadow-2xl z-[120] p-2 text-slate-800 ${
             lang === 'ar' ? 'left-0' : 'right-0'
           }`}
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
@@ -239,11 +233,7 @@ export const VisitorCurrencySelector: React.FC<VisitorCurrencySelectorProps> = (
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600">
               <Globe className="w-3.5 h-3.5 text-emerald-600" />
               <span>
-                {lang === 'ar'
-                  ? 'عملة العرض (حسب اختيارك)'
-                  : lang === 'fr'
-                  ? 'Devise d’affichage'
-                  : 'Display Currency'}
+                {tr('عملة العرض (حسب اختيارك)', lang)}
               </span>
             </div>
             {hasManualCountryOverride ? (

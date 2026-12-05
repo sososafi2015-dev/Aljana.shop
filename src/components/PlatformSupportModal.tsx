@@ -286,11 +286,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       setErrorMessage(
         validation.error
           ? tr(validation.error, lang)
-          : lang === 'fr'
-            ? 'Format de fichier non pris en charge.'
-            : lang === 'en'
-              ? 'Unsupported file format.'
-              : 'صيغة الملف غير مدعومة.'
+          : tr('صيغة الملف غير مدعومة.', lang)
       );
       return;
     }
@@ -306,13 +302,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       setProofDocumentUrl(reader.result as string);
     };
     reader.onerror = () => {
-      setErrorMessage(
-        lang === 'fr'
-          ? 'Impossible de lire le fichier depuis votre appareil.'
-          : lang === 'en'
-            ? 'Could not read the receipt file from your device.'
-            : 'تعذر قراءة ملف الوصل من جهازك.'
-      );
+      setErrorMessage(tr('تعذر قراءة ملف الوصل من جهازك.', lang));
     };
     reader.readAsDataURL(file);
   };
@@ -349,25 +339,13 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     setErrorMessage(null);
 
     if (!activeAmount || activeAmount <= 0) {
-      setErrorMessage(
-        lang === 'fr'
-          ? 'Veuillez sélectionner un montant supérieur à zéro.'
-          : lang === 'en'
-            ? 'Please enter a valid support amount greater than zero.'
-            : 'يرجى تحديد مبلغ دعم صحيح أكبر من الصفر.'
-      );
+      setErrorMessage(tr('يرجى تحديد مبلغ دعم صحيح أكبر من الصفر.', lang));
       return;
     }
 
     // Proof validation for transfer methods
     if ((selectedMethod === 'bank_transfer' || selectedMethod === 'cash_plus') && !proofDocumentUrl) {
-      setErrorMessage(
-        lang === 'fr'
-          ? 'Veuillez joindre le reçu de virement ou bordereau de dépôt pour confirmer votre contribution.'
-          : lang === 'en'
-            ? 'Please attach the transfer receipt or deposit slip to confirm your contribution.'
-            : 'يرجى إرفاق وصل التحويل أو إشعار الإيداع لتأكيد مساهمتك في دعم المنصة.'
-      );
+      setErrorMessage(tr('يرجى إرفاق وصل التحويل أو إشعار الإيداع لتأكيد مساهمتك في دعم المنصة.', lang));
       return;
     }
 
@@ -378,25 +356,13 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       : null;
 
     if (isCustomMethod && customMethodObj?.requiresReceipt && !proofDocumentUrl) {
-      setErrorMessage(
-        lang === 'fr'
-          ? 'Veuillez joindre une photo du reçu pour confirmer votre soutien.'
-          : lang === 'en'
-            ? 'Please attach a receipt image from your gallery to confirm your contribution.'
-            : 'يرجى إرفاق صورة الوصل أو إشعار الإيداع من المعرض لتأكيد مساهمتك.'
-      );
+      setErrorMessage(tr('يرجى إرفاق صورة الوصل أو إشعار الإيداع من المعرض لتأكيد مساهمتك.', lang));
       return;
     }
 
     // Card validation: require PayPal card checkout confirmation unless external payment URL is configured
     if (selectedMethod === 'credit_card' && !settings.creditCard?.paymentUrl) {
-      setErrorMessage(
-        lang === 'fr'
-          ? 'Veuillez finaliser le paiement via le bouton carte bancaire (Visa / Mastercard via PayPal) ci-dessus.'
-          : lang === 'en'
-            ? 'Please complete payment using the bank card button (Visa / Mastercard via PayPal) above.'
-            : 'يرجى إتمام الدفع عبر زر البطاقة البنكية المدعومة (Visa / Mastercard عبر PayPal) أعلاه؛ لا تُعتبر أي عملية ناجحة قبل تأكيدها من PayPal.'
-      );
+      setErrorMessage(tr('يرجى إتمام الدفع عبر زر البطاقة البنكية المدعومة (Visa / Mastercard عبر PayPal) أعلاه؛ لا تُعتبر أي عملية ناجحة قبل تأكيدها من PayPal.', lang));
       return;
     }
 
@@ -423,13 +389,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
         });
         if (!permanentProofUrl || permanentProofUrl.startsWith('data:')) {
           setIsSubmitting(false);
-          setErrorMessage(
-            lang === 'fr'
-              ? 'Impossible de téléverser le reçu. Veuillez vérifier votre connexion et réessayer.'
-              : lang === 'en'
-                ? 'Failed to upload receipt image to permanent storage. Please check your connection and try again.'
-                : 'تعذر رفع صورة الوصل إلى خدمة التخزين الدائم. يرجى التحقق من الاتصال والمحاولة مرة أخرى.'
-          );
+          setErrorMessage(tr('تعذر رفع صورة الوصل إلى خدمة التخزين الدائم. يرجى التحقق من الاتصال والمحاولة مرة أخرى.', lang));
           return;
         }
       }
@@ -467,11 +427,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
         setErrorMessage(
           result.error
             ? tr(result.error, lang)
-            : lang === 'fr'
-              ? 'Impossible d’enregistrer votre soutien. Veuillez réessayer.'
-              : lang === 'en'
-                ? 'Could not record support contribution. Please try again.'
-                : 'تعذر تسجيل عملية الدعم. يرجى المحاولة مرة أخرى.'
+            : tr('تعذر تسجيل عملية الدعم. يرجى المحاولة مرة أخرى.', lang)
         );
       }
     } catch (err: any) {
@@ -479,11 +435,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       setErrorMessage(
         err?.message
           ? tr(err.message, lang)
-          : lang === 'fr'
-            ? 'Une erreur est survenue lors du traitement du paiement.'
-            : lang === 'en'
-              ? 'An error occurred while processing the payment.'
-              : 'حدث خطأ أثناء معالجة عملية الدفع.'
+          : tr('حدث خطأ أثناء معالجة عملية الدفع.', lang)
       );
     }
   };
@@ -733,11 +685,9 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                     {selectedAmount === 'custom' && (
                       <div className="mt-2.5 p-3.5 bg-white rounded-2xl border border-orange-300 space-y-2 animate-fade-in shadow-inner">
                         <label className="text-xs font-bold text-slate-800 block">
-                          {lang === 'fr'
-                            ? `Saisissez le montant souhaité (${currencyShort}) :`
-                            : lang === 'en'
-                              ? `Enter your support amount (${currencyShort}):`
-                              : `أدخل المبلغ الذي ترغب في المساهمة به (${currency === 'MAD' ? 'بالدرهم المغربي' : 'بالدولار'}):`}
+                          {lang === 'ar'
+                            ? `أدخل المبلغ الذي ترغب في المساهمة به (${currency === 'MAD' ? 'بالدرهم المغربي' : 'بالدولار'}):`
+                            : tr('أدخل المبلغ الذي ترغب في المساهمة به ({currency}):', lang, { currency: currencyShort })}
                         </label>
                         <div className="relative">
                           <input
@@ -745,7 +695,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                             type="number"
                             min="1"
                             step="1"
-                            placeholder={lang === 'fr' ? 'Ex : 250' : lang === 'en' ? 'e.g. 250' : 'أدخل المبلغ يدوياً، مثلاً: 250'}
+                            placeholder={tr('أدخل المبلغ يدوياً، مثلاً: 250', lang)}
                             value={customAmount}
                             onChange={(e) => setCustomAmount(e.target.value)}
                             className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-orange-500 font-mono text-base font-bold pe-20 text-slate-900 bg-slate-50 focus:bg-white"
@@ -804,11 +754,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   <div className="flex items-center justify-between flex-wrap gap-1">
                     <label className="text-xs font-black text-slate-900 flex items-center gap-1.5">
                       <span>
-                        {lang === 'fr'
-                          ? 'Moyens de paiement disponibles :'
-                          : lang === 'en'
-                            ? 'Available payment methods:'
-                            : 'طرق الدفع المعتمدة والمتاحة:'}
+                        {tr('طرق الدفع المعتمدة والمتاحة:', lang)}
                       </span>
                     </label>
                     <span className="text-[10px] text-slate-500">
@@ -822,18 +768,10 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         <AlertCircle className="w-4 h-4" />
                       </div>
                       <p className="text-xs font-bold text-amber-900">
-                        {lang === 'fr'
-                          ? 'Aucun moyen de paiement activé actuellement'
-                          : lang === 'en'
-                            ? 'No payment methods are currently available'
-                            : 'لا تتوفر طرق دفع مفعلة حالياً'}
+                        {tr('لا تتوفر طرق دفع مفعلة حالياً', lang)}
                       </p>
                       <p className="text-[11px] text-slate-600 max-w-md mx-auto">
-                        {lang === 'fr'
-                          ? 'Veuillez réessayer ultérieurement ou contacter le support de la plateforme.'
-                          : lang === 'en'
-                            ? 'Please try again later or contact platform support.'
-                            : 'يرجى المحاولة لاحقاً أو التواصل مع إدارة المنصة.'}
+                        {tr('يرجى المحاولة لاحقاً أو التواصل مع إدارة المنصة.', lang)}
                       </p>
                     </div>
                   ) : (
@@ -949,11 +887,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   <div className="pt-2 border-t border-slate-200 space-y-2.5">
                     <div className="flex items-center justify-between flex-wrap gap-1">
                       <label className="block font-bold text-slate-800 text-xs">
-                        {lang === 'fr'
-                          ? 'Joindre le reçu de virement'
-                          : lang === 'en'
-                            ? 'Attach bank transfer receipt'
-                            : 'إرفاق وصل أو إشعار التحويل البنكي'} <span className="text-rose-600">*</span>:
+                        {tr('إرفاق وصل أو إشعار التحويل البنكي', lang)} <span className="text-rose-600">*</span>:
                       </label>
                       <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 flex items-center gap-1">
                         <ImageIcon className="w-3 h-3 text-orange-600" />
@@ -1141,7 +1075,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                           <div>
                             <span className="font-bold text-slate-900 text-xs block">{tr('الدفع السريع عبر QR Code', lang)}</span>
                             <span className="text-[10px] text-amber-800">
-                              {lang === 'fr' ? 'Scanner via l’application Cash Plus' : lang === 'en' ? 'Scan with the Cash Plus mobile app' : 'مسح الرمز ضوئياً عبر تطبيق كاش بليس في الهاتف'}
+                              {tr('مسح الرمز ضوئياً عبر تطبيق كاش بليس في الهاتف', lang)}
                             </span>
                           </div>
                         </div>
@@ -1174,11 +1108,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         <div className="flex-1 space-y-2.5 text-start w-full sm:w-auto">
                           <p className="text-xs text-slate-700 leading-relaxed font-medium">
                             {settings.cashPlus.qrCodeInstructions ||
-                              (lang === 'fr'
-                                ? 'Scannez ce QR Code avec l’application Cash Plus pour effectuer votre paiement instantanément.'
-                                : lang === 'en'
-                                  ? 'Scan the QR code above with the Cash Plus mobile app to complete your payment instantly.'
-                                  : 'امسح رمز الاستجابة السريعة (QR Code) أعلاه عبر تطبيق كاش بليس في هاتفك لإتمام التحويل والدعم فوراً وبكل سهولة.')}
+                              tr('امسح رمز الاستجابة السريعة (QR Code) أعلاه عبر تطبيق كاش بليس في هاتفك لإتمام التحويل والدعم فوراً وبكل سهولة.', lang)}
                           </p>
 
                           <div className="flex items-center gap-2 pt-1 flex-wrap">
@@ -1209,7 +1139,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   <div className="pt-2 border-t border-slate-200 space-y-2.5">
                     <div className="flex items-center justify-between flex-wrap gap-1">
                       <label className="block font-bold text-slate-800 text-xs">
-                        {lang === 'fr' ? 'Joindre le reçu Cash Plus' : lang === 'en' ? 'Attach Cash Plus Receipt' : 'إرفاق وصل كاش بليس'} <span className="text-rose-600">*</span>:
+                        {tr('إرفاق وصل كاش بليس', lang)} <span className="text-rose-600">*</span>:
                       </label>
                       <span className="text-[10px] font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-300 flex items-center gap-1">
                         <ImageIcon className="w-3 h-3 text-amber-700" />
@@ -1323,16 +1253,12 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                     <div className="flex items-center gap-2">
                       <CreditCard className="w-4 h-4 text-orange-600" />
                       <span className="font-bold text-slate-800">
-                        {lang === 'fr'
-                          ? 'Paiement sécurisé par carte (Visa / Mastercard)'
-                          : lang === 'en'
-                            ? 'Secure Bank Card Payment (Visa / Mastercard)'
-                            : 'الدفع الإلكتروني الآمن بالبطاقة البنكية المدعومة (Visa / Mastercard)'}
+                        {tr('الدفع الإلكتروني الآمن بالبطاقة البنكية المدعومة (Visa / Mastercard)', lang)}
                       </span>
                     </div>
                     <div className="flex items-center gap-1 text-[11px] text-emerald-700 font-bold">
                       <Lock className="w-3.5 h-3.5" />
-                      <span>{lang === 'fr' ? 'Confirmation PayPal API' : lang === 'en' ? 'Verified via PayPal API' : 'تأكيد رسمي عبر PayPal API'}</span>
+                      <span>{tr('تأكيد رسمي عبر PayPal API', lang)}</span>
                     </div>
                   </div>
 
@@ -1344,18 +1270,10 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         </div>
                         <div>
                           <span className="font-bold text-orange-950 block text-xs">
-                            {lang === 'fr'
-                              ? 'Passerelle de paiement par carte ouverte'
-                              : lang === 'en'
-                                ? 'Secure Card Gateway Opened'
-                                : 'تم فتح بوابة الدفع الآمنة بالبطاقة البنكية'}
+                            {tr('تم فتح بوابة الدفع الآمنة بالبطاقة البنكية', lang)}
                           </span>
                           <span className="text-[10px] text-slate-600 block">
-                            {lang === 'fr'
-                              ? 'Complétez le paiement puis confirmez ci-dessous.'
-                              : lang === 'en'
-                                ? 'Complete your card payment and confirm below.'
-                                : 'أكمل عملية الدفع بأمان عبر البوابة المعتمدة ثم قم بتأكيد بياناتك أدناه للمراجعة.'}
+                            {tr('أكمل عملية الدفع بأمان عبر البوابة المعتمدة ثم قم بتأكيد بياناتك أدناه للمراجعة.', lang)}
                           </span>
                         </div>
                       </div>
@@ -1365,7 +1283,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         className="px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold text-[11px] transition-colors shrink-0 flex items-center gap-1 cursor-pointer shadow-xs"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
-                        <span>{lang === 'fr' ? 'Rouvrir' : lang === 'en' ? 'Re-open' : 'إعادة الفتح'}</span>
+                        <span>{tr('إعادة الفتح', lang)}</span>
                       </button>
                     </div>
                   ) : (
@@ -1377,18 +1295,10 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                           </div>
                           <div>
                             <span className="font-bold text-orange-950 block text-xs">
-                              {lang === 'fr'
-                                ? 'Paiement par carte bancaire via PayPal :'
-                                : lang === 'en'
-                                  ? 'Bank Card Payment via PayPal:'
-                                  : 'الدفع بالبطاقات البنكية المدعومة عبر PayPal:'}
+                              {tr('الدفع بالبطاقات البنكية المدعومة عبر PayPal:', lang)}
                             </span>
                             <span className="text-[10px] text-orange-800 block">
-                              {lang === 'fr'
-                                ? 'Confirmé uniquement après validation du serveur PayPal'
-                                : lang === 'en'
-                                  ? 'Transaction is finalized immediately upon PayPal confirmation'
-                                  : 'لا تُعتبر العملية ناجحة إلا بعد تأكيد خصم البطاقة رسمياً من خادم PayPal'}
+                              {tr('لا تُعتبر العملية ناجحة إلا بعد تأكيد خصم البطاقة رسمياً من خادم PayPal', lang)}
                             </span>
                           </div>
                         </div>
@@ -1432,16 +1342,12 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                     <div className="flex items-center gap-2">
                       <DollarSign className="w-4 h-4 text-sky-600" />
                       <span className="font-bold text-slate-800">
-                        {lang === 'fr'
-                          ? 'Paiement sécurisé via PayPal ou carte bancaire'
-                          : lang === 'en'
-                            ? 'Secure Payment via PayPal or Bank Card'
-                            : 'الدفع الإلكتروني الآمن عبر PayPal أو البطاقة البنكية'}
+                        {tr('الدفع الإلكتروني الآمن عبر PayPal أو البطاقة البنكية', lang)}
                       </span>
                     </div>
                     <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200 flex items-center gap-1">
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>{lang === 'fr' ? 'Chiffrement sécurisé' : lang === 'en' ? 'Server Verified & Encrypted' : 'تشفير وتحقق آمن بالخادم'}</span>
+                      <span>{tr('تشفير وتحقق آمن بالخادم', lang)}</span>
                     </span>
                   </div>
 
@@ -1455,8 +1361,8 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         <span className="font-bold text-sky-950 block text-xs">{tr('مبلغ الدعم:', lang)}</span>
                         <span className="text-[10px] text-sky-700 block">
                           {currency === 'MAD'
-                            ? (lang === 'fr' ? 'Conversion automatique au taux PayPal' : lang === 'en' ? 'Auto-converted at PayPal rate' : 'يتم التحويل التلقائي بسعر الصرف لـ PayPal')
-                            : (lang === 'fr' ? 'Paiement direct en USD' : lang === 'en' ? 'Direct USD checkout' : 'دفع مباشر بالدولار الأمريكي')}
+                            ? tr('يتم التحويل التلقائي بسعر الصرف لـ PayPal', lang)
+                            : tr('دفع مباشر بالدولار الأمريكي', lang)}
                         </span>
                       </div>
                     </div>
@@ -1493,7 +1399,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                     <div className="flex items-center justify-between p-2.5 bg-white/80 rounded-xl border border-slate-200/80 text-[11px]">
                       <div>
                         <span className="text-slate-500 block text-[10px]">
-                          {lang === 'fr' ? 'E-mail du compte PayPal :' : lang === 'en' ? 'PayPal Account Email:' : 'البريد الإلكتروني لحساب PayPal:'}
+                          {tr('البريد الإلكتروني لحساب PayPal:', lang)}
                         </span>
                         <span className="font-mono font-bold text-slate-800" dir="ltr">{settings.paypal.email}</span>
                       </div>
@@ -1526,7 +1432,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                       {customMethod.paymentUrl && (
                         <span className="text-[10px] font-bold text-orange-700 bg-orange-50 px-2.5 py-0.5 rounded-full border border-orange-200 flex items-center gap-1">
                           <Link2 className="w-3 h-3" />
-                          <span>{lang === 'fr' ? 'Lien de paiement direct' : lang === 'en' ? 'Direct Payment Link' : 'رابط دفع مباشر'}</span>
+                          <span>{tr('رابط دفع مباشر', lang)}</span>
                         </span>
                       )}
                     </div>
@@ -1540,14 +1446,10 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                           </div>
                           <div>
                             <span className="font-bold text-orange-950 block text-xs">
-                              {lang === 'fr'
-                                ? `Page de paiement ouverte (${customMethod.name})`
-                                : lang === 'en'
-                                  ? `Payment link opened (${customMethod.name})`
-                                  : `تم فتح صفحة الدفع الخاصة بـ (${customMethod.name})`}
+                              {tr('تم فتح صفحة الدفع الخاصة بـ ({name})', lang, { name: customMethod.name })}
                             </span>
                             <span className="text-[10px] text-slate-600 block">
-                              {lang === 'fr' ? 'Finalisez votre paiement puis confirmez ci-dessous.' : lang === 'en' ? 'Complete your payment safely, then confirm below.' : 'أكمل عملية الدفع بأمان ثم قم بتأكيد بيانات مساهمتك أدناه.'}
+                              {tr('أكمل عملية الدفع بأمان ثم قم بتأكيد بيانات مساهمتك أدناه.', lang)}
                             </span>
                           </div>
                         </div>
@@ -1557,7 +1459,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                           className="px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold text-[11px] transition-colors shrink-0 flex items-center gap-1 cursor-pointer shadow-xs"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                          <span>{lang === 'fr' ? 'Rouvrir' : lang === 'en' ? 'Re-open' : 'إعادة الفتح'}</span>
+                          <span>{tr('إعادة الفتح', lang)}</span>
                         </button>
                       </div>
                     )}
@@ -1566,7 +1468,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                       <div className="flex items-center justify-between p-2.5 bg-white rounded-xl border border-slate-200">
                         <div>
                           <span className="text-slate-500 block text-[10px]">
-                            {lang === 'fr' ? 'Bénéficiaire :' : lang === 'en' ? 'Beneficiary / Entity:' : 'المستفيد / الجهة:'}
+                            {tr('المستفيد / الجهة:', lang)}
                           </span>
                           <span className="font-bold text-slate-900">{customMethod.accountName}</span>
                         </div>
@@ -1701,11 +1603,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   {selectedMethod === 'paypal' || (selectedMethod === 'credit_card' && !settings.creditCard?.paymentUrl) ? (
                     <div className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-5 py-3 rounded-2xl bg-sky-50 text-sky-800 font-bold text-xs border border-sky-200 text-center">
                       <span>
-                        {lang === 'fr'
-                          ? '✓ Cliquez sur le bouton PayPal / Carte ci-dessus pour finaliser'
-                          : lang === 'en'
-                            ? '✓ Click the PayPal or Card button above to complete'
-                            : '✓ يرجى الضغط على زر PayPal أو بطاقة الدفع أعلاه لإتمام وتأكيد المساهمة'}
+                        {tr('يرجى الضغط على زر PayPal أو بطاقة الدفع أعلاه لإتمام وتأكيد المساهمة', lang)}
                       </span>
                     </div>
                   ) : (
@@ -1724,11 +1622,10 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         <>
                           <Heart className="w-4 h-4 fill-white/30 text-white" />
                           <span>
-                            {lang === 'fr'
-                              ? `Confirmer le soutien (${activeAmount.toLocaleString()} ${currencyShort})`
-                              : lang === 'en'
-                                ? `Confirm Support (${activeAmount.toLocaleString()} ${currencyShort})`
-                                : `تأكيد دعم المنصة بمبلغ (${activeAmount.toLocaleString()} ${currencyShort})`}
+                            {tr('تأكيد دعم المنصة بمبلغ ({amount} {currency})', lang, {
+                              amount: activeAmount.toLocaleString(),
+                              currency: currencyShort,
+                            })}
                           </span>
                         </>
                       )}
@@ -1782,16 +1679,12 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
             <div className="space-y-1">
               <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-100 px-3 py-1 rounded-full">
                 <span>
-                  {lang === 'fr' ? 'Scanner via l’application Cash Plus' : lang === 'en' ? 'Scan with Cash Plus app' : 'مسح ضوئي عبر تطبيق كاش بليس'}
+                  {tr('مسح ضوئي عبر تطبيق كاش بليس', lang)}
                 </span>
               </span>
               <p className="text-xs text-slate-600 font-medium leading-relaxed pt-1">
                 {settings.cashPlus.qrCodeInstructions ||
-                  (lang === 'fr'
-                    ? 'Pointez votre appareil photo ou ouvrez l’application Cash Plus pour scanner et finaliser immédiatement.'
-                    : lang === 'en'
-                      ? 'Open Cash Plus on your phone to scan this QR code and complete your transfer.'
-                      : 'وجه كاميرا هاتفك أو افتح تطبيق كاش بليس لمسح الرمز ضوئياً وإتمام عملية التحويل والدعم فوراً.')}
+                  tr('وجه كاميرا هاتفك أو افتح تطبيق كاش بليس لمسح الرمز ضوئياً وإتمام عملية التحويل والدعم فوراً.', lang)}
               </p>
             </div>
 

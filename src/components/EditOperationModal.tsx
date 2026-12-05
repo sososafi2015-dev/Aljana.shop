@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { FinancialOperation, Member, OperationType, ExpenseCategory, PaymentMethodType, AssociationSettings } from '../types';
+import { FinancialOperation, Member, OperationType, ExpenseCategory, PaymentMethodType, AssociationSettings, Language } from '../types';
 import {
   X,
   Save,
@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { processInvoiceDocument, formatFileSize, OptimizedProofFile } from '../utils/documentOptimizer';
 import { SmartAmount } from './SmartAmount';
-import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { resolveAssociationCurrency, getCurrencyFullName, getCurrencyLabel } from '../utils/currencyEngine';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 
@@ -39,7 +39,7 @@ interface EditOperationModalProps {
   onClose: () => void;
   onSave: (updatedFields: Partial<FinancialOperation>) => Promise<any>;
   canEdit: boolean;
-  lang?: 'ar' | 'fr' | 'en';
+  lang?: Language;
 }
 
 const expenseCategories: { key: ExpenseCategory; label: string }[] = [
@@ -85,7 +85,7 @@ export const EditOperationModal: React.FC<EditOperationModalProps> = ({
   if (!isOpen || !operation) return null;
   const assocCurrency = resolveAssociationCurrency(settings);
   const currLabel = getCurrencyLabel(assocCurrency, lang);
-  const currName = lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr;
+  const currName = getCurrencyFullName(assocCurrency, lang);
 
   const [type, setType] = useState<OperationType>(operation.type);
   const [title, setTitle] = useState<string>(operation.title);

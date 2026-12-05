@@ -53,6 +53,7 @@ import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
 import { getLocalizedAssociationName } from '../utils/languageEngine';
+import { isApprovedExpenseOperation } from '../utils/paymentStatus';
 
 const transparencyPortalBgUrl = new URL(
   '../assets/images/transparency_portal_bg_1795520656509.jpg',
@@ -221,16 +222,39 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
       onOpenContributionReceipt(c);
       return;
     }
-    const isUnpaid = c.status === 'unpaid' || c.isNegative || c.amountSign === '-';
+    const isPaidComp =
+      c.status === 'completed' &&
+      c.isPaidCompleted !== false &&
+      !c.isNegative &&
+      c.amountSign !== '-';
+    const isRejected = c.status === 'rejected';
+    const isUnpaid =
+      !isPaidComp &&
+      !isRejected &&
+      (c.status === 'unpaid' || c.status === 'approved' || c.isNegative || c.amountSign === '-');
+    const resolvedOpStatus = isPaidComp
+      ? 'completed'
+      : isRejected
+      ? 'rejected'
+      : isUnpaid
+      ? 'unpaid'
+      : 'pending';
     const syntheticOp: FinancialOperation = {
       id: c.financialOperationId || `op-${c.id}`,
       code: c.receiptNumber || `REC-${c.id.slice(-6).toUpperCase()}`,
-      type: isUnpaid ? 'expense' : 'income',
+      type: 'income',
       category: c.category as any,
       title: `${tr(c.typeNameAr, lang)}: ${c.donorName}`,
       description: c.campaignTitle
         ? `${tr('مساهمة موجهة لصالح:', lang)} ${c.campaignTitle}${c.notes ? ` • ${c.notes}` : ''}`
-        : c.notes || (isUnpaid ? tr('لم يتم الدفع', lang) : tr('مساهمة مالية معتمدة وموثقة بالجمعية', lang)),
+        : c.notes ||
+          (isPaidComp
+            ? tr('مساهمة مالية مدفوعة فعلياً ومعتمدة وموثقة بالجمعية', lang)
+            : isUnpaid
+            ? tr('لم يتم الدفع — غير محتسب في رصيد المساهمات المعتمدة', lang)
+            : isRejected
+            ? tr('مساهمة ملغاة — مستبعدة من الرصيد', lang)
+            : tr('مساهمة في انتظار الدفع أو التحقق — غير محتسبة في الرصيد', lang)),
       amount: c.amount,
       date: c.date,
       memberId: c.id,
@@ -239,6 +263,11 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
       createdAt: c.createdAt,
       tenantId: c.tenantId,
       associationId: c.tenantId,
+      status: resolvedOpStatus,
+      isPaid: isPaidComp,
+      paymentStatus: isPaidComp ? 'paid' : resolvedOpStatus,
+      isNegative: isUnpaid || isRejected,
+      amountSign: isUnpaid || isRejected ? '-' : '+',
     };
     onOpenReceiptModal(syntheticOp);
   };
@@ -343,7 +372,7 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
           {/* Card 1: Total Approved Contributions (CRITICAL: Completed & Approved ONLY!) */}
           <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-sm flex flex-col justify-between space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs text-emerald-100 font-medium">{tr('إجمالي المساهمات المعتمدة والمكتملة', lang)}</span>
+              <span className="text-xs text-emerald-100 font-medium">{tr('رصيد المساهمات المعتمدة والمكتملة', lang)}</span>
               <div className="p-1.5 rounded-lg bg-white/15 text-white">
                 <Coins className="w-4 h-4" />
               </div>
@@ -360,12 +389,12 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
               </div>
               <div className="flex items-center gap-1 mt-1 text-[11px] text-emerald-100">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
-                <span>{tr('محصلة وموثقة', lang)} ({metrics.approvedCount} {tr('عملية معتمدة', lang)})</span>
+                <span>{tr('المدفوعة فعلياً والمعتمدة فقط', lang)} ({metrics.approvedCount} {tr('عملية معتمدة', lang)})</span>
               </div>
             </div>
             <div className="pt-1 border-t border-white/20 text-[10px] text-emerald-100/90 font-medium flex items-center justify-between">
-              <span>{tr('نسبة الاعتماد: 100%', lang)}</span>
-              <span className="bg-white/20 px-1.5 py-0.5 rounded text-[9px] font-bold">{tr('معتمدة رسمياً', lang)}</span>
+              <span>{tr('مستبعد: غير المدفوعة وبانتظار التحقق', lang)}</span>
+              <span className="bg-white/20 px-1.5 py-0.5 rounded text-[9px] font-bold">{tr('محصلة فعلياً', lang)}</span>
             </div>
           </div>
 
@@ -421,7 +450,7 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
               </p>
             </div>
             <div className="pt-1 border-t border-rose-200/80 text-[10px] text-rose-800 font-medium flex items-center justify-between">
-              <span>{tr('غير مضافة للمساهمات المحصلة', lang)}</span>
+              <span>{tr('مستبعدة من رصيد المساهمات المعتمدة', lang)}</span>
               <span className="bg-rose-200 text-rose-900 px-1.5 py-0.5 rounded text-[9px] font-bold">
                 {tr('لم يتم الدفع', lang)}
               </span>
@@ -470,11 +499,11 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
                 />
               </div>
               <p className="text-[11px] text-amber-800 mt-1 font-medium">
-                {metrics.pendingCount} {tr('مساهمة بانتظار التأكيد البنكي والإداري', lang)}
+                {metrics.pendingCount} {tr('مساهمة في انتظار الدفع أو التحقق', lang)}
               </p>
             </div>
             <div className="pt-1 border-t border-amber-200/80 text-[10px] text-amber-800 font-medium flex items-center justify-between">
-              <span>{tr('غير مضافة للإجمالي حتى اعتمادها', lang)}</span>
+              <span>{tr('مستبعدة من الرصيد حتى تأكيد الدفع', lang)}</span>
               <span className="bg-amber-200 text-amber-900 px-1.5 py-0.5 rounded text-[9px] font-bold">
                 {tr('قيد التدقيق', lang)}
               </span>
@@ -501,7 +530,7 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
                   />
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  {tr('المساهمات المعتمدة', lang)} (+{metrics.totalApprovedAmount.toLocaleString()}) − {tr('المصاريف', lang)} (-{totalApprovedCompletedExpenses.toLocaleString()}) − {tr('لم يتم الدفع', lang)} (-{metrics.totalUnpaidAmount.toLocaleString()})
+                  {tr('المساهمات المعتمدة والمكتملة', lang)} (+{metrics.totalApprovedAmount.toLocaleString()}) − {tr('المصاريف', lang)} (-{totalApprovedCompletedExpenses.toLocaleString()})
                 </p>
               </div>
               <div className="pt-1 border-t border-slate-100 text-[10px] text-slate-500 flex items-center justify-between">
@@ -654,32 +683,43 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
 
                         {/* Type Badge */}
                         <td className="py-3.5 px-4 whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                              op.type === 'income'
-                                ? 'bg-emerald-100 text-emerald-900 border border-emerald-200'
-                                : 'bg-rose-100 text-rose-900 border border-rose-200'
-                            }`}
-                          >
-                            {op.type === 'income' ? (
-                              <>
-                                <ArrowUpRight className="w-3 h-3 text-emerald-700" />
-                                <span>{t.incomeType}</span>
-                              </>
-                            ) : (
-                              <>
-                                <ArrowDownRight className="w-3 h-3 text-rose-700" />
-                                <span>{t.expenseType}</span>
-                              </>
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                                op.type === 'income'
+                                  ? 'bg-emerald-100 text-emerald-900 border border-emerald-200'
+                                  : 'bg-rose-100 text-rose-900 border border-rose-200'
+                              }`}
+                            >
+                              {op.type === 'income' ? (
+                                <>
+                                  <ArrowUpRight className="w-3 h-3 text-emerald-700" />
+                                  <span>{t.incomeType}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ArrowDownRight className="w-3 h-3 text-rose-700" />
+                                  <span>{t.expenseType}</span>
+                                </>
+                              )}
+                            </span>
+                            {op.type === 'expense' && !isApprovedExpenseOperation(op) && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                {tr('قيد المراجعة — مستبعد من الإجمالي', lang)}
+                              </span>
                             )}
-                          </span>
+                          </div>
                         </td>
 
                         {/* Amount */}
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           <span
                             className={`font-black font-mono text-sm sm:text-base ${
-                              op.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
+                              op.type === 'income'
+                                ? 'text-emerald-700'
+                                : isApprovedExpenseOperation(op)
+                                ? 'text-rose-700'
+                                : 'text-amber-700'
                             }`}
                           >
                             <SmartAmount

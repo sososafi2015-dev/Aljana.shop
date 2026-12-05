@@ -81,6 +81,7 @@ export const DEFAULT_CONTRIBUTION_TYPE_CONFIGS: ContributionTypeConfig[] = initi
  */
 function safeLoad<T>(key: string, fallback: T): T {
   try {
+    if (typeof localStorage === 'undefined') return fallback;
     const item = localStorage.getItem(key);
     if (!item) return fallback;
     const parsed = JSON.parse(item);
@@ -96,6 +97,7 @@ function safeLoad<T>(key: string, fallback: T): T {
  */
 function safeSave<T>(key: string, data: T): void {
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(key, JSON.stringify(data));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(GLOBAL_CONTRIBUTION_SETTINGS_EVENT, { detail: { key } }));
@@ -121,7 +123,10 @@ export function initializeGlobalContributionSettings(): {
   if (!globalTypes || !Array.isArray(globalTypes) || globalTypes.length === 0) {
     let sourceTypes: ContributionTypeConfig[] = [];
     try {
-      const nourTypesRaw = localStorage.getItem('chayef_tenant_tenant_nour_contribution_types');
+      const nourTypesRaw =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('chayef_tenant_tenant_nour_contribution_types')
+          : null;
       if (nourTypesRaw) {
         const parsed = JSON.parse(nourTypesRaw);
         if (Array.isArray(parsed) && parsed.length > 0) {

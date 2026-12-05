@@ -41,7 +41,10 @@
       "addedBy": "علي طالب",
       "amount": 100,
       "memberId": "m-1793095582094",
-      "associationId": "tenant_1793094581292_fxxr"
+      "associationId": "tenant_1793094581292_fxxr",
+      "status": "completed",
+      "isPaid": true,
+      "paymentStatus": "paid"
     }
   ],
   "registrationFields": [

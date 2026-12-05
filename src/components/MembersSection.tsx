@@ -39,6 +39,10 @@ import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
 import { formatLocalizedDate } from '../utils/languageEngine';
+import {
+  isPaidCompletedContribution,
+  resolveActualPaymentState,
+} from '../utils/paymentStatus';
 
 interface MembersSectionProps {
   members: Member[];
@@ -101,9 +105,12 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
     );
   };
 
+  const getMemberPaidContributions = (member: Member) => {
+    return getMemberContributions(member).filter((c) => isPaidCompletedContribution(c));
+  };
+
   const getMemberTotalContributions = (member: Member) => {
-    const list = getMemberContributions(member);
-    return list.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+    return getMemberPaidContributions(member).reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
   };
 
   const getCategoryDetails = (cat: string) => {
@@ -144,7 +151,17 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
       return new Date(b.joinDate).getTime() - new Date(a.joinDate).getTime();
     });
 
-  const totalCollectedFees = members.reduce((sum, m) => sum + Number(m.annualFee), 0);
+  const totalCollectedFees = members.reduce((sum, m) => {
+    const feeContribs = getMemberContributions(m).filter(
+      (c) => c.category === 'membership_fee' || (c.category as string) === 'annual_renewal'
+    );
+    return (
+      sum +
+      feeContribs
+        .filter((c) => isPaidCompletedContribution(c))
+        .reduce((s, c) => s + (Number(c.amount) || 0), 0)
+    );
+  }, 0);
 
   const getStatusBadge = (status: MemberStatus) => {
     switch (status) {
@@ -384,7 +401,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredMembers.map((member) => {
-                    const memberContribs = getMemberContributions(member);
+                    const memberPaidContribs = getMemberPaidContributions(member);
                     const totalContribAmount = getMemberTotalContributions(member);
                     return (
                     <tr key={member.id} className="hover:bg-slate-50/80 transition-colors">
@@ -449,7 +466,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                               lang={lang}
                             />
                           </span>
-                          <span className="text-[10px] text-teal-600 font-normal">({memberContribs.length})</span>
+                          <span className="text-[10px] text-teal-600 font-normal">({memberPaidContribs.length})</span>
                         </button>
                       </td>
 
@@ -523,7 +540,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
           /* Grid View */
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {filteredMembers.map((member) => {
-              const memberContribs = getMemberContributions(member);
+              const memberPaidContribs = getMemberPaidContributions(member);
               const totalContribAmount = getMemberTotalContributions(member);
               return (
               <div
@@ -581,7 +598,7 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                         baseCurrencyCode={resolveAssociationCurrency(settings).code}
                         lang={lang}
                       />
-                      <span>({memberContribs.length})</span>
+                      <span>({memberPaidContribs.length})</span>
                     </button>
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
@@ -809,7 +826,9 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                             <tbody className="divide-y divide-slate-100">
                               {filtered.map((c) => {
                                 const catInfo = getCategoryDetails(c.category);
-                                const isComp = c.status === 'completed' || c.status === 'approved';
+                                const actualState = resolveActualPaymentState(c);
+                                const isComp = actualState === 'completed';
+                                const isUnpaid = actualState === 'unpaid' || actualState === 'rejected';
                                 return (
                                   <tr key={c.id} className="hover:bg-slate-50">
                                     <td className="py-2.5 px-3 whitespace-nowrap">
@@ -836,9 +855,19 @@ export const MembersSection: React.FC<MembersSectionProps> = ({
                                     </td>
                                     <td className="py-2.5 px-3 whitespace-nowrap">
                                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                        isComp ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                                        isComp
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : isUnpaid
+                                          ? 'bg-rose-100 text-rose-800'
+                                          : 'bg-amber-100 text-amber-800'
                                       }`}>
-                                        {isComp ? `🟢 ${tr('موثقة', lang)}` : `⏳ ${tr('قيد المعالجة', lang)}`}
+                                        {isComp
+                                          ? `🟢 ${tr('مكتملة وموثقة', lang)}`
+                                          : actualState === 'unpaid'
+                                          ? `🔴 ${tr('لم يتم الدفع', lang)}`
+                                          : actualState === 'rejected'
+                                          ? `❌ ${tr('ملغاة', lang)}`
+                                          : `⏳ ${tr('قيد المراجعة', lang)}`}
                                       </span>
                                     </td>
                                     <td className="py-2.5 px-3 text-slate-600 max-w-xs truncate">

@@ -66,6 +66,30 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, E
     if (this.state.hasError) {
       const fbLang = getFallbackErrorLang();
       const fbDir = fbLang === 'ar' ? 'rtl' : 'ltr';
+      const errorMsgByLang: Record<string, string> = {
+        ar: 'حدث خطأ مؤقت أثناء تحميل بيانات الجلسة. اضغط على الزر أدناه لتحديث الواجهة فوراً.',
+        fr: 'Une erreur temporaire est survenue lors du chargement de la session. Cliquez ci-dessous pour actualiser.',
+        en: 'A temporary error occurred while loading session data. Click below to reload immediately.',
+        es: 'Ocurrió un error temporal al cargar los datos de la sesión. Haga clic abajo para recargar.',
+        de: 'Beim Laden der Sitzungsdaten ist ein vorübergehender Fehler aufgetreten. Klicken Sie unten zum Neuladen.',
+        it: 'Si è verificato un errore temporaneo nel caricamento della sessione. Clicca qui sotto per ricaricare.',
+        tr: 'Oturum verileri yüklenirken geçici bir hata oluştu. Yenilemek için aşağıya tıklayın.',
+        pt: 'Ocorreu um erro temporário ao carregar a sessão. Clique abaixo para recarregar de imediato.',
+        zh: '加载会话数据时发生临时错误。请点击下方按钮立即刷新。',
+        ja: 'セッションデータの読み込み中に一時的なエラーが発生しました。下のボタンをクリックして再読み込みしてください。',
+      };
+      const reloadBtnByLang: Record<string, string> = {
+        ar: 'تحديث وإعادة فتح المنصة',
+        fr: 'Actualiser et rouvrir la plateforme',
+        en: 'Reload & Reopen Platform',
+        es: 'Recargar y Reabrir la Plataforma',
+        de: 'Plattform neu laden & öffnen',
+        it: 'Ricarica e Riapri Piattaforma',
+        tr: 'Platformu Yenile ve Aç',
+        pt: 'Recarregar e Reabrir Plataforma',
+        zh: '刷新并重新打开平台',
+        ja: 'プラットフォームを再読み込みして開く',
+      };
       return (
         <div
           dir={fbDir}
@@ -77,22 +101,14 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, E
             </div>
             <h1 className="text-xl font-black text-slate-900">{tr('SYOMAX منصة العمل الجمعوي', fbLang)}</h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              {fbLang === 'fr'
-                ? 'Une erreur temporaire est survenue lors du chargement de la session. Cliquez ci-dessous pour actualiser.'
-                : fbLang === 'en'
-                ? 'A temporary error occurred while loading session data. Click below to reload immediately.'
-                : 'حدث خطأ مؤقت أثناء تحميل بيانات الجلسة. اضغط على الزر أدناه لتحديث الواجهة فوراً.'}
+              {errorMsgByLang[fbLang] || errorMsgByLang.en}
             </p>
             <button
               type="button"
               onClick={this.handleResetAndReload}
               className="w-full py-3 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-all cursor-pointer"
             >
-              {fbLang === 'fr'
-                ? 'Actualiser et rouvrir la plateforme'
-                : fbLang === 'en'
-                ? 'Reload & Reopen Platform'
-                : 'تحديث وإعادة فتح المنصة'}
+              {reloadBtnByLang[fbLang] || reloadBtnByLang.en}
             </button>
           </div>
         </div>
@@ -104,7 +120,7 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, E
 
 import { CurrencyProvider } from './context/CurrencyContext';
 import { LanguageProvider, USER_LANGUAGE_OVERRIDE_KEY } from './context/LanguageContext';
-import { detectAutoVisitorLanguage } from './utils/languageEngine';
+import { detectAutoVisitorLanguage, isSupportedLanguage } from './utils/languageEngine';
 import { tr } from './i18n/tr';
 
 let rootElement = document.getElementById('root');
@@ -118,7 +134,9 @@ if (!rootElement) {
 const getFallbackErrorLang = () => {
   try {
     const saved = localStorage.getItem(USER_LANGUAGE_OVERRIDE_KEY);
-    if (saved === 'ar' || saved === 'fr' || saved === 'en') return saved;
+    if (saved && isSupportedLanguage(saved.trim().toLowerCase())) {
+      return saved.trim().toLowerCase() as ReturnType<typeof detectAutoVisitorLanguage>;
+    }
   } catch {}
   return detectAutoVisitorLanguage();
 };

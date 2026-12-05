@@ -12,7 +12,7 @@ import {
   reconcileTenantRecordsFromCloudFirestore,
 } from './tenantRecordsApiHandler';
 import { loadSubAdminsDatabase, hydrateSubAdminsFromFirestore } from './subAdminsApiHandler';
-import { offloadBase64ToDisk, readLargeJsonBody, writeJsonFileAtomicSync } from './storageEngine';
+import { offloadBase64ToDisk, readLargeJsonBody, writeJsonFileAtomicSync, readJsonFileSync } from './storageEngine';
 import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
@@ -42,6 +42,7 @@ import {
 } from './securityMiddleware';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
 import { getCurrencyForCountry, resolveAssociationCurrency } from '../utils/currencyEngine';
+import { calculateUnifiedAssociationFinancials } from '../utils/transparencyUtils';
 
 let tenantsCloudReconcileLastTs = 0;
 const TENANTS_RECONCILE_TTL_MS = 8000;
@@ -531,6 +532,75 @@ function sanitizeTenantForCaller(tenant: any, caller: ReturnType<typeof resolveV
   delete publicCopy.credentialsUpdatedAt;
   delete publicCopy.recoveredAccount;
   return publicCopy;
+}
+
+/**
+ * Computes live association stats strictly from unified paid/completed contributions and approved expenses
+ * for every tenant on disk without mutating historical files.
+ */
+function computeLiveTenantStatsForServer(tenant: any): Record<string, any> {
+  const existingStats = tenant?.stats && typeof tenant.stats === 'object' ? tenant.stats : {};
+  const cleanId = tenant?.id ? String(tenant.id).trim() : '';
+  if (!cleanId) return existingStats;
+
+  try {
+    const isMaster = cleanId === 'tenant_nour';
+    const recordsFile = isMaster
+      ? path.join(DATA_DIR, 'tenant_records_database.json')
+      : path.join(DATA_DIR, `tenant_records_database_${cleanId}.json`);
+    const campFile = isMaster
+      ? path.join(DATA_DIR, 'campaigns_database.json')
+      : path.join(DATA_DIR, `campaigns_database_${cleanId}.json`);
+    const actFile = isMaster
+      ? path.join(DATA_DIR, 'activities_database.json')
+      : path.join(DATA_DIR, `activities_database_${cleanId}.json`);
+
+    const hasRecords = fs.existsSync(recordsFile);
+    const hasCamps = fs.existsSync(campFile);
+    if (!hasRecords && !hasCamps) {
+      return {
+        ...existingStats,
+        totalBalance: Number(existingStats.totalBalance) || 0,
+      };
+    }
+
+    const recordsDb = hasRecords
+      ? readTenantRecordsFromDisk(cleanId)
+      : { members: [], operations: [], contributions: [] };
+    const campDb = hasCamps ? readJsonFileSync<any>(campFile, null) : null;
+    const actDb = fs.existsSync(actFile) ? readJsonFileSync<any>(actFile, null) : null;
+
+    const campaigns = Array.isArray(campDb?.campaigns) ? campDb.campaigns : [];
+    const campaignContributions = Array.isArray(campDb?.contributions) ? campDb.contributions : [];
+    const contributionTypes = Array.isArray(campDb?.contributionTypes) ? campDb.contributionTypes : [];
+    const activities = Array.isArray(actDb?.activities) ? actDb.activities : [];
+
+    const unified = calculateUnifiedAssociationFinancials({
+      operations: recordsDb.operations || [],
+      contributions: recordsDb.contributions || [],
+      campaignContributions,
+      contributionTypes,
+      campaigns,
+      tenantId: cleanId,
+    });
+
+    return {
+      ...existingStats,
+      membersCount:
+        Array.isArray(recordsDb.members) && recordsDb.members.length > 0
+          ? recordsDb.members.length
+          : existingStats.membersCount ?? 0,
+      activitiesCount:
+        activities.length > 0 ? activities.length : existingStats.activitiesCount ?? 0,
+      campaignsCount:
+        campaigns.length > 0 ? campaigns.length : existingStats.campaignsCount ?? 0,
+      totalBalance: unified.currentBalance,
+      totalApprovedContributions: unified.totalIncomes,
+      totalExpenses: unified.totalExpenses,
+    };
+  } catch {
+    return existingStats;
+  }
 }
 
 const PRE_SEEDED_DEMO_MEMBER_IDS = new Set(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']);
@@ -1832,6 +1902,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         }
         return {
           ...sanitized,
+          stats: computeLiveTenantStatsForServer(sanitized),
           currency: resolveAssociationCurrency(undefined, sanitized).code,
           associationDomains: normalizeAssociationDomains(rawDomains),
         };

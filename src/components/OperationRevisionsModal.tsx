@@ -1,5 +1,5 @@
 import React from 'react';
-import { FinancialOperation, OperationRevision, AssociationSettings } from '../types';
+import { FinancialOperation, OperationRevision, AssociationSettings, Language } from '../types';
 import { X, History, User, Calendar, Clock, ArrowRight, Shield, FileText } from 'lucide-react';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
@@ -12,7 +12,7 @@ interface OperationRevisionsModalProps {
   settings?: AssociationSettings;
   isOpen: boolean;
   onClose: () => void;
-  lang?: 'ar' | 'fr' | 'en';
+  lang?: Language;
 }
 
 export const OperationRevisionsModal: React.FC<OperationRevisionsModalProps> = ({

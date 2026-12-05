@@ -97,7 +97,7 @@ import {
   toggleAssociationDomain,
 } from '../utils/associationDomains';
 import { SmartAmount } from './SmartAmount';
-import { resolveAssociationCurrency, getCountryDisplayName } from '../utils/currencyEngine';
+import { resolveAssociationCurrency, getCountryDisplayName, getCurrencyFullName, getCurrencyLabel } from '../utils/currencyEngine';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import {
@@ -2230,7 +2230,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <span>{getCountryDisplayName(formData.country || currentTenant?.country || 'MA', lang)}</span>
                     <span className="text-slate-300">•</span>
                     <span className="text-emerald-800">
-                      {(lang === 'fr' ? assocCurrency.nameFr : lang === 'en' ? assocCurrency.nameEn : assocCurrency.nameAr)} ({(lang === 'fr' ? assocCurrency.shortFr : lang === 'en' ? assocCurrency.shortEn : assocCurrency.shortAr)} / {assocCurrency.code})
+                      {getCurrencyFullName(assocCurrency, lang)} ({getCurrencyLabel(assocCurrency, lang)} / {assocCurrency.code})
                     </span>
                   </div>
                 </div>
