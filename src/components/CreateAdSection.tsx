@@ -36,7 +36,8 @@ import {
   getActivationFeeForCountry,
   getAdCreationFeeForCountry,
   syncPlatformPaymentSettingsFromBackend,
-  getAdCampaignPaymentsByTenant
+  getAdCampaignPaymentsByTenant,
+  syncPaymentsFromBackend,
 } from '../paymentStorage';
 import { 
   getAllAdCampaigns, 
@@ -52,6 +53,7 @@ import { AdCampaignPreviewModal } from './AdCampaignPreviewModal';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { formatLocalizedDate, getLocalizedAssociationName } from '../utils/languageEngine';
+import { useAdPromotionConfig } from '../adPromotionConfigStorage';
 
 interface CreateAdSectionProps {
   tenant: AssociationTenant;
@@ -67,8 +69,15 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
   const { lang } = useLanguage();
   const isRtl = lang === 'ar';
   const assocName = getLocalizedAssociationName(tenant, lang) || tenant.name;
+  const { config: adConfig } = useAdPromotionConfig();
   const [paymentSettings, setPaymentSettings] = useState<PlatformPaymentSettings>(() => getPlatformPaymentSettings());
-  const adFeeInfo = getAdCreationFeeForCountry(tenant.country, paymentSettings);
+  const effectivePaymentSettings: PlatformPaymentSettings = {
+    ...paymentSettings,
+    adCreationFeeMad: adConfig.adCreationFeeMad || paymentSettings.adCreationFeeMad,
+    adCreationFeeUsd: adConfig.adCreationFeeUsd || paymentSettings.adCreationFeeUsd,
+    exchangeRate: adConfig.exchangeRate || paymentSettings.exchangeRate,
+  };
+  const adFeeInfo = getAdCreationFeeForCountry(tenant.country, effectivePaymentSettings);
   
   // Rate per month - strictly derived from central platform settings
   const monthlyRate = adFeeInfo.amount;
@@ -241,6 +250,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
   const pendingReviewRequest = tenantRequests.find((r) => r.status === 'paid_pending_review' || r.status === 'under_review');
   const correctionRequestedRequest = tenantRequests.find((r) => r.status === 'correction_requested');
   const rejectedRequest = tenantRequests.find((r) => r.status === 'rejected');
+  const reusableDraftReq = tenantRequests.find((r) => r.status === 'pending_payment' && r.paymentStatus === 'unpaid');
   const pendingPayment = tenantPayments.find((p) => p.status === 'pending');
   const activeCampaign = activeCampaigns[0];
 
@@ -258,7 +268,14 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
     setIsPaymentModalOpen(true);
   };
 
-  const handlePaymentCompleted = () => {
+  const handlePaymentCompleted = async () => {
+    try {
+      await Promise.all([
+        fetchAdCampaignRequestsFromServer(),
+        fetchAdCampaignsFromServer(),
+        syncPaymentsFromBackend(true),
+      ]);
+    } catch {}
     setRefreshKey((k) => k + 1);
     if (onRefreshTenant) onRefreshTenant();
   };
@@ -366,16 +383,16 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
           <div className="space-y-2 max-w-2xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/30 border border-indigo-400/30 text-indigo-200 text-xs font-semibold backdrop-blur-md">
               <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              <span>{tr('خدمة الترويج والظهور المميز للمشاريع', lang)}</span>
+              <span>{tr(adConfig.badgeText, lang)}</span>
             </div>
             
             <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-3">
               <Megaphone className="w-7 h-7 sm:w-8 sm:h-8 text-amber-400 shrink-0" />
-              {tr('إنشاء إعلان', lang)}
+              {tr(adConfig.mainTitle, lang)}
             </h1>
             
             <p className="text-sm sm:text-base text-indigo-100/90 leading-relaxed font-medium">
-              {tr('سيتم إظهار جمعيتك في الصفحة الأولى بواجهة المنصة في قسم تلقي التبرعات.', lang)}
+              {tr(adConfig.subtitle, lang)}
             </p>
           </div>
 
@@ -402,13 +419,13 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             </div>
           ) : (
             <div className="bg-white/10 border border-white/20 rounded-2xl p-4 sm:p-5 backdrop-blur-md text-start shrink-0 w-full md:w-auto">
-              <div className="text-xs text-indigo-200 font-semibold mb-0.5">{tr('سعر الإعلان الشهري المعتمد:', lang)}</div>
+              <div className="text-xs text-indigo-200 font-semibold mb-0.5">{tr(adConfig.rateBadgeLabel, lang)}</div>
               <div className="text-xl sm:text-2xl font-black text-amber-300 font-mono">
                 {monthlyRate} {currencySymbol} <span className="text-xs text-indigo-200 font-normal">/ {tr('شهر', lang)}</span>
               </div>
               <div className="text-[10px] text-amber-200/90 font-medium mt-1 flex items-center gap-1">
                 <Lock className="w-3 h-3 text-amber-300 inline shrink-0" />
-                <span>{tr('محدد ومعتمد من الإدارة العامة للمنصة', lang)}</span>
+                <span>{tr(adConfig.rateAuthorityNote, lang)}</span>
               </div>
             </div>
           )}
@@ -421,7 +438,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               className="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-black text-xs sm:text-sm shadow-xl flex items-center justify-center gap-2 transition-all cursor-pointer border border-amber-300/50 shrink-0 hover:scale-[1.02]"
             >
               <Eye className="w-4 h-4 text-amber-100" />
-              <span>{tr('مشاهدة الحملة الإعلانية', lang)}</span>
+              <span>{tr(adConfig.headerPreviewButtonText, lang)}</span>
             </button>
           )}
         </div>
@@ -592,28 +609,28 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
               <div>
                 <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                   <CalendarDays className="w-5 h-5 text-indigo-600" />
-                  {tr('تحديد مدة وفترة الإعلان', lang)}
+                  {tr(adConfig.formSectionTitle, lang)}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {tr('حدد تاريخ بداية ونهاية الحملة الإعلانية، أو اختر المدة بالشهور مباشرة.', lang)}
+                  {tr(adConfig.formSectionSubtitle, lang)}
                 </p>
               </div>
               <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                {tr('الحد الأدنى: شهر واحد', lang)}
+                {tr(adConfig.minDurationBadge, lang)}
               </span>
             </div>
 
             {/* Campaign Title Input */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700 flex items-center justify-between">
-                <span>{tr('عنوان الإعلان / الحملة الترويجية', lang)}</span>
-                <span className="text-xs font-normal text-slate-400">{tr('يظهر في تقرير الحملات والواجهة', lang)}</span>
+                <span>{tr(adConfig.campaignTitleLabel, lang)}</span>
+                <span className="text-xs font-normal text-slate-400">{tr(adConfig.campaignTitleHint, lang)}</span>
               </label>
               <input
                 type="text"
                 value={campaignTitle}
                 onChange={(e) => setCampaignTitle(e.target.value)}
-                placeholder={tr('مثال: إعلان مشاريع جمعية النور للتنمية والتضامن', lang)}
+                placeholder={tr(adConfig.campaignTitlePlaceholder, lang)}
                 className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none text-sm font-medium text-slate-800"
               />
             </div>
@@ -706,13 +723,12 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-slate-600 text-xs flex items-start gap-3">
               <Info className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
               <div className="leading-relaxed space-y-1">
-                <p className="font-bold text-slate-800">{tr('ضوابط مدة الإعلان والظهور:', lang)}</p>
-                <p>
-                  • {tr('مدة الإعلان محددة بالشهور فقط، ولا يسمح النظام بأي إعلان يقل عن شهر كامل (30 يوماً).', lang)}
-                </p>
-                <p>
-                  • {tr('يبدأ ظهور الجمعية فور تأكيد الدفع من الإدارة العامة، ويستمر طوال فترة الحملة المحددة.', lang)}
-                </p>
+                <p className="font-bold text-slate-800">{tr(adConfig.rulesHeading, lang)}</p>
+                {adConfig.rulesItems.map((ruleText, idx) => (
+                  <p key={idx}>
+                    • {tr(ruleText, lang)}
+                  </p>
+                ))}
               </div>
             </div>
 
@@ -723,7 +739,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Receipt className="w-4 h-4 text-indigo-600" />
-                {tr('سجل طلبات تدشين الحملات الإعلانية للجمعية', lang)}
+                {tr(adConfig.historyHeading, lang)}
               </h3>
               <span className="text-xs text-slate-500 font-medium">
                 {tenantRequests.length} {tr('طلب / طلبات', lang)}
@@ -732,7 +748,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
 
             {tenantRequests.length === 0 && tenantPayments.length === 0 ? (
               <div className="text-center py-8 text-slate-400 text-xs">
-                {tr('لا توجد طلبات إعلانات سابقة لهذه الجمعية حتى الآن.', lang)}
+                {tr(adConfig.historyEmptyText, lang)}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -867,10 +883,10 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
                 <Coins className="w-5 h-5 text-amber-500" />
-                {tr('ملخص التكلفة والحساب', lang)}
+                {tr(adConfig.costSummaryTitle, lang)}
               </h3>
               <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800">
-                {tr('تسعيرة رسمية', lang)}
+                {tr(adConfig.officialRateBadge, lang)}
               </span>
             </div>
 
@@ -914,20 +930,14 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
             <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100/80 space-y-2 text-xs text-indigo-950">
               <div className="font-bold text-indigo-900 flex items-center gap-1.5 mb-1">
                 <Sparkles className="w-4 h-4 text-indigo-600" />
-                <span>{tr('مميزات الظهور الإعلاني:', lang)}</span>
+                <span>{tr(adConfig.benefitsHeading, lang)}</span>
               </div>
-              <p className="flex items-start gap-1.5 text-indigo-800">
-                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                <span>{tr('إظهار مشاريع وتبرعات الجمعية في واجهة المنصة بالصفحة الأولى.', lang)}</span>
-              </p>
-              <p className="flex items-start gap-1.5 text-indigo-800">
-                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                <span>{tr('أولوية في ترتيب الظهور لجذب المحسنين والمتبرعين.', lang)}</span>
-              </p>
-              <p className="flex items-start gap-1.5 text-indigo-800">
-                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                <span>{tr('شعار وبطاقة الجمعية مع رابط مباشر لصفحة جمع التبرعات.', lang)}</span>
-              </p>
+              {adConfig.benefitsList.map((benefitText, idx) => (
+                <p key={idx} className="flex items-start gap-1.5 text-indigo-800">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>{tr(benefitText, lang)}</span>
+                </p>
+              ))}
             </div>
 
             {/* Action Buttons */}
@@ -940,7 +950,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                 className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-l from-indigo-600 via-indigo-700 to-indigo-800 hover:from-indigo-700 hover:to-indigo-900 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 <CreditCard className="w-4 h-4" />
-                <span>{tr('الانتقال إلى خطوة الدفع والتدشين', lang)}</span>
+                <span>{tr(adConfig.primaryCtaText, lang)}</span>
               </button>
 
               {/* View Ad Campaign Modal Button */}
@@ -950,7 +960,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                 className="w-full py-3 px-4 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-black text-xs sm:text-sm shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Eye className="w-4 h-4 text-amber-600" />
-                <span>{tr('مشاهدة الحملة الإعلانية', lang)}</span>
+                <span>{tr(adConfig.previewButtonText, lang)}</span>
               </button>
 
               {/* Save Campaign Draft */}
@@ -973,7 +983,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                 ) : (
                   <>
                     <Receipt className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>{tr('حفظ بيانات الحملة الإعلانية', lang)}</span>
+                    <span>{tr(adConfig.saveDraftButtonText, lang)}</span>
                   </>
                 )}
               </button>
@@ -985,7 +995,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
                   className="w-full py-2.5 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 font-semibold text-xs transition-colors flex items-center justify-center gap-1.5"
                 >
                   <Eye className="w-3.5 h-3.5 text-slate-500" />
-                  <span>{tr('معاينة قسم التبرعات في الصفحة الأولى', lang)}</span>
+                  <span>{tr(adConfig.publicDonationsPreviewButtonText, lang)}</span>
                 </button>
               )}
             </div>
@@ -1010,6 +1020,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
         customAmount={totalCost}
         customCurrency={currencyCode}
         adCampaignData={{
+          requestId: reusableDraftReq?.id,
           startDate,
           endDate,
           monthsCount,

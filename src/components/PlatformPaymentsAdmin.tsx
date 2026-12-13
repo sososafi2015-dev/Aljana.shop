@@ -26,15 +26,16 @@ import {
   FileText,
   History,
   MapPin,
-  Download
+  Download,
+  Lock,
+  Loader2
 } from 'lucide-react';
 import { TenantPaymentRecord, PlatformPaymentSettings, PaymentStatus, AssociationTenant } from '../types';
 import {
-  defaultPlatformPaymentSettings,
   getAllTenantPayments,
   getPlatformPaymentSettings,
   getActivationFeeForCountry,
-  savePlatformPaymentSettings,
+  savePlatformPaymentSettingsPermanent,
   syncPlatformPaymentSettingsFromBackend,
   verifyTenantPayment,
   confirmPaymentAndActivateTenant,
@@ -44,6 +45,12 @@ import {
 } from '../paymentStorage';
 import { getAllTenants, syncTenantsFromBackend } from '../tenantStorage';
 import { getMasterAuthToken } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
+import { FirebaseAdminSyncBanner } from './FirebaseAdminSyncBanner';
+import {
+  fetchFirestorePayPalGatewayDoc,
+  writePayPalGatewayMetadataToFirestoreAndVerify,
+} from '../utils/paymentFirestoreSync';
 
 interface PlatformPaymentsAdminProps {
   onShowToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -113,6 +120,73 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
 
   // Settings form states
   const [formSettings, setFormSettings] = useState<PlatformPaymentSettings>(settings);
+  const [hasUnsavedSettingsChanges, setHasUnsavedSettingsChanges] = useState(false);
+  const hasUnsavedSettingsRef = React.useRef(false);
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
+  const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
+  const [requiresFirebaseAuthPrompt, setRequiresFirebaseAuthPrompt] = useState(false);
+
+  // PayPal REST API Server Gateway Config State (write-only secret, synced with /api/paypal/config)
+  const [paypalGatewayConfig, setPaypalGatewayConfig] = useState<{
+    clientId: string;
+    businessEmail: string;
+    mode: 'sandbox' | 'live';
+    activeMode: 'sandbox' | 'live';
+    isConnected: boolean;
+    hasSecret: boolean;
+    secretMasked?: string;
+    secretSource?: string;
+    persistentVaultActive?: boolean;
+    detectedEnvVars?: string[];
+    vaultDecryptionWarning?: boolean;
+    sandboxPaypalTested: boolean;
+    sandboxCardTested: boolean;
+    sandboxSummary?: {
+      clientId: string;
+      businessEmail: string;
+      hasSecret: boolean;
+      secretMasked?: string;
+      secretSource?: string;
+      isConnected: boolean;
+      lastTestedAt?: string | null;
+    };
+    liveSummary?: {
+      clientId: string;
+      businessEmail: string;
+      hasSecret: boolean;
+      secretMasked?: string;
+      secretSource?: string;
+      isConnected: boolean;
+      lastTestedAt?: string | null;
+    };
+  }>({
+    clientId: settings.paypal.clientId || '',
+    businessEmail: settings.paypal.email || '',
+    mode: settings.paypal.mode === 'live' ? 'live' : 'sandbox',
+    activeMode: settings.paypal.mode === 'live' ? 'live' : 'sandbox',
+    isConnected: Boolean(settings.paypal.isConnected),
+    hasSecret: false,
+    secretMasked: '',
+    secretSource: 'none',
+    persistentVaultActive: false,
+    detectedEnvVars: [],
+    vaultDecryptionWarning: false,
+    sandboxPaypalTested: false,
+    sandboxCardTested: false,
+  });
+  const [paypalSecretInput, setPaypalSecretInput] = useState('');
+  const [isTestingPayPalGateway, setIsTestingPayPalGateway] = useState(false);
+  const [isTestingSandboxGateway, setIsTestingSandboxGateway] = useState(false);
+  const [isSavingPayPalGateway, setIsSavingPayPalGateway] = useState(false);
+
+  const updateFormDraft = (
+    updater: PlatformPaymentSettings | ((prev: PlatformPaymentSettings) => PlatformPaymentSettings)
+  ) => {
+    hasUnsavedSettingsRef.current = true;
+    setHasUnsavedSettingsChanges(true);
+    setSettingsSaveError(null);
+    setFormSettings(updater);
+  };
 
   const refreshData = () => {
     const raw = getAllTenantPayments();
@@ -138,10 +212,12 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
       await Promise.all([
         syncPaymentsFromBackend(force).catch(() => {}),
         syncTenantsFromBackend(force).catch(() => {}),
-        syncPlatformPaymentSettingsFromBackend()
+        syncPlatformPaymentSettingsFromBackend(force)
           .then((synced) => {
             setSettings(synced);
-            setFormSettings(synced);
+            if (!hasUnsavedSettingsRef.current) {
+              setFormSettings(synced);
+            }
           })
           .catch(() => {}),
       ]);
@@ -151,24 +227,307 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
     }
   };
 
+  const buildMasterPayPalHeaders = async (includeJson = false): Promise<Record<string, string>> => {
+    const masterToken = getMasterAuthToken();
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({} as Record<string, string>));
+    return {
+      ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
+      ...fbHeaders,
+      ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+    };
+  };
+
+  const loadPayPalGatewayConfig = async (preserveViewMode?: 'sandbox' | 'live') => {
+    try {
+      const headers = await buildMasterPayPalHeaders(false);
+      const [res, firestoreGw] = await Promise.all([
+        fetch('/api/paypal/config', {
+          cache: 'no-store',
+          headers,
+        }),
+        fetchFirestorePayPalGatewayDoc(true).catch(() => null),
+      ]);
+      const data = await res.json().catch(() => ({}));
+      if (data.success) {
+        const activeMode: 'sandbox' | 'live' = data.mode === 'live' ? 'live' : 'sandbox';
+        const viewMode: 'sandbox' | 'live' = preserveViewMode || activeMode;
+        const summary = viewMode === 'live' ? data.liveSummary : data.sandboxSummary;
+        const fsProfile = viewMode === 'live' ? firestoreGw?.live : firestoreGw?.sandbox;
+        const hasSecret =
+          viewMode === activeMode ? Boolean(data.hasSecret) : Boolean(summary?.hasSecret);
+        const resolvedClientId =
+          (viewMode === activeMode ? data.clientId : summary?.clientId) ||
+          fsProfile?.clientId ||
+          (viewMode === firestoreGw?.mode ? firestoreGw?.clientId : '') ||
+          '';
+        const resolvedBusinessEmail =
+          (viewMode === activeMode ? data.businessEmail : summary?.businessEmail) ||
+          fsProfile?.businessEmail ||
+          (viewMode === firestoreGw?.mode ? firestoreGw?.businessEmail : '') ||
+          '';
+        setPaypalGatewayConfig((prev) => ({
+          ...prev,
+          clientId: resolvedClientId,
+          businessEmail: resolvedBusinessEmail || prev.businessEmail,
+          mode: viewMode,
+          activeMode,
+          isConnected:
+            viewMode === activeMode
+              ? Boolean(data.isConnected && hasSecret)
+              : Boolean(summary?.isConnected && hasSecret),
+          hasSecret,
+          secretMasked:
+            viewMode === activeMode ? data.secretMasked || '' : summary?.secretMasked || '',
+          secretSource:
+            viewMode === activeMode ? data.secretSource || 'none' : summary?.secretSource || 'none',
+          persistentVaultActive: Boolean(data.persistentVaultActive),
+          detectedEnvVars: Array.isArray(data.detectedEnvVars) ? data.detectedEnvVars : [],
+          vaultDecryptionWarning: Boolean(data.vaultDecryptionWarning),
+          sandboxPaypalTested: Boolean(data.sandboxPaypalTested || firestoreGw?.sandboxPaypalTested),
+          sandboxCardTested: Boolean(data.sandboxCardTested || firestoreGw?.sandboxCardTested),
+          sandboxSummary: data.sandboxSummary || prev.sandboxSummary,
+          liveSummary: data.liveSummary || prev.liveSummary,
+        }));
+        if (resolvedBusinessEmail || resolvedClientId) {
+          setFormSettings((prev) => ({
+            ...prev,
+            paypal: {
+              ...prev.paypal,
+              clientId: resolvedClientId || prev.paypal.clientId,
+              email: resolvedBusinessEmail || prev.paypal.email,
+              mode: activeMode,
+              isConnected: Boolean(data.isConnected && hasSecret),
+            },
+          }));
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load PayPal gateway config:', err);
+    }
+  };
+
   useEffect(() => {
     refreshData();
     syncLiveFromDatabase(true);
+    loadPayPalGatewayConfig();
 
     const handleUpdate = () => refreshData();
-    const handlePaymentSettingsUpdate = () => {
-      const latest = getPlatformPaymentSettings();
+    const handlePayPalConfigUpdate = () => loadPayPalGatewayConfig();
+    const handlePaymentSettingsUpdate = (e: any) => {
+      const latest = e?.detail || getPlatformPaymentSettings();
       setSettings(latest);
+      if (!hasUnsavedSettingsRef.current) {
+        setFormSettings(latest);
+      }
     };
     window.addEventListener('chayef-payments-changed', handleUpdate);
     window.addEventListener('chayef-tenants-changed', handleUpdate);
+    window.addEventListener('paypal-config-updated', handlePayPalConfigUpdate);
     window.addEventListener('platform-payment-settings-updated', handlePaymentSettingsUpdate);
     return () => {
       window.removeEventListener('chayef-payments-changed', handleUpdate);
       window.removeEventListener('chayef-tenants-changed', handleUpdate);
+      window.removeEventListener('paypal-config-updated', handlePayPalConfigUpdate);
       window.removeEventListener('platform-payment-settings-updated', handlePaymentSettingsUpdate);
     };
   }, []);
+
+  const handleSwitchPayPalGatewayMode = (targetMode: 'sandbox' | 'live') => {
+    if (
+      targetMode === 'live' &&
+      (!paypalGatewayConfig.sandboxPaypalTested || !paypalGatewayConfig.sandboxCardTested)
+    ) {
+      onShowToast(
+        'يمكنك إدخال واختبار مفاتيح Live الآن، لكن سيظل الوضع النشط للمستخدمين Sandbox حتى اجتياز فحص Sandbox أولاً.',
+        'success'
+      );
+    }
+    setPaypalSecretInput('');
+    setPaypalGatewayConfig((prev) => {
+      const summary = targetMode === 'live' ? prev.liveSummary : prev.sandboxSummary;
+      const updatedCurrent = {
+        clientId: prev.clientId,
+        businessEmail: prev.businessEmail || formSettings.paypal.email,
+        hasSecret: prev.hasSecret,
+        secretMasked: prev.secretMasked,
+        secretSource: prev.secretSource,
+        isConnected: prev.isConnected,
+        lastTestedAt: null,
+      };
+      return {
+        ...prev,
+        mode: targetMode,
+        sandboxSummary: prev.mode === 'sandbox' ? updatedCurrent : prev.sandboxSummary,
+        liveSummary: prev.mode === 'live' ? updatedCurrent : prev.liveSummary,
+        clientId: summary?.clientId ?? (targetMode === 'live' ? '' : prev.clientId),
+        businessEmail: summary?.businessEmail ?? (targetMode === 'live' ? '' : prev.businessEmail),
+        hasSecret: Boolean(summary?.hasSecret),
+        secretMasked: summary?.secretMasked || '',
+        secretSource: summary?.secretSource || 'none',
+        isConnected: Boolean(summary?.isConnected && summary?.hasSecret),
+      };
+    });
+  };
+
+  const handleTestPayPalGateway = async () => {
+    if (!paypalGatewayConfig.clientId.trim()) {
+      onShowToast('يرجى إدخال PAYPAL_CLIENT_ID أولاً قبل اختبار الاتصال.', 'error');
+      return;
+    }
+    setIsTestingPayPalGateway(true);
+    try {
+      const headers = await buildMasterPayPalHeaders(true);
+      const res = await fetch('/api/paypal/test-connection', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          clientId: paypalGatewayConfig.clientId.trim(),
+          clientSecret: paypalSecretInput.trim() || undefined,
+          businessEmail: (formSettings.paypal.email || paypalGatewayConfig.businessEmail || '').trim(),
+          mode: paypalGatewayConfig.mode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.success && data.isConnected) {
+        await writePayPalGatewayMetadataToFirestoreAndVerify(
+          {
+            mode: paypalGatewayConfig.activeMode,
+            clientId: paypalGatewayConfig.clientId.trim(),
+            businessEmail: (formSettings.paypal.email || paypalGatewayConfig.businessEmail || '').trim(),
+            isConnected: true,
+            sandboxPaypalTested: paypalGatewayConfig.sandboxPaypalTested,
+            sandboxCardTested: paypalGatewayConfig.sandboxCardTested,
+            lastTestedAt: data.lastTestedAt || new Date().toISOString(),
+          },
+          'الإدارة العامة للمنصة'
+        ).catch(() => ({ ok: false }));
+        await loadPayPalGatewayConfig(paypalGatewayConfig.mode);
+        window.dispatchEvent(new CustomEvent('paypal-config-updated'));
+        onShowToast(data.message || 'تم الاتصال والتحقق من بوابة PayPal OAuth 2.0 بنجاح.', 'success');
+      } else {
+        setPaypalGatewayConfig((prev) => ({ ...prev, isConnected: false }));
+        onShowToast(data.message || 'تعذر الاتصال ببوابة PayPal، يرجى التحقق من المفاتيح.', 'error');
+      }
+    } catch {
+      onShowToast('حدث خطأ في الاتصال بالخادم أثناء اختبار بوابة PayPal.', 'error');
+    } finally {
+      setIsTestingPayPalGateway(false);
+    }
+  };
+
+  const handleVerifySandboxGateway = async () => {
+    setIsTestingSandboxGateway(true);
+    try {
+      const headers = await buildMasterPayPalHeaders(true);
+      const payload =
+        paypalGatewayConfig.mode === 'sandbox'
+          ? {
+              clientId: paypalGatewayConfig.clientId.trim() || undefined,
+              clientSecret: paypalSecretInput.trim() || undefined,
+              businessEmail: (formSettings.paypal.email || paypalGatewayConfig.businessEmail || '').trim() || undefined,
+            }
+          : {};
+      const res = await fetch('/api/paypal/test-sandbox-flows', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.success) {
+        await writePayPalGatewayMetadataToFirestoreAndVerify(
+          {
+            mode: paypalGatewayConfig.activeMode,
+            clientId: paypalGatewayConfig.clientId.trim(),
+            businessEmail: (formSettings.paypal.email || paypalGatewayConfig.businessEmail || '').trim(),
+            isConnected: Boolean(data.isConnected),
+            sandboxPaypalTested: true,
+            sandboxCardTested: true,
+            lastTestedAt: data.lastTestedAt || new Date().toISOString(),
+          },
+          'الإدارة العامة للمنصة'
+        ).catch(() => ({ ok: false }));
+        await loadPayPalGatewayConfig(paypalGatewayConfig.mode);
+        window.dispatchEvent(new CustomEvent('paypal-config-updated'));
+        onShowToast(data.message || 'نجحت اختبارات الدفع عبر PayPal والبطاقات في Sandbox.', 'success');
+      } else {
+        onShowToast(data.message || 'فشل أحد اختبارات Sandbox — يرجى التحقق من المفاتيح.', 'error');
+      }
+    } catch {
+      onShowToast('تعذر الاتصال بالخادم لتشغيل فحص Sandbox.', 'error');
+    } finally {
+      setIsTestingSandboxGateway(false);
+    }
+  };
+
+  const handleSavePayPalGateway = async () => {
+    if (!paypalGatewayConfig.clientId.trim()) {
+      onShowToast('يرجى إدخال مفتاح PAYPAL_CLIENT_ID.', 'error');
+      return;
+    }
+    const canActivateLive =
+      paypalGatewayConfig.sandboxPaypalTested && paypalGatewayConfig.sandboxCardTested;
+    const requestedActiveMode: 'sandbox' | 'live' =
+      paypalGatewayConfig.mode === 'live' && !canActivateLive
+        ? paypalGatewayConfig.activeMode
+        : paypalGatewayConfig.mode;
+
+    setIsSavingPayPalGateway(true);
+    try {
+      const headers = await buildMasterPayPalHeaders(true);
+      const res = await fetch('/api/paypal/config', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          clientId: paypalGatewayConfig.clientId.trim(),
+          clientSecret: paypalSecretInput.trim() || undefined,
+          businessEmail: (formSettings.paypal.email || paypalGatewayConfig.businessEmail || '').trim(),
+          mode: requestedActiveMode,
+          profileMode: paypalGatewayConfig.mode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.success) {
+        setPaypalSecretInput('');
+        const fsSync = await writePayPalGatewayMetadataToFirestoreAndVerify(
+          {
+            mode: data.mode === 'live' ? 'live' : 'sandbox',
+            clientId: data.clientId || paypalGatewayConfig.clientId.trim(),
+            businessEmail: data.businessEmail ?? (formSettings.paypal.email || paypalGatewayConfig.businessEmail || '').trim(),
+            isConnected: Boolean(data.isConnected),
+            sandboxPaypalTested: Boolean(data.sandboxPaypalTested),
+            sandboxCardTested: Boolean(data.sandboxCardTested),
+            lastTestedAt: new Date().toISOString(),
+          },
+          'الإدارة العامة للمنصة'
+        ).catch(() => ({ ok: false }));
+        await loadPayPalGatewayConfig(paypalGatewayConfig.mode);
+        await syncPlatformPaymentSettingsFromBackend(true).catch(() => {});
+        setFormSettings((prev) => ({
+          ...prev,
+          paypal: {
+            ...prev.paypal,
+            clientId: data.clientId || paypalGatewayConfig.clientId.trim(),
+            email: data.businessEmail ?? prev.paypal.email,
+            mode: data.mode === 'live' ? 'live' : 'sandbox',
+            isConnected: Boolean(data.isConnected),
+          },
+        }));
+        window.dispatchEvent(new CustomEvent('paypal-config-updated'));
+        const syncedToFirebase = Boolean(data.firebaseSynced || fsSync.ok);
+        onShowToast(
+          (data.message || 'تم حفظ وتفعيل مفاتيح PayPal OAuth 2.0 في الخادم بشكل دائم وآمن.') +
+            (syncedToFirebase ? ' (تمت المزامنة والتحقق الدائم مع Firebase)' : ''),
+          data.oauthVerified === false ? 'error' : 'success'
+        );
+      } else {
+        onShowToast(data.message || 'فشل حفظ مفاتيح PayPal في الخادم.', 'error');
+      }
+    } catch {
+      onShowToast('حدث خطأ أثناء الاتصال بالخادم لحفظ مفاتيح PayPal.', 'error');
+    } finally {
+      setIsSavingPayPalGateway(false);
+    }
+  };
 
   // Build unified live list directly from database `tenants` + `tenant_payments`
   const { pendingActivationRequests, archivedConfirmedRequests, rejectedRequests } = React.useMemo(() => {
@@ -563,45 +922,74 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    const defBank = defaultPlatformPaymentSettings.bankAccount;
-    const normalizedSettings: PlatformPaymentSettings = {
-      ...formSettings,
-      activationFeeMad: Number(formSettings.activationFeeMad) > 0 ? Number(formSettings.activationFeeMad) : 180,
-      activationFeeUsd: Number(formSettings.activationFeeUsd) > 0 ? Number(formSettings.activationFeeUsd) : 18,
-      exchangeRate: Number(formSettings.exchangeRate) > 0 ? Number(formSettings.exchangeRate) : 10,
-      lastUpdated: new Date().toISOString(),
-      updatedBy: 'الإدارة العامة للمنصة',
-      bankAccount: {
-        ...defBank,
-        ...formSettings.bankAccount,
-        accountHolder: formSettings.bankAccount.accountHolder?.trim() || defBank.accountHolder,
-        bankName: formSettings.bankAccount.bankName?.trim() || defBank.bankName,
-        rib: formSettings.bankAccount.rib?.trim() || defBank.rib,
-        iban: formSettings.bankAccount.iban?.trim() || defBank.iban,
-        additionalInstructions: formSettings.bankAccount.additionalInstructions?.trim() || defBank.additionalInstructions,
-      },
-    };
-    savePlatformPaymentSettings(normalizedSettings);
-    setSettings(normalizedSettings);
-    setFormSettings(normalizedSettings);
+    setIsSavingSettings(true);
+    setSettingsSaveError(null);
+
     try {
-      const masterToken = getMasterAuthToken();
-      if (masterToken) {
-        const res = await fetch('/api/platform-payments/settings', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${masterToken}`,
-          },
-          body: JSON.stringify(normalizedSettings),
-        });
-        if (!res.ok) {
-          onShowToast('تعذر حفظ الإعدادات على الخادم — يرجى التحقق من جلسة الإدارة العامة.', 'error');
-          return;
-        }
+      const normalizedSettings: PlatformPaymentSettings = {
+        ...formSettings,
+        activationFeeMad: Number(formSettings.activationFeeMad) > 0 ? Number(formSettings.activationFeeMad) : 180,
+        activationFeeUsd: Number(formSettings.activationFeeUsd) > 0 ? Number(formSettings.activationFeeUsd) : 18,
+        exchangeRate: Number(formSettings.exchangeRate) >= 0.1 ? Number(formSettings.exchangeRate) : 10,
+        lastUpdated: new Date().toISOString(),
+        updatedBy: 'الإدارة العامة للمنصة',
+        bankAccount: {
+          ...formSettings.bankAccount,
+          enabled: Boolean(formSettings.bankAccount.enabled),
+          accountHolder: (formSettings.bankAccount.accountHolder ?? '').trim(),
+          bankName: (formSettings.bankAccount.bankName ?? '').trim(),
+          rib: (formSettings.bankAccount.rib ?? '').trim(),
+          iban: (formSettings.bankAccount.iban ?? '').trim(),
+          additionalInstructions: (formSettings.bankAccount.additionalInstructions ?? '').trim(),
+        },
+        cashPlus: {
+          ...formSettings.cashPlus,
+          enabled: Boolean(formSettings.cashPlus.enabled),
+          beneficiaryName: (formSettings.cashPlus.beneficiaryName ?? '').trim(),
+          phone: (formSettings.cashPlus.phone ?? '').trim(),
+          accountOrRef: (formSettings.cashPlus.accountOrRef ?? '').trim(),
+          instructions: (formSettings.cashPlus.instructions ?? '').trim(),
+        },
+        creditCard: {
+          ...formSettings.creditCard,
+          enabled: Boolean(formSettings.creditCard.enabled),
+          gatewayName: (formSettings.creditCard.gatewayName ?? '').trim(),
+          instructions: (formSettings.creditCard.instructions ?? '').trim(),
+        },
+        paypal: {
+          ...formSettings.paypal,
+          enabled: Boolean(formSettings.paypal.enabled),
+          email: (formSettings.paypal.email ?? '').trim(),
+          instructions: (formSettings.paypal.instructions ?? '').trim(),
+          clientId: (paypalGatewayConfig.clientId || formSettings.paypal.clientId || '').trim(),
+          mode: paypalGatewayConfig.mode,
+          isConnected: Boolean(paypalGatewayConfig.isConnected && paypalGatewayConfig.hasSecret),
+        },
+      };
+
+      const res = await savePlatformPaymentSettingsPermanent(normalizedSettings, 'الإدارة العامة للمنصة');
+      if (!res.ok) {
+        setRequiresFirebaseAuthPrompt(Boolean(res.requiresFirebaseAuth));
+        const errMsg = res.error || 'تعذر تأكيد حفظ الإعدادات في قاعدة بيانات Firebase Firestore.';
+        setSettingsSaveError(errMsg);
+        onShowToast(errMsg, 'error');
+        return;
       }
-    } catch {}
-    onShowToast('تم حفظ وتحديث إعدادات رسوم وطرق الدفع بشكل دائم في قاعدة البيانات.', 'success');
+
+      hasUnsavedSettingsRef.current = false;
+      setHasUnsavedSettingsChanges(false);
+      setRequiresFirebaseAuthPrompt(false);
+      setSettingsSaveError(null);
+      setSettings(res.settings);
+      setFormSettings(res.settings);
+      onShowToast('تم حفظ وتأكيد إعدادات الحساب البنكي وCash Plus بشكل دائم في قاعدة بيانات Firebase Firestore.', 'success');
+    } catch (err: any) {
+      const errMsg = err?.message || 'حدث خطأ أثناء حفظ الإعدادات في قاعدة البيانات.';
+      setSettingsSaveError(errMsg);
+      onShowToast(errMsg, 'error');
+    } finally {
+      setIsSavingSettings(false);
+    }
   };
 
   const getMethodBadge = (method: string) => {
@@ -1090,7 +1478,21 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
       {/* SUB-TAB 2: SETTINGS */}
       {currentSubTab === 'settings' && (
         <form onSubmit={handleSaveSettings} className="space-y-6">
-          
+          <FirebaseAdminSyncBanner
+            highlightPrompt={requiresFirebaseAuthPrompt}
+            onAuthenticated={() => {
+              setRequiresFirebaseAuthPrompt(false);
+              setSettingsSaveError(null);
+            }}
+          />
+
+          {settingsSaveError && (
+            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-bold flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{settingsSaveError}</span>
+            </div>
+          )}
+
           {/* Centralized Payment Support Integration Banner */}
           <div className="bg-gradient-to-r from-indigo-900 to-blue-900 text-white p-5 rounded-2xl shadow-sm border border-indigo-700/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
@@ -1134,7 +1536,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   step="1"
                   value={formSettings.activationFeeMad}
                   onChange={(e) =>
-                    setFormSettings({ ...formSettings, activationFeeMad: Number(e.target.value) || 0 })
+                    updateFormDraft({ ...formSettings, activationFeeMad: Number(e.target.value) || 0 })
                   }
                   className="w-full p-3 rounded-xl border border-slate-300 font-mono font-bold text-sm focus:ring-2 focus:ring-indigo-500"
                 />
@@ -1151,7 +1553,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   step="1"
                   value={formSettings.activationFeeUsd}
                   onChange={(e) =>
-                    setFormSettings({ ...formSettings, activationFeeUsd: Number(e.target.value) || 0 })
+                    updateFormDraft({ ...formSettings, activationFeeUsd: Number(e.target.value) || 0 })
                   }
                   className="w-full p-3 rounded-xl border border-slate-300 font-mono font-bold text-sm focus:ring-2 focus:ring-indigo-500"
                 />
@@ -1168,7 +1570,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   step="0.01"
                   value={formSettings.exchangeRate}
                   onChange={(e) =>
-                    setFormSettings({ ...formSettings, exchangeRate: Number(e.target.value) || 10 })
+                    updateFormDraft({ ...formSettings, exchangeRate: Number(e.target.value) || 10 })
                   }
                   className="w-full p-3 rounded-xl border border-slate-300 font-mono text-sm focus:ring-2 focus:ring-indigo-500"
                 />
@@ -1188,7 +1590,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   type="checkbox"
                   checked={formSettings.bankAccount.enabled}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       bankAccount: { ...formSettings.bankAccount, enabled: e.target.checked },
                     })
@@ -1206,7 +1608,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   type="text"
                   value={formSettings.bankAccount.accountHolder}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       bankAccount: { ...formSettings.bankAccount, accountHolder: e.target.value },
                     })
@@ -1221,7 +1623,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   type="text"
                   value={formSettings.bankAccount.bankName}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       bankAccount: { ...formSettings.bankAccount, bankName: e.target.value },
                     })
@@ -1236,7 +1638,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   type="text"
                   value={formSettings.bankAccount.rib}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       bankAccount: { ...formSettings.bankAccount, rib: e.target.value },
                     })
@@ -1252,7 +1654,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   type="text"
                   value={formSettings.bankAccount.iban}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       bankAccount: { ...formSettings.bankAccount, iban: e.target.value },
                     })
@@ -1268,7 +1670,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   rows={2}
                   value={formSettings.bankAccount.additionalInstructions}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       bankAccount: { ...formSettings.bankAccount, additionalInstructions: e.target.value },
                     })
@@ -1291,7 +1693,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   type="checkbox"
                   checked={formSettings.cashPlus.enabled}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       cashPlus: { ...formSettings.cashPlus, enabled: e.target.checked },
                     })
@@ -1309,7 +1711,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   type="text"
                   value={formSettings.cashPlus.beneficiaryName}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       cashPlus: { ...formSettings.cashPlus, beneficiaryName: e.target.value },
                     })
@@ -1324,7 +1726,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   type="text"
                   value={formSettings.cashPlus.phone}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       cashPlus: { ...formSettings.cashPlus, phone: e.target.value },
                     })
@@ -1340,7 +1742,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   type="text"
                   value={formSettings.cashPlus.accountOrRef}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       cashPlus: { ...formSettings.cashPlus, accountOrRef: e.target.value },
                     })
@@ -1356,7 +1758,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   rows={2}
                   value={formSettings.cashPlus.instructions}
                   onChange={(e) =>
-                    setFormSettings({
+                    updateFormDraft({
                       ...formSettings,
                       cashPlus: { ...formSettings.cashPlus, instructions: e.target.value },
                     })
@@ -1382,7 +1784,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                     type="checkbox"
                     checked={formSettings.creditCard.enabled}
                     onChange={(e) =>
-                      setFormSettings({
+                      updateFormDraft({
                         ...formSettings,
                         creditCard: { ...formSettings.creditCard, enabled: e.target.checked },
                       })
@@ -1400,7 +1802,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                     type="text"
                     value={formSettings.creditCard.gatewayName}
                     onChange={(e) =>
-                      setFormSettings({
+                      updateFormDraft({
                         ...formSettings,
                         creditCard: { ...formSettings.creditCard, gatewayName: e.target.value },
                       })
@@ -1414,7 +1816,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                     rows={2}
                     value={formSettings.creditCard.instructions}
                     onChange={(e) =>
-                      setFormSettings({
+                      updateFormDraft({
                         ...formSettings,
                         creditCard: { ...formSettings.creditCard, instructions: e.target.value },
                       })
@@ -1430,14 +1832,14 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div className="flex items-center gap-2">
                   <DollarSign className="w-4 h-4 text-sky-600" />
-                  <h3 className="font-bold text-slate-800 text-sm">حساب PayPal</h3>
+                  <h3 className="font-bold text-slate-800 text-sm">بوابة PayPal والبطاقات البنكية</h3>
                 </div>
                 <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
                   <input
                     type="checkbox"
                     checked={formSettings.paypal.enabled}
                     onChange={(e) =>
-                      setFormSettings({
+                      updateFormDraft({
                         ...formSettings,
                         paypal: { ...formSettings.paypal, enabled: e.target.checked },
                       })
@@ -1448,35 +1850,191 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                 </label>
               </div>
 
+              {/* Gateway Connection & Vault Status */}
+              <div
+                className={`p-3 rounded-xl border text-xs flex flex-col gap-1.5 ${
+                  paypalGatewayConfig.hasSecret
+                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    {paypalGatewayConfig.hasSecret
+                      ? `المفتاح السري مفعّل بالخادم (${
+                          paypalGatewayConfig.secretSource === 'env_secrets'
+                            ? 'Environment Variable'
+                            : paypalGatewayConfig.secretSource === 'dotenv_file'
+                            ? 'ملف .env الآمن'
+                            : 'خزنة الخادم المشفرة AES-256'
+                        })`
+                      : 'PAYPAL_CLIENT_SECRET غير مضاف على الخادم حالياً'}
+                  </span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white/80 border border-current/20">
+                    {paypalGatewayConfig.mode === 'live' ? 'Live' : 'Sandbox'}
+                  </span>
+                </div>
+                {paypalGatewayConfig.persistentVaultActive && (
+                  <span className="text-[10px] text-emerald-800 font-semibold">
+                    ✓ خزنة الإعدادات الدائمة مفعّلة وتحفظ المفاتيح عبر التحديثات وإعادة النشر على Hostinger.
+                  </span>
+                )}
+                {paypalGatewayConfig.vaultDecryptionWarning && (
+                  <span className="text-[10px] text-amber-800 font-bold">
+                    تنبيه: يرجى إعادة إدخال PAYPAL_CLIENT_SECRET وحفظه لتجديد تشفير الخزنة على الخادم.
+                  </span>
+                )}
+                {paypalGatewayConfig.detectedEnvVars && paypalGatewayConfig.detectedEnvVars.length > 0 && (
+                  <span className="text-[10px] font-mono opacity-80">
+                    متغيرات البيئة المكتشفة: {paypalGatewayConfig.detectedEnvVars.join(', ')}
+                  </span>
+                )}
+              </div>
+
               <div className="space-y-3 text-xs">
+                {/* PAYPAL_MODE Switch */}
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1.5">وضع التشغيل (PAYPAL_MODE)</label>
+                  <div className="flex items-center gap-2 p-1 bg-slate-100 rounded-xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchPayPalGatewayMode('sandbox')}
+                      className={`flex-1 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
+                        paypalGatewayConfig.mode === 'sandbox'
+                          ? 'bg-white text-amber-800 shadow-xs border border-slate-200'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Sandbox (الاختبار)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchPayPalGatewayMode('live')}
+                      className={`flex-1 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
+                        paypalGatewayConfig.mode === 'live'
+                          ? 'bg-purple-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Live (الحقيقي)
+                    </button>
+                  </div>
+                </div>
+
+                {/* PAYPAL_CLIENT_ID */}
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">PAYPAL_CLIENT_ID</label>
+                  <input
+                    type="text"
+                    value={paypalGatewayConfig.clientId}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      setPaypalGatewayConfig((prev) => ({ ...prev, clientId: val }));
+                    }}
+                    dir="ltr"
+                    placeholder="أدخل PAYPAL_CLIENT_ID"
+                    className="w-full p-2.5 rounded-xl border border-slate-300 font-mono focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+
+                {/* PAYPAL_CLIENT_SECRET (Write-Only) */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block font-bold text-slate-700">PAYPAL_CLIENT_SECRET</label>
+                    {paypalGatewayConfig.hasSecret && (
+                      <span className="text-[10px] font-mono font-bold text-emerald-700">
+                        {paypalGatewayConfig.secretMasked || '••••••••'}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={paypalSecretInput}
+                    onChange={(e) => setPaypalSecretInput(e.target.value)}
+                    dir="ltr"
+                    placeholder={
+                      paypalGatewayConfig.hasSecret
+                        ? `${paypalGatewayConfig.secretMasked || '••••••••'} (محفوظ بالخادم — اكتب هنا لتحديثه)`
+                        : 'أدخل PAYPAL_CLIENT_SECRET'
+                    }
+                    className="w-full p-2.5 rounded-xl border border-slate-300 font-mono focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">البريد الإلكتروني لحساب PayPal</label>
                   <input
                     type="email"
                     value={formSettings.paypal.email}
-                    onChange={(e) =>
-                      setFormSettings({
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPaypalGatewayConfig((prev) => ({ ...prev, businessEmail: val.trim() }));
+                      updateFormDraft({
                         ...formSettings,
-                        paypal: { ...formSettings.paypal, email: e.target.value },
-                      })
-                    }
+                        paypal: { ...formSettings.paypal, email: val },
+                      });
+                    }}
                     dir="ltr"
-                    className="w-full p-3 rounded-xl border border-slate-300 font-mono focus:ring-2 focus:ring-sky-500"
+                    className="w-full p-2.5 rounded-xl border border-slate-300 font-mono focus:ring-2 focus:ring-sky-500"
                   />
                 </div>
+
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">تعليمات PayPal</label>
                   <textarea
                     rows={2}
                     value={formSettings.paypal.instructions}
                     onChange={(e) =>
-                      setFormSettings({
+                      updateFormDraft({
                         ...formSettings,
                         paypal: { ...formSettings.paypal, instructions: e.target.value },
                       })
                     }
-                    className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-sky-500 text-xs"
+                    className="w-full p-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-sky-500 text-xs"
                   />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={handleVerifySandboxGateway}
+                    disabled={isTestingSandboxGateway}
+                    className="px-3 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {isTestingSandboxGateway ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />
+                    ) : (
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                    )}
+                    <span>فحص Sandbox</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTestPayPalGateway}
+                    disabled={isTestingPayPalGateway}
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {isTestingPayPalGateway ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    <span>اختبار الاتصال بـ PayPal</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSavePayPalGateway}
+                    disabled={isSavingPayPalGateway}
+                    className="flex-1 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {isSavingPayPalGateway ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+                    ) : (
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                    )}
+                    <span>حفظ مفاتيح PayPal بالخادم</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -1484,13 +2042,28 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
           </div>
 
           {/* Submit Button */}
-          <div className="flex justify-end pt-4">
+          <div className="flex items-center justify-between gap-4 pt-4">
+            <span className="text-xs font-semibold text-slate-500">
+              {hasUnsavedSettingsChanges
+                ? 'توجد تعديلات غير محفوظة — اضغط على «حفظ وتطبيق إعدادات الدفع» لتأكيدها في Firebase Firestore.'
+                : ''}
+            </span>
             <button
               type="submit"
-              className="px-8 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm shadow-md transition-all flex items-center gap-2 cursor-pointer"
+              disabled={isSavingSettings}
+              className="px-8 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm shadow-md transition-all flex items-center gap-2 cursor-pointer disabled:opacity-60"
             >
-              <Save className="w-4 h-4 text-emerald-400" />
-              <span>حفظ وتطبيق إعدادات الدفع</span>
+              {isSavingSettings ? (
+                <>
+                  <RefreshCw className="w-4 h-4 text-emerald-400 animate-spin" />
+                  <span>جاري الحفظ والتأكيد في Firebase...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4 text-emerald-400" />
+                  <span>حفظ وتطبيق إعدادات الدفع</span>
+                </>
+              )}
             </button>
           </div>
 

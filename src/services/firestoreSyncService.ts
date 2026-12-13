@@ -17,7 +17,8 @@ import {
   deleteDoc, 
   query, 
   where,
-  getDoc
+  getDoc,
+  serverTimestamp
 } from 'firebase/firestore';
 import {
   signInWithEmailAndPassword,
@@ -67,6 +68,104 @@ class FirestoreSyncService {
     return this.currentUser;
   }
 
+  private static readonly SECRET_KEYS = new Set([
+    'passwordHash',
+    'passwordSalt',
+    'plainPassword',
+    'password',
+    'adminPin',
+    'clientSecret',
+    'apiKey',
+    'apiSecret',
+    'hostingerPassword',
+    'isAdmin',
+  ]);
+
+  private static readonly ACTIVITY_KEYS = new Set([
+    'id', 'tenantId', 'associationId', 'ownerUid', 'title', 'description',
+    'date', 'category', 'location', 'spentAmount', 'beneficiariesCount',
+    'coverImage', 'galleryImages', 'images', 'videoUrl', 'videoUrls',
+    'videoMetadata', 'financialOperationId', 'isFeatured', 'isActive',
+    '_updatedAt', 'createdAt', 'updatedAt',
+  ]);
+
+  private static readonly TUTORIAL_KEYS = new Set([
+    'id', 'tenantId', 'title', 'description', 'sourceType', 'videoUrl',
+    'coverImage', 'thumbnailUrl', 'originalFilename', 'fileSize', 'duration',
+    'aspectRatio', 'order', 'isActive', 'addedBy', '_updatedAt',
+    'createdAt', 'updatedAt',
+  ]);
+
+  private static readonly SETTING_KEYS = new Set([
+    'id', 'tenantId', 'ownerUid', 'associationName', 'name', 'nameFr', 'nameEn',
+    'tagline', 'description', 'logoUrl', 'coverUrl', 'bannerImageUrl',
+    'primaryColor', 'themeColors', 'ribBank', 'bankName', 'phone', 'whatsapp',
+    'email', 'address', 'city', 'country', 'currency', 'defaultLanguage',
+    'facebookUrl', 'instagramUrl', 'youtubeUrl', 'websiteUrl',
+    'associationDomains', 'legalDocument', 'monthlyFee', 'registrationFee',
+    'annualFee', 'membershipFee', 'campaigns', 'removedIds', 'tutorials',
+    'registrationFields', 'stampUrl', 'signatureUrl', 'presidentName',
+    'cardTemplate', 'cardTitle', 'cardSubtitle', 'cardFooter', 'showQrCode',
+    'showStamp', 'showSignature', 'isCustomized', 'scope', 'lastUpdated',
+    '_updatedAt', 'createdAt', 'updatedAt',
+  ]);
+
+  private static readonly PORTAL_SETTING_KEYS = new Set([
+    'id', 'title', 'subtitle', 'bannerUrl', 'logoUrl', 'platformLogo', 'donationsCover',
+    'visibility', 'texts', 'theme', 'watchVideosColors',
+    'tutorials', 'isCustomized', 'scope',
+    'lastUpdated', 'updatedBy', '_updatedAt', 'createdAt', 'updatedAt',
+  ]);
+
+  private static readonly PLATFORM_IDENTITY_KEYS = new Set([
+    'id', 'platformName', 'platformLogo', 'logo', 'whatsapp',
+    'whatsappNumber', 'associationsWhatsapp', 'hasCustomPin',
+    'updatedBy', '_updatedAt', 'createdAt', 'updatedAt',
+  ]);
+
+  private static readonly CAMPAIGN_KEYS = new Set([
+    'id', 'tenantId', 'associationId', 'associationName', 'ownerUid',
+    'title', 'description', 'targetProject', 'targetAmount', 'collectedAmount',
+    'progressPercentage', 'status', 'coverImage', 'videoUrl',
+    'startDate', 'endDate', 'allowOverfunding', 'isVisibleOnStore',
+    '_updatedAt', 'createdAt', 'updatedAt',
+  ]);
+
+  private stripSecretsDeep(value: any): any {
+    if (Array.isArray(value)) {
+      return value.map((item) => this.stripSecretsDeep(item));
+    }
+    if (value && typeof value === 'object') {
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (FirestoreSyncService.SECRET_KEYS.has(k) || v === undefined) continue;
+        out[k] = this.stripSecretsDeep(v);
+      }
+      return out;
+    }
+    return value;
+  }
+
+  private filterAllowedFields(
+    raw: Record<string, any>,
+    allowedKeys: Set<string>
+  ): Record<string, any> {
+    const clean = this.stripSecretsDeep(raw);
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(clean)) {
+      if (!allowedKeys.has(k)) continue;
+      if (v === undefined || v === null) continue;
+      out[k] = v;
+    }
+    return out;
+  }
+
+  private getVerifiedUid(): string | null {
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified) return null;
+    return user.uid;
+  }
+
   /**
    * Ensures the user document in Firestore contains their role and profile metadata
    */
@@ -74,36 +173,44 @@ class FirestoreSyncService {
     user: User,
     extra?: { displayName?: string; role?: string; tenantId?: string; username?: string }
   ): Promise<void> {
+    if (!user.emailVerified) return;
     try {
       const userRef = doc(db, 'users', user.uid);
       const userSnap = await getDoc(userRef);
       const isSuper = user.email === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified;
-      // Non-bootstrap accounts default strictly to 'member'; server/admin must verify privileged grants
       const resolvedRole = isSuper ? 'admin' : 'member';
       const resolvedName =
-        extra?.displayName || user.displayName || user.email?.split('@')[0] || 'User';
+        (extra?.displayName || user.displayName || user.email?.split('@')[0] || 'User').slice(0, 160);
 
       if (!userSnap.exists()) {
-        await setDoc(userRef, {
+        const createPayload: Record<string, any> = {
           uid: user.uid,
-          email: user.email || '',
+          email: (user.email || '').slice(0, 254),
           displayName: resolvedName,
-          ...(extra?.username ? { username: extra.username } : {}),
-          ...(extra?.tenantId ? { tenantId: extra.tenantId } : {}),
           role: resolvedRole,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        });
-      } else {
-        const updatePayload: Record<string, any> = {
-          updatedAt: new Date().toISOString(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         };
-        if (isSuper && userSnap.data()?.role !== 'admin') {
-          updatePayload.role = 'admin';
+        if (extra?.username) createPayload.username = extra.username.slice(0, 100);
+        if (extra?.tenantId) createPayload.tenantId = extra.tenantId.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128);
+        await setDoc(userRef, createPayload);
+      } else {
+        const existingData = userSnap.data() || {};
+        const updatePayload: Record<string, any> = {
+          uid: existingData.uid || user.uid,
+          email: existingData.email || user.email || '',
+          displayName: (extra?.displayName || existingData.displayName || resolvedName).slice(0, 160),
+          role: isSuper ? 'admin' : existingData.role || 'member',
+          createdAt: existingData.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (extra?.username || existingData.username) {
+          updatePayload.username = String(extra?.username || existingData.username).slice(0, 100);
         }
-        if (extra?.displayName) updatePayload.displayName = extra.displayName;
-        if (extra?.username) updatePayload.username = extra.username;
-        await setDoc(userRef, updatePayload, { merge: true });
+        if (existingData.tenantId) {
+          updatePayload.tenantId = existingData.tenantId;
+        }
+        await setDoc(userRef, updatePayload);
       }
     } catch (e) {
       console.warn('[Firestore] Could not sync user profile record:', e);
@@ -199,44 +306,41 @@ class FirestoreSyncService {
   }
 
   // ==========================================
-  // ACTIVITIES SYNC (WITH DELETION RECONCILIATION)
+  // ACTIVITIES SYNC (SAFE UPSERT — NO BLIND DELETIONS)
   // ==========================================
   public async syncActivitiesToFirestore(tenantId: string, activities: ActivityItem[]): Promise<boolean> {
+    const uid = this.getVerifiedUid();
+    if (!uid) return false;
     try {
-      const cleanTenant = tenantId || 'tenant_nour';
+      const cleanTenant = (tenantId || 'tenant_nour').replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
       const col = collection(db, 'activities');
-      const keepDocIds = new Set<string>();
+      const nowIso = new Date().toISOString();
 
-      for (const act of activities) {
+      for (const act of activities || []) {
         if (!act || !act.id) continue;
-        const docId = `${cleanTenant}_${act.id}`;
-        keepDocIds.add(docId);
+        const docId = `${cleanTenant}_${act.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
         const docRef = doc(col, docId);
-        const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...publicAct } = act as any;
-        const payload = JSON.parse(
-          JSON.stringify({
-            ...publicAct,
-            tenantId: cleanTenant,
-            _updatedAt: new Date().toISOString(),
-          })
-        );
-        await setDoc(docRef, payload, { merge: true });
-      }
+        const existingSnap = await getDoc(docRef).catch(() => null);
+        const existingData = existingSnap?.exists() ? existingSnap.data() : null;
 
-      // Remove any deleted activities for this tenant from Firestore
-      try {
-        const q = query(col, where('tenantId', '==', cleanTenant));
-        const existingSnap = await getDocs(q);
-        const deletions: Promise<void>[] = [];
-        existingSnap.forEach((docSnap) => {
-          if (!keepDocIds.has(docSnap.id)) {
-            deletions.push(deleteDoc(doc(col, docSnap.id)));
-          }
-        });
-        if (deletions.length > 0) {
-          await Promise.all(deletions);
-        }
-      } catch {}
+        const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...publicAct } = act as any;
+        const filtered = this.filterAllowedFields(publicAct, FirestoreSyncService.ACTIVITY_KEYS);
+
+        const payload: Record<string, any> = {
+          ...filtered,
+          id: String(act.id).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160),
+          tenantId: cleanTenant,
+          ownerUid: existingData?.ownerUid || uid,
+          title: String(filtered.title || 'نشاط الجمعية').slice(0, 300),
+          date: String(filtered.date || nowIso.slice(0, 10)).slice(0, 64),
+          isActive: typeof filtered.isActive === 'boolean' ? filtered.isActive : true,
+          _updatedAt: nowIso,
+          createdAt: existingData?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+
+        await setDoc(docRef, payload);
+      }
 
       return true;
     } catch (err) {
@@ -264,9 +368,10 @@ class FirestoreSyncService {
   }
 
   public async deleteActivityFromFirestore(tenantId: string, activityId: string): Promise<void> {
+    if (!this.getVerifiedUid()) return;
     try {
-      const cleanTenant = tenantId || 'tenant_nour';
-      const docRef = doc(db, 'activities', `${cleanTenant}_${activityId}`);
+      const cleanTenant = (tenantId || 'tenant_nour').replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
+      const docRef = doc(db, 'activities', `${cleanTenant}_${activityId}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160));
       await deleteDoc(docRef);
     } catch (err) {
       console.warn('[Firestore] Delete activity notice:', err);
@@ -277,22 +382,38 @@ class FirestoreSyncService {
   // SETTINGS & UI ELEMENTS SYNC
   // ==========================================
   public async saveSettingsToFirestore(tenantId: string, settings: AssociationSettings): Promise<boolean> {
+    const uid = this.getVerifiedUid();
+    if (!uid) return false;
     try {
-      const cleanTenant = tenantId || 'tenant_nour';
+      const cleanTenant = (tenantId || 'tenant_nour').replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
       const docRef = doc(db, 'settings', cleanTenant);
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+
       const cleanRibBank = (settings?.ribBank && String(settings.ribBank).trim()) || '011 780 0000 123456789012 45';
       const cleanBankName = (settings?.bankName && String(settings.bankName).trim()) || 'التجاري وفا بنك / Attijariwafa Bank';
-      const payload = JSON.parse(
-        JSON.stringify({
-          ...settings,
+      const nowIso = new Date().toISOString();
+
+      const filtered = this.filterAllowedFields(
+        {
+          ...(settings as any),
           ribBank: cleanRibBank,
           bankName: cleanBankName,
           associationDomains: normalizeAssociationDomains(settings?.associationDomains),
-          tenantId: cleanTenant,
-          _updatedAt: new Date().toISOString(),
-        })
+        },
+        FirestoreSyncService.SETTING_KEYS
       );
-      await setDoc(docRef, payload, { merge: true });
+
+      const payload: Record<string, any> = {
+        ...filtered,
+        id: cleanTenant,
+        tenantId: cleanTenant,
+        ownerUid: existingData?.ownerUid || uid,
+        _updatedAt: nowIso,
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(docRef, payload);
       return true;
     } catch (err) {
       console.warn('[Firestore] Save settings error:', err);
@@ -322,17 +443,24 @@ class FirestoreSyncService {
   }
 
   public async saveUIElementsToFirestore(tenantId: string, elements: UIElementConfig[]): Promise<boolean> {
+    const uid = this.getVerifiedUid();
+    if (!uid) return false;
     try {
       const cleanTenant = tenantId || 'tenant_nour';
       const docRef = doc(db, 'ui_elements', cleanTenant);
-      const payload = JSON.parse(
-        JSON.stringify({
-          tenantId: cleanTenant,
-          elements: elements || [],
-          _updatedAt: new Date().toISOString(),
-        })
-      );
-      await setDoc(docRef, payload, { merge: true });
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      const nowIso = new Date().toISOString();
+      const cleanElements = JSON.parse(JSON.stringify(this.stripSecretsDeep(elements || [])));
+      await setDoc(docRef, {
+        id: cleanTenant,
+        tenantId: cleanTenant,
+        ownerUid: existingData?.ownerUid || uid,
+        elements: cleanElements,
+        _updatedAt: nowIso,
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       return true;
     } catch (err) {
       console.warn('[Firestore] Save UI elements error:', err);
@@ -341,17 +469,28 @@ class FirestoreSyncService {
   }
 
   // ==========================================
-  // TUTORIALS & VIDEOS SYNC
+  // TUTORIALS & VIDEOS SYNC (SAFE UPSERT — NO BLIND DELETIONS)
   // ==========================================
   public async saveTutorialToFirestore(tutorial: any): Promise<boolean> {
+    if (!this.getVerifiedUid()) return false;
     try {
-      const docId = tutorial.id || `tut_${Date.now()}`;
-      const docRef = doc(db, 'tutorials', String(docId));
+      const docId = String(tutorial.id || `tut_${Date.now()}`).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
+      const docRef = doc(db, 'tutorials', docId);
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      const nowIso = new Date().toISOString();
+
+      const filtered = this.filterAllowedFields(tutorial || {}, FirestoreSyncService.TUTORIAL_KEYS);
       await setDoc(docRef, {
-        ...tutorial,
+        ...filtered,
         id: docId,
-        _updatedAt: new Date().toISOString()
-      }, { merge: true });
+        title: String(filtered.title || 'فيديو تعليمي').slice(0, 300),
+        videoUrl: String(filtered.videoUrl || '').slice(0, 2048),
+        order: typeof filtered.order === 'number' ? filtered.order : 1,
+        _updatedAt: nowIso,
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       return true;
     } catch (err) {
       console.warn('[Firestore] Save tutorial error:', err);
@@ -361,72 +500,79 @@ class FirestoreSyncService {
 
   /**
    * Saves the complete ordered list of tutorials to Firestore.
-   * - When tenantId === 'main_portal_watch_videos', saves exclusively to `portal_settings/main_portal_watch_videos`
-   *   and `settings/main_portal_watch_videos` (isolated for «شاهد شرح بالفيديو كيفية استخدام المنصة»).
-   * - Otherwise, saves to `portal_settings/platform_tutorials`, `settings/platform_tutorials`, and `tutorials`
-   *   collection (isolated for «تعلم كيفية استخدام المنصة»).
+   * NEVER blindly deletes existing tutorial docs (explicit deletions call `deleteTutorialFromFirestore`).
    */
   public async saveAllTutorialsToFirestore(tutorials: any[], lastUpdated?: string, tenantId?: string): Promise<boolean> {
+    if (!this.getVerifiedUid()) return false;
     const isMainPortalWatch = (tenantId || '').trim() === 'main_portal_watch_videos';
     const docKey = isMainPortalWatch ? 'main_portal_watch_videos' : 'platform_tutorials';
     const timestamp = lastUpdated || new Date().toISOString();
     const normalized = (Array.isArray(tutorials) ? tutorials : []).map((t, idx) => ({
-      ...t,
+      ...this.stripSecretsDeep(t || {}),
       order: idx + 1,
       updatedAt: t.updatedAt || timestamp,
     }));
 
-    const payload = {
-      tutorials: normalized,
-      lastUpdated: timestamp,
-      isCustomized: true,
-      scope: docKey,
-      _updatedAt: timestamp,
-    };
-
     let savedMaster = false;
     try {
-      await setDoc(doc(db, 'portal_settings', docKey), payload);
+      const portalRef = doc(db, 'portal_settings', docKey);
+      const existingPortalSnap = await getDoc(portalRef).catch(() => null);
+      const existingCreatedAt = existingPortalSnap?.exists() ? existingPortalSnap.data()?.createdAt : null;
+      await setDoc(portalRef, {
+        id: docKey,
+        tutorials: normalized,
+        lastUpdated: timestamp,
+        isCustomized: true,
+        scope: docKey,
+        _updatedAt: timestamp,
+        createdAt: existingCreatedAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       savedMaster = true;
     } catch (err) {
       console.warn(`[Firestore] portal_settings/${docKey} save notice:`, err);
     }
 
     try {
-      await setDoc(doc(db, 'settings', docKey), payload);
+      const settingsRef = doc(db, 'settings', docKey);
+      const existingSettingsSnap = await getDoc(settingsRef).catch(() => null);
+      const existingCreatedAt = existingSettingsSnap?.exists() ? existingSettingsSnap.data()?.createdAt : null;
+      await setDoc(settingsRef, {
+        id: docKey,
+        tenantId: 'platform',
+        tutorials: normalized,
+        lastUpdated: timestamp,
+        isCustomized: true,
+        scope: docKey,
+        _updatedAt: timestamp,
+        createdAt: existingCreatedAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       savedMaster = true;
     } catch (err) {
       console.warn(`[Firestore] settings/${docKey} save notice:`, err);
     }
 
-    // Only sync the `tutorials` collection for the association tutorials section («تعلم كيفية استخدام المنصة»)
+    // Sync individual documents for association tutorials without blind deletions
     if (!isMainPortalWatch) {
       try {
-        const keepIds = new Set(normalized.map((t) => String(t.id)));
-        await Promise.all(
-          normalized.map((tut) =>
-            setDoc(
-              doc(db, 'tutorials', String(tut.id)),
-              {
-                ...tut,
-                id: String(tut.id),
-                order: tut.order,
-                _updatedAt: timestamp,
-              },
-              { merge: true }
-            )
-          )
-        );
-
-        const existingSnap = await getDocs(collection(db, 'tutorials'));
-        const deletions: Promise<void>[] = [];
-        existingSnap.forEach((docSnap) => {
-          if (!keepIds.has(docSnap.id)) {
-            deletions.push(deleteDoc(doc(db, 'tutorials', docSnap.id)));
-          }
-        });
-        if (deletions.length > 0) {
-          await Promise.all(deletions);
+        for (const tut of normalized) {
+          if (!tut || !tut.id || !tut.videoUrl) continue;
+          const tutId = String(tut.id).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
+          const tutRef = doc(db, 'tutorials', tutId);
+          const existingSnap = await getDoc(tutRef).catch(() => null);
+          const existingCreatedAt = existingSnap?.exists() ? existingSnap.data()?.createdAt : null;
+          const filtered = this.filterAllowedFields(tut, FirestoreSyncService.TUTORIAL_KEYS);
+          await setDoc(tutRef, {
+            ...filtered,
+            id: tutId,
+            title: String(filtered.title || 'فيديو تعليمي').slice(0, 300),
+            videoUrl: String(filtered.videoUrl || '').slice(0, 2048),
+            order: typeof filtered.order === 'number' ? filtered.order : 1,
+            _updatedAt: timestamp,
+            createdAt: existingCreatedAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         }
         savedMaster = true;
       } catch (err) {
@@ -529,50 +675,62 @@ class FirestoreSyncService {
   }
 
   // ==========================================
-  // GENERIC TENANT COLLECTION SYNC HELPER
+  // GENERIC TENANT COLLECTION SAFE UPSERT HELPER (NO BLIND DELETIONS)
   // ==========================================
   private async syncTenantCollectionWithDeletions<T extends { id?: string }>(
     collectionName: string,
     tenantId: string,
     items: T[]
   ): Promise<boolean> {
+    if (!this.getVerifiedUid()) return false;
     try {
+      const uid = this.getVerifiedUid();
+      if (!uid) return false;
       const cleanTenant = tenantId || 'tenant_nour';
       const col = collection(db, collectionName);
-      const keepDocIds = new Set<string>();
       const nowIso = new Date().toISOString();
 
       const writePromises: Promise<void>[] = [];
       for (const item of items || []) {
         if (!item || !item.id) continue;
-        const docId = `${cleanTenant}_${item.id}`;
-        keepDocIds.add(docId);
-        const payload = JSON.parse(
-          JSON.stringify({
-            ...item,
-            tenantId: cleanTenant,
-            _updatedAt: (item as any)._updatedAt || (item as any).updatedAt || nowIso,
-          })
+        const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+        writePromises.push(
+          (async () => {
+            const ref = doc(col, docId);
+            const existingSnap = await getDoc(ref).catch(() => null);
+            const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+            const cleanItem = JSON.parse(JSON.stringify(this.stripSecretsDeep(item)));
+            delete cleanItem.createdAt;
+            delete cleanItem.updatedAt;
+
+            const baseDoc: Record<string, any> = {
+              ...cleanItem,
+              id: String(item.id),
+              tenantId: cleanTenant,
+              ownerUid: existingData?.ownerUid || uid,
+              _updatedAt: (item as any)._updatedAt || (item as any).updatedAt || nowIso,
+              createdAt: existingData?.createdAt || serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+
+            if (collectionName === 'operations') {
+              baseDoc.type = baseDoc.type || 'income';
+              baseDoc.amount = Math.max(0, Number(baseDoc.amount) || 0);
+            } else if (collectionName === 'contributions') {
+              baseDoc.amount = Math.max(0, Number(baseDoc.amount) || 0);
+              baseDoc.status = baseDoc.status || 'completed';
+            } else if (collectionName === 'sub_admins') {
+              baseDoc.fullName = String(baseDoc.fullName || 'مسؤول مساعد');
+              baseDoc.permissions = baseDoc.permissions || {};
+            }
+
+            await setDoc(ref, baseDoc);
+          })()
         );
-        writePromises.push(setDoc(doc(col, docId), payload, { merge: true }));
       }
       if (writePromises.length > 0) {
         await Promise.all(writePromises);
       }
-
-      try {
-        const q = query(col, where('tenantId', '==', cleanTenant));
-        const existingSnap = await getDocs(q);
-        const deletions: Promise<void>[] = [];
-        existingSnap.forEach((docSnap) => {
-          if (!keepDocIds.has(docSnap.id)) {
-            deletions.push(deleteDoc(doc(col, docSnap.id)));
-          }
-        });
-        if (deletions.length > 0) {
-          await Promise.all(deletions);
-        }
-      } catch {}
 
       return true;
     } catch (err) {
@@ -585,17 +743,27 @@ class FirestoreSyncService {
   // FINANCIAL OPERATIONS SYNC
   // ==========================================
   public async saveOperationToFirestore(tenantId: string, operation: FinancialOperation): Promise<boolean> {
+    const uid = this.getVerifiedUid();
+    if (!uid) return false;
     try {
       const cleanTenant = tenantId || 'tenant_nour';
-      const docRef = doc(db, 'operations', `${cleanTenant}_${operation.id}`);
-      const payload = JSON.parse(
-        JSON.stringify({
-          ...operation,
-          tenantId: cleanTenant,
-          _updatedAt: new Date().toISOString(),
-        })
-      );
-      await setDoc(docRef, payload, { merge: true });
+      const docRef = doc(db, 'operations', `${cleanTenant}_${operation.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_'));
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      const cleanOp = JSON.parse(JSON.stringify(this.stripSecretsDeep(operation)));
+      delete cleanOp.createdAt;
+      delete cleanOp.updatedAt;
+      await setDoc(docRef, {
+        ...cleanOp,
+        id: String(operation.id),
+        tenantId: cleanTenant,
+        ownerUid: existingData?.ownerUid || uid,
+        type: cleanOp.type || 'income',
+        amount: Math.max(0, Number(cleanOp.amount) || 0),
+        _updatedAt: new Date().toISOString(),
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       return true;
     } catch (err) {
       console.warn('[Firestore] Save operation error:', err);
@@ -642,6 +810,8 @@ class FirestoreSyncService {
     removedIds: string[] = []
   ): Promise<boolean> {
     try {
+      const uid = this.getVerifiedUid();
+      if (!uid) return false;
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const col = collection(db, collectionName);
       const nowIso = new Date().toISOString();
@@ -651,15 +821,37 @@ class FirestoreSyncService {
       for (const item of items || []) {
         if (!item || !item.id || removedSet.has(item.id)) continue;
         const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-        const payload = JSON.parse(
-          JSON.stringify({
-            ...item,
-            tenantId: cleanTenant,
-            associationId: (item as any).associationId || cleanTenant,
-            _updatedAt: (item as any)._updatedAt || (item as any).updatedAt || nowIso,
-          })
+        writePromises.push(
+          (async () => {
+            const ref = doc(col, docId);
+            const existingSnap = await getDoc(ref).catch(() => null);
+            const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+            const cleanItem = JSON.parse(JSON.stringify(this.stripSecretsDeep(item)));
+            delete cleanItem.createdAt;
+            delete cleanItem.updatedAt;
+
+            const baseDoc: Record<string, any> = {
+              ...cleanItem,
+              id: String(item.id),
+              tenantId: cleanTenant,
+              associationId: (item as any).associationId || cleanTenant,
+              ownerUid: existingData?.ownerUid || uid,
+              _updatedAt: (item as any)._updatedAt || (item as any).updatedAt || nowIso,
+              createdAt: existingData?.createdAt || serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+
+            if (collectionName === 'members') {
+              baseDoc.fullName = String(baseDoc.fullName || 'منخرط');
+              baseDoc.status = baseDoc.status || 'active';
+            } else if (collectionName === 'board_members') {
+              baseDoc.fullName = String(baseDoc.fullName || 'عضو مكتب');
+              baseDoc.position = String(baseDoc.position || baseDoc.role || 'عضو المكتب المسير');
+            }
+
+            await setDoc(ref, baseDoc);
+          })()
         );
-        writePromises.push(setDoc(doc(col, docId), payload, { merge: true }));
       }
       if (writePromises.length > 0) {
         await Promise.all(writePromises);
@@ -783,33 +975,49 @@ class FirestoreSyncService {
     campaigns: DonationCampaign[],
     removedCampaignIds: string[] = []
   ): Promise<boolean> {
+    const uid = this.getVerifiedUid();
+    if (!uid) return false;
     try {
-      const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
+      const cleanTenant = (!tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId).replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
       const col = collection(db, 'campaigns');
       const nowIso = new Date().toISOString();
       const removedSet = new Set<string>(removedCampaignIds || []);
 
       for (const camp of campaigns || []) {
         if (!camp || !camp.id || removedSet.has(camp.id)) continue;
-        const docId = `${cleanTenant}_${camp.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-        const payload = JSON.parse(
-          JSON.stringify({
-            ...camp,
-            coverImage: camp.coverImage ? String(camp.coverImage).trim() : '',
-            videoUrl: camp.videoUrl ? String(camp.videoUrl).trim() : '',
-            tenantId: cleanTenant,
-            associationId: cleanTenant,
-            updatedAt: camp.updatedAt || camp.createdAt || nowIso,
-            _updatedAt: nowIso,
-          })
-        );
-        await setDoc(doc(col, docId), payload, { merge: true });
+        const docId = `${cleanTenant}_${camp.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
+        const docRef = doc(col, docId);
+        const existingSnap = await getDoc(docRef).catch(() => null);
+        const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+
+        const filtered = this.filterAllowedFields(camp as any, FirestoreSyncService.CAMPAIGN_KEYS);
+        const validStatus = ['active', 'completed', 'paused'].includes(String(filtered.status))
+          ? filtered.status
+          : 'active';
+
+        const payload: Record<string, any> = {
+          ...filtered,
+          id: String(camp.id).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160),
+          tenantId: cleanTenant,
+          associationId: cleanTenant,
+          ownerUid: existingData?.ownerUid || uid,
+          title: String(filtered.title || 'حملة تبرع').slice(0, 300),
+          targetAmount: Math.max(0, Number(filtered.targetAmount) || 0),
+          collectedAmount: Math.max(0, Number(filtered.collectedAmount) || 0),
+          status: validStatus,
+          coverImage: camp.coverImage ? String(camp.coverImage).trim().slice(0, 2048) : '',
+          videoUrl: camp.videoUrl ? String(camp.videoUrl).trim().slice(0, 2048) : '',
+          _updatedAt: nowIso,
+          createdAt: existingData?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(docRef, payload);
       }
 
       if (removedSet.size > 0) {
         const delPromises: Promise<void>[] = [];
         for (const remId of removedSet) {
-          const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+          const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
           delPromises.push(deleteDoc(doc(col, docId)).catch(() => {}));
         }
         await Promise.all(delPromises);
@@ -821,7 +1029,7 @@ class FirestoreSyncService {
             (campaigns || [])
               .filter((c) => c && c.id && !removedSet.has(c.id))
               .map((c) => ({
-                ...c,
+                ...this.stripSecretsDeep(c),
                 coverImage: c.coverImage ? String(c.coverImage).trim() : '',
                 videoUrl: c.videoUrl ? String(c.videoUrl).trim() : '',
                 tenantId: cleanTenant,
@@ -830,18 +1038,23 @@ class FirestoreSyncService {
               }))
           )
         );
-        await setDoc(
-          doc(db, 'settings', `${cleanTenant}_campaigns_bundle`),
-          {
-            tenantId: cleanTenant,
-            campaigns: sanitizedList,
-            ...(removedSet.size > 0 ? { removedIds: Array.from(removedSet) } : {}),
-            lastUpdated: nowIso,
-            _updatedAt: nowIso,
-          },
-          { merge: true }
-        );
-      } catch {}
+        const bundleRef = doc(db, 'settings', `${cleanTenant}_campaigns_bundle`);
+        const existingBundleSnap = await getDoc(bundleRef).catch(() => null);
+        const existingBundleData = existingBundleSnap?.exists() ? existingBundleSnap.data() : null;
+        await setDoc(bundleRef, {
+          id: `${cleanTenant}_campaigns_bundle`,
+          tenantId: cleanTenant,
+          ownerUid: existingBundleData?.ownerUid || uid,
+          campaigns: sanitizedList,
+          ...(removedSet.size > 0 ? { removedIds: Array.from(removedSet) } : {}),
+          lastUpdated: nowIso,
+          _updatedAt: nowIso,
+          createdAt: existingBundleData?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (bundleErr) {
+        console.warn('[Firestore] Campaigns bundle sync notice:', bundleErr);
+      }
 
       return true;
     } catch (err) {
@@ -984,21 +1197,31 @@ class FirestoreSyncService {
     tenantId: string,
     contribution: MemberContribution
   ): Promise<boolean> {
+    const uid = this.getVerifiedUid();
+    if (!uid) return false;
     try {
       if (!contribution || !contribution.id) return false;
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const nowIso = contribution.updatedAt || contribution._updatedAt || new Date().toISOString();
       const docId = `${cleanTenant}_${contribution.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-      const payload = JSON.parse(
-        JSON.stringify({
-          ...contribution,
-          tenantId: cleanTenant,
-          associationId: cleanTenant,
-          updatedAt: nowIso,
-          _updatedAt: nowIso,
-        })
-      );
-      await setDoc(doc(db, 'contributions', docId), payload, { merge: true });
+      const docRef = doc(db, 'contributions', docId);
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      const cleanContrib = JSON.parse(JSON.stringify(this.stripSecretsDeep(contribution)));
+      delete cleanContrib.createdAt;
+      delete cleanContrib.updatedAt;
+      await setDoc(docRef, {
+        ...cleanContrib,
+        id: String(contribution.id),
+        tenantId: cleanTenant,
+        associationId: cleanTenant,
+        ownerUid: existingData?.ownerUid || uid,
+        amount: Math.max(0, Number(cleanContrib.amount) || 0),
+        status: cleanContrib.status || 'completed',
+        _updatedAt: nowIso,
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       return true;
     } catch (err) {
       console.warn('[Firestore] Save single contribution error:', err);
@@ -1027,17 +1250,23 @@ class FirestoreSyncService {
   }
 
   public async saveMemberCardSettingsToFirestore(tenantId: string, cardSettings: any): Promise<boolean> {
+    const uid = this.getVerifiedUid();
+    if (!uid) return false;
     try {
-      const cleanTenant = tenantId || 'tenant_nour';
+      const cleanTenant = (tenantId || 'tenant_nour').replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
       const docRef = doc(db, 'settings', `${cleanTenant}_member_card`);
-      const payload = JSON.parse(
-        JSON.stringify({
-          ...cardSettings,
-          tenantId: cleanTenant,
-          _updatedAt: new Date().toISOString(),
-        })
-      );
-      await setDoc(docRef, payload, { merge: true });
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      const filtered = this.filterAllowedFields(cardSettings || {}, FirestoreSyncService.SETTING_KEYS);
+      await setDoc(docRef, {
+        ...filtered,
+        id: `${cleanTenant}_member_card`,
+        tenantId: cleanTenant,
+        ownerUid: existingData?.ownerUid || uid,
+        _updatedAt: new Date().toISOString(),
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       return true;
     } catch (err) {
       console.warn('[Firestore] Save member card settings error:', err);
@@ -1065,15 +1294,21 @@ class FirestoreSyncService {
   // PORTAL & PLATFORM IDENTITY SYNC
   // ==========================================
   public async savePortalSettingsToFirestore(portalSettings: any): Promise<boolean> {
+    if (!this.getVerifiedUid()) return false;
     try {
       const docRef = doc(db, 'portal_settings', 'main');
-      const payload = JSON.parse(
-        JSON.stringify({
-          ...portalSettings,
-          _updatedAt: new Date().toISOString(),
-        })
-      );
-      await setDoc(docRef, payload, { merge: true });
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      const nowIso = new Date().toISOString();
+      const filtered = this.filterAllowedFields(portalSettings || {}, FirestoreSyncService.PORTAL_SETTING_KEYS);
+      await setDoc(docRef, {
+        ...filtered,
+        id: 'main',
+        lastUpdated: filtered.lastUpdated || nowIso,
+        _updatedAt: nowIso,
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       return true;
     } catch (err) {
       console.warn('[Firestore] Save portal settings error:', err);
@@ -1093,15 +1328,21 @@ class FirestoreSyncService {
   }
 
   public async savePlatformIdentityToFirestore(identity: any): Promise<boolean> {
+    if (!this.getVerifiedUid()) return false;
     try {
       const docRef = doc(db, 'platform_identity', 'main');
-      const payload = JSON.parse(
-        JSON.stringify({
-          ...identity,
-          _updatedAt: new Date().toISOString(),
-        })
-      );
-      await setDoc(docRef, payload, { merge: true });
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      const nowIso = new Date().toISOString();
+      const filtered = this.filterAllowedFields(identity || {}, FirestoreSyncService.PLATFORM_IDENTITY_KEYS);
+      await setDoc(docRef, {
+        ...filtered,
+        id: 'main',
+        platformName: String(filtered.platformName || existingData?.platformName || 'SYOMAX').slice(0, 200),
+        _updatedAt: nowIso,
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       return true;
     } catch (err) {
       console.warn('[Firestore] Save platform identity error:', err);
@@ -1125,31 +1366,37 @@ class FirestoreSyncService {
     fields: any[],
     isGlobal: boolean = false
   ): Promise<boolean> {
+    const uid = this.getVerifiedUid();
+    if (!uid) return false;
     try {
-      const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
+      const cleanTenant = (!tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId).replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
       const sanitizedFields = JSON.parse(JSON.stringify(Array.isArray(fields) ? fields : []));
       const updatedAt = new Date().toISOString();
       const docRef = doc(db, 'settings', `${cleanTenant}_registration_fields`);
-      await setDoc(
-        docRef,
-        {
-          tenantId: cleanTenant,
-          registrationFields: sanitizedFields,
-          _updatedAt: updatedAt,
-        },
-        { merge: true }
-      );
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      await setDoc(docRef, {
+        id: `${cleanTenant}_registration_fields`,
+        tenantId: cleanTenant,
+        ownerUid: existingData?.ownerUid || uid,
+        registrationFields: sanitizedFields,
+        _updatedAt: updatedAt,
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       if (isGlobal) {
         const globalRef = doc(db, 'settings', 'global_registration_fields');
-        await setDoc(
-          globalRef,
-          {
-            tenantId: 'global',
-            registrationFields: sanitizedFields,
-            _updatedAt: updatedAt,
-          },
-          { merge: true }
-        );
+        const globalSnap = await getDoc(globalRef).catch(() => null);
+        const globalData = globalSnap?.exists() ? globalSnap.data() : null;
+        await setDoc(globalRef, {
+          id: 'global_registration_fields',
+          tenantId: 'global',
+          ownerUid: globalData?.ownerUid || uid,
+          registrationFields: sanitizedFields,
+          _updatedAt: updatedAt,
+          createdAt: globalData?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       }
       return true;
     } catch (err) {

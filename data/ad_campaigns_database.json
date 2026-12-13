@@ -8,12 +8,12 @@
     "tenantCity": "الدار البيضاء",
     "tenantCountry": "المغرب",
     "priorityOrder": 1,
-    "startDate": "2026-11-18T15:50:23.317Z",
-    "endDate": "2026-12-20T15:50:23.317Z",
+    "startDate": "2026-12-07T11:08:08.359Z",
+    "endDate": "2027-01-08T11:08:08.359Z",
     "title": "حملة ترويجية للمشاريع التنموية الكبرى",
     "notes": "حملة إعلانية مميزة لتصدر مشاريع التنمية في الصفحة الأولى",
     "enabled": true,
-    "createdAt": "2026-11-18T15:50:23.317Z",
+    "createdAt": "2026-12-07T11:08:08.359Z",
     "createdBy": "Super Admin"
   },
   {
@@ -25,12 +25,12 @@
     "tenantCity": "مراكش",
     "tenantCountry": "المغرب",
     "priorityOrder": 2,
-    "startDate": "2026-11-19T15:50:23.317Z",
-    "endDate": "2026-12-04T15:50:23.317Z",
+    "startDate": "2026-12-08T11:08:08.359Z",
+    "endDate": "2026-12-23T11:08:08.359Z",
     "title": "رعاية ودعم المبادرات التعليمية واليتامى",
     "notes": "ترتيب متقدم ضمن قائمة الجمعيات الأكثر نشاطاً",
     "enabled": true,
-    "createdAt": "2026-11-19T15:50:23.317Z",
+    "createdAt": "2026-12-08T11:08:08.359Z",
     "createdBy": "Super Admin"
   }
 ]

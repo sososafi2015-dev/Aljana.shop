@@ -33,7 +33,13 @@ import { applyRealtimePlatformIdentity } from '../api/platformIdentityApi';
 import { applyRealtimePortalSettings } from '../portalSettingsStorage';
 import { applyRealtimeTenants } from '../tenantStorage';
 import { applyRealtimeAdCampaigns } from '../adCampaignStorage';
-import { applyRealtimeTenantPayments } from '../paymentStorage';
+import { applyRealtimeAdPromotionConfig } from '../adPromotionConfigStorage';
+import {
+  applyRealtimeTenantPayments,
+  applyRealtimePlatformPaymentSettings,
+} from '../paymentStorage';
+import { applyRealtimePlatformSupportSettings } from '../platformSupportStorage';
+import { applyRealtimeSetupServiceConfig } from '../setupServiceStorage';
 import {
   getDeletedActivityIds,
   getDeletedCampaignIds,
@@ -185,6 +191,62 @@ export function subscribePlatformRealtime(): Unsubscribe {
         applyRealtimeAdCampaigns(list);
       },
       (error) => reportListenerError(error, 'ad_campaigns')
+    )
+  );
+
+  // 4b. Ad Promotion Section Central Config (price, titles, copy, button labels)
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'platform_ad_promotion', 'config'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        if (!shouldEmit('platform_ad_promotion', data)) return;
+        applyRealtimeAdPromotionConfig(data);
+      },
+      (error) => reportListenerError(error, 'platform_ad_promotion/config')
+    )
+  );
+
+  // 4c. Central Platform Payment Settings (Bank Account, Cash Plus, Fees)
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'platform_payment_settings', 'main'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        if (!shouldEmit('platform_payment_settings', data)) return;
+        applyRealtimePlatformPaymentSettings(data);
+      },
+      (error) => reportListenerError(error, 'platform_payment_settings/main')
+    )
+  );
+
+  // 4d. Central Platform Support Settings (Bank Account, Cash Plus, QR, Custom Methods)
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'platform_support_settings', 'main'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        if (!shouldEmit('platform_support_settings', data)) return;
+        applyRealtimePlatformSupportSettings(data);
+      },
+      (error) => reportListenerError(error, 'platform_support_settings/main')
+    )
+  );
+
+  // 4e. Assisted Platform Setup Service Config (Default 100 MAD pricing & section texts)
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'platform_setup_service', 'config'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        if (!shouldEmit('platform_setup_service', data)) return;
+        applyRealtimeSetupServiceConfig(data);
+      },
+      (error) => reportListenerError(error, 'platform_setup_service/config')
     )
   );
 

@@ -28,16 +28,26 @@ interface SetLanguageOptions {
   manual?: boolean;
 }
 
+export interface LanguageScopeConfig {
+  defaultLanguage?: Language;
+  country?: string;
+  isAutoLanguage?: boolean;
+  enforceAssociationLanguage?: boolean;
+}
+
 interface LanguageContextValue {
   lang: Language;
   language: Language;
   dir: 'rtl' | 'ltr';
   isRtl: boolean;
   isManualOverride: boolean;
+  scopeId: string;
   detectedCountryCode: string | null;
   setLang: (newLang: Language, options?: SetLanguageOptions) => void;
   resetToAutoLanguage: () => void;
-  applyAssociationDefaultLanguageIfAuto: (assocLang?: Language, countryHint?: string) => void;
+  applyAssociationDefaultLanguageIfAuto: (assocLang?: Language, countryHint?: string, scopeOverride?: string) => void;
+  setLanguageScope: (scopeId: string, config?: LanguageScopeConfig) => void;
+  clearScopeOverride: (targetScope?: string) => void;
   t: (typeof translations)['ar'];
   tr: (arText: string, vars?: Record<string, string | number>) => string;
   formatDate: (dateInput?: string | Date | null, options?: Intl.DateTimeFormatOptions) => string;
@@ -45,10 +55,18 @@ interface LanguageContextValue {
 
 const LanguageContext = createContext<LanguageContextValue | undefined>(undefined);
 
-function getSavedManualLanguage(): Language | null {
+export function getScopedLanguageOverrideKey(scopeId?: string | null): string {
+  const clean = (scopeId || '').trim();
+  if (!clean || clean === 'portal') {
+    return USER_LANGUAGE_OVERRIDE_KEY;
+  }
+  return `${USER_LANGUAGE_OVERRIDE_KEY}_${clean}`;
+}
+
+function getSavedManualLanguage(scopeId: string = 'portal'): Language | null {
   try {
     if (typeof window === 'undefined') return null;
-    const saved = localStorage.getItem(USER_LANGUAGE_OVERRIDE_KEY);
+    const saved = localStorage.getItem(getScopedLanguageOverrideKey(scopeId));
     if (saved && isSupportedLanguage(saved.trim().toLowerCase())) {
       return saved.trim().toLowerCase() as Language;
     }
@@ -56,56 +74,123 @@ function getSavedManualLanguage(): Language | null {
   return null;
 }
 
-function getInitialAssociationLanguageFromUrl(): Language | null {
+function getInitialAssociationContextFromUrl(): {
+  scopeId: string;
+  lang: Language | null;
+  country?: string;
+  isAutoLanguage?: boolean;
+} {
   try {
-    if (typeof window === 'undefined') return null;
+    if (typeof window === 'undefined') {
+      return { scopeId: 'portal', lang: null };
+    }
     const tenantId = resolveTenantIdFromUrl();
-    if (!tenantId || tenantId === 'portal') return null;
+    if (!tenantId || tenantId === 'portal') {
+      return { scopeId: 'portal', lang: null };
+    }
     const params = new URLSearchParams(window.location.search);
     const tab = params.get('tab');
     const tenants = getAllTenants();
     const tenant = tenants.find((t) => t.id === tenantId || t.slug === tenantId);
-    if (!tenant) return null;
+    if (!tenant) {
+      return { scopeId: 'portal', lang: null };
+    }
 
-    // Apply association's country language automatically if entering admin or activation screen on direct link
     const isAdminOrActivation =
       tab === 'admin' ||
       tenant.status === 'pending_subscription' ||
       tenant.status === 'pending_activation';
 
     if (isAdminOrActivation) {
-      if (tenant.defaultLanguage && isSupportedLanguage(tenant.defaultLanguage)) {
-        return tenant.defaultLanguage;
-      }
-      if (tenant.country) {
-        return getDefaultLanguageForCountry(tenant.country);
-      }
+      const countryLang = tenant.country ? getDefaultLanguageForCountry(tenant.country) : undefined;
+      const candidateLang =
+        tenant.defaultLanguage && isSupportedLanguage(tenant.defaultLanguage)
+          ? tenant.defaultLanguage
+          : countryLang;
+      const resolvedLang =
+        tenant.isAutoLanguage === false && candidateLang
+          ? candidateLang
+          : tenant.isAutoLanguage === true && countryLang
+            ? countryLang
+            : candidateLang && !(candidateLang === 'ar' && countryLang && countryLang !== 'ar')
+              ? candidateLang
+              : countryLang || null;
+      return {
+        scopeId: tenant.id,
+        lang: resolvedLang,
+        country: tenant.country,
+        isAutoLanguage: tenant.isAutoLanguage,
+      };
     }
   } catch {}
-  return null;
+  return { scopeId: 'portal', lang: null };
 }
 
-function computeInitialLanguage(): { lang: Language; isManual: boolean } {
-  const manual = getSavedManualLanguage();
-  if (manual) {
-    return { lang: manual, isManual: true };
+function computeInitialLanguage(): {
+  scopeId: string;
+  lang: Language;
+  isManual: boolean;
+  assocConfig: LanguageScopeConfig | null;
+} {
+  const initialCtx = getInitialAssociationContextFromUrl();
+  if (initialCtx.scopeId !== 'portal') {
+    const scopedManual = getSavedManualLanguage(initialCtx.scopeId);
+    if (scopedManual) {
+      return {
+        scopeId: initialCtx.scopeId,
+        lang: scopedManual,
+        isManual: true,
+        assocConfig: {
+          defaultLanguage: initialCtx.lang || undefined,
+          country: initialCtx.country,
+          isAutoLanguage: initialCtx.isAutoLanguage,
+          enforceAssociationLanguage: true,
+        },
+      };
+    }
+    if (initialCtx.lang) {
+      return {
+        scopeId: initialCtx.scopeId,
+        lang: initialCtx.lang,
+        isManual: initialCtx.isAutoLanguage === false,
+        assocConfig: {
+          defaultLanguage: initialCtx.lang,
+          country: initialCtx.country,
+          isAutoLanguage: initialCtx.isAutoLanguage,
+          enforceAssociationLanguage: true,
+        },
+      };
+    }
   }
-  const assocInitial = getInitialAssociationLanguageFromUrl();
-  if (assocInitial) {
-    return { lang: assocInitial, isManual: false };
+
+  const portalManual = getSavedManualLanguage('portal');
+  if (portalManual) {
+    return {
+      scopeId: 'portal',
+      lang: portalManual,
+      isManual: true,
+      assocConfig: null,
+    };
   }
-  return { lang: detectAutoVisitorLanguage(), isManual: false };
+  return {
+    scopeId: 'portal',
+    lang: detectAutoVisitorLanguage(),
+    isManual: false,
+    assocConfig: null,
+  };
 }
 
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialState = useMemo(() => computeInitialLanguage(), []);
+  const [scopeId, setScopeId] = useState<string>(initialState.scopeId);
   const [lang, setLangState] = useState<Language>(initialState.lang);
   const [isManualOverride, setIsManualOverride] = useState<boolean>(initialState.isManual);
   const [detectedCountryCode, setDetectedCountryCode] = useState<string | null>(null);
 
-  // Sync ref prevents async /api/geo/detect from ever overriding a manual user choice
+  const scopeRef = useRef<string>(initialState.scopeId);
+  const assocConfigRef = useRef<LanguageScopeConfig | null>(initialState.assocConfig);
   const manualOverrideRef = useRef<boolean>(initialState.isManual);
-  const assocExplicitAppliedRef = useRef<boolean>(Boolean(getInitialAssociationLanguageFromUrl()));
+  const assocExplicitAppliedRef = useRef<boolean>(initialState.scopeId !== 'portal');
 
   // Sync HTML document dir, lang, title, and font attributes whenever language changes
   useEffect(() => {
@@ -125,13 +210,14 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           document.body.style.fontFamily = "'Plus Jakarta Sans', 'Cairo', sans-serif";
         }
       }
-      document.title = translatePhrase('SYOMAX • منصة العمل الجمعوي', lang);
     }
   }, [lang]);
 
-  // Refine visitor language from backend Geo-IP headers on first visit ONLY when no manual override exists
+  // Refine visitor language from backend Geo-IP headers on first visit ONLY when on portal & no manual override exists
   useEffect(() => {
-    if (manualOverrideRef.current || getSavedManualLanguage()) return;
+    if (scopeRef.current !== 'portal' || manualOverrideRef.current || getSavedManualLanguage('portal')) {
+      return;
+    }
     let cancelled = false;
 
     const detectFromServer = async () => {
@@ -151,8 +237,9 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         } catch {}
 
         if (
+          scopeRef.current !== 'portal' ||
           manualOverrideRef.current ||
-          getSavedManualLanguage() ||
+          getSavedManualLanguage('portal') ||
           assocExplicitAppliedRef.current
         ) {
           return;
@@ -182,15 +269,29 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, []);
 
-  // Sync across open tabs/windows when user switches language
+  // Sync across open tabs/windows when user switches language in the active scope
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === USER_LANGUAGE_OVERRIDE_KEY) {
-        const saved = getSavedManualLanguage();
+      const activeKey = getScopedLanguageOverrideKey(scopeRef.current);
+      if (e.key === activeKey) {
+        const saved = getSavedManualLanguage(scopeRef.current);
         if (saved) {
           manualOverrideRef.current = true;
           setIsManualOverride(true);
           setLangState(saved);
+        } else if (scopeRef.current !== 'portal' && assocConfigRef.current?.enforceAssociationLanguage) {
+          const cfg = assocConfigRef.current;
+          const autoLang = cfg.country ? getDefaultLanguageForCountry(cfg.country) : 'ar';
+          const nextLang =
+            cfg.isAutoLanguage === false && cfg.defaultLanguage && isSupportedLanguage(cfg.defaultLanguage)
+              ? cfg.defaultLanguage
+              : cfg.defaultLanguage && isSupportedLanguage(cfg.defaultLanguage) && !(cfg.defaultLanguage === 'ar' && autoLang !== 'ar')
+                ? cfg.defaultLanguage
+                : autoLang;
+          const isExplicit = cfg.isAutoLanguage === false;
+          manualOverrideRef.current = isExplicit;
+          setIsManualOverride(isExplicit);
+          setLangState(nextLang);
         } else {
           manualOverrideRef.current = false;
           setIsManualOverride(false);
@@ -210,22 +311,52 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setIsManualOverride(true);
       try {
         if (typeof window !== 'undefined') {
-          localStorage.setItem(USER_LANGUAGE_OVERRIDE_KEY, newLang);
+          localStorage.setItem(getScopedLanguageOverrideKey(scopeRef.current), newLang);
         }
       } catch {}
     }
     setLangState(newLang);
   }, []);
 
+  const clearScopeOverride = useCallback((targetScope?: string) => {
+    const resolvedTarget = (targetScope || scopeRef.current || 'portal').trim() || 'portal';
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem(getScopedLanguageOverrideKey(resolvedTarget));
+      }
+    } catch {}
+    if (resolvedTarget === scopeRef.current) {
+      manualOverrideRef.current = false;
+      setIsManualOverride(false);
+    }
+  }, []);
+
   const resetToAutoLanguage = useCallback(() => {
+    const activeScope = scopeRef.current || 'portal';
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem(getScopedLanguageOverrideKey(activeScope));
+      }
+    } catch {}
+
+    if (activeScope !== 'portal' && assocConfigRef.current?.enforceAssociationLanguage) {
+      const cfg = assocConfigRef.current;
+      const countryLang = cfg.country ? getDefaultLanguageForCountry(cfg.country) : 'ar';
+      const targetLang =
+        cfg.isAutoLanguage === false && cfg.defaultLanguage && isSupportedLanguage(cfg.defaultLanguage)
+          ? cfg.defaultLanguage
+          : countryLang;
+      const isExplicit = cfg.isAutoLanguage === false;
+      manualOverrideRef.current = isExplicit;
+      assocExplicitAppliedRef.current = true;
+      setIsManualOverride(isExplicit);
+      setLangState(targetLang);
+      return;
+    }
+
     manualOverrideRef.current = false;
     assocExplicitAppliedRef.current = false;
     setIsManualOverride(false);
-    try {
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem(USER_LANGUAGE_OVERRIDE_KEY);
-      }
-    } catch {}
     const detected = detectAutoVisitorLanguage(
       detectedCountryCode,
       detectedCountryCode ? 'header:cached' : null
@@ -233,17 +364,82 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setLangState(detected);
   }, [detectedCountryCode]);
 
-  const applyAssociationDefaultLanguageIfAuto = useCallback(
-    (assocLang?: Language, countryHint?: string) => {
-      if (manualOverrideRef.current || getSavedManualLanguage()) {
+  const setLanguageScope = useCallback(
+    (nextScopeId: string, config?: LanguageScopeConfig) => {
+      const cleanScope = (nextScopeId || 'portal').trim() || 'portal';
+      scopeRef.current = cleanScope;
+      assocConfigRef.current = config || null;
+      setScopeId(cleanScope);
+
+      if (cleanScope !== 'portal' && config?.enforceAssociationLanguage) {
+        const scopedManual = getSavedManualLanguage(cleanScope);
+        if (scopedManual) {
+          manualOverrideRef.current = true;
+          assocExplicitAppliedRef.current = true;
+          setIsManualOverride(true);
+          setLangState(scopedManual);
+          return;
+        }
+
+        const countryAuto = config.country ? getDefaultLanguageForCountry(config.country) : undefined;
+        const candidateDefault =
+          config.defaultLanguage && isSupportedLanguage(config.defaultLanguage)
+            ? config.defaultLanguage
+            : undefined;
+        let targetLang: Language = 'ar';
+        if (config.isAutoLanguage === false && candidateDefault) {
+          targetLang = candidateDefault;
+        } else if (config.isAutoLanguage === true && countryAuto) {
+          targetLang = countryAuto;
+        } else if (candidateDefault && !(candidateDefault === 'ar' && countryAuto && countryAuto !== 'ar')) {
+          targetLang = candidateDefault;
+        } else if (countryAuto) {
+          targetLang = countryAuto;
+        }
+
+        const isExplicit = config.isAutoLanguage === false;
+        manualOverrideRef.current = isExplicit;
+        assocExplicitAppliedRef.current = true;
+        setIsManualOverride(isExplicit);
+        setLangState(targetLang);
         return;
       }
+
+      // Portal / public visitor mode
+      assocExplicitAppliedRef.current = false;
+      const portalManual = getSavedManualLanguage('portal');
+      if (portalManual) {
+        manualOverrideRef.current = true;
+        setIsManualOverride(true);
+        setLangState(portalManual);
+        return;
+      }
+
+      manualOverrideRef.current = false;
+      setIsManualOverride(false);
+      const detected = detectAutoVisitorLanguage(
+        detectedCountryCode,
+        detectedCountryCode ? 'header:cached' : null
+      );
+      setLangState(detected);
+    },
+    [detectedCountryCode]
+  );
+
+  const applyAssociationDefaultLanguageIfAuto = useCallback(
+    (assocLang?: Language, countryHint?: string, scopeOverride?: string) => {
+      const activeScope = (scopeOverride || scopeRef.current || 'portal').trim() || 'portal';
+      if (activeScope !== 'portal' && getSavedManualLanguage(activeScope)) {
+        return;
+      }
+      if (activeScope === 'portal' && (manualOverrideRef.current || getSavedManualLanguage('portal'))) {
+        return;
+      }
+      const countryLang = countryHint ? getDefaultLanguageForCountry(countryHint) : undefined;
       const targetLang =
-        assocLang && isSupportedLanguage(assocLang)
+        assocLang && isSupportedLanguage(assocLang) && !(assocLang === 'ar' && countryLang && countryLang !== 'ar')
           ? assocLang
-          : countryHint
-            ? getDefaultLanguageForCountry(countryHint)
-            : null;
+          : countryLang || null;
 
       if (targetLang) {
         assocExplicitAppliedRef.current = true;
@@ -277,10 +473,13 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       dir,
       isRtl,
       isManualOverride,
+      scopeId,
       detectedCountryCode,
       setLang,
       resetToAutoLanguage,
       applyAssociationDefaultLanguageIfAuto,
+      setLanguageScope,
+      clearScopeOverride,
       t,
       tr,
       formatDate,
@@ -290,10 +489,13 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       dir,
       isRtl,
       isManualOverride,
+      scopeId,
       detectedCountryCode,
       setLang,
       resetToAutoLanguage,
       applyAssociationDefaultLanguageIfAuto,
+      setLanguageScope,
+      clearScopeOverride,
       t,
       tr,
       formatDate,
@@ -308,17 +510,20 @@ export function useLanguage(): LanguageContextValue {
   if (ctx) return ctx;
 
   // Safe fallback if rendered outside provider
-  const fallbackLang: Language = getSavedManualLanguage() || 'ar';
+  const fallbackLang: Language = getSavedManualLanguage('portal') || 'ar';
   return {
     lang: fallbackLang,
     language: fallbackLang,
     dir: getDirectionForLanguage(fallbackLang),
     isRtl: fallbackLang === 'ar',
     isManualOverride: false,
+    scopeId: 'portal',
     detectedCountryCode: null,
     setLang: () => {},
     resetToAutoLanguage: () => {},
     applyAssociationDefaultLanguageIfAuto: () => {},
+    setLanguageScope: () => {},
+    clearScopeOverride: () => {},
     t: translations[fallbackLang] || translations.ar,
     tr: (arText: string, vars?: Record<string, string | number>) =>
       translatePhrase(arText, fallbackLang, vars),

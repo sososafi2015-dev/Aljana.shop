@@ -52,6 +52,7 @@ export const ALL_PLATFORM_PERMISSION_KEYS: PlatformPermissionKey[] = [
   'media_manage',
   'reports_view',
   'payments_manage',
+  'assistant_manage',
   'audit_logs_view',
 ];
 

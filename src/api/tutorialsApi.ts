@@ -8,13 +8,15 @@ import { firestoreSyncService } from '../services/firestoreSyncService';
 import { getMasterAuthToken } from '../authSessionClient';
 import {
   uploadToFirebaseStorage,
-  db,
+  auth,
   resolveCurrentTenantId,
   resolveCurrentUserIdentifier,
   buildStructuredStoragePath,
-  firebaseConfig,
+  getFirebaseIdToken,
+  getFirebaseIdTokenHeader,
+  persistBlobToFirestoreChunks,
+  sanitizeCloudMediaFileId,
 } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
 
 import { ensurePermanentImageUrl } from './imageApi';
 
@@ -48,9 +50,13 @@ function getMetaStorageKey(tenantId?: string): string {
   return isMainPortalWatchScope(tenantId) ? MAIN_PORTAL_WATCH_META_KEY : LOCAL_META_KEY;
 }
 
-function getMasterAdminAuthHeaders(_explicitSession?: any): Record<string, string> {
+async function getMasterAdminAuthHeaders(_explicitSession?: any): Promise<Record<string, string>> {
   const token = getMasterAuthToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  const fbHeaders = await getFirebaseIdTokenHeader();
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...fbHeaders,
+  };
 }
 
 function getLocalBundleMeta(tenantId?: string): TutorialsBundleMeta | null {
@@ -206,12 +212,13 @@ export async function fetchTutorialVideos(tenantId?: string): Promise<TutorialVi
       winner.source !== 'server' &&
       (!serverBundle || !serverBundle.isCustomized || serverBundle.lastUpdated < winner.bundle.lastUpdated)
     ) {
+      const syncHeaders = await getMasterAdminAuthHeaders();
       fetch('/api/tutorials/sync', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
           'x-tenant-id': cleanTenant,
-          ...getMasterAdminAuthHeaders(),
+          ...syncHeaders,
         },
         body: JSON.stringify({
           tutorials: winner.bundle.tutorials,
@@ -275,12 +282,13 @@ export async function saveAllTutorialVideos(
   );
 
   // 2. Write to backend database (/api/tutorials/sync)
+  const masterHeaders = await getMasterAdminAuthHeaders(adminSession);
   const syncRes = await fetch('/api/tutorials/sync', {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
       'x-tenant-id': cleanTenant,
-      ...getMasterAdminAuthHeaders(adminSession),
+      ...masterHeaders,
     },
     body: JSON.stringify({
       tutorials: preparedTutorials,
@@ -377,12 +385,13 @@ export async function createTutorialVideo(
 ): Promise<TutorialVideo> {
   const cleanTenant = (tenantId || 'tenant_nour').trim();
 
+  const masterHeaders = await getMasterAdminAuthHeaders(adminSession);
   const res = await fetch('/api/tutorials', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'x-tenant-id': cleanTenant,
-      ...getMasterAdminAuthHeaders(adminSession),
+      ...masterHeaders,
     },
     body: JSON.stringify({
       ...data,
@@ -430,12 +439,13 @@ export async function updateTutorialVideo(
 ): Promise<TutorialVideo> {
   const cleanTenant = (tenantId || 'tenant_nour').trim();
 
+  const masterHeaders = await getMasterAdminAuthHeaders(adminSession);
   const res = await fetch(`/api/tutorials/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
       'x-tenant-id': cleanTenant,
-      ...getMasterAdminAuthHeaders(adminSession),
+      ...masterHeaders,
     },
     body: JSON.stringify(data),
   });
@@ -478,11 +488,12 @@ export async function updateTutorialVideo(
 export async function deleteTutorialVideo(id: string, tenantId?: string, adminSession?: any): Promise<boolean> {
   const cleanTenant = (tenantId || 'tenant_nour').trim();
 
+  const masterHeaders = await getMasterAdminAuthHeaders(adminSession);
   const res = await fetch(`/api/tutorials/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: {
       'x-tenant-id': cleanTenant,
-      ...getMasterAdminAuthHeaders(adminSession),
+      ...masterHeaders,
     },
   });
 
@@ -526,12 +537,13 @@ export async function reorderTutorialVideos(
 ): Promise<TutorialVideo[]> {
   const cleanTenant = (tenantId || 'tenant_nour').trim();
 
+  const masterHeaders = await getMasterAdminAuthHeaders(adminSession);
   const res = await fetch('/api/tutorials/reorder', {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
       'x-tenant-id': cleanTenant,
-      ...getMasterAdminAuthHeaders(adminSession),
+      ...masterHeaders,
     },
     body: JSON.stringify({ orderedIds }),
   });
@@ -568,7 +580,7 @@ export async function uploadTutorialVideoFile(
   const userInfo = resolveCurrentUserIdentifier();
   const videoId = `tut-vid-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
-  // 1. Try Firebase Cloud Storage first via uploadBytesResumable
+  // 1. Try Firebase Cloud Storage + Server/Firestore Cloud Bridge first
   try {
     const cleanName = (file.name || 'tutorial.mp4').replace(/[^a-zA-Z0-9_.-]/g, '_');
     const fbUrl = await uploadToFirebaseStorage(file, 'tutorials', {
@@ -582,7 +594,7 @@ export async function uploadTutorialVideoFile(
         onProgress?.(percent);
       },
     });
-    if (fbUrl && fbUrl.startsWith('http')) {
+    if (fbUrl && (fbUrl.startsWith('http') || fbUrl.startsWith('/api/'))) {
       return {
         streamUrl: fbUrl,
         permanentUrl: fbUrl,
@@ -595,7 +607,8 @@ export async function uploadTutorialVideoFile(
     console.warn('[TutorialsClient] Firebase Storage upload notice, falling back to server storage:', fbErr);
   }
 
-  // 2. Fallback to permanent server storage via XMLHttpRequest with progress
+  // 2. Fallback to permanent server storage via XMLHttpRequest with progress + Firestore chunk backup
+  const firebaseIdToken = await getFirebaseIdToken();
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/videos/upload', true);
@@ -604,13 +617,18 @@ export async function uploadTutorialVideoFile(
     if (masterToken) {
       xhr.setRequestHeader('Authorization', `Bearer ${masterToken}`);
     }
+    if (firebaseIdToken) {
+      xhr.setRequestHeader('x-firebase-id-token', firebaseIdToken);
+    }
     xhr.setRequestHeader('x-video-filename', encodeURIComponent(file.name));
     xhr.setRequestHeader('x-video-mimetype', file.type || 'video/mp4');
+    xhr.setRequestHeader('x-tenant-id', encodeURIComponent(tenantId));
+    xhr.setRequestHeader('x-storage-category', 'tutorials');
 
     if (xhr.upload && onProgress) {
       xhr.upload.onprogress = (event) => {
         if (event.lengthComputable) {
-          const percentComplete = Math.round((event.loaded / event.total) * 100);
+          const percentComplete = Math.min(96, Math.round((event.loaded / event.total) * 96));
           onProgress(percentComplete);
         }
       };
@@ -620,41 +638,35 @@ export async function uploadTutorialVideoFile(
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           const json = JSON.parse(xhr.responseText);
-          if (json.success && (json.streamUrl || json.permanentUrl)) {
-            const finalUrl = json.permanentUrl || json.streamUrl;
+          if (json.success && (json.streamUrl || json.permanentUrl || json.url)) {
+            const finalUrl = json.permanentUrl || json.streamUrl || json.url;
             const resolvedId = json.videoId || videoId;
+            const resolvedFileId = sanitizeCloudMediaFileId(
+              json.fileId || json.filename || json.video?.fileName || `${resolvedId}.mp4`
+            );
 
-            // Index fallback in Firestore media_files
-            try {
+            if (!json.cloudPersisted && resolvedFileId && auth.currentUser) {
               const storagePath = buildStructuredStoragePath({
                 fileName: file.name || 'tutorial.mp4',
                 tenantId,
                 category: 'tutorials',
                 userId: userInfo.uid,
               });
-              await setDoc(
-                doc(db, 'media_files', resolvedId),
-                {
-                  id: resolvedId,
-                  fileName: file.name,
-                  storagePath,
-                  bucket: firebaseConfig.storageBucket,
-                  contentType: file.type || 'video/mp4',
-                  size: file.size,
-                  url: finalUrl,
-                  tenantId,
-                  category: 'tutorials',
-                  recordId: resolvedId,
-                  uploadedAt: new Date().toISOString(),
-                  uploadedBy: userInfo.email,
-                  uploadedByUid: userInfo.uid,
-                },
-                { merge: true }
-              );
-            } catch {}
+              await persistBlobToFirestoreChunks(file, {
+                fileId: resolvedFileId,
+                originalName: file.name,
+                mimeType: file.type || 'video/mp4',
+                tenantId,
+                category: 'tutorials',
+                url: finalUrl,
+                storagePath,
+                recordId: resolvedId,
+              });
+            }
 
+            onProgress?.(100);
             resolve({
-              streamUrl: json.streamUrl || json.permanentUrl,
+              streamUrl: json.streamUrl || finalUrl,
               permanentUrl: finalUrl,
               videoId: resolvedId,
               filename: json.filename || file.name,
@@ -663,7 +675,7 @@ export async function uploadTutorialVideoFile(
           } else {
             reject(new Error(json.error || 'استجابة خادم غير متوقعة.'));
           }
-        } catch (e) {
+        } catch {
           reject(new Error('فشل معالجة استجابة الخادم.'));
         }
       } else {

@@ -5,9 +5,14 @@ build/
 
 # Environment & Local Secret Files
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 data/.session_secret
+data/paypal_config.json
+data/paypal_orders_ledger.json
+data/platform_payments.json
+data/platform_support_donations.json
+.syomax_persistent/
 
 # OS / Editor / Temporary Files
 .DS_Store

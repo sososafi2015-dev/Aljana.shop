@@ -42,6 +42,12 @@ import {
   DEFAULT_DONATIONS_COVER_OPACITY
 } from '../portalSettingsStorage';
 import { uploadImageToServer, ensurePermanentImageUrl } from '../api/imageApi';
+import {
+  DEFAULT_PLATFORM_LOGO_URL,
+  ensurePlatformAssetsInFirebaseStorage,
+} from '../api/platformIdentityApi';
+import { auth, BOOTSTRAP_ADMIN_EMAIL, signInWithGoogleForSuperAdmin } from '../firebase';
+import { getMasterAdminSession } from '../tenantStorage';
 
 interface PlatformPortalAdminSettingsProps {
   onShowToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
@@ -148,6 +154,7 @@ export const PlatformPortalAdminSettings: React.FC<PlatformPortalAdminSettingsPr
   const [isUploadingLogo, setIsUploadingLogo] = useState(false);
   const [isUploadingCover, setIsUploadingCover] = useState(false);
   const [isUploadingHeroBg, setIsUploadingHeroBg] = useState(false);
+  const [isSyncingFirebaseStorage, setIsSyncingFirebaseStorage] = useState(false);
 
   // File input refs
   const logoInputRef = useRef<HTMLInputElement>(null);
@@ -321,7 +328,8 @@ export const PlatformPortalAdminSettings: React.FC<PlatformPortalAdminSettingsPr
     setIsUploadingCover(true);
     try {
       const permanentUrl = await uploadImageToServer(file, {
-        category: 'portal_covers',
+        tenantId: 'portal',
+        category: 'covers',
         fileName: file.name,
       });
 
@@ -349,7 +357,8 @@ export const PlatformPortalAdminSettings: React.FC<PlatformPortalAdminSettingsPr
     setIsUploadingHeroBg(true);
     try {
       const permanentUrl = await uploadImageToServer(file, {
-        category: 'portal_hero',
+        tenantId: 'portal',
+        category: 'banners',
         fileName: file.name,
       });
 
@@ -361,6 +370,32 @@ export const PlatformPortalAdminSettings: React.FC<PlatformPortalAdminSettingsPr
     } finally {
       setIsUploadingHeroBg(false);
       if (heroBgInputRef.current) heroBgInputRef.current.value = '';
+    }
+  };
+
+  // One-click Firebase Auth link + permanent Firebase Storage & Firestore sync for logo & donations cover
+  const handleSyncAssetsToFirebaseStorage = async () => {
+    setIsSyncingFirebaseStorage(true);
+    try {
+      const isAuthorizedFirebaseUser =
+        Boolean(auth.currentUser?.emailVerified) &&
+        auth.currentUser?.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+      if (!isAuthorizedFirebaseUser) {
+        await signInWithGoogleForSuperAdmin();
+      }
+      const res = await ensurePlatformAssetsInFirebaseStorage(getMasterAdminSession());
+      const fresh = await fetchPortalSettings();
+      setSettings(fresh);
+      if (res.logoSynced || res.coverSynced) {
+        onShowToast('تم حفظ شعار المنصة وصورة غلاف قسم التبرعات بشكل دائم في Firebase Storage وربطهما بقاعدة البيانات Firestore ✅', 'success');
+      } else {
+        onShowToast('الصور محفوظة ومربوطة بالفعل في التخزين السحابي الدائم ✅', 'info');
+      }
+    } catch (err: any) {
+      console.error('[PlatformPortalAdminSettings] Firebase Storage sync error:', err);
+      onShowToast(err?.message || 'تعذر ربط التخزين السحابي Firebase Storage، يرجى المحاولة مرة أخرى.', 'error');
+    } finally {
+      setIsSyncingFirebaseStorage(false);
     }
   };
 
@@ -1484,6 +1519,12 @@ export const PlatformPortalAdminSettings: React.FC<PlatformPortalAdminSettingsPr
                     src={settings.logoUrl || settings.texts.platformLogoUrl}
                     alt="Platform Logo Preview"
                     className="w-full h-full object-contain p-2"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      if (!e.currentTarget.src.endsWith(DEFAULT_PLATFORM_LOGO_URL)) {
+                        e.currentTarget.src = DEFAULT_PLATFORM_LOGO_URL;
+                      }
+                    }}
                   />
                 ) : (
                   <div className="flex flex-col items-center text-slate-400 gap-1">
@@ -1826,6 +1867,12 @@ export const PlatformPortalAdminSettings: React.FC<PlatformPortalAdminSettingsPr
                   src={settings.texts.donationsSectionCoverImage || DEFAULT_DONATIONS_COVER_IMAGE}
                   alt="Donations Cover Preview"
                   className="w-full h-full object-cover"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    if (!e.currentTarget.src.endsWith(DEFAULT_DONATIONS_COVER_IMAGE)) {
+                      e.currentTarget.src = DEFAULT_DONATIONS_COVER_IMAGE;
+                    }
+                  }}
                   style={{
                     opacity: (100 - (settings.texts.donationsSectionCoverOverlayOpacity ?? DEFAULT_DONATIONS_COVER_OPACITY)) / 100,
                   }}
@@ -1838,7 +1885,7 @@ export const PlatformPortalAdminSettings: React.FC<PlatformPortalAdminSettingsPr
               </div>
 
               <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-                <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
                   <input
                     ref={coverInputRef}
                     type="file"
@@ -1868,6 +1915,24 @@ export const PlatformPortalAdminSettings: React.FC<PlatformPortalAdminSettingsPr
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>استعادة الغلاف الافتراضي</span>
                   </button>
+
+                  {!(settings.texts.donationsSectionCoverImage || '').startsWith('https://firebasestorage.googleapis.com/') && (
+                    <button
+                      type="button"
+                      onClick={handleSyncAssetsToFirebaseStorage}
+                      disabled={isSyncingFirebaseStorage || isSaving}
+                      className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {isSyncingFirebaseStorage ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isSyncingFirebaseStorage ? 'جاري التثبيت في Firebase...' : 'تثبيت الصور في Firebase Storage'}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Opacity slider */}

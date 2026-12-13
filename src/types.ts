@@ -455,6 +455,7 @@ export type PlatformPermissionKey =
   | 'platform_support_manage'
   | 'association_sections_manage'
   | 'association_sections_view'
+  | 'assistant_manage'
   | 'audit_logs_view';
 
 export interface PlatformSubAdmin {
@@ -494,6 +495,7 @@ export interface PlatformIdentitySettings {
   whatsapp?: string; // رقم واتساب الإدارة للتواصل المباشر
   associationsWhatsapp?: string; // رقم واتساب الجمعيات المعتمد في لوحات تحكم الجمعيات لزر «تواصل مع الإدارة»
   hasCustomPin: boolean;
+  needsMasterPasswordSetup?: boolean;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -599,6 +601,8 @@ export interface AssociationSettings {
   enablePublicDonations?: boolean; // الاستفادة من التبرعات - ظهور بواجهة المنصة من أجل تلقي التبرعات (قسم «تبرع وشارك في مشاريع التنمية»)
   associationDomains?: string[]; // مجالات الجمعية (افتراضياً: ['جميع المجالات'])
   defaultLanguage?: Language; // اللغة الافتراضية المعتمدة تلقائياً حسب دولة الجمعية
+  isAutoLanguage?: boolean; // تفعيل التحديد التلقائي للغة حسب بلد الجمعية
+  isAutoCurrency?: boolean; // تفعيل التحديد التلقائي للعملة حسب بلد الجمعية
 }
 
 export const DEFAULT_DONATION_PRESETS: number[] = [
@@ -724,6 +728,8 @@ export interface AssociationTenant {
   city: string; // المدينة (e.g. "الدار البيضاء")
   currency?: SupportedCurrency; // العملة الرسمية المعتمدة تلقائياً حسب دولة الجمعية
   defaultLanguage?: Language; // اللغة الافتراضية للجمعية حسب الدولة
+  isAutoLanguage?: boolean;
+  isAutoCurrency?: boolean;
   slug: string; // URL-safe identifier e.g. "nour"
   logoUrl?: string;
   bannerImageUrl?: string;
@@ -963,6 +969,8 @@ export interface TenantPaymentRecord {
   reviewedBy?: string;
   rejectionReason?: string;
   transactionReference?: string;
+  transactionId?: string;
+  paypalOrderId?: string;
   proofDocumentUrl?: string;
   proofFileName?: string;
   cardLast4?: string;
@@ -1003,12 +1011,21 @@ export interface PlatformPaymentSettings {
   creditCard: {
     enabled: boolean;
     gatewayName: string;
+    paymentUrl?: string;
     instructions: string;
+    countriesMode?: 'all' | 'specific';
+    allowedCountries?: string[];
   };
   paypal: {
     enabled: boolean;
     email: string;
+    paymentUrl?: string;
     instructions: string;
+    clientId?: string;
+    mode?: 'sandbox' | 'live';
+    isConnected?: boolean;
+    countriesMode?: 'all' | 'specific';
+    allowedCountries?: string[];
   };
   lastUpdated?: string;
   updatedBy?: string;
@@ -1189,6 +1206,8 @@ export interface AdCampaignRequest {
   paymentId?: string; // معرف سجل الدفع المرتبط
   paymentMethod?: PaymentMethod; // طريقة الدفع
   paymentReference?: string; // رقم أو مرجع العملية
+  paypalOrderId?: string; // رقم طلب PayPal المعتمد
+  transactionId?: string; // معرف معاملة PayPal المؤكدة
   paymentSubmittedAt?: string; // تاريخ ووقت الدفع
   paymentAmount?: number; // المبلغ المدفوع
   paymentCurrency?: SupportedCurrency;
@@ -1273,7 +1292,8 @@ export interface PlatformSetupServiceItem {
 }
 
 export interface PlatformSetupServiceConfig {
-  serviceFeeMad: number; // default: 150
+  id?: string;
+  serviceFeeMad: number; // default: 100
   currency: SupportedCurrency; // default: 'MAD'
   title: string; // 'سنقوم بإعداد منصة جمعيتك نيابة عنك'
   introText: string;
@@ -1282,6 +1302,7 @@ export interface PlatformSetupServiceConfig {
   goalText: string; // '🤝 هدفنا هو أن نوفّر عليك الوقت والجهد، ونجعل منصة جمعيتك جاهزة للانطلاق.'
   updatedAt: string;
   updatedBy: string;
+  updatedByUid?: string;
   version: number;
 }
 
@@ -1388,3 +1409,142 @@ export interface PlatformDomainConfig {
   createdBy: string;
   updatedBy: string;
 }
+
+// ==================== AD PROMOTION SECTION CENTRAL CONFIG (إعدادات قسم إنشاء إعلان وترويج الجمعية) ====================
+
+export interface AdPromotionConfig {
+  id: string; // 'config'
+  // 1. Ad Pricing (سعر الإعلان)
+  adCreationFeeMad: number; // default: 199
+  adCreationFeeUsd: number; // default: 20
+  exchangeRate: number; // default: 9.95
+
+  // 2. Titles & Badges (عنوان الإعلان والعناوين الفرعية)
+  badgeText: string; // 'خدمة الترويج والظهور المميز للمشاريع'
+  mainTitle: string; // 'إنشاء إعلان'
+  subtitle: string; // 'سيتم إظهار جمعيتك في الصفحة الأولى بواجهة المنصة في قسم تلقي التبرعات.'
+  rateBadgeLabel: string; // 'سعر الإعلان الشهري المعتمد:'
+  rateAuthorityNote: string; // 'محدد ومعتمد من الإدارة العامة للمنصة'
+  formSectionTitle: string; // 'تحديد مدة وفترة الإعلان'
+  formSectionSubtitle: string; // 'حدد تاريخ بداية ونهاية الحملة الإعلانية، أو اختر المدة بالشهور مباشرة.'
+  minDurationBadge: string; // 'الحد الأدنى: شهر واحد'
+
+  // 3. Texts & Marketing Content (النصوص والمحتوى)
+  campaignTitleLabel: string; // 'عنوان الإعلان / الحملة الترويجية'
+  campaignTitleHint: string; // 'يظهر في تقرير الحملات والواجهة'
+  campaignTitlePlaceholder: string; // 'مثال: إعلان مشاريع جمعية النور للتنمية والتضامن'
+  benefitsHeading: string; // 'مميزات الظهور الإعلاني:'
+  benefitsList: string[];
+  rulesHeading: string; // 'ضوابط مدة الإعلان والظهور:'
+  rulesItems: string[];
+  historyHeading: string; // 'سجل طلبات تدشين الحملات الإعلانية للجمعية'
+  historyEmptyText: string; // 'لا توجد طلبات إعلانات سابقة لهذه الجمعية حتى الآن.'
+  costSummaryTitle: string; // 'ملخص التكلفة والحساب'
+  officialRateBadge: string; // 'تسعيرة رسمية'
+
+  // 4. Action Buttons (أزرار الإعلان)
+  primaryCtaText: string; // 'الانتقال إلى خطوة الدفع والتدشين'
+  previewButtonText: string; // 'مشاهدة الحملة الإعلانية'
+  headerPreviewButtonText: string; // 'مشاهدة الحملة الإعلانية'
+  saveDraftButtonText: string; // 'حفظ بيانات الحملة الإعلانية'
+  publicDonationsPreviewButtonText: string; // 'معاينة قسم التبرعات في الصفحة الأولى'
+
+  // Metadata
+  updatedAt: string;
+  updatedBy: string;
+  updatedByUid?: string;
+  version: number;
+}
+
+export interface AdPromotionAuditLogEntry {
+  id: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: 'super_admin' | 'master_super_admin';
+  action: 'update' | 'reset';
+  summary: string;
+  changedFields: string[];
+  previousFeeMad?: number;
+  newFeeMad?: number;
+  createdAt: string;
+}
+
+// ==================== SYOMAX SMART ASSISTANT (المساعد الذكي الرسمي لمنصة SYOMAX) ====================
+
+export type AssistantCategoryKey =
+  | 'platform_overview'
+  | 'association_creation'
+  | 'association_dashboard'
+  | 'members_contributions'
+  | 'finance_transparency'
+  | 'activities_campaigns'
+  | 'payments_renewals'
+  | 'security_privacy'
+  | 'technical_support';
+
+export type AssistantAudience = 'all' | 'visitor' | 'member' | 'association_admin';
+
+export type AssistantEntryStatus = 'published' | 'draft';
+
+export type AssistantEntryType = 'faq' | 'guide';
+
+export interface AssistantKbEntry {
+  id: string;
+  title: string; // Official question or guide title
+  content: string; // Official answer or detailed step-by-step explanation
+  category: AssistantCategoryKey;
+  entryType: AssistantEntryType;
+  audience: AssistantAudience;
+  appPath?: string; // Exact navigation path inside SYOMAX e.g. "لوحة تحكم الجمعية ← إدارة الأنشطة"
+  keywords: string[]; // Search & semantic keywords
+  status: AssistantEntryStatus;
+  priority: number; // Higher = shown earlier / higher retrieval weight
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface AssistantConfig {
+  id: string; // 'main'
+  assistantName: string; // 'مساعد SYOMAX الذكي'
+  enabled: boolean;
+  welcomeMessageAr: string;
+  fallbackMessageAr: string;
+  offTopicMessageAr: string;
+  supportNoteAr: string;
+  kbVersion: number;
+  lastPublishedAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface AssistantChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+  sources?: Array<{ id: string; title: string; category: AssistantCategoryKey; appPath?: string }>;
+  isFallback?: boolean;
+  isSecurityNotice?: boolean;
+}
+
+export interface AssistantContextInfo {
+  viewScope: 'portal' | 'association_public' | 'association_dashboard' | 'master_admin';
+  userRole: 'visitor' | 'member' | 'association_admin' | 'platform_admin';
+  tenantId?: string;
+  tenantName?: string;
+  activeSection?: string;
+  uiLanguage?: string;
+}
+
+export interface AssistantConversationRecord {
+  id: string;
+  ownerUid: string;
+  tenantId: string;
+  userRole: 'visitor' | 'member' | 'association_admin' | 'platform_admin';
+  messages: AssistantChatMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+

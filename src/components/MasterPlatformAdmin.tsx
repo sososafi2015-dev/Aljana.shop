@@ -43,7 +43,8 @@ import {
   X,
   Mail,
   Video,
-  Globe
+  Globe,
+  MessageSquare
 } from 'lucide-react';
 import { 
   getAllTenants, 
@@ -63,7 +64,7 @@ import {
   updateTenantLegalDocumentStatus,
   syncTenantsFromBackend
 } from '../tenantStorage';
-import { clearMasterAuthToken } from '../authSessionClient';
+import { clearMasterAuthToken, getMasterAuthToken } from '../authSessionClient';
 import { AssociationTenant, AssociationOwner, SubscriptionTier, MasterAdminSession, PlatformPermissionKey } from '../types';
 import { uploadImageToServer, ensurePermanentImageUrl } from '../api/imageApi';
 import { PlatformPortalAdminSettings } from './PlatformPortalAdminSettings';
@@ -80,7 +81,19 @@ import { PlatformSupportModal } from './PlatformSupportModal';
 import { PlatformAssociationSectionsAdmin } from './PlatformAssociationSectionsAdmin';
 import { PlatformTutorialsSection } from './PlatformTutorialsSection';
 import { PlatformDomainManager } from './PlatformDomainManager';
-import { usePlatformIdentity, verifyMasterSuperAdminPin, apiUnifiedMasterAdminLogin } from '../api/platformIdentityApi';
+import { PlatformAssistantAdmin } from './PlatformAssistantAdmin';
+import {
+  usePlatformIdentity,
+  verifyMasterSuperAdminPin,
+  apiUnifiedMasterAdminLogin,
+  apiVerifyMasterAdminSession,
+  apiFirebaseSuperAdminLogin,
+  apiBootstrapClaimSuperAdmin,
+  ensurePlatformAssetsInFirebaseStorage,
+  DEFAULT_PLATFORM_LOGO_URL,
+} from '../api/platformIdentityApi';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, BOOTSTRAP_ADMIN_EMAIL, getFirebaseIdTokenHeader } from '../firebase';
 import { apiLoginPlatformSubAdmin, apiLogPlatformAdminActivity } from '../api/platformSubAdminsApi';
 import { getAllTenantPayments, getTenantsRequiringRenewal, syncPaymentsFromBackend } from '../paymentStorage';
 import { getCountryFlag, COUNTRIES_LIST } from './CreateAssociationWizardModal';
@@ -110,10 +123,129 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
   const [unifiedPassword, setUnifiedPassword] = useState('');
   const [showUnifiedPassword, setShowUnifiedPassword] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isGoogleLoggingIn, setIsGoogleLoggingIn] = useState(false);
+  const [showBootstrapSetup, setShowBootstrapSetup] = useState(false);
+  const [bootstrapPassword, setBootstrapPassword] = useState('');
+  const [bootstrapConfirm, setBootstrapConfirm] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
 
   // Check role & permissions
   const isSuperAdmin = currentSession?.role === 'super_admin' || currentSession?.isMaster === true;
+
+  // Verify stored Bearer JWT session against server on mount so stale/revoked tokens never produce a broken dashboard
+  useEffect(() => {
+    if (!isAuthenticated || !currentSession) return;
+    let cancelled = false;
+    apiVerifyMasterAdminSession()
+      .then((status) => {
+        if (cancelled) return;
+        if (!status.valid) {
+          setIsAuthenticated(false);
+          setCurrentSession(null);
+          setMasterAdminSession(null);
+          clearMasterAuthToken();
+          setLoginError('انتهت صلاحية جلسة المشرف العام أو تم تحديث كلمة المرور. يرجى تسجيل الدخول مجدداً.');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, currentSession?.id]);
+
+  // Automatically sync Platform Logo & Donations Cover into Firebase Storage + Firestore when Super Admin is signed into Firebase Auth
+  useEffect(() => {
+    if (!isAuthenticated || !isSuperAdmin) return;
+    const trySync = (user: typeof auth.currentUser) => {
+      if (
+        user &&
+        user.emailVerified &&
+        user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+      ) {
+        ensurePlatformAssetsInFirebaseStorage(currentSession).catch(() => {});
+      }
+    };
+    trySync(auth.currentUser);
+    const unsub = onAuthStateChanged(auth, (user) => {
+      trySync(user);
+    });
+    return () => unsub();
+  }, [isAuthenticated, isSuperAdmin, currentSession]);
+
+  // Automatic PayPal Server Health Check (Super Admin ONLY — never shown to public/regular users)
+  const [paypalHealth, setPaypalHealth] = useState<{
+    status: 'ready' | 'missing_client_id' | 'missing_secret' | 'needs_verification' | 'oauth_failed';
+    activeMode: 'sandbox' | 'live';
+    isConfigured: boolean;
+    isConnected: boolean;
+    hasClientId: boolean;
+    hasClientSecret: boolean;
+    secretSource: string;
+    sandboxTested: boolean;
+    liveReady: boolean;
+    missingItems: string[];
+    recommendation: string;
+    checkedAt?: string;
+  } | null>(null);
+  const [checkingPayPalHealth, setCheckingPayPalHealth] = useState(false);
+
+  const checkPayPalServerHealth = async (liveCheck = false) => {
+    if (!isAuthenticated || !isSuperAdmin) return;
+    try {
+      setCheckingPayPalHealth(true);
+      const masterToken = getMasterAuthToken();
+      const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({} as Record<string, string>));
+      const headers: Record<string, string> = {
+        ...fbHeaders,
+        ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+      };
+      const res = await fetch(`/api/paypal/health${liveCheck ? '?liveCheck=true' : ''}`, {
+        cache: 'no-store',
+        headers,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setPaypalHealth({
+          status: data.status,
+          activeMode: data.activeMode === 'live' ? 'live' : 'sandbox',
+          isConfigured: Boolean(data.isConfigured),
+          isConnected: Boolean(data.isConnected),
+          hasClientId: Boolean(data.hasClientId),
+          hasClientSecret: Boolean(data.hasClientSecret),
+          secretSource: data.secretSource || 'none',
+          sandboxTested: Boolean(data.sandboxTested),
+          liveReady: Boolean(data.liveReady),
+          missingItems: Array.isArray(data.missingItems) ? data.missingItems : [],
+          recommendation: data.recommendation || '',
+          checkedAt: data.checkedAt,
+        });
+        if (liveCheck) {
+          onShowToast(
+            data.status === 'ready'
+              ? `تم التحقق من اتصال بوابة PayPal (${String(data.activeMode || 'sandbox').toUpperCase()}) بنجاح.`
+              : data.recommendation || 'إعدادات بوابة PayPal تحتاج إلى استكمال على الخادم.',
+            data.status === 'ready' ? 'success' : 'error'
+          );
+        }
+      }
+    } catch {
+      // Non-blocking health check
+    } finally {
+      setCheckingPayPalHealth(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isAuthenticated || !isSuperAdmin) return;
+    checkPayPalServerHealth(false);
+    const onPayPalUpdated = () => {
+      checkPayPalServerHealth(false);
+    };
+    window.addEventListener('paypal-config-updated', onPayPalUpdated);
+    return () => {
+      window.removeEventListener('paypal-config-updated', onPayPalUpdated);
+    };
+  }, [isAuthenticated, isSuperAdmin]);
 
   const hasPermission = (key: PlatformPermissionKey): boolean => {
     if (isSuperAdmin) return true;
@@ -135,7 +267,8 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     | 'platform_identity' 
     | 'platform_support'
     | 'platform_tutorials'
-    | 'domains';
+    | 'domains'
+    | 'smart_assistant';
 
   // Helper to determine first allowed tab
   const getFirstAllowedTab = (session: MasterAdminSession | null): MasterTabType => {
@@ -150,6 +283,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     if (perms.platform_support_manage) return 'platform_support';
     if (perms.ad_campaigns_manage || perms.ad_campaign_requests_manage) return 'ad_campaigns';
     if (perms.subscriptions_renewals_manage) return 'renewals';
+    if (perms.assistant_manage) return 'smart_assistant';
     return 'associations';
   };
 
@@ -294,6 +428,70 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
       }
     } catch {
       setLoginError('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  // Verified Google/Firebase Auth login for Super Admin
+  const handleGoogleSuperAdminLogin = async () => {
+    setLoginError(null);
+    setIsGoogleLoggingIn(true);
+    try {
+      const res = await apiFirebaseSuperAdminLogin();
+      if (res.success && res.session) {
+        setMasterAdminSession(res.session);
+        setCurrentSession(res.session);
+        setIsAuthenticated(true);
+        setActiveTab('associations');
+        onShowToast(
+          res.message || 'تم تسجيل الدخول بحساب المشرف العام المعتمد ومزامنة التخزين السحابي بنجاح',
+          'success'
+        );
+      } else {
+        setLoginError(res.error || 'تعذر التحقق من حساب المشرف العام عبر Google.');
+      }
+    } catch {
+      setLoginError('تعذر تسجيل الدخول عبر حساب Google المعتمد.');
+    } finally {
+      setIsGoogleLoggingIn(false);
+    }
+  };
+
+  // One-time secure Super Admin password activation when server has no stored password hash yet
+  const handleBootstrapClaim = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    const p1 = bootstrapPassword.trim();
+    const p2 = bootstrapConfirm.trim();
+    if (p1.length < 4) {
+      setLoginError('يجب أن تتكون كلمة المرور من 4 خانات على الأقل.');
+      return;
+    }
+    if (p1 !== p2) {
+      setLoginError('تأكيد كلمة المرور غير متطابق.');
+      return;
+    }
+    setIsLoggingIn(true);
+    try {
+      const res = await apiBootstrapClaimSuperAdmin(p1, p2);
+      if (res.success && res.session) {
+        setMasterAdminSession(res.session);
+        setCurrentSession(res.session);
+        setIsAuthenticated(true);
+        setActiveTab('associations');
+        setShowBootstrapSetup(false);
+        setBootstrapPassword('');
+        setBootstrapConfirm('');
+        onShowToast(
+          res.message || 'تم حفظ كلمة مرور المشرف العام وتفعيل الجلسة بنجاح',
+          'success'
+        );
+      } else {
+        setLoginError(res.error || 'تعذر تفعيل كلمة مرور المشرف العام.');
+      }
+    } catch {
+      setLoginError('تعذر الاتصال بالخادم لتفعيل كلمة المرور.');
     } finally {
       setIsLoggingIn(false);
     }
@@ -813,6 +1011,10 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
   // ==================== LOGIN SCREEN IF NOT AUTHENTICATED ====================
   if (!isAuthenticated) {
+    const isAuthBusy = isLoggingIn || isGoogleLoggingIn;
+    const needsSetup = Boolean(platformIdentity?.needsMasterPasswordSetup);
+    const loginLogoSrc = platformIdentity?.platformLogo || DEFAULT_PLATFORM_LOGO_URL;
+
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 text-slate-800 relative overflow-hidden" dir="rtl">
         {/* Subtle decorative background glow */}
@@ -820,13 +1022,18 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
         <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl p-8 border border-slate-100 animate-scale-in relative z-10">
           <div className="text-center mb-6">
-            {platformIdentity?.platformLogo ? (
+            {loginLogoSrc ? (
               <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-white border-2 border-emerald-500/30 shadow-lg p-2 mx-auto mb-4 flex items-center justify-center overflow-hidden">
                 <img
-                  src={platformIdentity.platformLogo}
-                  alt={platformIdentity.platformName}
+                  src={loginLogoSrc}
+                  alt={platformIdentity?.platformName || 'SYOMAX'}
                   className="w-full h-full object-contain rounded-full select-none"
                   referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    if (!e.currentTarget.src.endsWith(DEFAULT_PLATFORM_LOGO_URL)) {
+                      e.currentTarget.src = DEFAULT_PLATFORM_LOGO_URL;
+                    }
+                  }}
                 />
               </div>
             ) : (
@@ -847,73 +1054,196 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
             </div>
           )}
 
-          {/* Unified Login Form: Single Password field for Super Admin and Secondary Admins */}
-          <form onSubmit={handleUnifiedLogin} className="space-y-4">
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  كلمة المرور
-                </label>
-                <span className="text-[11px] text-slate-400 font-medium">مطلوبة للدخول</span>
+          {needsSetup && !showBootstrapSetup && (
+            <div className="mb-4 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-2">
+              <div className="font-bold flex items-center gap-1.5">
+                <Key className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>لم يتم حفظ كلمة مرور المشرف العام على هذا الخادم بعد</span>
               </div>
+              <p className="text-[11px] text-amber-800 leading-relaxed">
+                يمكنك تسجيل الدخول بحساب Google المعتمد أدناه، أو إعادة حفظ كلمة مرورك المعتمدة لمرة واحدة.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBootstrapSetup(true);
+                  setLoginError(null);
+                }}
+                className="text-xs font-black text-emerald-700 hover:text-emerald-800 underline cursor-pointer"
+              >
+                تفعيل وحفظ كلمة مرور المشرف العام الآن
+              </button>
+            </div>
+          )}
 
-              <div className="relative">
-                <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Lock className="w-5 h-5" />
-                </div>
+          {showBootstrapSetup && needsSetup ? (
+            <form onSubmit={handleBootstrapClaim} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  كلمة مرور المشرف العام المعتمدة
+                </label>
                 <input
                   type={showUnifiedPassword ? 'text' : 'password'}
                   required
-                  autoFocus
-                  disabled={isLoggingIn}
-                  value={unifiedPassword}
+                  minLength={4}
+                  disabled={isAuthBusy}
+                  value={bootstrapPassword}
                   onChange={(e) => {
-                    setUnifiedPassword(e.target.value);
+                    setBootstrapPassword(e.target.value);
                     if (loginError) setLoginError(null);
                   }}
-                  placeholder="أدخل كلمة المرور الخاصة بحسابك"
-                  className="w-full pr-11 pl-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none text-left font-mono"
+                  placeholder="أدخل كلمة المرور (4 خانات على الأقل)"
+                  dir="ltr"
+                  className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 outline-none text-left font-mono"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowUnifiedPassword((prev) => !prev)}
-                  disabled={isLoggingIn}
-                  className="absolute inset-y-0 left-0 pl-3.5 pr-2 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
-                  title={showUnifiedPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
-                >
-                  {showUnifiedPassword ? (
-                    <EyeOff className="w-5 h-5 text-emerald-600" />
-                  ) : (
-                    <Eye className="w-5 h-5" />
-                  )}
-                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  تأكيد كلمة المرور
+                </label>
+                <input
+                  type={showUnifiedPassword ? 'text' : 'password'}
+                  required
+                  minLength={4}
+                  disabled={isAuthBusy}
+                  value={bootstrapConfirm}
+                  onChange={(e) => {
+                    setBootstrapConfirm(e.target.value);
+                    if (loginError) setLoginError(null);
+                  }}
+                  placeholder="أعد إدخال كلمة المرور للتأكيد"
+                  dir="ltr"
+                  className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 outline-none text-left font-mono"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isAuthBusy}
+                className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-bold text-sm rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {isLoggingIn ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>جارٍ الحفظ والتفعيل...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>حفظ كلمة المرور والدخول</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBootstrapSetup(false);
+                  setLoginError(null);
+                }}
+                disabled={isAuthBusy}
+                className="w-full py-2 text-xs font-bold text-slate-500 hover:text-slate-700 cursor-pointer"
+              >
+                العودة إلى تسجيل الدخول العادي
+              </button>
+            </form>
+          ) : (
+            /* Unified Login Form: Single Password field for Super Admin and Secondary Admins */
+            <form onSubmit={handleUnifiedLogin} className="space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    كلمة المرور
+                  </label>
+                  <span className="text-[11px] text-slate-400 font-medium">مطلوبة للدخول</span>
+                </div>
+
+                <div className="relative">
+                  <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <input
+                    type={showUnifiedPassword ? 'text' : 'password'}
+                    required
+                    autoFocus
+                    disabled={isAuthBusy}
+                    value={unifiedPassword}
+                    onChange={(e) => {
+                      setUnifiedPassword(e.target.value);
+                      if (loginError) setLoginError(null);
+                    }}
+                    placeholder="أدخل كلمة المرور الخاصة بحسابك"
+                    className="w-full pr-11 pl-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none text-left font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowUnifiedPassword((prev) => !prev)}
+                    disabled={isAuthBusy}
+                    className="absolute inset-y-0 left-0 pl-3.5 pr-2 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                    title={showUnifiedPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  >
+                    {showUnifiedPassword ? (
+                      <EyeOff className="w-5 h-5 text-emerald-600" />
+                    ) : (
+                      <Eye className="w-5 h-5" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="text-[11px] text-slate-400 mt-2 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>تسجيل دخول موحد • يتعرف النظام تلقائياً على نوع الحساب والصلاحيات المخصصة</span>
+                </div>
               </div>
 
-              <div className="text-[11px] text-slate-400 mt-2 flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>تسجيل دخول موحد • يتعرف النظام تلقائياً على نوع الحساب والصلاحيات المخصصة</span>
-              </div>
+              <button
+                type="submit"
+                disabled={isAuthBusy}
+                className="w-full py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-bold text-sm rounded-xl shadow-lg shadow-emerald-600/20 hover:shadow-emerald-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+              >
+                {isLoggingIn ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>جارٍ التحقق من كلمة المرور والصلاحيات...</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    <span>دخول إلى الإدارة العامة للمنصة</span>
+                    <ArrowRight className="w-4 h-4 rotate-180" />
+                  </>
+                )}
+              </button>
+            </form>
+          )}
+
+          {/* Verified Google / Firebase Auth Option for Super Admin */}
+          <div className="mt-4">
+            <div className="relative flex items-center py-2">
+              <div className="flex-grow border-t border-slate-200" />
+              <span className="flex-shrink mx-3 text-[11px] font-bold text-slate-400">
+                أو الدخول السحابي المعتمد
+              </span>
+              <div className="flex-grow border-t border-slate-200" />
             </div>
-
             <button
-              type="submit"
-              disabled={isLoggingIn}
-              className="w-full py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-bold text-sm rounded-xl shadow-lg shadow-emerald-600/20 hover:shadow-emerald-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+              id="btn-google-super-admin-login-screen"
+              type="button"
+              onClick={handleGoogleSuperAdminLogin}
+              disabled={isAuthBusy}
+              className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-200 hover:border-emerald-300 text-slate-700 font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
             >
-              {isLoggingIn ? (
+              {isGoogleLoggingIn ? (
                 <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>جارٍ التحقق من كلمة المرور والصلاحيات...</span>
+                  <RefreshCw className="w-4 h-4 animate-spin text-emerald-600" />
+                  <span>جارٍ التحقق عبر حساب Google المعتمد...</span>
                 </>
               ) : (
                 <>
-                  <Lock className="w-4 h-4" />
-                  <span>دخول إلى الإدارة العامة للمنصة</span>
-                  <ArrowRight className="w-4 h-4 rotate-180" />
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>الدخول بحساب Google المعتمد للمشرف العام</span>
                 </>
               )}
             </button>
-          </form>
+          </div>
 
           <div className="mt-6 pt-5 border-t border-slate-100 text-center">
             <button
@@ -936,13 +1266,18 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
       <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30 shadow-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            {platformIdentity?.platformLogo ? (
+            {(platformIdentity?.platformLogo || DEFAULT_PLATFORM_LOGO_URL) ? (
               <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-full bg-white border-2 border-emerald-500/40 p-1 flex items-center justify-center overflow-hidden shrink-0 shadow-sm transition-all hover:scale-105">
                 <img
-                  src={platformIdentity.platformLogo}
-                  alt={platformIdentity.platformName}
+                  src={platformIdentity?.platformLogo || DEFAULT_PLATFORM_LOGO_URL}
+                  alt={platformIdentity?.platformName || 'SYOMAX'}
                   className="w-full h-full object-contain rounded-full select-none"
                   referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    if (!e.currentTarget.src.endsWith(DEFAULT_PLATFORM_LOGO_URL)) {
+                      e.currentTarget.src = DEFAULT_PLATFORM_LOGO_URL;
+                    }
+                  }}
                 />
               </div>
             ) : (
@@ -1007,6 +1342,75 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
       {/* Main Container */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
+        {/* Super Admin Only: Automatic PayPal Server Gateway Health Monitor */}
+        {isSuperAdmin && paypalHealth && paypalHealth.status !== 'ready' && (
+          <div
+            data-testid="super-admin-paypal-health-alert"
+            className="bg-amber-50 border border-amber-300 rounded-2xl p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-200 flex items-center justify-center shrink-0 mt-0.5">
+                <ShieldAlert className="w-5 h-5 text-amber-700" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-black text-amber-950">
+                    تنبيه تلقائي للمشرف العام: إعداد بوابة الدفع PayPal والبطاقات غير مكتمل على الخادم
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-200/80 text-amber-950">
+                    الوضع الحالي: {paypalHealth.activeMode === 'live' ? 'Live' : 'Sandbox'}
+                  </span>
+                </div>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  {paypalHealth.recommendation}
+                </p>
+                {paypalHealth.missingItems.length > 0 && (
+                  <p className="text-[11px] font-bold text-amber-800">
+                    الإعدادات الناقصة على الخادم: {paypalHealth.missingItems.join(' ، ')} — يُحفظ المفتاح السري بشكل مشفر على الخادم فقط ولا يظهر للمستخدمين إطلاقاً.
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => checkPayPalServerHealth(true)}
+                disabled={checkingPayPalHealth}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100/70 text-amber-950 border border-amber-300 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingPayPalHealth ? 'animate-spin' : ''}`} />
+                <span>فحص الاتصال</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('payments')}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+              >
+                <CreditCard className="w-3.5 h-3.5 text-amber-300" />
+                <span>إكمال إعداد PayPal الآن</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isSuperAdmin && paypalHealth && paypalHealth.status === 'ready' && paypalHealth.activeMode === 'sandbox' && !paypalHealth.sandboxTested && (
+          <div className="bg-sky-50 border border-sky-200 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-sky-950">
+              <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>
+                بوابة PayPal متصلة حالياً في <strong>وضع الاختبار (Sandbox)</strong>. يُنصح بإتمام فحص Sandbox قبل الترقية إلى الوضع الحقيقي (Live).
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('payments')}
+              className="px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+            >
+              فتح إعدادات PayPal
+            </button>
+          </div>
+        )}
+
         {/* KPI Stats Overview */}
         <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
           {/* Card 1: Total Associations */}
@@ -1367,6 +1771,22 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 </span>
               </button>
             )}
+
+            {/* Official Section: مساعد الذكي (SYOMAX Smart Assistant KB & Sandbox) */}
+            {(isSuperAdmin || hasPermission('assistant_manage')) && (
+              <button
+                id="tab-btn-smart-assistant"
+                onClick={() => setActiveTab('smart_assistant')}
+                className={`px-4 py-2.5 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
+                  activeTab === 'smart_assistant'
+                    ? 'bg-emerald-700 text-white shadow-md ring-2 ring-emerald-400/50'
+                    : 'bg-white text-emerald-950 hover:bg-emerald-50/70 border border-emerald-200 hover:border-emerald-400'
+                }`}
+              >
+                <MessageSquare className={`w-4 h-4 ${activeTab === 'smart_assistant' ? 'text-emerald-100' : 'text-emerald-600'}`} />
+                <span>المساعد الذكي</span>
+              </button>
+            )}
           </div>
 
           <div className="text-xs text-slate-500 hidden sm:block">
@@ -1396,6 +1816,8 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
               <span className="text-sky-700 font-bold">ربط وإدارة الدومينات الخارجية (Hostinger DNS) وسجلات DNS والتحقق الفعلي من الاتصال و SSL</span>
             ) : activeTab === 'platform_tutorials' ? (
               <span className="text-indigo-700 font-bold">إدارة قسم «شاهد شرح بالفيديو كيفية استخدام المنصة» وحفظ الفيديوهات والأغلفة بشكل دائم</span>
+            ) : activeTab === 'smart_assistant' ? (
+              <span className="text-emerald-700 font-bold">إدارة قاعدة المعرفة الرسمية لـ «مساعدك الذكي» والتحكم الفوري في ظهوره واختبار التحديثات قبل النشر</span>
             ) : (
               <>السجلات المعروضة: <strong>{activeTab === 'associations' ? filteredTenants.length : filteredOwners.length}</strong></>
             )}
@@ -1403,7 +1825,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         </div>
 
         {/* ================= FILTERS & SEARCH ================= */}
-        {activeTab !== 'association_sections' && activeTab !== 'portal_ui' && activeTab !== 'platform_tutorials' && activeTab !== 'payments' && activeTab !== 'activation_fee' && activeTab !== 'ad_creation_fee' && activeTab !== 'contribution_types' && activeTab !== 'platform_support' && activeTab !== 'ad_campaigns' && activeTab !== 'renewals' && activeTab !== 'add_admin' && activeTab !== 'platform_identity' && activeTab !== 'domains' && (
+        {activeTab !== 'association_sections' && activeTab !== 'portal_ui' && activeTab !== 'platform_tutorials' && activeTab !== 'payments' && activeTab !== 'activation_fee' && activeTab !== 'ad_creation_fee' && activeTab !== 'contribution_types' && activeTab !== 'platform_support' && activeTab !== 'ad_campaigns' && activeTab !== 'renewals' && activeTab !== 'add_admin' && activeTab !== 'platform_identity' && activeTab !== 'domains' && activeTab !== 'smart_assistant' && (
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-center gap-3">
             {/* Search Bar */}
             <div className="relative flex-1 w-full">
@@ -2186,6 +2608,11 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
             isSuperAdmin={isSuperAdmin}
             onShowToast={onShowToast}
           />
+        )}
+
+        {/* ================= SECTION: المساعد الذكي (SYOMAX Smart Assistant) ================= */}
+        {activeTab === 'smart_assistant' && (isSuperAdmin || hasPermission('assistant_manage')) && (
+          <PlatformAssistantAdmin isSuperAdmin={isSuperAdmin} onShowToast={onShowToast} />
         )}
       </main>
 

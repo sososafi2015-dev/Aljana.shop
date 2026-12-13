@@ -42,7 +42,8 @@ import {
 import { PlatformSupportSettings, CustomSupportPaymentMethod, SupportDonationRecord } from '../types';
 import {
   getPlatformSupportSettings,
-  savePlatformSupportSettings,
+  savePlatformSupportSettingsPermanent,
+  syncPlatformSupportSettingsFromBackend,
   defaultPlatformSupportSettings
 } from '../platformSupportStorage';
 import { SupportDonationsTable } from './SupportDonationsTable';
@@ -50,6 +51,12 @@ import { PaymentMethodCountrySelector } from './PaymentMethodCountrySelector';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import { getMasterAuthToken } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
+import { FirebaseAdminSyncBanner } from './FirebaseAdminSyncBanner';
+import {
+  fetchFirestorePayPalGatewayDoc,
+  writePayPalGatewayMetadataToFirestoreAndVerify,
+} from '../utils/paymentFirestoreSync';
 
 interface PlatformSupportAdminSettingsProps {
   onShowToast: (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -89,8 +96,11 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   const [previewQrModal, setPreviewQrModal] = useState<string | null>(null);
 
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const hasUnsavedChangesRef = React.useRef(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+  const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
+  const [requiresFirebaseAuthPrompt, setRequiresFirebaseAuthPrompt] = useState(false);
 
   // Sub-tabs: إعدادات الدفع | عمليات الدعم
   const [activeSubTab, setActiveSubTab] = useState<'settings' | 'operations'>('settings');
@@ -100,6 +110,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     clientId: string;
     businessEmail: string;
     mode: 'sandbox' | 'live';
+    activeMode: 'sandbox' | 'live';
     isConnected: boolean;
     sandboxPaypalTested: boolean;
     sandboxCardTested: boolean;
@@ -110,18 +121,43 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     hasSandboxPassword?: boolean;
     sandboxPasswordMasked?: string;
     secretSource?: string;
+    persistentVaultActive?: boolean;
+    detectedEnvVars?: string[];
+    vaultDecryptionWarning?: boolean;
+    sandboxSummary?: {
+      clientId: string;
+      businessEmail: string;
+      hasSecret: boolean;
+      secretMasked?: string;
+      secretSource?: string;
+      isConnected: boolean;
+      lastTestedAt?: string | null;
+    };
+    liveSummary?: {
+      clientId: string;
+      businessEmail: string;
+      hasSecret: boolean;
+      secretMasked?: string;
+      secretSource?: string;
+      isConnected: boolean;
+      lastTestedAt?: string | null;
+    };
   }>({
-    clientId: 'AaJbsftKG9QmDMZmcWCiJEGXISIeDhuWL7z7qSYDHT48-QcsJ6QhY_gMEWuvOuvFnhFRHZ4HwiOpjtZT',
-    businessEmail: 'sb-onuud40741552@business.example.com',
+    clientId: '',
+    businessEmail: '',
     mode: 'sandbox',
-    isConnected: true,
-    sandboxPaypalTested: true,
-    sandboxCardTested: true,
-    hasSecret: true,
-    secretMasked: '••••••••••••KuE5y',
-    hasSandboxPassword: true,
-    sandboxPasswordMasked: '••••••••',
-    secretSource: 'server_vault',
+    activeMode: 'sandbox',
+    isConnected: false,
+    sandboxPaypalTested: false,
+    sandboxCardTested: false,
+    hasSecret: false,
+    secretMasked: '',
+    hasSandboxPassword: false,
+    sandboxPasswordMasked: '',
+    secretSource: 'none',
+    persistentVaultActive: false,
+    detectedEnvVars: [],
+    vaultDecryptionWarning: false,
   });
   const [newApiSecretInput, setNewApiSecretInput] = useState('');
   const [newSandboxPasswordInput, setNewSandboxPasswordInput] = useState('');
@@ -134,29 +170,76 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   const [donations, setDonations] = useState<SupportDonationRecord[]>([]);
   const [loadingDonations, setLoadingDonations] = useState(false);
 
-  const loadPayPalConfig = async () => {
+  const buildMasterPayPalHeaders = async (includeJson = false): Promise<Record<string, string>> => {
+    const masterToken = getMasterAuthToken();
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({} as Record<string, string>));
+    return {
+      ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
+      ...fbHeaders,
+      ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+    };
+  };
+
+  const loadPayPalConfig = async (preserveViewMode?: 'sandbox' | 'live') => {
     try {
-      const masterToken = getMasterAuthToken();
-      const res = await fetch('/api/paypal/config', {
-        headers: masterToken ? { 'Authorization': `Bearer ${masterToken}` } : undefined,
-      });
-      const data = await res.json();
+      const headers = await buildMasterPayPalHeaders(false);
+      const [res, firestoreGw] = await Promise.all([
+        fetch('/api/paypal/config', {
+          cache: 'no-store',
+          headers,
+        }),
+        fetchFirestorePayPalGatewayDoc(true).catch(() => null),
+      ]);
+      const data = await res.json().catch(() => ({}));
       if (data.success) {
+        const serverActiveMode: 'sandbox' | 'live' = data.mode === 'live' ? 'live' : 'sandbox';
+        const viewMode: 'sandbox' | 'live' = preserveViewMode || serverActiveMode;
+        const summary = viewMode === 'live' ? data.liveSummary : data.sandboxSummary;
+        const fsProfile = viewMode === 'live' ? firestoreGw?.live : firestoreGw?.sandbox;
+        const hasSecret =
+          viewMode === serverActiveMode
+            ? Boolean(data.hasSecret)
+            : Boolean(summary?.hasSecret);
+        const resolvedClientId =
+          (viewMode === serverActiveMode ? data.clientId : summary?.clientId) ||
+          fsProfile?.clientId ||
+          (viewMode === firestoreGw?.mode ? firestoreGw?.clientId : '') ||
+          '';
+        const resolvedBusinessEmail =
+          (viewMode === serverActiveMode ? data.businessEmail : summary?.businessEmail) ||
+          fsProfile?.businessEmail ||
+          (viewMode === firestoreGw?.mode ? firestoreGw?.businessEmail : '') ||
+          '';
         setPaypalConfig((prev) => ({
           ...prev,
-          clientId: data.clientId || 'AaJbsftKG9QmDMZmcWCiJEGXISIeDhuWL7z7qSYDHT48-QcsJ6QhY_gMEWuvOuvFnhFRHZ4HwiOpjtZT',
-          businessEmail: data.businessEmail || 'sb-onuud40741552@business.example.com',
-          mode: data.mode || 'sandbox',
-          isConnected: Boolean(data.isConnected),
-          sandboxPaypalTested: Boolean(data.sandboxPaypalTested),
-          sandboxCardTested: Boolean(data.sandboxCardTested),
-          lastTestedAt: data.lastTestedAt,
+          clientId: resolvedClientId,
+          businessEmail: resolvedBusinessEmail,
+          mode: viewMode,
+          activeMode: serverActiveMode,
+          isConnected:
+            viewMode === serverActiveMode
+              ? Boolean(data.isConnected && hasSecret)
+              : Boolean(summary?.isConnected && hasSecret),
+          sandboxPaypalTested: Boolean(data.sandboxPaypalTested || firestoreGw?.sandboxPaypalTested),
+          sandboxCardTested: Boolean(data.sandboxCardTested || firestoreGw?.sandboxCardTested),
+          lastTestedAt: data.lastTestedAt || firestoreGw?.lastTestedAt || prev.lastTestedAt,
           lastTestReport: Array.isArray(data.lastTestReport) ? data.lastTestReport : prev.lastTestReport,
-          hasSecret: Boolean(data.hasSecret),
-          secretMasked: data.secretMasked || (data.hasSecret ? '••••••••••••KuE5y' : ''),
-          hasSandboxPassword: Boolean(data.hasSandboxPassword ?? true),
-          sandboxPasswordMasked: data.sandboxPasswordMasked || '••••••••',
-          secretSource: data.secretSource || 'server_vault',
+          hasSecret,
+          secretMasked:
+            viewMode === serverActiveMode
+              ? data.secretMasked || ''
+              : summary?.secretMasked || '',
+          hasSandboxPassword: Boolean(data.hasSandboxPassword),
+          sandboxPasswordMasked: data.sandboxPasswordMasked || '',
+          secretSource:
+            viewMode === serverActiveMode
+              ? data.secretSource || 'none'
+              : summary?.secretSource || 'none',
+          persistentVaultActive: Boolean(data.persistentVaultActive),
+          detectedEnvVars: Array.isArray(data.detectedEnvVars) ? data.detectedEnvVars : [],
+          vaultDecryptionWarning: Boolean(data.vaultDecryptionWarning),
+          sandboxSummary: data.sandboxSummary || prev.sandboxSummary,
+          liveSummary: data.liveSummary || prev.liveSummary,
         }));
       }
     } catch (err) {
@@ -164,15 +247,48 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     }
   };
 
+  const handleSwitchPayPalModeView = (targetMode: 'sandbox' | 'live') => {
+    if (targetMode === 'live' && (!paypalConfig.sandboxPaypalTested || !paypalConfig.sandboxCardTested)) {
+      onShowToast(
+        'يمكنك إدخال واختبار مفاتيح Live الآن؛ لكن سيظل الوضع النشط للمستخدمين على Sandbox حتى اجتياز اختبارات Sandbox.',
+        'success'
+      );
+    }
+    setNewApiSecretInput('');
+    setPaypalConfig((prev) => {
+      const summary = targetMode === 'live' ? prev.liveSummary : prev.sandboxSummary;
+      const updatedCurrentSummary = {
+        clientId: prev.clientId,
+        businessEmail: prev.businessEmail,
+        hasSecret: prev.hasSecret,
+        secretMasked: prev.secretMasked,
+        secretSource: prev.secretSource,
+        isConnected: prev.isConnected,
+        lastTestedAt: prev.lastTestedAt || null,
+      };
+      return {
+        ...prev,
+        mode: targetMode,
+        sandboxSummary: prev.mode === 'sandbox' ? updatedCurrentSummary : prev.sandboxSummary,
+        liveSummary: prev.mode === 'live' ? updatedCurrentSummary : prev.liveSummary,
+        clientId: summary?.clientId ?? (targetMode === 'live' ? '' : prev.clientId),
+        businessEmail: summary?.businessEmail ?? (targetMode === 'live' ? '' : prev.businessEmail),
+        hasSecret: Boolean(summary?.hasSecret),
+        secretMasked: summary?.secretMasked || '',
+        secretSource: summary?.secretSource || 'none',
+        isConnected: Boolean(summary?.isConnected && summary?.hasSecret),
+      };
+    });
+  };
+
   const loadDonations = async () => {
-    const masterToken = getMasterAuthToken();
-    if (!masterToken) return;
     try {
       setLoadingDonations(true);
+      const headers = await buildMasterPayPalHeaders(false);
       const res = await fetch('/api/paypal/donations', {
-        headers: { 'Authorization': `Bearer ${masterToken}` },
+        headers,
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (data.success && Array.isArray(data.donations)) {
         setDonations(data.donations);
       }
@@ -186,6 +302,13 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   useEffect(() => {
     loadPayPalConfig();
     loadDonations();
+    const handlePayPalUpdated = () => {
+      loadPayPalConfig();
+    };
+    window.addEventListener('paypal-config-updated', handlePayPalUpdated);
+    return () => {
+      window.removeEventListener('paypal-config-updated', handlePayPalUpdated);
+    };
   }, []);
 
   const handleTestPayPalConnection = async () => {
@@ -196,13 +319,10 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
 
     setIsTestingPayPal(true);
     try {
-      const masterToken = getMasterAuthToken();
+      const headers = await buildMasterPayPalHeaders(true);
       const res = await fetch('/api/paypal/test-connection', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(masterToken ? { 'Authorization': `Bearer ${masterToken}` } : {}),
-        },
+        headers,
         body: JSON.stringify({
           clientId: paypalConfig.clientId,
           clientSecret: newApiSecretInput.trim() || undefined,
@@ -210,15 +330,23 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
           mode: paypalConfig.mode,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       setIsTestingPayPal(false);
       if (data.success && data.isConnected) {
-        setPaypalConfig((prev) => ({
-          ...prev,
-          isConnected: true,
-          hasSecret: Boolean(data.hasSecret ?? prev.hasSecret),
-          lastTestedAt: data.lastTestedAt || new Date().toISOString(),
-        }));
+        await writePayPalGatewayMetadataToFirestoreAndVerify(
+          {
+            mode: paypalConfig.activeMode,
+            clientId: paypalConfig.clientId.trim(),
+            businessEmail: paypalConfig.businessEmail.trim(),
+            isConnected: true,
+            sandboxPaypalTested: paypalConfig.sandboxPaypalTested,
+            sandboxCardTested: paypalConfig.sandboxCardTested,
+            lastTestedAt: data.lastTestedAt || new Date().toISOString(),
+          },
+          'الإدارة العامة للمنصة'
+        ).catch(() => ({ ok: false }));
+        await loadPayPalConfig(paypalConfig.mode);
+        window.dispatchEvent(new CustomEvent('paypal-config-updated'));
         onShowToast(data.message, 'success');
       } else {
         setPaypalConfig((prev) => ({
@@ -236,29 +364,45 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   const handleRunSandboxVerificationSuite = async () => {
     setIsTestingSandboxFlows(true);
     try {
-      const masterToken = getMasterAuthToken();
+      const headers = await buildMasterPayPalHeaders(true);
+      const sandboxPayload =
+        paypalConfig.mode === 'sandbox'
+          ? {
+              clientId: paypalConfig.clientId.trim() || undefined,
+              clientSecret: newApiSecretInput.trim() || undefined,
+              businessEmail: paypalConfig.businessEmail.trim() || undefined,
+            }
+          : {};
       const res = await fetch('/api/paypal/test-sandbox-flows', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(masterToken ? { 'Authorization': `Bearer ${masterToken}` } : {}),
-        },
+        headers,
+        body: JSON.stringify(sandboxPayload),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       setIsTestingSandboxFlows(false);
       if (data.success) {
-        setPaypalConfig((prev) => ({
-          ...prev,
-          isConnected: true,
-          sandboxPaypalTested: Boolean(data.sandboxPaypalTested),
-          sandboxCardTested: Boolean(data.sandboxCardTested),
-          lastTestedAt: data.lastTestedAt || new Date().toISOString(),
-          lastTestReport: Array.isArray(data.report) ? data.report : prev.lastTestReport,
-        }));
+        await writePayPalGatewayMetadataToFirestoreAndVerify(
+          {
+            mode: paypalConfig.activeMode,
+            clientId: paypalConfig.clientId.trim(),
+            businessEmail: paypalConfig.businessEmail.trim(),
+            isConnected: Boolean(data.isConnected),
+            sandboxPaypalTested: true,
+            sandboxCardTested: true,
+            lastTestedAt: data.lastTestedAt || new Date().toISOString(),
+          },
+          'الإدارة العامة للمنصة'
+        ).catch(() => ({ ok: false }));
+        await loadPayPalConfig(paypalConfig.mode);
+        window.dispatchEvent(new CustomEvent('paypal-config-updated'));
         onShowToast(data.message, 'success');
       } else {
         setPaypalConfig((prev) => ({
           ...prev,
+          isConnected: Boolean(data.isConnected),
+          sandboxPaypalTested: Boolean(data.sandboxPaypalTested),
+          sandboxCardTested: Boolean(data.sandboxCardTested),
+          lastTestedAt: data.lastTestedAt || prev.lastTestedAt,
           lastTestReport: Array.isArray(data.report) ? data.report : prev.lastTestReport,
         }));
         onShowToast(data.message || 'فشل أحد اختبارات التحقق في بيئة Sandbox', 'error');
@@ -275,47 +419,61 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
       return;
     }
 
+    const canActivateLive = paypalConfig.sandboxPaypalTested && paypalConfig.sandboxCardTested;
+    const requestedActiveMode: 'sandbox' | 'live' =
+      paypalConfig.mode === 'live' && !canActivateLive ? paypalConfig.activeMode : paypalConfig.mode;
+
     setIsSavingPayPal(true);
     try {
-      const masterToken = getMasterAuthToken();
+      const headers = await buildMasterPayPalHeaders(true);
       const res = await fetch('/api/paypal/config', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(masterToken ? { 'Authorization': `Bearer ${masterToken}` } : {}),
-        },
+        headers,
         body: JSON.stringify({
           clientId: paypalConfig.clientId,
           clientSecret: newApiSecretInput.trim() || undefined,
           businessEmail: paypalConfig.businessEmail,
           sandboxAccountPassword: newSandboxPasswordInput.trim() || undefined,
-          mode: paypalConfig.mode,
+          mode: requestedActiveMode,
+          profileMode: paypalConfig.mode,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       setIsSavingPayPal(false);
       if (data.success) {
         setNewApiSecretInput('');
         setNewSandboxPasswordInput('');
-        setPaypalConfig((prev) => ({
-          ...prev,
-          hasSecret: Boolean(data.hasSecret),
-          secretMasked: data.secretMasked || prev.secretMasked,
-          hasSandboxPassword: Boolean(data.hasSandboxPassword ?? prev.hasSandboxPassword),
-          sandboxPasswordMasked: data.sandboxPasswordMasked || prev.sandboxPasswordMasked,
-          isConnected: Boolean(data.isConnected),
-        }));
+        const fsSync = await writePayPalGatewayMetadataToFirestoreAndVerify(
+          {
+            mode: data.mode === 'live' ? 'live' : 'sandbox',
+            clientId: data.clientId || paypalConfig.clientId.trim(),
+            businessEmail: data.businessEmail ?? paypalConfig.businessEmail.trim(),
+            isConnected: Boolean(data.isConnected),
+            sandboxPaypalTested: Boolean(data.sandboxPaypalTested),
+            sandboxCardTested: Boolean(data.sandboxCardTested),
+            lastTestedAt: new Date().toISOString(),
+          },
+          'الإدارة العامة للمنصة'
+        ).catch(() => ({ ok: false }));
+        await loadPayPalConfig(paypalConfig.mode);
+        await syncPlatformSupportSettingsFromBackend(true).catch(() => {});
         setSettings((prev) => ({
           ...prev,
           paypal: {
             ...prev.paypal,
-            clientId: paypalConfig.clientId,
-            email: paypalConfig.businessEmail,
-            mode: paypalConfig.mode,
+            clientId: data.clientId || paypalConfig.clientId,
+            email: data.businessEmail ?? paypalConfig.businessEmail,
+            mode: data.mode || requestedActiveMode,
             isConnected: Boolean(data.isConnected),
           },
         }));
-        onShowToast(data.message || 'تم حفظ بيانات اعتماد PayPal بنجاح وتفعيل البوابة في الخادم', 'success');
+        window.dispatchEvent(new CustomEvent('paypal-config-updated'));
+        const syncedToFirebase = Boolean(data.firebaseSynced || fsSync.ok);
+        onShowToast(
+          (data.message || 'تم حفظ بيانات اعتماد PayPal بنجاح وتفعيل البوابة في الخادم') +
+            (syncedToFirebase ? ' (تمت المزامنة والتحقق الدائم مع Firebase)' : ''),
+          data.oauthVerified === false ? 'error' : 'success'
+        );
       } else {
         onShowToast(data.message || 'فشل حفظ إعدادات PayPal', 'error');
       }
@@ -326,17 +484,33 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   };
 
   useEffect(() => {
-    // Listen to external updates if any
-    const handleUpdate = () => {
-      setSettings(getPlatformSupportSettings());
+    let active = true;
+    syncPlatformSupportSettingsFromBackend(true)
+      .then((synced) => {
+        if (active && !hasUnsavedChangesRef.current) {
+          setSettings(synced);
+        }
+      })
+      .catch(() => {});
+
+    // Listen to external updates only when admin is not actively editing unsaved changes
+    const handleUpdate = (e: any) => {
+      if (!hasUnsavedChangesRef.current) {
+        setSettings(e?.detail || getPlatformSupportSettings());
+      }
     };
     window.addEventListener('platform-support-settings-updated', handleUpdate);
-    return () => window.removeEventListener('platform-support-settings-updated', handleUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener('platform-support-settings-updated', handleUpdate);
+    };
   }, []);
 
   const markChanged = () => {
+    hasUnsavedChangesRef.current = true;
     setHasUnsavedChanges(true);
     setSaveSuccessMessage(null);
+    setSaveErrorMessage(null);
   };
 
   // Cash Plus QR Code upload handler
@@ -599,7 +773,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     setShowAddCustomModal(true);
   };
 
-  const handleSaveCustomMethod = (e: React.FormEvent) => {
+  const handleSaveCustomMethod = async (e: React.FormEvent) => {
     e.preventDefault();
     setUrlValidationError(null);
 
@@ -635,7 +809,6 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
 
     let updatedSettings: PlatformSupportSettings;
     if (editingCustomMethodId) {
-      // Update existing
       const nextCustomMethods = settings.customMethods.map(m =>
         m.id === editingCustomMethodId ? { ...m, ...payload } : m
       );
@@ -643,66 +816,126 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
         ...settings,
         customMethods: nextCustomMethods,
       };
-      setSettings(updatedSettings);
-      savePlatformSupportSettings(updatedSettings, 'الإدارة العامة للمنصة');
-      onShowToast('تم تعديل وحفظ طريقة الدفع بنجاح في قاعدة البيانات', 'success');
     } else {
-      // Add new
       const newMethod: CustomSupportPaymentMethod = {
         id: `cpm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         ...payload
       };
-      const nextCustomMethods = [...settings.customMethods, newMethod];
       updatedSettings = {
         ...settings,
-        customMethods: nextCustomMethods,
+        customMethods: [...settings.customMethods, newMethod],
       };
-      setSettings(updatedSettings);
-      savePlatformSupportSettings(updatedSettings, 'الإدارة العامة للمنصة');
-      onShowToast('تمت إضافة وحفظ طريقة الدفع الجديدة بنجاح في قاعدة البيانات', 'success');
     }
 
-    setShowAddCustomModal(false);
-    setHasUnsavedChanges(false);
+    setIsSaving(true);
+    setSaveErrorMessage(null);
+    try {
+      const res = await savePlatformSupportSettingsPermanent(updatedSettings, 'الإدارة العامة للمنصة');
+      if (!res.ok) {
+        setRequiresFirebaseAuthPrompt(Boolean(res.requiresFirebaseAuth));
+        const errMsg = res.error || 'تعذر حفظ طريقة الدفع في Firebase Firestore.';
+        setSaveErrorMessage(errMsg);
+        onShowToast(errMsg, 'error');
+        return;
+      }
+      hasUnsavedChangesRef.current = false;
+      setHasUnsavedChanges(false);
+      setRequiresFirebaseAuthPrompt(false);
+      setSettings(res.settings);
+      setShowAddCustomModal(false);
+      onShowToast(
+        editingCustomMethodId
+          ? 'تم تعديل وحفظ طريقة الدفع بنجاح وتأكيدها في Firebase Firestore'
+          : 'تمت إضافة وحفظ طريقة الدفع الجديدة بنجاح وتأكيدها في Firebase Firestore',
+        'success'
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleDeleteCustomMethod = (id: string) => {
+  const handleDeleteCustomMethod = async (id: string) => {
     const updated: PlatformSupportSettings = {
       ...settings,
       customMethods: settings.customMethods.filter(m => m.id !== id)
     };
-    setSettings(updated);
-    savePlatformSupportSettings(updated, 'الإدارة العامة للمنصة');
-    onShowToast('تم حذف طريقة الدفع المخصصة وتحديث قاعدة البيانات', 'info');
+    setIsSaving(true);
+    try {
+      const res = await savePlatformSupportSettingsPermanent(updated, 'الإدارة العامة للمنصة');
+      if (!res.ok) {
+        setRequiresFirebaseAuthPrompt(Boolean(res.requiresFirebaseAuth));
+        const errMsg = res.error || 'تعذر حذف طريقة الدفع في Firebase Firestore.';
+        setSaveErrorMessage(errMsg);
+        onShowToast(errMsg, 'error');
+        return;
+      }
+      hasUnsavedChangesRef.current = false;
+      setHasUnsavedChanges(false);
+      setRequiresFirebaseAuthPrompt(false);
+      setSettings(res.settings);
+      onShowToast('تم حذف طريقة الدفع المخصصة وتحديث قاعدة بيانات Firebase بنجاح', 'info');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleToggleCustomMethod = (id: string) => {
+  const handleToggleCustomMethod = async (id: string) => {
     const updated: PlatformSupportSettings = {
       ...settings,
       customMethods: settings.customMethods.map(m =>
         m.id === id ? { ...m, enabled: !m.enabled } : m
       )
     };
-    setSettings(updated);
-    savePlatformSupportSettings(updated, 'الإدارة العامة للمنصة');
-    const isNowEnabled = updated.customMethods.find(m => m.id === id)?.enabled;
-    onShowToast(isNowEnabled ? 'تم تفعيل طريقة الدفع بنجاح' : 'تم تعطيل طريقة الدفع', 'info');
+    setIsSaving(true);
+    try {
+      const res = await savePlatformSupportSettingsPermanent(updated, 'الإدارة العامة للمنصة');
+      if (!res.ok) {
+        setRequiresFirebaseAuthPrompt(Boolean(res.requiresFirebaseAuth));
+        const errMsg = res.error || 'تعذر تحديث حالة طريقة الدفع في Firebase Firestore.';
+        setSaveErrorMessage(errMsg);
+        onShowToast(errMsg, 'error');
+        return;
+      }
+      hasUnsavedChangesRef.current = false;
+      setHasUnsavedChanges(false);
+      setRequiresFirebaseAuthPrompt(false);
+      setSettings(res.settings);
+      const isNowEnabled = res.settings.customMethods.find(m => m.id === id)?.enabled;
+      onShowToast(isNowEnabled ? 'تم تفعيل طريقة الدفع وتأكيدها في Firebase بنجاح' : 'تم تعطيل طريقة الدفع وتحديث Firebase بنجاح', 'info');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // ==================== SAVE SETTINGS ====================
 
-  const handleSaveAll = () => {
+  const handleSaveAll = async () => {
     setIsSaving(true);
+    setSaveErrorMessage(null);
+    setSaveSuccessMessage(null);
     try {
-      savePlatformSupportSettings(settings, 'الإدارة العامة للمنصة');
+      const res = await savePlatformSupportSettingsPermanent(settings, 'الإدارة العامة للمنصة');
+      if (!res.ok) {
+        setRequiresFirebaseAuthPrompt(Boolean(res.requiresFirebaseAuth));
+        const errMsg = res.error || 'تعذر تأكيد حفظ الإعدادات في قاعدة بيانات Firebase Firestore.';
+        setSaveErrorMessage(errMsg);
+        onShowToast(errMsg, 'error');
+        return;
+      }
+      hasUnsavedChangesRef.current = false;
       setHasUnsavedChanges(false);
-      setSaveSuccessMessage('تم حفظ كافة إعدادات مبالغ وطرق دعم المنصة بنجاح في قاعدة البيانات!');
-      onShowToast('تم حفظ كافة إعدادات دعم المنصة بنجاح وتحديث الواجهة مباشرة!', 'success');
+      setRequiresFirebaseAuthPrompt(false);
+      setSaveErrorMessage(null);
+      setSettings(res.settings);
+      setSaveSuccessMessage('تم حفظ وتأكيد كافة إعدادات الحساب البنكي وCash Plus وطرق الدعم بشكل دائم في Firebase Firestore!');
+      onShowToast('تم حفظ وتأكيد كافة إعدادات طرق الدفع بشكل دائم في Firebase Firestore!', 'success');
       setTimeout(() => {
         setSaveSuccessMessage(null);
-      }, 4000);
-    } catch {
-      onShowToast('حدث خطأ أثناء حفظ الإعدادات، يرجى المحاولة ثانية', 'error');
+      }, 5000);
+    } catch (err: any) {
+      const errMsg = err?.message || 'حدث خطأ أثناء حفظ الإعدادات في Firebase Firestore، يرجى المحاولة ثانية';
+      setSaveErrorMessage(errMsg);
+      onShowToast(errMsg, 'error');
     } finally {
       setIsSaving(false);
     }
@@ -773,6 +1006,21 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
         </div>
       </div>
 
+      <FirebaseAdminSyncBanner
+        highlightPrompt={requiresFirebaseAuthPrompt}
+        onAuthenticated={() => {
+          setRequiresFirebaseAuthPrompt(false);
+          setSaveErrorMessage(null);
+        }}
+      />
+
+      {saveErrorMessage && (
+        <div className="p-4 bg-rose-50 border border-rose-300 rounded-2xl flex items-center gap-3 text-rose-900 shadow-sm text-sm font-bold">
+          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+          <span>{saveErrorMessage}</span>
+        </div>
+      )}
+
       {/* Success Notification Banner */}
       {saveSuccessMessage && (
         <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl flex items-center justify-between text-emerald-900 shadow-sm animate-fade-in">
@@ -781,7 +1029,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
             <span>{saveSuccessMessage}</span>
           </div>
           <span className="text-xs bg-emerald-200/60 px-3 py-1 rounded-xl text-emerald-800 font-mono">
-            تم التحديث الفوري
+            تم التأكيد في Firebase
           </span>
         </div>
       )}
@@ -1889,22 +2137,74 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                 </div>
 
                 {/* Server-Side Secret Protection Notice */}
-                <div className="p-3.5 rounded-xl bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div
+                  className={`p-3.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    paypalConfig.hasSecret
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-rose-50 border border-rose-300 text-rose-950'
+                  }`}
+                >
                   <div className="flex items-start gap-2.5">
-                    <Lock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <Lock
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        paypalConfig.hasSecret ? 'text-emerald-400' : 'text-rose-600'
+                      }`}
+                    />
                     <div className="space-y-0.5">
-                      <span className="font-bold text-xs text-white block">
-                        تم ربط وتفعيل بيانات اعتماد PayPal OAuth 2.0 في الخادم الآمن
+                      <span
+                        className={`font-bold text-xs block ${
+                          paypalConfig.hasSecret ? 'text-white' : 'text-rose-950'
+                        }`}
+                      >
+                        {paypalConfig.hasSecret
+                          ? `تم ربط وتفعيل بيانات اعتماد PayPal OAuth 2.0 (${
+                              paypalConfig.secretSource === 'env_secrets'
+                                ? 'من متغيرات البيئة Environment Variables'
+                                : paypalConfig.secretSource === 'dotenv_file'
+                                ? 'من ملف .env الآمن على الخادم'
+                                : 'من خزنة الخادم المشفرة AES-256'
+                            })`
+                          : 'تنبيه: كلمة المرور السرية (PAYPAL_CLIENT_SECRET) غير مضافة على الخادم حالياً'}
                       </span>
-                      <p className="text-[11px] text-slate-300 leading-relaxed">
-                        تتم معالجة وإنشاء الطلبات وتأكيدها عبر خادم المنصة الخلفي (Backend) باستخدام مفتاح API وكلمة المرور السرية المحفوظة بأمان دون كشفها في الواجهة الأمامية.
+                      <p
+                        className={`text-[11px] leading-relaxed ${
+                          paypalConfig.hasSecret ? 'text-slate-300' : 'text-rose-800'
+                        }`}
+                      >
+                        {paypalConfig.hasSecret
+                          ? `تتم معالجة وإنشاء الطلبات وتأكيدها عبر خادم المنصة الخلفي (Backend) باستخدام مفتاح API وكلمة المرور السرية المحفوظة بأمان دون كشفها في الواجهة الأمامية.${
+                              paypalConfig.persistentVaultActive
+                                ? ' الإعدادات محفوظة في خزنة دائمة لا تختفي بعد التحديث أو إعادة النشر على Hostinger.'
+                                : ''
+                            }`
+                          : 'أدخل API Secret Key أعلاه ثم اضغط «حفظ إعدادات PayPal»، أو أضف PAYPAL_CLIENT_SECRET في متغيرات البيئة الآمنة لتفعيل الدفع عبر PayPal والبطاقات البنكية في جميع الأقسام.'}
                       </p>
+                      {paypalConfig.vaultDecryptionWarning && (
+                        <p className="text-[10px] font-bold text-amber-300 mt-1">
+                          تنبيه: تعذر فك تشفير مفتاح سري قديم بعد تغيير مفاتيح الخادم — يرجى إعادة إدخال PAYPAL_CLIENT_SECRET وحفظه لتحديث الخزنة المشفرة.
+                        </p>
+                      )}
+                      {paypalConfig.detectedEnvVars && paypalConfig.detectedEnvVars.length > 0 && (
+                        <p
+                          className={`text-[10px] font-mono mt-1 ${
+                            paypalConfig.hasSecret ? 'text-emerald-300/90' : 'text-rose-700'
+                          }`}
+                        >
+                          متغيرات البيئة المقروءة من الخادم: {paypalConfig.detectedEnvVars.join('، ')}
+                        </p>
+                      )}
                     </div>
                   </div>
-                  <span className="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 font-bold text-[10px] shrink-0 text-center">
+                  <span
+                    className={`px-3 py-1.5 rounded-lg font-bold text-[10px] shrink-0 text-center ${
+                      paypalConfig.hasSecret
+                        ? 'bg-emerald-500/20 border border-emerald-400/30 text-emerald-200'
+                        : 'bg-rose-100 border border-rose-300 text-rose-900'
+                    }`}
+                  >
                     {paypalConfig.hasSecret
-                      ? '✓ مفاتيح API و Sandbox مفعّلة'
-                      : 'محمي عبر Backend Proxy'}
+                      ? '✓ مفاتيح API مفعّلة بالخادم'
+                      : 'مطلوب API Secret Key'}
                   </span>
                 </div>
 
@@ -1912,17 +2212,19 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                 <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <label className="block text-slate-700 font-bold mb-0.5">
-                      وضع التشغيل وبيانات البيئة (Environment Mode):
+                      وضع التشغيل وبيانات البيئة (PAYPAL_MODE):
                     </label>
                     <span className="text-[11px] text-slate-500">
-                      يتم استخدام بيانات البيئة المطابقة لوضع التشغيل تلقائياً. لا يُفعل الوضع الحقيقي قبل اختبار الدفع عبر PayPal والبطاقات المدعومة.
+                      {paypalConfig.mode === 'live' && paypalConfig.activeMode !== 'live'
+                        ? 'وضع التحرير: Live — يمكنك حفظ واختبار مفاتيح Live الآن، بينما يبقى الوضع النشط للمستخدمين Sandbox حتى اجتياز اختبارات Sandbox ثم الحفظ.'
+                        : 'يتم استخدام بيانات البيئة المطابقة لوضع التشغيل تلقائياً. لا يُفعل الوضع الحقيقي قبل اختبار الدفع عبر PayPal والبطاقات المدعومة.'}
                     </span>
                   </div>
 
                   <div className="flex items-center gap-2 p-1 bg-slate-100 rounded-xl border border-slate-200">
                     <button
                       type="button"
-                      onClick={() => setPaypalConfig((prev) => ({ ...prev, mode: 'sandbox' }))}
+                      onClick={() => handleSwitchPayPalModeView('sandbox')}
                       className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
                         paypalConfig.mode === 'sandbox'
                           ? 'bg-white text-amber-800 shadow-xs border border-slate-200'
@@ -1933,16 +2235,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!paypalConfig.sandboxPaypalTested || !paypalConfig.sandboxCardTested) {
-                          onShowToast(
-                            'يرجى أولاً إجراء اختبار الدفع عبر PayPal والبطاقات البنكية المدعومة في وضع Sandbox قبل التبديل للوضع الحقيقي.',
-                            'error'
-                          );
-                          return;
-                        }
-                        setPaypalConfig((prev) => ({ ...prev, mode: 'live' }));
-                      }}
+                      onClick={() => handleSwitchPayPalModeView('live')}
                       className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
                         paypalConfig.mode === 'live'
                           ? 'bg-purple-600 text-white shadow-xs'

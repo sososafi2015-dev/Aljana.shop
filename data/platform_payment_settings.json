@@ -1,6 +1,7 @@
 {
   "activationFeeMad": 180,
   "activationFeeUsd": 18,
+  "activationNoticeText": "لا يُسمح بالدخول إلى لوحة التحكم أو استخدام واجهة المنصة أو عرضها للعموم قبل تسديد مبلغ الاشتراك المطلوب والحصول على موافقة الإدارة العامة.",
   "adCreationFeeMad": 199,
   "adCreationFeeUsd": 20,
   "exchangeRate": 10,
@@ -12,9 +13,26 @@
     "iban": "MA64007780000123456789012345",
     "additionalInstructions": "يرجى كتابة اسم الجمعية في خانة موضوع التحويل البنكي، ثم إرفاق صورة أو ملف PDF لإشعار التحويل."
   },
-  "lastUpdated": "2026-11-16T10:47:35.832Z",
-  "updatedBy": "الإدارة العامة للمنصة",
-  "activationNoticeText": "لا يُسمح بالدخول إلى لوحة التحكم أو استخدام واجهة المنصة أو عرضها للعموم قبل تسديد مبلغ الاشتراك المطلوب والحصول على موافقة الإدارة العامة.",
-  "_updatedAt": "2026-11-16T10:47:35.832Z",
-  "_feeMigratedV2": true
+  "cashPlus": {
+    "enabled": true,
+    "beneficiaryName": "SYOMAX منصة العمل الجمعوي (Service Activation & Renewal)",
+    "phone": "+212 661-234567",
+    "accountOrRef": "CP-8849201",
+    "instructions": "يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع أعلاه، ثم رفع صورة واضحة لوصل الإيداع من معرض الهاتف أو مدير الملفات وإرفاقه هنا."
+  },
+  "creditCard": {
+    "enabled": true,
+    "gatewayName": "بوابة البطاقات البنكية الآمنة (CMI / Visa & Mastercard 3D-Secure)",
+    "instructions": "معاملة إلكترونية فورية ومؤمنة 100% بتشفير SSL عالي الأمان لبطاقات الائتمان المغربية والدولية."
+  },
+  "paypal": {
+    "enabled": true,
+    "email": "sb-onuud40741552@business.example.com",
+    "instructions": "إتمام عملية الدفع الآمن عبر حساب PayPal أو البطاقات الدولية المعتمدة من أي دولة حول العالم.",
+    "clientId": "AaJbsftKG9QmDMZmcWCiJEGXISIeDhuWL7z7qSYDHT48-QcsJ6QhY_gMEWuvOuvFnhFRHZ4HwiOpjtZT",
+    "mode": "sandbox",
+    "isConnected": true
+  },
+  "lastUpdated": "2026-12-13T10:49:42.433Z",
+  "updatedBy": "الإدارة العامة للمنصة"
 }

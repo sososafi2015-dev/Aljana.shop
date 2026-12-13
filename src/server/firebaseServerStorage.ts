@@ -1,11 +1,22 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
 import {
   IMAGES_DIR,
+  VIDEOS_DIR,
+  THUMBNAILS_DIR,
   ensureStorageDirectories,
   registerOffloadCloudBackupHook,
 } from './storageEngine';
 import { resolveContainedPath } from './securityMiddleware';
+import { getPersistentMirrorDirs } from './persistentSecretsVault';
+import {
+  verifyFirebaseIdToken,
+  getBootstrapSuperAdminEmail,
+  type VerifiedFirebaseToken,
+} from './firebaseTokenVerifier';
+import firebaseConfigData from '../../firebase-applet-config.json';
 
 export interface CloudMediaMetadata {
   filename: string;
@@ -17,26 +28,666 @@ export interface CloudMediaMetadata {
   tenantId?: string;
   category?: string;
   recordId?: string;
+  thumbnailUrl?: string;
+  duration?: number;
+  resolution?: string;
   uploadedBy?: string;
   uploadedByUid?: string;
 }
 
-/**
- * Server-side storage relies on atomic disk persistence (`/data/*.json`, `/data/images/*`, `/data/videos/*`).
- * Unauthenticated Node.js processes must not invoke the client Firestore SDK (`auth == null`),
- * as zero-trust `firestore.rules` enforce verified Firebase Auth sessions on client writes and protected reads.
- * Client-side Firestore synchronization runs through `firestoreSyncService` and `realtimeSyncService`.
- */
-export async function persistFileToCloudFirestore(
-  _buffer: Buffer,
-  _meta: CloudMediaMetadata
-): Promise<boolean> {
-  return false;
+export interface FirebaseRequestAuthContext {
+  firebaseIdToken?: string;
+  uid?: string;
+  email?: string;
+  emailVerified?: boolean;
+  name?: string;
+  /** True ONLY after full RS256 cryptographic signature and claims verification against Google SecureToken certs */
+  verified?: boolean;
+  /** Authoritative admin role resolved strictly from verified bootstrap admin email or Firestore admins/users documents */
+  verifiedAdminRole?: 'master_super_admin' | 'admin';
+  verifiedTenantId?: string;
+}
+
+const firebaseAuthAls = new AsyncLocalStorage<FirebaseRequestAuthContext>();
+
+const PROJECT_ID = String(firebaseConfigData.projectId || '').trim();
+const DATABASE_ID = String(firebaseConfigData.firestoreDatabaseId || '(default)').trim();
+const STORAGE_BUCKET = String(firebaseConfigData.storageBucket || '').trim();
+
+const FIRESTORE_DOC_BASE = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+  PROJECT_ID
+)}/databases/${encodeURIComponent(DATABASE_ID)}/documents`;
+
+const FIRESTORE_DB_ROOT = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
+
+// 500 KB raw bytes => ~667 KB base64 (safely below 950 KB chunk rule limit and 1 MiB Firestore doc limit)
+const CLOUD_CHUNK_RAW_BYTES = 500 * 1024;
+const MAX_CLOUD_CHUNKS = 200; // Up to ~100 MB per file in Firestore chunks
+const MAX_CLOUD_FILE_BYTES = CLOUD_CHUNK_RAW_BYTES * MAX_CLOUD_CHUNKS;
+
+const PUBLIC_MEDIA_CATEGORIES = new Set([
+  'logos',
+  'banners',
+  'covers',
+  'activities',
+  'campaigns',
+  'tutorials',
+  'videos',
+  'thumbnails',
+  'video_thumbnails',
+  'cards',
+  'avatars',
+  'board',
+  'images',
+  'branding',
+  'platform_logo',
+  'portal_logos',
+  'portal_covers',
+  'portal_hero',
+  'donations_cover',
+  'portal_watch_videos_covers',
+]);
+
+const PRIVATE_MEDIA_CATEGORIES = new Set([
+  'activity_proof',
+  'receipts',
+  'receipt',
+  'payment_proof',
+  'payment_proofs',
+  'legal_documents',
+  'legal_docs',
+  'documents',
+  'subscriptions',
+  'donations',
+  'donation_proof',
+  'contributions',
+  'contribution_proof',
+  'platform_support',
+  'setup_service',
+  'ad_payment_proof',
+]);
+
+function normalizeServerMediaCategory(rawCategory?: string, filename?: string): string {
+  const clean = String(rawCategory || 'images')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_')
+    .slice(0, 64);
+  const lowerFile = String(filename || '').toLowerCase();
+
+  // Keep private proof/receipt/document files strictly private
+  if (
+    PRIVATE_MEDIA_CATEGORIES.has(clean) ||
+    clean.includes('proof') ||
+    clean.includes('receipt') ||
+    clean.includes('legal') ||
+    clean.includes('document') ||
+    clean.includes('payment') ||
+    lowerFile.startsWith('activity_proof') ||
+    lowerFile.startsWith('receipt') ||
+    lowerFile.startsWith('proof_') ||
+    lowerFile.startsWith('payment_')
+  ) {
+    return clean || 'documents';
+  }
+
+  if (PUBLIC_MEDIA_CATEGORIES.has(clean)) {
+    return clean;
+  }
+
+  // Map server offload prefixes (from storageEngine/handlers) to canonical public categories
+  if (clean.includes('logo') || clean.startsWith('branding_logo')) return 'logos';
+  if (clean.includes('banner') || clean.includes('hero') || clean.startsWith('branding_banner')) return 'banners';
+  if (clean.includes('cover') || clean.includes('donations_cover')) return 'covers';
+  if (clean.includes('thumb')) return 'thumbnails';
+  if (clean.includes('stamp') || clean.includes('signature') || clean.startsWith('card')) return 'cards';
+  if (clean.startsWith('activity')) return 'activities';
+  if (clean.startsWith('campaign')) return 'campaigns';
+  if (clean.startsWith('board')) return 'board';
+  if (clean.startsWith('member') || clean.includes('avatar')) return 'avatars';
+  if (clean.startsWith('tutorial')) return 'tutorials';
+  if (clean.startsWith('video')) return 'videos';
+  if (clean.startsWith('portal')) return 'covers';
+  if (clean.startsWith('branding')) return 'branding';
+  if (clean === 'img' || clean === 'media' || clean.startsWith('record_')) return 'images';
+
+  return clean || 'images';
+}
+
+const SECRET_FIELD_KEYS = new Set([
+  'passwordHash',
+  'passwordSalt',
+  'plainPassword',
+  'password',
+  'adminPin',
+  'clientSecret',
+  'apiKey',
+  'apiSecret',
+  'hostingerPassword',
+  'isAdmin',
+]);
+
+const pendingOffloadBackups = new Set<Promise<void>>();
+
+export function isPublicMediaCategory(category?: string, filename?: string): boolean {
+  const cleanCat = String(category || 'images').trim().toLowerCase();
+  const cleanFile = String(filename || '').trim().toLowerCase();
+  if (cleanFile.startsWith('activity_proof-')) return false;
+  if (PRIVATE_MEDIA_CATEGORIES.has(cleanCat)) return false;
+  return PUBLIC_MEDIA_CATEGORIES.has(cleanCat);
+}
+
+interface CachedVerifiedFirebaseEntry {
+  verified: VerifiedFirebaseToken;
+  expiresAtMs: number;
+}
+
+interface CachedFirebaseAdminRoleEntry {
+  role?: 'master_super_admin' | 'admin';
+  tenantId?: string;
+  expiresAtMs: number;
+}
+
+const verifiedFirebaseTokenCache = new Map<string, CachedVerifiedFirebaseEntry>();
+const verifiedFirebaseRoleCache = new Map<string, CachedFirebaseAdminRoleEntry>();
+const MAX_FIREBASE_AUTH_CACHE_ENTRIES = 500;
+
+function pruneCacheIfNeeded<T extends { expiresAtMs: number }>(map: Map<string, T>, nowMs: number): void {
+  if (map.size < MAX_FIREBASE_AUTH_CACHE_ENTRIES) return;
+  for (const [k, v] of map.entries()) {
+    if (v.expiresAtMs <= nowMs) {
+      map.delete(k);
+    }
+  }
+  if (map.size >= MAX_FIREBASE_AUTH_CACHE_ENTRIES) {
+    const firstKey = map.keys().next().value;
+    if (firstKey !== undefined) map.delete(firstKey);
+  }
+}
+
+async function fetchFirestoreDocWithToken(
+  collectionName: string,
+  docId: string,
+  idToken: string
+): Promise<Record<string, any> | null> {
+  if (!PROJECT_ID || !idToken || !docId) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const url = `${FIRESTORE_DOC_BASE}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const raw = (await res.json()) as { fields?: Record<string, any> };
+    return raw && raw.fields && typeof raw.fields === 'object' ? raw.fields : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveVerifiedFirebaseAdminRole(
+  verified: VerifiedFirebaseToken,
+  idToken: string
+): Promise<{ role?: 'master_super_admin' | 'admin'; tenantId?: string }> {
+  if (!verified.emailVerified || !verified.uid) {
+    return {};
+  }
+
+  const bootstrapEmail = getBootstrapSuperAdminEmail().trim().toLowerCase();
+  if (verified.email && verified.email.trim().toLowerCase() === bootstrapEmail) {
+    return { role: 'master_super_admin', tenantId: '*' };
+  }
+
+  const nowMs = Date.now();
+  const cachedRole = verifiedFirebaseRoleCache.get(verified.uid);
+  if (cachedRole && cachedRole.expiresAtMs > nowMs) {
+    return { role: cachedRole.role, tenantId: cachedRole.tenantId };
+  }
+
+  let resolved: { role?: 'master_super_admin' | 'admin'; tenantId?: string } = {};
+
+  // 1. Check authoritative Firestore admins/{uid} document (only writable by bootstrap admin per firestore.rules)
+  const adminDocFields = await fetchFirestoreDocWithToken('admins', verified.uid, idToken);
+  if (adminDocFields) {
+    resolved = { role: 'master_super_admin', tenantId: '*' };
+  } else {
+    // 2. Check authoritative Firestore users/{uid} document (role & tenantId immutable to non-admins per firestore.rules)
+    const userDocFields = await fetchFirestoreDocWithToken('users', verified.uid, idToken);
+    const fsRole = String(userDocFields?.role?.stringValue || '').trim();
+    const fsTenantId = String(userDocFields?.tenantId?.stringValue || '').trim();
+    if (fsRole === 'tenant_admin' && fsTenantId && fsTenantId !== 'portal' && fsTenantId !== '*') {
+      resolved = { role: 'admin', tenantId: fsTenantId };
+    }
+  }
+
+  pruneCacheIfNeeded(verifiedFirebaseRoleCache, nowMs);
+  verifiedFirebaseRoleCache.set(verified.uid, {
+    ...resolved,
+    expiresAtMs: nowMs + 60_000,
+  });
+
+  return resolved;
 }
 
 /**
- * Restores/reads a stored media file from local disk (`/data/images` or `/data/videos`)
- * using strict path containment, without making unauthenticated Firestore calls.
+ * Wraps an HTTP API handler execution in an AsyncLocalStorage context containing
+ * the caller's cryptographically verified Firebase ID Token (from `X-Firebase-Id-Token`)
+ * so server-side RBAC and Cloud Firestore REST persistence execute strictly with a verified identity.
+ */
+export async function runWithFirebaseAuthContext<T>(
+  rawFirebaseIdToken: string | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  const trimmed = String(rawFirebaseIdToken || '').trim();
+  if (!trimmed || trimmed.length < 40) {
+    return firebaseAuthAls.run({}, fn);
+  }
+
+  const nowMs = Date.now();
+  const tokenHash = crypto.createHash('sha256').update(trimmed).digest('hex');
+  let verified: VerifiedFirebaseToken | null = null;
+
+  const cached = verifiedFirebaseTokenCache.get(tokenHash);
+  if (cached && cached.expiresAtMs > nowMs) {
+    verified = cached.verified;
+  } else {
+    try {
+      verified = await verifyFirebaseIdToken(trimmed);
+      pruneCacheIfNeeded(verifiedFirebaseTokenCache, nowMs);
+      verifiedFirebaseTokenCache.set(tokenHash, {
+        verified,
+        expiresAtMs: nowMs + 120_000,
+      });
+    } catch {
+      // Invalid, forged, or expired Firebase ID token — never trust unverified claims
+      verified = null;
+    }
+  }
+
+  if (!verified) {
+    return firebaseAuthAls.run({}, fn);
+  }
+
+  const roleInfo = await resolveVerifiedFirebaseAdminRole(verified, trimmed);
+
+  return firebaseAuthAls.run(
+    {
+      firebaseIdToken: trimmed,
+      uid: verified.uid,
+      email: verified.email,
+      emailVerified: verified.emailVerified,
+      name: verified.name,
+      verified: true,
+      verifiedAdminRole: roleInfo.role,
+      verifiedTenantId: roleInfo.tenantId,
+    },
+    fn
+  );
+}
+
+export function getActiveFirebaseAuthContext(): FirebaseRequestAuthContext {
+  return firebaseAuthAls.getStore() || {};
+}
+
+function sanitizeFileId(raw: string): string {
+  const base = path.basename(String(raw || '').trim());
+  const cleaned = base.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  return cleaned.slice(0, 160);
+}
+
+function sanitizeTenantId(raw?: string): string {
+  const cleaned = String(raw || 'tenant_nour')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleaned || cleaned === 'portal') return 'tenant_nour';
+  return cleaned.slice(0, 128);
+}
+
+function stripSecretsDeep(val: any): any {
+  if (val === null || val === undefined) return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => stripSecretsDeep(item));
+  }
+  if (typeof val === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (SECRET_FIELD_KEYS.has(k) || v === undefined) continue;
+      out[k] = stripSecretsDeep(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+// ============================================================================
+// Firestore REST Value Encoding / Decoding
+// ============================================================================
+function toFirestoreValue(val: any): Record<string, any> {
+  if (val === null || val === undefined) {
+    return { nullValue: null };
+  }
+  if (typeof val === 'boolean') {
+    return { booleanValue: val };
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { integerValue: '0' };
+    if (Number.isInteger(val) && Math.abs(val) <= Number.MAX_SAFE_INTEGER) {
+      return { integerValue: String(val) };
+    }
+    return { doubleValue: val };
+  }
+  if (typeof val === 'string') {
+    return { stringValue: val };
+  }
+  if (val instanceof Date) {
+    return { timestampValue: val.toISOString() };
+  }
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.filter((v) => v !== undefined).map((v) => toFirestoreValue(v)),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    if (val.__firestoreTimestamp && typeof val.__firestoreTimestamp === 'string') {
+      return { timestampValue: val.__firestoreTimestamp };
+    }
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v === undefined || SECRET_FIELD_KEYS.has(k)) continue;
+      fields[k] = toFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function fromFirestoreValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('timestampValue' in val) return String(val.timestampValue);
+  if ('arrayValue' in val) {
+    const arr = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return arr.map((v: any) => fromFirestoreValue(v));
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, any> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function fromFirestoreDocument(docObj: any): Record<string, any> | null {
+  if (!docObj || typeof docObj !== 'object' || !docObj.fields) return null;
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(docObj.fields)) {
+    out[k] = fromFirestoreValue(v);
+  }
+  if (typeof docObj.name === 'string' && !out.id) {
+    const parts = docObj.name.split('/');
+    out.id = parts[parts.length - 1];
+  }
+  return out;
+}
+
+function buildRestHeaders(useAuth = true): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  if (useAuth) {
+    const ctx = getActiveFirebaseAuthContext();
+    if (ctx.firebaseIdToken) {
+      headers.Authorization = `Bearer ${ctx.firebaseIdToken}`;
+    }
+  }
+  return headers;
+}
+
+async function fetchRawFirestoreDoc(
+  collectionName: string,
+  docId: string
+): Promise<{ exists: boolean; raw?: any; data?: Record<string, any> }> {
+  if (!PROJECT_ID || !docId) return { exists: false };
+  const url = `${FIRESTORE_DOC_BASE}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: buildRestHeaders(true),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (res.status === 404) {
+      return { exists: false };
+    }
+    if (!res.ok) {
+      // If token failed on a public read, retry without Authorization header
+      const ctx = getActiveFirebaseAuthContext();
+      if (ctx.firebaseIdToken && (res.status === 401 || res.status === 403)) {
+        const pubRes = await fetch(url, {
+          method: 'GET',
+          headers: buildRestHeaders(false),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (pubRes.ok) {
+          const raw = await pubRes.json();
+          return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
+        }
+      }
+      return { exists: false };
+    }
+    const raw = await res.json();
+    return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
+  } catch {
+    return { exists: false };
+  }
+}
+
+async function commitFirestoreWrites(writes: any[], allowSignedInMedia = false): Promise<boolean> {
+  if (!PROJECT_ID || writes.length === 0) return false;
+  const ctx = getActiveFirebaseAuthContext();
+  if (!ctx.firebaseIdToken || !ctx.uid || (!allowSignedInMedia && !ctx.emailVerified)) {
+    return false;
+  }
+  const url = `${FIRESTORE_DOC_BASE}:commit`;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: buildRestHeaders(true),
+      body: JSON.stringify({ writes }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.warn(`[FirebaseServerStorage] Firestore commit rejected (${res.status}):`, errText.slice(0, 400));
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[FirebaseServerStorage] Firestore commit error:', err);
+    return false;
+  }
+}
+
+function buildUpsertWrite(params: {
+  collectionName: string;
+  docId: string;
+  fieldsObj: Record<string, any>;
+  existingRaw?: any;
+  preserveCreatedAt?: boolean;
+}): Record<string, any> {
+  const { collectionName, docId, fieldsObj, existingRaw, preserveCreatedAt = true } = params;
+  const cleanFields = stripSecretsDeep(fieldsObj);
+  delete cleanFields.createdAt;
+  delete cleanFields.updatedAt;
+
+  const firestoreFields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(cleanFields)) {
+    if (v === undefined) continue;
+    firestoreFields[k] = toFirestoreValue(v);
+  }
+
+  const updateTransforms: any[] = [
+    { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+  ];
+
+  const existingCreatedAtField = existingRaw?.fields?.createdAt;
+  if (preserveCreatedAt && existingCreatedAtField) {
+    firestoreFields.createdAt = existingCreatedAtField;
+  } else {
+    updateTransforms.push({ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' });
+  }
+
+  return {
+    update: {
+      name: `${FIRESTORE_DB_ROOT}/${collectionName}/${docId}`,
+      fields: firestoreFields,
+    },
+    updateTransforms,
+  };
+}
+
+// ============================================================================
+// Permanent Cloud Media Persistence (media_files + storage_chunks)
+// ============================================================================
+export async function persistFileToCloudFirestore(
+  buffer: Buffer,
+  meta: CloudMediaMetadata
+): Promise<boolean> {
+  try {
+    if (!buffer || buffer.length === 0 || buffer.length > MAX_CLOUD_FILE_BYTES) {
+      return false;
+    }
+    const ctx = getActiveFirebaseAuthContext();
+    if (!ctx.firebaseIdToken || !ctx.uid) {
+      // No Firebase Auth token on this request; browser client SDK will persist chunks if signed in
+      return false;
+    }
+
+    const fileId = sanitizeFileId(meta.filename);
+    if (!fileId) return false;
+
+    const tenantId = sanitizeTenantId(meta.tenantId);
+    const category = normalizeServerMediaCategory(meta.category, fileId);
+    const isPublic = isPublicMediaCategory(category, fileId);
+    const totalChunks = Math.max(1, Math.ceil(buffer.length / CLOUD_CHUNK_RAW_BYTES));
+    if (totalChunks > MAX_CLOUD_CHUNKS) {
+      return false;
+    }
+
+    // Write chunks in batches of 4 (~2.7 MB per HTTP commit)
+    const CHUNKS_PER_BATCH = 4;
+    for (let batchStart = 0; batchStart < totalChunks; batchStart += CHUNKS_PER_BATCH) {
+      const writes: any[] = [];
+      const batchEnd = Math.min(totalChunks, batchStart + CHUNKS_PER_BATCH);
+
+      for (let i = batchStart; i < batchEnd; i++) {
+        const start = i * CLOUD_CHUNK_RAW_BYTES;
+        const end = Math.min(start + CLOUD_CHUNK_RAW_BYTES, buffer.length);
+        const chunkDataB64 = buffer.subarray(start, end).toString('base64');
+        const chunkId = `${fileId}_chunk_${i}`.slice(0, 160);
+
+        const existingChunk = await fetchRawFirestoreDoc('storage_chunks', chunkId);
+        writes.push(
+          buildUpsertWrite({
+            collectionName: 'storage_chunks',
+            docId: chunkId,
+            existingRaw: existingChunk.raw,
+            fieldsObj: {
+              id: chunkId,
+              fileId,
+              tenantId,
+              uploadedByUid: ctx.uid,
+              isPublic,
+              chunkIndex: i,
+              totalChunks,
+              data: chunkDataB64,
+            },
+          })
+        );
+      }
+
+      const batchOk = await commitFirestoreWrites(writes, true);
+      if (!batchOk) {
+        return false;
+      }
+    }
+
+    // Commit the authoritative media_files metadata document
+    const existingMeta = await fetchRawFirestoreDoc('media_files', fileId);
+    const mediaPayload: Record<string, any> = {
+      id: fileId,
+      fileName: fileId.slice(0, 255),
+      originalName: String(meta.originalName || fileId).slice(0, 255),
+      storagePath: String(meta.storagePath || `tenants/${tenantId}/${category}/${fileId}`).slice(0, 512),
+      bucket: STORAGE_BUCKET,
+      tenantId,
+      category,
+      contentType: String(meta.mimeType || 'application/octet-stream').slice(0, 128),
+      size: buffer.length,
+      url: String(meta.url || '').slice(0, 2048),
+      totalChunks,
+      isPublic,
+      storageBackend: 'firestore_chunks',
+      uploadedAt: new Date().toISOString(),
+      uploadedBy: String(meta.uploadedBy || ctx.email || 'admin').slice(0, 254),
+      uploadedByUid: ctx.uid,
+    };
+    if (meta.recordId) mediaPayload.recordId = String(meta.recordId).slice(0, 160);
+    if (meta.thumbnailUrl) mediaPayload.thumbnailUrl = String(meta.thumbnailUrl).slice(0, 2048);
+    if (typeof meta.duration === 'number' && Number.isFinite(meta.duration) && meta.duration >= 0) {
+      mediaPayload.duration = meta.duration;
+    }
+    if (meta.resolution) mediaPayload.resolution = String(meta.resolution).slice(0, 64);
+
+    const metaWrite = buildUpsertWrite({
+      collectionName: 'media_files',
+      docId: fileId,
+      existingRaw: existingMeta.raw,
+      fieldsObj: mediaPayload,
+    });
+
+    const metaOk = await commitFirestoreWrites([metaWrite], true);
+    if (metaOk) {
+      console.log(`[FirebaseServerStorage] Persisted ${fileId} (${buffer.length} bytes, ${totalChunks} chunks, public=${isPublic}) to Cloud Firestore.`);
+    }
+    return metaOk;
+  } catch (err) {
+    console.warn('[FirebaseServerStorage] persistFileToCloudFirestore error:', err);
+    return false;
+  }
+}
+
+function writeBufferAtomically(destPath: string, buffer: Buffer): void {
+  const dir = path.dirname(destPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, buffer);
+  fs.renameSync(tmpPath, destPath);
+}
+
+/**
+ * Restores a media file from local disk, persistent mirrors, or permanently from Cloud Firestore
+ * (`media_files` + `storage_chunks`). Automatically re-caches restored files to local disk
+ * so all subsequent reads are served instantaneously.
  */
 export async function restoreFileFromCloudFirestore(
   filename: string,
@@ -46,82 +697,322 @@ export async function restoreFileFromCloudFirestore(
     ensureStorageDirectories();
     const safeFilename = path.basename(filename);
     const filePath = resolveContainedPath(targetDir, safeFilename);
-    if (!filePath || !fs.existsSync(filePath)) {
+    if (!filePath) return null;
+
+    // 1. Fast path: file already exists on local disk
+    if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      if (stat.isFile() && stat.size > 0) {
+        return fs.readFileSync(filePath);
+      }
+    }
+
+    // 2. Check persistent mirror directories
+    const subFolder =
+      targetDir === VIDEOS_DIR
+        ? 'videos'
+        : targetDir === THUMBNAILS_DIR
+        ? 'thumbnails'
+        : 'images';
+    for (const baseDir of getPersistentMirrorDirs()) {
+      try {
+        const mirrorPath = path.join(baseDir, subFolder, safeFilename);
+        if (fs.existsSync(mirrorPath)) {
+          const buf = fs.readFileSync(mirrorPath);
+          if (buf.length > 0) {
+            writeBufferAtomically(filePath, buf);
+            return buf;
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Authoritative cloud recovery from Cloud Firestore (`media_files` + `storage_chunks`)
+    const fileId = sanitizeFileId(safeFilename);
+    if (!fileId) return null;
+
+    const metaLookup = await fetchRawFirestoreDoc('media_files', fileId);
+    if (!metaLookup.exists || !metaLookup.data) {
       return null;
     }
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile() || stat.size === 0) {
-      return null;
+
+    const meta = metaLookup.data;
+    const totalChunks = Number(meta.totalChunks || 0);
+
+    if (totalChunks > 0 && totalChunks <= MAX_CLOUD_CHUNKS) {
+      const chunkBuffers: Buffer[] = [];
+      for (let i = 0; i < totalChunks; i++) {
+        const chunkId = `${fileId}_chunk_${i}`.slice(0, 160);
+        const chunkRes = await fetchRawFirestoreDoc('storage_chunks', chunkId);
+        if (!chunkRes.exists || !chunkRes.data || typeof chunkRes.data.data !== 'string') {
+          console.warn(`[FirebaseServerStorage] Missing chunk ${i}/${totalChunks} for ${fileId}`);
+          return null;
+        }
+        chunkBuffers.push(Buffer.from(chunkRes.data.data, 'base64'));
+      }
+
+      const assembled = Buffer.concat(chunkBuffers);
+      if (assembled.length > 0) {
+        writeBufferAtomically(filePath, assembled);
+        console.log(`[FirebaseServerStorage] Restored ${fileId} (${assembled.length} bytes) from Cloud Firestore.`);
+        return assembled;
+      }
     }
-    return fs.readFileSync(filePath);
-  } catch {
+
+    // 4. If backed by a Firebase Storage HTTPS download URL, safely hydrate into local cache
+    const remoteUrl = typeof meta.url === 'string' ? meta.url.trim() : '';
+    if (
+      remoteUrl.startsWith(`https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/`) ||
+      remoteUrl.startsWith('https://firebasestorage.googleapis.com/v0/b/gen-lang-client-0919287105.firebasestorage.app/')
+    ) {
+      try {
+        const resp = await fetch(remoteUrl, { signal: AbortSignal.timeout(20000) });
+        if (resp.ok) {
+          const arrBuf = await resp.arrayBuffer();
+          const buf = Buffer.from(arrBuf);
+          if (buf.length > 0 && buf.length <= MAX_CLOUD_FILE_BYTES) {
+            writeBufferAtomically(filePath, buf);
+            return buf;
+          }
+        }
+      } catch {}
+    }
+
+    return null;
+  } catch (err) {
+    console.warn('[FirebaseServerStorage] restoreFileFromCloudFirestore error:', err);
     return null;
   }
 }
 
 export function syncLocalMediaToCloudInBackground(): void {
-  // Media persistence on the Node.js server is handled directly on disk via `storageEngine`.
+  // Cloud sync happens deterministically during authenticated uploads using the caller's Firebase ID token.
+}
+
+// ============================================================================
+// Firestore Document & Collection Helpers for Server API Handlers
+// ============================================================================
+export async function getDocFromFirebaseServer<T = any>(
+  collectionName: string,
+  docId: string
+): Promise<T | null> {
+  const res = await fetchRawFirestoreDoc(collectionName, docId);
+  return res.exists && res.data ? (res.data as T) : null;
 }
 
 export async function saveDocToFirebaseServer(
-  _collectionName: string,
-  _docId: string,
-  _data: Record<string, any>
+  collectionName: string,
+  docId: string,
+  data: Record<string, any>
 ): Promise<boolean> {
-  return false;
-}
-
-export async function getDocFromFirebaseServer<T = any>(
-  _collectionName: string,
-  _docId: string
-): Promise<T | null> {
-  return null;
+  const ctx = getActiveFirebaseAuthContext();
+  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified) {
+    return false;
+  }
+  const existing = await fetchRawFirestoreDoc(collectionName, docId);
+  const payload: Record<string, any> = {
+    ...stripSecretsDeep(data),
+    id: data.id || docId,
+  };
+  if (collectionName === 'settings' && !payload.tenantId) {
+    payload.tenantId = sanitizeTenantId(docId.split('_')[0] || 'tenant_nour');
+  }
+  if ((collectionName === 'activities' || collectionName === 'campaigns') && !payload.ownerUid) {
+    payload.ownerUid = existing.data?.ownerUid || ctx.uid;
+  }
+  const write = buildUpsertWrite({
+    collectionName,
+    docId,
+    fieldsObj: payload,
+    existingRaw: existing.raw,
+  });
+  return commitFirestoreWrites([write]);
 }
 
 export async function listCollectionFromFirebaseServer<T = any>(
-  _collectionName: string
+  collectionName: string
 ): Promise<T[]> {
-  return [];
+  if (!PROJECT_ID) return [];
+  const results: T[] = [];
+  let pageToken = '';
+  try {
+    for (let page = 0; page < 10; page++) {
+      const url = `${FIRESTORE_DOC_BASE}/${encodeURIComponent(collectionName)}?pageSize=200${
+        pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+      }`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: buildRestHeaders(true),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) break;
+      const json = await res.json();
+      const docs = Array.isArray(json.documents) ? json.documents : [];
+      for (const d of docs) {
+        const parsed = fromFirestoreDocument(d);
+        if (parsed) results.push(parsed as T);
+      }
+      if (!json.nextPageToken) break;
+      pageToken = String(json.nextPageToken);
+    }
+  } catch {
+    // Non-fatal fallback to disk
+  }
+  return results;
 }
 
 export async function deleteDocFromFirebaseServer(
-  _collectionName: string,
-  _docId: string
+  collectionName: string,
+  docId: string
 ): Promise<boolean> {
-  return false;
+  const ctx = getActiveFirebaseAuthContext();
+  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified) {
+    return false;
+  }
+  return commitFirestoreWrites([
+    {
+      delete: `${FIRESTORE_DB_ROOT}/${collectionName}/${docId}`,
+    },
+  ]);
 }
 
 export async function saveSingleTenantDocToFirebaseServer(
-  _collectionName: string,
-  _tenantId: string,
-  _item: Record<string, any>,
-  _timestamp?: string,
+  collectionName: string,
+  tenantId: string,
+  item: Record<string, any>,
+  timestamp?: string,
   _merge: boolean = true
 ): Promise<boolean> {
-  return false;
+  const ctx = getActiveFirebaseAuthContext();
+  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified || !item?.id) {
+    return false;
+  }
+  const cleanTenant = sanitizeTenantId(tenantId);
+  const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  const safeItem = stripSecretsDeep(item);
+  if (collectionName === 'activities') {
+    delete safeItem.proofDocumentUrl;
+    delete safeItem.proofAttachment;
+  }
+  const existing = await fetchRawFirestoreDoc(collectionName, docId);
+  const payload: Record<string, any> = {
+    ...safeItem,
+    id: String(item.id),
+    tenantId: cleanTenant,
+    ownerUid: existing.data?.ownerUid || safeItem.ownerUid || ctx.uid,
+    _updatedAt: timestamp || new Date().toISOString(),
+  };
+  if (collectionName === 'activities' && payload.isActive === undefined) {
+    payload.isActive = true;
+  }
+  const write = buildUpsertWrite({
+    collectionName,
+    docId,
+    fieldsObj: payload,
+    existingRaw: existing.raw,
+  });
+  return commitFirestoreWrites([write]);
 }
 
+/**
+ * Syncs tenant items to Cloud Firestore safely:
+ * - Upserts provided items with server timestamps & preserved ownerUid/createdAt
+ * - ONLY deletes IDs explicitly listed in `removedItemIds` (NEVER blind-deletes existing records!)
+ */
 export async function syncTenantCollectionToFirebaseServer(
-  _collectionName: string,
-  _tenantId: string,
-  _items: any[],
-  _removedItemIds: string[] = [],
+  collectionName: string,
+  tenantId: string,
+  items: any[],
+  removedItemIds: string[] = [],
   _options?: { reconcileDeletions?: boolean }
 ): Promise<void> {
-  // Handled by atomic disk persistence on the server and authenticated client-SDK sync in the browser.
+  const ctx = getActiveFirebaseAuthContext();
+  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified) {
+    return;
+  }
+  const cleanTenant = sanitizeTenantId(tenantId);
+  const nowIso = new Date().toISOString();
+  const removedSet = new Set((removedItemIds || []).filter(Boolean));
+
+  for (const item of items || []) {
+    if (!item || !item.id || removedSet.has(String(item.id))) continue;
+    await saveSingleTenantDocToFirebaseServer(collectionName, cleanTenant, item, nowIso, true).catch(() => {});
+  }
+
+  for (const remId of removedSet) {
+    const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+    await deleteDocFromFirebaseServer(collectionName, docId).catch(() => {});
+  }
 }
 
 export async function fetchTenantCollectionFromFirebaseServer<T = any>(
-  _collectionName: string,
-  _tenantId: string
+  collectionName: string,
+  tenantId: string
 ): Promise<T[]> {
-  return [];
+  if (!PROJECT_ID) return [];
+  const cleanTenant = sanitizeTenantId(tenantId);
+  const url = `${FIRESTORE_DOC_BASE}:runQuery`;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: buildRestHeaders(true),
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: collectionName }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'tenantId' },
+              op: 'EQUAL',
+              value: { stringValue: cleanTenant },
+            },
+          },
+          limit: 500,
+        },
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return [];
+    const rows = await res.json();
+    if (!Array.isArray(rows)) return [];
+    const out: T[] = [];
+    for (const row of rows) {
+      if (row && row.document) {
+        const parsed = fromFirestoreDocument(row.document);
+        if (parsed) out.push(parsed as T);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
-registerOffloadCloudBackupHook(() => {
-  // Disk offload already persisted the binary file atomically in `/data/images` or `/data/videos`.
+// Automatically queue Cloud Firestore backup whenever `offloadBase64ToDisk` offloads an embedded image
+registerOffloadCloudBackupHook((info) => {
+  const ctx = getActiveFirebaseAuthContext();
+  if (!ctx.firebaseIdToken || !ctx.uid) {
+    return;
+  }
+  const task = persistFileToCloudFirestore(info.buffer, {
+    filename: info.filename,
+    originalName: info.filename,
+    mimeType: info.mimeType,
+    size: info.buffer.length,
+    url: info.url,
+    category: info.category || 'images',
+    uploadedBy: ctx.email || 'admin',
+    uploadedByUid: ctx.uid,
+  })
+    .then(() => {})
+    .catch(() => {});
+
+  pendingOffloadBackups.add(task);
+  task.finally(() => {
+    pendingOffloadBackups.delete(task);
+  });
 });
 
 export async function awaitPendingOffloadBackups(): Promise<void> {
-  return;
+  if (pendingOffloadBackups.size === 0) return;
+  await Promise.allSettled(Array.from(pendingOffloadBackups));
 }

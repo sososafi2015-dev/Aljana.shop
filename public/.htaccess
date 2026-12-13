@@ -7,8 +7,8 @@
   # 1. Never rewrite Let's Encrypt / Hostinger AutoSSL ACME verification paths
   RewriteRule ^\.well-known/ - [L]
 
-  # 2. Do not rewrite backend /api/ requests if proxied to Node.js
-  RewriteCond %{REQUEST_URI} ^/api/ [NC]
+  # 2. Do not rewrite backend /api/ requests or static SEO/GEO files if served directly
+  RewriteCond %{REQUEST_URI} ^/(api/|robots\.txt$|sitemap\.xml$|llms\.txt$|llms-full\.txt$) [NC]
   RewriteRule ^ - [L]
 
   # 3. Canonical redirect: www.syomax.com -> https://syomax.com (301)
@@ -16,13 +16,41 @@
   RewriteRule ^(.*)$ https://syomax.com/$1 [R=301,L]
 
   # 4. Force HTTPS on syomax.com after SSL certificate is active
-  # (ACME /.well-known/ is already excluded above; Hostinger hPanel Force HTTPS is also compatible)
   RewriteCond %{HTTP_HOST} ^syomax\.com$ [NC]
   RewriteCond %{HTTPS} !=on
   RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
   RewriteRule ^(.*)$ https://syomax.com/$1 [R=301,L]
 
-  # 5. SPA Fallback for React Router / Vite client routes
+  # 5. Serve pre-rendered per-route SEO HTML snapshots on static Hostinger hosting (HTTP 200, zero trailing-slash 301 loops)
+  RewriteCond %{QUERY_STRING} !(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=) [NC]
+  RewriteCond %{DOCUMENT_ROOT}/_seo/about.html -f
+  RewriteRule ^about/?$ /_seo/about.html [L,NC]
+
+  RewriteCond %{QUERY_STRING} !(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=) [NC]
+  RewriteCond %{DOCUMENT_ROOT}/_seo/features.html -f
+  RewriteRule ^features/?$ /_seo/features.html [L,NC]
+
+  RewriteCond %{QUERY_STRING} !(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=) [NC]
+  RewriteCond %{DOCUMENT_ROOT}/_seo/associations.html -f
+  RewriteRule ^associations/?$ /_seo/associations.html [L,NC]
+
+  RewriteCond %{QUERY_STRING} !(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=) [NC]
+  RewriteCond %{DOCUMENT_ROOT}/_seo/donations.html -f
+  RewriteRule ^donations/?$ /_seo/donations.html [L,NC]
+
+  RewriteCond %{QUERY_STRING} !(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=) [NC]
+  RewriteCond %{DOCUMENT_ROOT}/_seo/faq.html -f
+  RewriteRule ^faq/?$ /_seo/faq.html [L,NC]
+
+  RewriteCond %{QUERY_STRING} !(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=) [NC]
+  RewriteCond %{DOCUMENT_ROOT}/_seo/contact.html -f
+  RewriteRule ^contact/?$ /_seo/contact.html [L,NC]
+
+  RewriteCond %{QUERY_STRING} !(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=) [NC]
+  RewriteCond %{DOCUMENT_ROOT}/_seo/association-nour.html -f
+  RewriteRule ^association/nour/?$ /_seo/association-nour.html [L,NC]
+
+  # 6. SPA Fallback for all remaining client-side routes and tenant paths
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
   RewriteRule . /index.html [L]
@@ -33,9 +61,25 @@
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
   Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
 
+  # Prevent indexing of private admin, member, financial, and document routes/queries even on static hosting
+  <If "%{QUERY_STRING} =~ /(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=)/i">
+    Header set X-Robots-Tag "noindex, nofollow, noarchive"
+  </If>
+  <If "%{REQUEST_URI} =~ m#^/(admin|master-admin|master_admin|login|auth|my-account|account|dashboard|documents|invoices|proofs|finance|ledger|operations|members|board-members|api|_seo)(/|$)#i">
+    Header set X-Robots-Tag "noindex, nofollow, noarchive"
+  </If>
+
   <FilesMatch "\.(html)$">
     Header set Cache-Control "no-cache, no-store, must-revalidate"
     Header set Pragma "no-cache"
     Header set Expires "0"
   </FilesMatch>
+
+  <FilesMatch "\.(js|css|woff2|jpg|jpeg|png|webp|svg)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+</IfModule>
+
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/plain text/xml text/css application/javascript application/json application/xml image/svg+xml
 </IfModule>

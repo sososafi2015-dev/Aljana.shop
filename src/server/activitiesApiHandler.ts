@@ -632,12 +632,23 @@ export async function handleActivitiesApi(
         }
         const idx = targetDb.activities.findIndex((a) => a.id === incomingAct.id);
         if (idx >= 0) {
-          targetDb.activities[idx] = { ...targetDb.activities[idx], ...incomingAct, updatedAt: nowIso } as ActivityItem;
+          const prev = targetDb.activities[idx];
+          targetDb.activities[idx] = {
+            ...prev,
+            ...incomingAct,
+            coverImage: incomingAct.coverImage !== undefined ? incomingAct.coverImage : prev.coverImage,
+            galleryImages: incomingAct.galleryImages !== undefined ? incomingAct.galleryImages : prev.galleryImages,
+            videoUrl: incomingAct.videoUrl !== undefined ? incomingAct.videoUrl : prev.videoUrl,
+            videoMetadata: incomingAct.videoMetadata !== undefined ? incomingAct.videoMetadata : prev.videoMetadata,
+            proofDocumentUrl: incomingAct.proofDocumentUrl !== undefined ? incomingAct.proofDocumentUrl : prev.proofDocumentUrl,
+            proofAttachment: incomingAct.proofAttachment !== undefined ? incomingAct.proofAttachment : prev.proofAttachment,
+            updatedAt: nowIso,
+          } as ActivityItem;
         } else {
           targetDb.activities.unshift(incomingAct);
         }
         targetDb.lastUpdated = nowIso;
-        const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
+        const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], false);
 
         sendJson(
           res,
@@ -659,10 +670,26 @@ export async function handleActivitiesApi(
         return true;
       }
 
+      const prevById = new Map(targetDb.activities.map((a) => [a.id, a]));
       const nowIso = new Date().toISOString();
-      targetDb.activities = body.activities.map((a: ActivityItem) =>
-        sanitizeActivityMedia({ ...a, updatedAt: (a as any)?.updatedAt || nowIso } as ActivityItem, targetTenant)
-      );
+      targetDb.activities = body.activities.map((a: ActivityItem) => {
+        const sanitized = sanitizeActivityMedia(
+          { ...a, updatedAt: (a as any)?.updatedAt || nowIso } as ActivityItem,
+          targetTenant
+        );
+        const prev = prevById.get(sanitized.id);
+        if (!prev) return sanitized;
+        return {
+          ...prev,
+          ...sanitized,
+          coverImage: sanitized.coverImage !== undefined ? sanitized.coverImage : prev.coverImage,
+          galleryImages: sanitized.galleryImages !== undefined ? sanitized.galleryImages : prev.galleryImages,
+          videoUrl: sanitized.videoUrl !== undefined ? sanitized.videoUrl : prev.videoUrl,
+          videoMetadata: sanitized.videoMetadata !== undefined ? sanitized.videoMetadata : prev.videoMetadata,
+          proofDocumentUrl: sanitized.proofDocumentUrl !== undefined ? sanitized.proofDocumentUrl : prev.proofDocumentUrl,
+          proofAttachment: sanitized.proofAttachment !== undefined ? sanitized.proofAttachment : prev.proofAttachment,
+        };
+      });
       targetDb.lastUpdated = nowIso;
       if (body.referenceVersionId) {
         targetDb.referenceVersionId = body.referenceVersionId;
@@ -912,7 +939,7 @@ export async function handleActivitiesApi(
     const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
     const caller = requireTenantAdmin(req, res, targetTenant, {
       section: 'activities',
-      action: 'canDelete',
+      action: 'canEdit',
       allowPlatformSubAdminPermission: 'content_manage',
     });
     if (!caller) return true;

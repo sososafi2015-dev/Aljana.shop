@@ -1,7 +1,11 @@
 import type { Plugin } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'http';
+import { loadServerEnvOnce } from './persistentSecretsVault';
 import { checkAdminPermission } from '../security';
 import type { CurrentAdminSession, AdminSectionKey } from '../types';
+
+loadServerEnvOnce();
+import { runWithFirebaseAuthContext } from './firebaseServerStorage';
 import { handleVideoApi } from './videoApiHandler';
 import { handleActivitiesApi } from './activitiesApiHandler';
 import { handleSubAdminsApi, loadSubAdminsDatabase } from './subAdminsApiHandler';
@@ -30,6 +34,9 @@ import { handlePlatformSupportApi } from './platformSupportApiHandler';
 import { handleSetupServiceApi } from './setupServiceApiHandler';
 import { handlePayPalApi } from './paypalApiHandler';
 import { handleDomainsApi } from './domainsApiHandler';
+import { handleAdPromotionApi } from './adPromotionApiHandler';
+import { handleAssistantApi } from './assistantApiHandler';
+import { applySeoRobotsHeader, handleSeoEndpoints, injectSeoIntoHtml } from './seoHandler';
 import {
   getStorageSystemMetrics,
   normalizeTenantId,
@@ -59,12 +66,23 @@ export function associationApiPlugin(): Plugin {
 
     if (!url.startsWith('/api/')) {
       applyCorsAndSecurityHeaders(req, res, { isApi: false });
+      applySeoRobotsHeader(req, res);
+      if (handleSeoEndpoints(req, res)) {
+        return;
+      }
       return next();
     }
 
     const isBinaryAsset = url.startsWith('/api/images/') || url.startsWith('/api/videos/stream/');
     applyCorsAndSecurityHeaders(req, res, { isApi: true, isBinaryAsset });
+    applySeoRobotsHeader(req, res);
 
+    const rawFirebaseIdToken =
+      typeof req.headers['x-firebase-id-token'] === 'string'
+        ? req.headers['x-firebase-id-token']
+        : undefined;
+
+    await runWithFirebaseAuthContext(rawFirebaseIdToken, async () => {
     try {
       // Handle CORS Preflight
       if (req.method === 'OPTIONS') {
@@ -149,6 +167,18 @@ export function associationApiPlugin(): Plugin {
         // 0.3b Handle Persistent Ad Campaigns & Ad Campaign Requests (/api/ad-campaigns* & /api/ad-campaign-requests*)
         const handledByAdCampaigns = await handleAdCampaignsApi(req, res);
         if (handledByAdCampaigns) {
+          return;
+        }
+
+        // 0.3c Handle Ad Promotion Section Central Config & Audit Logs (/api/ad-promotion*, Super Admin only writes)
+        const handledByAdPromotion = await handleAdPromotionApi(req, res);
+        if (handledByAdPromotion) {
+          return;
+        }
+
+        // 0.3d Handle Official SYOMAX Smart Assistant & Knowledge Base (/api/assistant/*)
+        const handledByAssistant = await handleAssistantApi(req, res);
+        if (handledByAssistant) {
           return;
         }
 
@@ -460,6 +490,7 @@ export function associationApiPlugin(): Plugin {
             });
           }
         }
+    });
   };
 
   return {
@@ -469,6 +500,12 @@ export function associationApiPlugin(): Plugin {
     },
     configurePreviewServer(server) {
       server.middlewares.use(apiMiddleware);
+    },
+    transformIndexHtml(html, ctx) {
+      // Inject per-route SEO tags during live dev requests while leaving `vite build` output pristine for server.ts
+      if (!ctx?.server) return html;
+      const reqUrl = ctx.originalUrl || ctx.path || '/';
+      return injectSeoIntoHtml(html, reqUrl);
     },
   };
 }

@@ -27,10 +27,21 @@ import {
 import {
   sendSecureJson,
   requireMasterSuperAdmin,
+  resolveVerifiedCaller,
   enforceRateLimit,
   validateSafeUploadedBuffer,
   resolveContainedPath,
 } from './securityMiddleware';
+import {
+  refreshServerEnvIfMissing,
+  readAllVaultFileCandidates,
+  writeVaultFileWithPersistentMirror,
+  getPersistentMirrorDirs,
+} from './persistentSecretsVault';
+import {
+  verifyFirebaseIdToken,
+  getBootstrapSuperAdminEmail,
+} from './firebaseTokenVerifier';
 
 export interface PlatformIdentityDatabase {
   platformName: string;
@@ -46,10 +57,12 @@ export interface PlatformIdentityDatabase {
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'platform_identity_database.json');
+const DB_FILENAME = 'platform_identity_database.json';
+const DB_FILE = path.join(DATA_DIR, DB_FILENAME);
 
 const DEFAULT_PLATFORM_NAME = 'SYOMAX منصة العمل الجمعوي';
 const DEFAULT_WHATSAPP = '00212718861646';
+const DEFAULT_PLATFORM_LOGO_FALLBACK = '/syomax-logo.jpg';
 
 function hashPin(pin: string, salt: string): string {
   return crypto.createHash('sha256').update(`${pin}:${salt}:platform_super_admin_master_secret_v1`).digest('hex');
@@ -72,6 +85,17 @@ export function normalizeArabicDigits(input: string): string {
     '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
   };
   return input.replace(/[٠-٩۰-۹]/g, (d) => arabicEasternDigits[d] || d);
+}
+
+function getConfiguredEnvMasterPassword(): string {
+  refreshServerEnvIfMissing(['MASTER_ADMIN_PASSWORD']);
+  return String(process.env.MASTER_ADMIN_PASSWORD || '').trim();
+}
+
+export function hasConfiguredMasterCredentials(db: PlatformIdentityDatabase): boolean {
+  const hasStoredHash = Boolean(db.masterPinHash && db.masterPinSalt);
+  const hasEnvPassword = Boolean(getConfiguredEnvMasterPassword());
+  return hasStoredHash || hasEnvPassword;
 }
 
 export function isMasterPasswordMatch(rawPassword: string, db: PlatformIdentityDatabase): boolean {
@@ -106,14 +130,17 @@ export function isMasterPasswordMatch(rawPassword: string, db: PlatformIdentityD
         return true;
       }
     } catch {}
-
-    return false;
   }
 
-  // 2. Uninitialized DB fallback: ONLY compare against environment variable MASTER_ADMIN_PASSWORD if configured
-  const envMaster = String(process.env.MASTER_ADMIN_PASSWORD || '').trim();
+  // 2. Server environment variable MASTER_ADMIN_PASSWORD check (never overwrites existing stored hash)
+  const envMaster = getConfiguredEnvMasterPassword();
   if (envMaster) {
-    return timingSafeCompareStr(clean, envMaster) || timingSafeCompareStr(normalized, normalizeArabicDigits(envMaster));
+    if (
+      timingSafeCompareStr(clean, envMaster) ||
+      timingSafeCompareStr(normalized, normalizeArabicDigits(envMaster))
+    ) {
+      return true;
+    }
   }
 
   return false;
@@ -127,6 +154,35 @@ function ensureDataDir() {
   }
 }
 
+function normalizeParsedIdentityRecord(parsed: any): PlatformIdentityDatabase {
+  const rawName = parsed.platformName || DEFAULT_PLATFORM_NAME;
+  const normalizedName =
+    rawName === 'منظومة الجنى الرقمية للعمل الجمعوي'
+      ? DEFAULT_PLATFORM_NAME
+      : String(rawName)
+          .replace(/\byoux\b/gi, 'SYOMAX')
+          .replace(/\bsyoumax\b/gi, 'SYOMAX')
+          .replace(/\bAljana\b/gi, 'SYOMAX');
+  return {
+    platformName: normalizedName,
+    platformLogo: typeof parsed.platformLogo === 'string' ? parsed.platformLogo : '',
+    whatsapp: parsed.whatsapp || DEFAULT_WHATSAPP,
+    associationsWhatsapp: parsed.associationsWhatsapp || parsed.whatsapp || DEFAULT_WHATSAPP,
+    masterPinHash: typeof parsed.masterPinHash === 'string' && parsed.masterPinHash.trim() ? parsed.masterPinHash.trim() : undefined,
+    masterPinSalt: typeof parsed.masterPinSalt === 'string' && parsed.masterPinSalt.trim() ? parsed.masterPinSalt.trim() : undefined,
+    isPinCustomized: Boolean(parsed.isPinCustomized || (parsed.masterPinHash && parsed.masterPinSalt)),
+    credentialsUpdatedAt: parsed.credentialsUpdatedAt,
+    updatedAt: parsed.updatedAt || '1970-01-01T00:00:00.000Z',
+    updatedBy: parsed.updatedBy || 'Super Admin',
+  };
+}
+
+function getIdentityTimestampMs(rec?: PlatformIdentityDatabase | null): number {
+  if (!rec || !rec.updatedAt) return 0;
+  const ts = Date.parse(rec.updatedAt);
+  return Number.isFinite(ts) && ts > 0 ? ts : 0;
+}
+
 export function loadPlatformIdentityDatabase(forceFresh = false): PlatformIdentityDatabase {
   if (!forceFresh && inMemoryIdentityDb) {
     return inMemoryIdentityDb;
@@ -134,43 +190,82 @@ export function loadPlatformIdentityDatabase(forceFresh = false): PlatformIdenti
   ensureDataDir();
 
   try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        const rawName = parsed.platformName || DEFAULT_PLATFORM_NAME;
-        const normalizedName =
-          rawName === 'منظومة الجنى الرقمية للعمل الجمعوي'
-            ? DEFAULT_PLATFORM_NAME
-            : rawName
-                .replace(/\byoux\b/gi, 'SYOMAX')
-                .replace(/\bsyoumax\b/gi, 'SYOMAX')
-                .replace(/\bAljana\b/gi, 'SYOMAX');
-        inMemoryIdentityDb = {
-          platformName: normalizedName,
-          platformLogo: parsed.platformLogo || '',
-          whatsapp: parsed.whatsapp || DEFAULT_WHATSAPP,
-          associationsWhatsapp: parsed.associationsWhatsapp || parsed.whatsapp || DEFAULT_WHATSAPP,
-          masterPinHash: parsed.masterPinHash,
-          masterPinSalt: parsed.masterPinSalt,
-          isPinCustomized: Boolean(parsed.isPinCustomized),
-          credentialsUpdatedAt: parsed.credentialsUpdatedAt,
-          updatedAt: parsed.updatedAt || new Date().toISOString(),
-          updatedBy: parsed.updatedBy || 'Super Admin',
-        };
-        return inMemoryIdentityDb;
+    const candidates = readAllVaultFileCandidates(DB_FILENAME);
+    let bestRecord: PlatformIdentityDatabase | null = null;
+    let bestSource: 'primary' | 'mirror' | null = null;
+    let bestTs = -1;
+    let primaryRecord: PlatformIdentityDatabase | null = null;
+    let fallbackPinRecord: PlatformIdentityDatabase | null = null;
+
+    for (const c of candidates) {
+      try {
+        const parsed = JSON.parse(c.content);
+        if (!parsed || typeof parsed !== 'object') continue;
+        const normalized = normalizeParsedIdentityRecord(parsed);
+        if (c.source === 'primary') {
+          primaryRecord = normalized;
+        }
+        if (normalized.masterPinHash && normalized.masterPinSalt) {
+          if (
+            !fallbackPinRecord ||
+            getIdentityTimestampMs(normalized) >= getIdentityTimestampMs(fallbackPinRecord)
+          ) {
+            fallbackPinRecord = normalized;
+          }
+        }
+        const ts = getIdentityTimestampMs(normalized);
+        const isBetter =
+          !bestRecord ||
+          ts > bestTs ||
+          (ts === bestTs && Boolean(normalized.platformLogo) && !bestRecord.platformLogo) ||
+          (ts === bestTs && c.source === 'primary' && bestSource !== 'primary');
+        if (isBetter) {
+          bestTs = ts;
+          bestRecord = normalized;
+          bestSource = c.source;
+        }
+      } catch {
+        // Skip malformed candidate
       }
+    }
+
+    if (bestRecord) {
+      // Preserve stored master credentials from mirror if primary was cold-reset, without ever reverting a newer logo
+      const pinSource =
+        (bestRecord.masterPinHash && bestRecord.masterPinSalt ? bestRecord : null) ||
+        (primaryRecord?.masterPinHash && primaryRecord?.masterPinSalt ? primaryRecord : null) ||
+        fallbackPinRecord;
+
+      const merged: PlatformIdentityDatabase = {
+        ...bestRecord,
+        masterPinHash: bestRecord.masterPinHash || pinSource?.masterPinHash,
+        masterPinSalt: bestRecord.masterPinSalt || pinSource?.masterPinSalt,
+        isPinCustomized: Boolean(
+          bestRecord.isPinCustomized ||
+            pinSource?.isPinCustomized ||
+            ((bestRecord.masterPinHash || pinSource?.masterPinHash) &&
+              (bestRecord.masterPinSalt || pinSource?.masterPinSalt))
+        ),
+        credentialsUpdatedAt: bestRecord.credentialsUpdatedAt || pinSource?.credentialsUpdatedAt,
+      };
+
+      inMemoryIdentityDb = merged;
+      if (bestSource === 'mirror' && (!primaryRecord || getIdentityTimestampMs(primaryRecord) < bestTs)) {
+        // Auto-heal stale local ./data copy from newer intact persistent mirror
+        savePlatformIdentityDatabase(merged);
+      }
+      return inMemoryIdentityDb;
     }
   } catch (err) {
     console.error('[PlatformIdentityDB] Error reading DB:', err);
   }
 
-  const envMaster = String(process.env.MASTER_ADMIN_PASSWORD || '').trim();
+  const envMaster = getConfiguredEnvMasterPassword();
   const initialCreds = envMaster ? hashPasswordScrypt(normalizeArabicDigits(envMaster)) : null;
 
   inMemoryIdentityDb = {
     platformName: DEFAULT_PLATFORM_NAME,
-    platformLogo: '',
+    platformLogo: DEFAULT_PLATFORM_LOGO_FALLBACK,
     whatsapp: DEFAULT_WHATSAPP,
     associationsWhatsapp: DEFAULT_WHATSAPP,
     ...(initialCreds
@@ -192,6 +287,8 @@ export function savePlatformIdentityDatabase(db: PlatformIdentityDatabase): void
   try {
     const sanitized = writeJsonFileAtomicSync(DB_FILE, db, 'platform_logo');
     inMemoryIdentityDb = sanitized;
+    // Mirror atomically to persistent directories outside the release folder (survives Hostinger redeploys)
+    writeVaultFileWithPersistentMirror(DB_FILENAME, JSON.stringify(sanitized, null, 2));
   } catch (err) {
     console.error('[PlatformIdentityDB] Error saving to disk:', err);
     throw new Error('تعذر حفظ بيانات هوية المنصة في قاعدة البيانات الدائمة');
@@ -310,6 +407,23 @@ async function saveBase64Logo(dataUrl: string, uploadedBy = 'Super Admin'): Prom
       fs.renameSync(tmpPath, filePath);
     }
 
+    for (const mirrorBase of getPersistentMirrorDirs()) {
+      try {
+        const mirrorImagesDir = path.join(mirrorBase, 'images');
+        if (!fs.existsSync(mirrorImagesDir)) {
+          fs.mkdirSync(mirrorImagesDir, { recursive: true, mode: 0o700 });
+        }
+        const mirrorFile = path.join(mirrorImagesDir, filename);
+        if (!fs.existsSync(mirrorFile)) {
+          const tmpMirror = `${mirrorFile}.tmp.${process.pid}.${Date.now()}`;
+          fs.writeFileSync(tmpMirror, buffer);
+          fs.renameSync(tmpMirror, mirrorFile);
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
     const imageUrl = `/api/images/${filename}`;
     await persistFileToCloudFirestore(buffer, {
       filename,
@@ -350,20 +464,228 @@ export async function handlePlatformIdentityApi(
   // 1. GET /api/platform-identity: Publicly accessible basic info (Name, Logo, WhatsApp, hasCustomPin)
   if (req.method === 'GET' && (url === '/api/platform-identity' || url.startsWith('/api/platform-identity?'))) {
     const reconciled = await reconcilePlatformIdentityWithCloud(db);
-    const publicSettings: PlatformIdentitySettings = {
+    const needsMasterPasswordSetup = !hasConfiguredMasterCredentials(reconciled);
+    const publicSettings: PlatformIdentitySettings & { needsMasterPasswordSetup?: boolean } = {
       platformName: reconciled.platformName,
-      platformLogo: reconciled.platformLogo,
+      platformLogo: reconciled.platformLogo || DEFAULT_PLATFORM_LOGO_FALLBACK,
       whatsapp: reconciled.whatsapp || DEFAULT_WHATSAPP,
       associationsWhatsapp: reconciled.associationsWhatsapp || reconciled.whatsapp || DEFAULT_WHATSAPP,
       hasCustomPin: Boolean(reconciled.isPinCustomized),
+      needsMasterPasswordSetup,
       updatedAt: reconciled.updatedAt,
       updatedBy: reconciled.updatedBy,
     };
     sendJson(res, 200, {
       success: true,
       identity: publicSettings,
+      needsMasterPasswordSetup,
     }, req);
     return true;
+  }
+
+  // 1b. GET /api/platform-admin/verify-session: Authoritative server check of active Master/Sub-Admin Bearer session
+  if (
+    req.method === 'GET' &&
+    (url === '/api/platform-admin/verify-session' || url.startsWith('/api/platform-admin/verify-session?'))
+  ) {
+    const caller = resolveVerifiedCaller(req);
+    if (!caller || (caller.role !== 'master_super_admin' && caller.role !== 'platform_sub_admin')) {
+      sendJson(res, 401, {
+        success: false,
+        valid: false,
+        error: 'انتهت صلاحية الجلسة أو الرمز غير صالح، يرجى تسجيل الدخول مجدداً.',
+      }, req);
+      return true;
+    }
+    let refreshedToken: string | undefined;
+    if (caller.tokenPayload.loginOrigin === 'firebase_verified' && caller.role === 'master_super_admin') {
+      refreshedToken = signAuthSessionToken({
+        role: 'master_super_admin',
+        tenantId: '*',
+        subjectId: caller.subjectId || 'super_admin',
+        loginOrigin: 'firebase_verified',
+      });
+    }
+    sendJson(res, 200, {
+      success: true,
+      valid: true,
+      role: caller.role === 'master_super_admin' ? 'super_admin' : 'secondary_admin',
+      isMaster: caller.role === 'master_super_admin',
+      subjectId: caller.subjectId,
+      displayName: caller.displayName,
+      permissions: caller.platformPermissions,
+      ...(refreshedToken ? { authToken: refreshedToken } : {}),
+    }, req);
+    return true;
+  }
+
+  // 1c. POST /api/platform-admin/firebase-login: Verified Google/Firebase Auth login for Bootstrap Super Admin
+  if (req.method === 'POST' && url.startsWith('/api/platform-admin/firebase-login')) {
+    if (!enforceRateLimit(req, res, 'platform_login', 15, 15 * 60_000)) {
+      return true;
+    }
+    try {
+      const body = await readBody(req);
+      const idToken = String(body.idToken || '').trim();
+      if (!idToken) {
+        sendJson(res, 400, { success: false, error: 'رمز مصادقة Google/Firebase مفقود.' }, req);
+        return true;
+      }
+
+      const verified = await verifyFirebaseIdToken(idToken);
+      const bootstrapEmail = getBootstrapSuperAdminEmail().toLowerCase();
+
+      if (!verified.emailVerified || verified.email.toLowerCase() !== bootstrapEmail) {
+        appendPlatformAuditLog({
+          adminId: verified.uid || 'unknown',
+          adminName: verified.email || 'محاولة مجهولة',
+          adminPhone: '',
+          adminRole: 'secondary_admin',
+          action: 'محاولة دخول بحساب Google غير مصرح',
+          actionKey: 'login',
+          targetItem: 'لوحة الإدارة العامة للمنصة',
+          result: 'failed',
+          details: 'محاولة تسجيل دخول عبر Firebase Auth بحساب غير مخول لصلاحية المشرف العام',
+        });
+        sendJson(res, 403, {
+          success: false,
+          verified: false,
+          error: 'هذا الحساب غير مخول للوصول إلى صلاحيات المشرف العام (Super Admin). يرجى استخدام البريد الإلكتروني المعتمد للمشرف العام.',
+        }, req);
+        return true;
+      }
+
+      appendPlatformAuditLog({
+        adminId: 'super-admin',
+        adminName: verified.name || 'الأدمين الرئيسي (Super Admin)',
+        adminPhone: '',
+        adminRole: 'super_admin',
+        action: 'تسجيل الدخول إلى الإدارة العامة عبر Google/Firebase',
+        actionKey: 'login',
+        targetItem: 'لوحة الإدارة العامة للمنصة',
+        result: 'success',
+        details: 'تسجيل دخول موثق للمشرف العام عبر حساب Google المعتمد (Firebase Auth)',
+      });
+
+      const authToken = signAuthSessionToken({
+        role: 'master_super_admin',
+        tenantId: '*',
+        subjectId: 'super_admin',
+        loginOrigin: 'main_portal_admin',
+      });
+
+      sendJson(res, 200, {
+        success: true,
+        verified: true,
+        role: 'super_admin',
+        authToken,
+        needsMasterPasswordSetup: !hasConfiguredMasterCredentials(db),
+        session: {
+          isMaster: true,
+          role: 'super_admin',
+          username: verified.email,
+          fullName: verified.name || 'الأدمين الرئيسي (Super Admin)',
+          token: authToken,
+        },
+        message: 'تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح عبر حساب المشرف العام المعتمد ✅',
+      }, req);
+      return true;
+    } catch (err: any) {
+      sendJson(res, 401, {
+        success: false,
+        verified: false,
+        error: err?.message || 'فشل التحقق من هوية حساب Google/Firebase.',
+      }, req);
+      return true;
+    }
+  }
+
+  // 1d. POST /api/platform-admin/bootstrap-claim: Strict ONE-TIME setup ONLY when no Super Admin password exists anywhere
+  if (req.method === 'POST' && url.startsWith('/api/platform-admin/bootstrap-claim')) {
+    if (!enforceRateLimit(req, res, 'platform_bootstrap', 10, 15 * 60_000)) {
+      return true;
+    }
+    try {
+      if (hasConfiguredMasterCredentials(db)) {
+        sendJson(res, 403, {
+          success: false,
+          error: 'تم تفعيل كلمة مرور المشرف العام مسبقاً. يرجى تسجيل الدخول بكلمة المرور المعتمدة أو عبر حساب Google للمشرف العام.',
+        }, req);
+        return true;
+      }
+
+      const body = await readBody(req);
+      const rawPassword = String(body.password || body.newPin || '').trim();
+      const confirmPassword = String(body.confirmPassword || body.confirmPin || '').trim();
+
+      if (!rawPassword || rawPassword.length < 8) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'يجب أن تتكون كلمة مرور المشرف العام من 8 أحرف أو أرقام على الأقل.',
+        }, req);
+        return true;
+      }
+      if (rawPassword !== confirmPassword) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'تأكيد كلمة المرور غير متطابق.',
+        }, req);
+        return true;
+      }
+
+      const cleanPin = normalizeArabicDigits(rawPassword);
+      const { hash: newHash, salt: newSalt } = hashPasswordScrypt(cleanPin);
+      const nowIso = new Date().toISOString();
+
+      db.masterPinHash = newHash;
+      db.masterPinSalt = newSalt;
+      db.isPinCustomized = true;
+      db.credentialsUpdatedAt = nowIso;
+      db.updatedAt = nowIso;
+      db.updatedBy = 'Super Admin';
+      savePlatformIdentityDatabase(db);
+
+      const authToken = signAuthSessionToken({
+        role: 'master_super_admin',
+        tenantId: '*',
+        subjectId: 'super_admin',
+        loginOrigin: 'main_portal_admin',
+      });
+
+      appendPlatformAuditLog({
+        adminId: 'super-admin',
+        adminName: 'الأدمين الرئيسي (Super Admin)',
+        adminPhone: '',
+        adminRole: 'super_admin',
+        action: 'تفعيل وحفظ كلمة مرور المشرف العام في الخزنة الدائمة',
+        actionKey: 'platform_identity_edit',
+        targetItem: 'لوحة الإدارة العامة للمنصة',
+        result: 'success',
+        details: 'تم إعداد وحفظ كلمة مرور المشرف العام المشفرة بخوارزمية scrypt في الخزنة الدائمة للخادم',
+      });
+
+      sendJson(res, 200, {
+        success: true,
+        verified: true,
+        role: 'super_admin',
+        authToken,
+        session: {
+          isMaster: true,
+          role: 'super_admin',
+          username: 'Master Super Admin',
+          fullName: 'الأدمين الرئيسي (Super Admin)',
+          token: authToken,
+        },
+        message: 'تم تفعيل وحفظ كلمة مرور المشرف العام بشكل دائم وتسجيل الدخول بنجاح ✅',
+      }, req);
+      return true;
+    } catch (err: any) {
+      sendJson(res, 500, {
+        success: false,
+        error: err?.message || 'تعذر تفعيل كلمة مرور المشرف العام.',
+      }, req);
+      return true;
+    }
   }
 
   // 2. POST /api/platform-identity/verify-pin OR /api/platform-admin/unified-login OR /api/platform-identity/unified-login
@@ -647,7 +969,7 @@ export async function handlePlatformIdentityApi(
   // 3b. POST /api/platform-identity/reset-pin: Reset Master Secret ONLY to configured environment variable (never hardcoded string)
   if (req.method === 'POST' && url.startsWith('/api/platform-identity/reset-pin')) {
     try {
-      const envMaster = String(process.env.MASTER_ADMIN_PASSWORD || '').trim();
+      const envMaster = getConfiguredEnvMasterPassword();
       if (!envMaster) {
         sendJson(res, 400, {
           success: false,

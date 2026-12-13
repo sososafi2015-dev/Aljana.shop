@@ -1,5 +1,12 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import confetti from 'canvas-confetti';
+import {
+  extractRecordTimestampMs,
+  getLocalMutationTimestamp,
+  isIncomingSnapshotStale,
+  recordLocalMutationTimestamp,
+  safeDeleteOldStorageFileIfReplaced,
+} from './utils/mediaPersistenceGuard';
 import { 
   getStoredMembers, 
   saveMembers, 
@@ -161,6 +168,7 @@ import { MembersSection } from './components/MembersSection';
 import { BoardMembersPage } from './components/BoardMembersPage';
 import { ExpensesLedger } from './components/ExpensesLedger';
 import { AdminPanel } from './components/AdminPanel';
+import { SyomaxSmartAssistant } from './components/SyomaxSmartAssistant';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { MemberAuthModal } from './components/MemberAuthModal';
 import { MemberRegistrationModal } from './components/MemberRegistrationModal';
@@ -198,7 +206,14 @@ import {
   setMasterAdminSession,
   authenticatePlatformAccount
 } from './tenantStorage';
-import { clearTenantAuthToken, clearMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
+import {
+  clearTenantAuthToken,
+  clearMasterAuthToken,
+  getEffectiveAuthTokenForTenant,
+  setTenantAuthToken,
+  setMasterAuthToken,
+} from './authSessionClient';
+import { getFirebaseIdTokenHeader } from './firebase';
 import { syncPaymentsFromBackend } from './paymentStorage';
 import { AssociationTenant } from './types';
 import { useAssociationSectionsConfig } from './associationSectionsStorage';
@@ -212,13 +227,23 @@ import {
   getLocalizedCountryName,
   getLocalizedText,
 } from './utils/languageEngine';
+import { resolveRouteInfoFromUrl, type PublicPageKey } from './seo/seoRegistry';
+import { useSeoManager } from './seo/useSeoManager';
 
 export default function App() {
   // Subscribe to central association sections config for live reactive updates across the app
   useAssociationSectionsConfig();
 
   // Global Unified Language Context
-  const { lang, setLang, dir, tr, applyAssociationDefaultLanguageIfAuto } = useLanguage();
+  const {
+    lang,
+    setLang,
+    dir,
+    tr,
+    applyAssociationDefaultLanguageIfAuto,
+    setLanguageScope,
+    clearScopeOverride,
+  } = useLanguage();
   const [role, setRole] = useState<UserRole>(() => {
     const initialTenant = resolveTenantIdFromUrl();
     if (initialTenant && initialTenant !== 'portal') {
@@ -279,17 +304,48 @@ export default function App() {
       return false;
     }
   });
+  const [activePublicPage, setActivePublicPage] = useState<PublicPageKey>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const info = resolveRouteInfoFromUrl(
+          window.location.pathname,
+          window.location.search
+        );
+        return info.publicPage;
+      }
+    } catch {}
+    return 'home';
+  });
   const [isDonationsPageOpenInPortal, setIsDonationsPageOpenInPortal] = useState<boolean>(() => {
     try {
       if (typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search);
-        if (params.get('donations') === 'true') return true;
+        const cleanPath = window.location.pathname.toLowerCase().replace(/\/+$/, '');
+        if (params.get('donations') === 'true' || cleanPath === '/donations') return true;
       }
       return false;
     } catch {
       return false;
     }
   });
+
+  const navigatePublicPage = (page: PublicPageKey) => {
+    if (page === 'association_template') {
+      switchTenant(MASTER_TEMPLATE_TENANT_ID);
+      return;
+    }
+    setActivePublicPage(page);
+    setIsDonationsPageOpenInPortal(page === 'donations');
+    if (typeof window !== 'undefined') {
+      try {
+        const targetPath = page === 'home' ? '/' : `/${page}`;
+        const currentFull = `${window.location.pathname}${window.location.search}`;
+        if (currentFull !== targetPath) {
+          window.history.pushState({ tenantId: 'portal', publicPage: page }, '', targetPath);
+        }
+      } catch {}
+    }
+  };
 
   const [isTenantsSynced, setIsTenantsSynced] = useState(false);
   const [highlightedCampaignId, setHighlightedCampaignId] = useState<string | null>(() => {
@@ -431,6 +487,124 @@ export default function App() {
       }
     }
   }, [activeTenantId, currentTenant.id, currentTenant.status, tenantsVersion]);
+
+  // Verify restored admin sessions against the server (refreshing Bearer token from verified Firebase Auth if needed,
+  // or cleanly prompting re-login instead of leaving a stale local session that fails with 401 on uploads/deletes)
+  const lastAuthExpiryPromptRef = useRef<number>(0);
+  useEffect(() => {
+    if (!currentAdminSession || !activeTenantId || activeTenantId === 'portal') return;
+    let cancelled = false;
+    const targetTenant = currentAdminSession.tenantId || activeTenantId;
+
+    const verifyOrRecoverSession = async (triggeredBy401 = false) => {
+      try {
+        const bearer = getEffectiveAuthTokenForTenant(targetTenant);
+        const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+        const res = await fetch(
+          `/api/tenants/verify-session?tenantId=${encodeURIComponent(targetTenant)}&_t=${Date.now()}`,
+          {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+              ...fbHeaders,
+            },
+            cache: 'no-store',
+          }
+        );
+
+        if (cancelled) return;
+
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data?.valid && data?.authToken) {
+            if (data.isMaster || data.role === 'master_super_admin') {
+              setMasterAuthToken(data.authToken);
+            } else {
+              setTenantAuthToken(targetTenant, data.authToken);
+            }
+          }
+          return;
+        }
+
+        if (res.status === 401) {
+          clearTenantAuthToken(targetTenant);
+          if (currentAdminSession.isMasterPlatformAdmin) {
+            clearMasterAuthToken();
+          }
+          clearCurrentAdminSession(targetTenant);
+          saveTenantData(TENANT_DATA_KEYS.CURRENT_ADMIN_SESSION, null, targetTenant);
+          setCurrentAdminSession(null);
+          setRole('member');
+          saveData(KEYS.ROLE, 'member');
+
+          const now = Date.now();
+          if (now - lastAuthExpiryPromptRef.current > 5000) {
+            lastAuthExpiryPromptRef.current = now;
+            if (triggeredBy401 || activeTab === 'admin') {
+              setIsAdminAuthOpen(true);
+              addToast(
+                'info',
+                'انتهت صلاحية الجلسة الإدارية. يرجى إعادة تسجيل الدخول كمسؤول لحفظ الصور والتعديلات بأمان.'
+              );
+            }
+          }
+        }
+      } catch {
+        // Ignore transient network failures so offline viewing is not disrupted
+      }
+    };
+
+    verifyOrRecoverSession(false);
+
+    const handleAuthExpired = () => {
+      verifyOrRecoverSession(true);
+    };
+    window.addEventListener('syomax-auth-expired', handleAuthExpired);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('syomax-auth-expired', handleAuthExpired);
+    };
+  }, [currentAdminSession, activeTenantId]);
+
+  // Isolate and sync dashboard language per association so changing one association never affects others or the portal
+  useEffect(() => {
+    if (!activeTenantId || activeTenantId === 'portal') {
+      setLanguageScope('portal', { enforceAssociationLanguage: false });
+      return;
+    }
+    const isAdminOrPending =
+      activeTab === 'admin' ||
+      role === 'admin' ||
+      currentAdminSession?.isMasterPlatformAdmin === true ||
+      currentTenant.status === 'pending_subscription' ||
+      currentTenant.status === 'pending_activation';
+
+    if (isAdminOrPending) {
+      setLanguageScope(currentTenant.id, {
+        defaultLanguage: settings?.defaultLanguage || currentTenant.defaultLanguage,
+        country: settings?.country || currentTenant.country,
+        isAutoLanguage: settings?.isAutoLanguage ?? currentTenant.isAutoLanguage,
+        enforceAssociationLanguage: true,
+      });
+    } else {
+      setLanguageScope('portal', { enforceAssociationLanguage: false });
+    }
+  }, [
+    activeTenantId,
+    activeTab,
+    role,
+    currentTenant.id,
+    currentTenant.status,
+    currentTenant.country,
+    currentTenant.defaultLanguage,
+    currentTenant.isAutoLanguage,
+    settings?.country,
+    settings?.defaultLanguage,
+    settings?.isAutoLanguage,
+    currentAdminSession?.isMasterPlatformAdmin,
+    setLanguageScope,
+  ]);
 
   // Donation Campaigns States
   const [campaigns, setCampaigns] = useState<DonationCampaign[]>(getStoredCampaigns);
@@ -1429,15 +1603,38 @@ export default function App() {
       if (newTenantId !== 'portal') {
         try {
           sessionStorage.removeItem('explicit_portal_navigation');
-          const url = new URL(window.location.origin + '/');
-          url.searchParams.set('tenant', newTenantId);
-          window.history.pushState({ tenantId: newTenantId }, '', url.toString());
+          const resolvedTenantObj =
+            targetTenant || getAllTenants().find((t) => t.id === newTenantId);
+          const isPublicShowcaseWithSlug =
+            Boolean(resolvedTenantObj?.isVisibleOnPublicPortal) &&
+            Boolean(resolvedTenantObj?.slug) &&
+            /^[a-zA-Z0-9_-]{2,64}$/.test(resolvedTenantObj!.slug);
+          let nextUrl: string;
+          if (newTenantId === MASTER_TEMPLATE_TENANT_ID) {
+            nextUrl = '/association/nour';
+          } else if (isPublicShowcaseWithSlug) {
+            nextUrl = `/association/${encodeURIComponent(resolvedTenantObj!.slug)}`;
+          } else {
+            const url = new URL(window.location.origin + '/');
+            url.searchParams.set('tenant', newTenantId);
+            nextUrl = `${url.pathname}${url.search}`;
+          }
+          const currentFull = `${window.location.pathname}${window.location.search}`;
+          if (currentFull !== nextUrl) {
+            window.history.pushState({ tenantId: newTenantId }, '', nextUrl);
+          }
         } catch {}
       } else {
         try {
           sessionStorage.setItem('explicit_portal_navigation', 'true');
-          const url = new URL(window.location.origin + '/');
-          window.history.pushState({ tenantId: 'portal' }, '', url.toString());
+          setActivePublicPage('home');
+          if (!fromDonations) {
+            setIsDonationsPageOpenInPortal(false);
+          }
+          const currentFull = `${window.location.pathname}${window.location.search}`;
+          if (currentFull !== '/') {
+            window.history.pushState({ tenantId: 'portal', publicPage: 'home' }, '', '/');
+          }
         } catch {}
       }
     }
@@ -1761,23 +1958,6 @@ export default function App() {
       return;
     }
 
-    const targetCamp = campaigns.find((c) => c.id === highlightedCampaignId);
-    if (targetCamp && typeof document !== 'undefined') {
-      const assocName = getLocalizedAssociationName(settings, lang) || settings.name || '';
-      const campTitle = getLocalizedText(lang, targetCamp.title, (targetCamp as any).titleFr, (targetCamp as any).titleEn);
-      document.title = assocName ? `${campTitle} — ${assocName}` : campTitle;
-      const updateMeta = (selector: string, content: string) => {
-        if (!content) return;
-        const el = document.querySelector(selector);
-        if (el) el.setAttribute('content', content);
-      };
-      updateMeta('meta[property="og:title"]', campTitle);
-      updateMeta('meta[property="og:description"]', getLocalizedText(lang, targetCamp.description, (targetCamp as any).descriptionFr, (targetCamp as any).descriptionEn));
-      if (targetCamp.coverImage && !targetCamp.coverImage.startsWith('data:')) {
-        updateMeta('meta[property="og:image"]', targetCamp.coverImage);
-      }
-    }
-
     let attempts = 0;
     let clearTimer: ReturnType<typeof setTimeout> | null = null;
     const tryScroll = () => {
@@ -1823,9 +2003,10 @@ export default function App() {
     try {
       sessionStorage.setItem('explicit_portal_navigation', 'true');
       if (typeof window !== 'undefined') {
-        const url = new URL(window.location.origin + '/');
-        url.searchParams.set('donations', 'true');
-        window.history.pushState({ tenantId: 'portal', donations: true }, '', url.toString());
+        const currentFull = `${window.location.pathname}${window.location.search}`;
+        if (currentFull !== '/donations') {
+          window.history.pushState({ tenantId: 'portal', publicPage: 'donations', donations: true }, '', '/donations');
+        }
       }
     } catch {}
     setActiveTenantId('portal');
@@ -1834,6 +2015,7 @@ export default function App() {
     setIsMemberAuthOpen(false);
     setIsMemberRegistrationOpen(false);
     setActiveTab('home');
+    setActivePublicPage('donations');
     setIsDonationsPageOpenInPortal(true);
     setIsMasterAdminOpen(false);
     setReturnToDonations(true);
@@ -1847,8 +2029,10 @@ export default function App() {
     try {
       sessionStorage.setItem('explicit_portal_navigation', 'true');
       if (typeof window !== 'undefined') {
-        const url = new URL(window.location.origin + '/');
-        window.history.pushState({ tenantId: 'portal' }, '', url.toString());
+        const currentFull = `${window.location.pathname}${window.location.search}`;
+        if (currentFull !== '/') {
+          window.history.pushState({ tenantId: 'portal', publicPage: 'home' }, '', '/');
+        }
       }
     } catch {}
     setActiveTenantId('portal');
@@ -1857,6 +2041,7 @@ export default function App() {
     setIsMemberAuthOpen(false);
     setIsMemberRegistrationOpen(false);
     setActiveTab('home');
+    setActivePublicPage('home');
     setIsDonationsPageOpenInPortal(false);
     setIsMasterAdminOpen(false);
     setIsMasterAdminAuthModalOpen(false);
@@ -2159,10 +2344,26 @@ export default function App() {
             setIsMemberRegistrationOpen(false);
             setActiveTab('home');
             setIsMasterAdminOpen(false);
-            setIsDonationsPageOpenInPortal(params.get('donations') === 'true');
+            const routeInfo = resolveRouteInfoFromUrl(
+              window.location.pathname,
+              window.location.search
+            );
+            setActivePublicPage(routeInfo.publicPage);
+            setIsDonationsPageOpenInPortal(
+              routeInfo.publicPage === 'donations' || params.get('donations') === 'true'
+            );
           } else {
             switchTenant(targetTenantFromUrl, false, undefined, false, true);
           }
+        } else if (targetTenantFromUrl === 'portal') {
+          const routeInfo = resolveRouteInfoFromUrl(
+            window.location.pathname,
+            window.location.search
+          );
+          setActivePublicPage(routeInfo.publicPage);
+          setIsDonationsPageOpenInPortal(
+            routeInfo.publicPage === 'donations' || params.get('donations') === 'true'
+          );
         }
       } catch {}
     };
@@ -2175,17 +2376,7 @@ export default function App() {
     };
   }, [activeTab, role, currentAdminSession, loggedInMember, activeTenantId, subAdmins, isMemberAuthOpen]);
 
-  // Keep browser tab title accurately synced with SYOMAX official brand and active view
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    if (activeTenantId === 'portal') {
-      document.title = 'SYOMAX • منصة العمل الجمعوي';
-    } else if (currentTenant?.name) {
-      document.title = `${currentTenant.name} | SYOMAX`;
-    } else {
-      document.title = 'SYOMAX';
-    }
-  }, [activeTenantId, currentTenant?.name]);
+  // Dynamic SEO title, meta tags, canonical/hreflang, JSON-LD, and private noindex enforcement are managed centrally via useSeoManager.
 
   const handleSelectTab = (tab: string) => {
     if (tab === 'my-account' && (!activeTenantId || activeTenantId === 'portal')) {
@@ -2257,9 +2448,54 @@ export default function App() {
         ? MASTER_TEMPLATE_TENANT_ID
         : activeTenantId;
 
+    const mergeRealtimeItemsByTimestamp = <T extends { id?: string }>(
+      prevList: T[],
+      incomingList: T[],
+      scopeKey: string
+    ): T[] => {
+      const localGuardTs = getLocalMutationTimestamp(scopeKey);
+      const prevById = new Map<string, T>();
+      for (const p of Array.isArray(prevList) ? prevList : []) {
+        if (p && p.id) prevById.set(p.id, p);
+      }
+      const nextById = new Map<string, T>();
+      for (const inc of Array.isArray(incomingList) ? incomingList : []) {
+        if (!inc || !inc.id) continue;
+        const prev = prevById.get(inc.id);
+        if (!prev) {
+          nextById.set(inc.id, inc);
+        } else {
+          const incTs = extractRecordTimestampMs(inc);
+          const prevTs = Math.max(extractRecordTimestampMs(prev), localGuardTs);
+          if (prevTs > 0 && (incTs <= 0 || incTs + 500 < prevTs)) {
+            nextById.set(inc.id, prev);
+          } else {
+            nextById.set(inc.id, { ...prev, ...inc });
+          }
+        }
+      }
+      // Keep any freshly created local item whose timestamp is at/after localGuardTs and not yet in stale snapshot
+      if (localGuardTs > 0) {
+        for (const [id, prev] of prevById.entries()) {
+          if (!nextById.has(id)) {
+            const prevTs = extractRecordTimestampMs(prev);
+            if (prevTs >= localGuardTs - 500) {
+              nextById.set(id, prev);
+            }
+          }
+        }
+      }
+      return Array.from(nextById.values());
+    };
+
     const unsubscribeTenant = subscribeTenantRealtime(cleanTenant, {
       onSettings: (liveSettings) => {
         setSettings((prev) => {
+          const liveTs = extractRecordTimestampMs(liveSettings);
+          const prevTs = extractRecordTimestampMs(prev);
+          if (isIncomingSnapshotStale(`tenant:${cleanTenant}:settings`, liveTs, prevTs)) {
+            return prev;
+          }
           const resolvedBank = resolveEffectiveBankSettings(
             liveSettings as AssociationSettings,
             prev
@@ -2281,31 +2517,43 @@ export default function App() {
         });
       },
       onActivities: (liveActivities) => {
-        saveData(getScopedKey(KEYS.ACTIVITIES, cleanTenant), liveActivities);
-        setActivities(liveActivities);
+        setActivities((prev) => {
+          const merged = mergeRealtimeItemsByTimestamp(prev, liveActivities, `tenant:${cleanTenant}:activities`);
+          saveData(getScopedKey(KEYS.ACTIVITIES, cleanTenant), merged);
+          return merged;
+        });
       },
       onCampaigns: (liveCampaigns) => {
         const deletedIds = new Set(getDeletedCampaignIds(cleanTenant));
         const filtered = (liveCampaigns || []).filter((c) => c && c.id && !deletedIds.has(c.id));
         if (filtered.length === 0 && deletedIds.size === 0) return;
-        const contribs = getStoredCampaignContributions(cleanTenant);
-        const recalculated = recalculateCampaignsFromContributions(filtered, contribs, false);
-        saveCampaigns(recalculated, cleanTenant, false);
-        setCampaigns(recalculated);
+        setCampaigns((prev) => {
+          const merged = mergeRealtimeItemsByTimestamp(prev, filtered, `tenant:${cleanTenant}:campaigns`);
+          const contribs = getStoredCampaignContributions(cleanTenant);
+          const recalculated = recalculateCampaignsFromContributions(merged, contribs, false);
+          saveCampaigns(recalculated, cleanTenant, false);
+          return recalculated;
+        });
       },
       onMembers: (liveMembers) => {
-        saveData(getScopedKey(KEYS.MEMBERS, cleanTenant), liveMembers);
-        setMembers(liveMembers);
-        setLoggedInMember((prevLogged) => {
-          if (!prevLogged) return prevLogged;
-          const refreshed = liveMembers.find((m) => m.id === prevLogged.id);
-          return refreshed ? { ...prevLogged, ...refreshed } : prevLogged;
+        setMembers((prev) => {
+          const merged = mergeRealtimeItemsByTimestamp(prev, liveMembers, `tenant:${cleanTenant}:members`);
+          saveData(getScopedKey(KEYS.MEMBERS, cleanTenant), merged);
+          setLoggedInMember((prevLogged) => {
+            if (!prevLogged) return prevLogged;
+            const refreshed = merged.find((m) => m.id === prevLogged.id);
+            return refreshed ? { ...prevLogged, ...refreshed } : prevLogged;
+          });
+          return merged;
         });
       },
       onBoardMembers: canAccessBoardMembers
         ? (liveBoard) => {
-            saveData(getScopedKey(KEYS.BOARD_MEMBERS, cleanTenant), liveBoard);
-            setBoardMembers(liveBoard);
+            setBoardMembers((prev) => {
+              const merged = mergeRealtimeItemsByTimestamp(prev, liveBoard, `tenant:${cleanTenant}:boardMembers`);
+              saveData(getScopedKey(KEYS.BOARD_MEMBERS, cleanTenant), merged);
+              return merged;
+            });
           }
         : undefined,
       onOperations: (liveOps) => {
@@ -2328,6 +2576,11 @@ export default function App() {
       },
       onMemberCardSettings: (liveCardSettings) => {
         setMemberCardSettings((prev) => {
+          const liveTs = extractRecordTimestampMs(liveCardSettings);
+          const prevTs = extractRecordTimestampMs(prev);
+          if (isIncomingSnapshotStale(`tenant:${cleanTenant}:member_card`, liveTs, prevTs)) {
+            return prev;
+          }
           const merged = { ...prev, ...liveCardSettings };
           saveData(getScopedKey(KEYS.MEMBER_CARD_SETTINGS, cleanTenant), merged);
           return merged;
@@ -2448,6 +2701,32 @@ export default function App() {
   };
 
   // Document direction & font syncing is handled centrally by LanguageProvider
+  const highlightedCampaignObj = useMemo(
+    () =>
+      highlightedCampaignId
+        ? campaigns.find((c) => c.id === highlightedCampaignId) || null
+        : null,
+    [highlightedCampaignId, campaigns]
+  );
+
+  useSeoManager({
+    activeTenantId,
+    activePublicPage,
+    activeTab,
+    role,
+    isMasterAdminOpen,
+    isMasterAdminAuthModalOpen,
+    isAssociationLoginOpen,
+    isCreateWizardOpen,
+    isMemberAuthOpen,
+    isMemberRegistrationOpen,
+    isAdminAuthOpen,
+    hasLoggedInMember: Boolean(loggedInMember),
+    lang,
+    currentTenant,
+    settings,
+    highlightedCampaign: highlightedCampaignObj,
+  });
 
   // Recalculate Unified Financials (Single Source of Truth for ManageContributions & ExpensesLedger)
   const unifiedFinancials = useMemo(
@@ -3943,6 +4222,8 @@ export default function App() {
   // ---------------- SETTINGS & RESTORE HANDLERS ----------------
   const handleUpdateSettings = async (newSettings: AssociationSettings): Promise<boolean> => {
     const currentTenant = (!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
+    const prevLogoUrl = settings?.logoUrl || '';
+    const prevBannerUrl = settings?.bannerImageUrl || '';
 
     const resolvedIncomingBank = resolveEffectiveBankSettings(newSettings, settings);
     const preparedSettings: AssociationSettings = {
@@ -3960,16 +4241,24 @@ export default function App() {
     }
 
     const resolvedAuthBank = resolveEffectiveBankSettings(res.settings, preparedSettings);
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
     const authoritativeSettings: AssociationSettings = {
       ...res.settings,
       ribBank: resolvedAuthBank.ribBank,
       bankName: resolvedAuthBank.bankName,
       associationDomains: normalizeAssociationDomains(res.settings.associationDomains ?? preparedSettings.associationDomains),
-    };
-    const now = Date.now();
+      updatedAt: (res.settings as any).updatedAt || nowIso,
+    } as AssociationSettings;
+    recordLocalMutationTimestamp(`tenant:${currentTenant}:settings`, now);
+    recordLocalMutationTimestamp(`tenant_meta:${currentTenant}`, now);
     setSettingsTimestamp(now, currentTenant);
     saveSettings(authoritativeSettings, true, currentTenant);
     setSettings(authoritativeSettings);
+
+    // Safely delete old replaced Firebase Storage logo/banner ONLY AFTER verified save
+    safeDeleteOldStorageFileIfReplaced(prevLogoUrl, authoritativeSettings.logoUrl).catch(() => {});
+    safeDeleteOldStorageFileIfReplaced(prevBannerUrl, authoritativeSettings.bannerImageUrl).catch(() => {});
 
     if (currentTenant && currentTenant !== 'portal') {
       const cleanAdminUsername =
@@ -3980,6 +4269,11 @@ export default function App() {
         name: authoritativeSettings.name,
         nameFr: authoritativeSettings.nameFr,
         nameEn: authoritativeSettings.nameEn,
+        country: authoritativeSettings.country,
+        currency: authoritativeSettings.currencyCode,
+        defaultLanguage: authoritativeSettings.defaultLanguage,
+        isAutoLanguage: authoritativeSettings.isAutoLanguage,
+        isAutoCurrency: authoritativeSettings.isAutoCurrency,
         tagline: authoritativeSettings.tagline,
         logoUrl: authoritativeSettings.logoUrl,
         bannerImageUrl: authoritativeSettings.bannerImageUrl,
@@ -3991,6 +4285,19 @@ export default function App() {
         associationDomains: authoritativeSettings.associationDomains,
         ...(cleanAdminUsername ? { ownerUsername: cleanAdminUsername } : {}),
       });
+
+      if (
+        preparedSettings.defaultLanguage !== settings?.defaultLanguage ||
+        preparedSettings.isAutoLanguage !== settings?.isAutoLanguage
+      ) {
+        clearScopeOverride(currentTenant);
+        setLanguageScope(currentTenant, {
+          defaultLanguage: authoritativeSettings.defaultLanguage,
+          country: authoritativeSettings.country || settings?.country,
+          isAutoLanguage: authoritativeSettings.isAutoLanguage,
+          enforceAssociationLanguage: true,
+        });
+      }
 
       if (
         cleanAdminUsername &&
@@ -4777,6 +5084,17 @@ export default function App() {
               addToast('success', `تم تدشين وحفظ منصة «${newTenant.name}» بشكل دائم وظهرت الآن في قائمة الجمعيات!`);
             }}
           />
+          <SyomaxSmartAssistant
+            context={{
+              viewScope: 'master_admin',
+              userRole: 'platform_admin',
+              tenantId: 'portal',
+              tenantName: 'SYOMAX',
+              activeSection: 'master_admin',
+            }}
+            lang={lang}
+            hasMobileBottomNav={false}
+          />
           <Toast toasts={toasts} onDismiss={dismissToast} />
         </div>
       );
@@ -4791,8 +5109,24 @@ export default function App() {
           onOpenLoginModal={() => setIsAssociationLoginOpen(true)}
           onDirectDonate={handleDirectDonateToAssociation}
           initialDonationsOpen={isDonationsPageOpenInPortal}
+          activePublicPage={activePublicPage}
+          onNavigatePublicPage={navigatePublicPage}
           onDonationsPageOpenChange={(isOpen) => {
             setIsDonationsPageOpenInPortal(isOpen);
+            setActivePublicPage(isOpen ? 'donations' : 'home');
+            if (typeof window !== 'undefined') {
+              try {
+                const targetPath = isOpen ? '/donations' : '/';
+                const currentFull = `${window.location.pathname}${window.location.search}`;
+                if (currentFull !== targetPath) {
+                  window.history.pushState(
+                    { tenantId: 'portal', publicPage: isOpen ? 'donations' : 'home', donations: isOpen },
+                    '',
+                    targetPath
+                  );
+                }
+              } catch {}
+            }
             if (!isOpen) {
               setReturnToDonations(false);
               try {
@@ -4869,6 +5203,17 @@ export default function App() {
             }}
           />
         )}
+        <SyomaxSmartAssistant
+          context={{
+            viewScope: 'portal',
+            userRole: 'visitor',
+            tenantId: 'portal',
+            tenantName: 'SYOMAX',
+            activeSection: activePublicPage,
+          }}
+          lang={lang}
+          hasMobileBottomNav={false}
+        />
         <Toast toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
@@ -4893,6 +5238,17 @@ export default function App() {
             window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: getAllTenants() }));
             addToast('success', `تم تدشين وحفظ منصة «${newTenant.name}» بشكل دائم وظهرت الآن في قائمة الجمعيات!`);
           }}
+        />
+        <SyomaxSmartAssistant
+          context={{
+            viewScope: 'master_admin',
+            userRole: 'platform_admin',
+            tenantId: 'portal',
+            tenantName: 'SYOMAX',
+            activeSection: 'master_admin',
+          }}
+          lang={lang}
+          hasMobileBottomNav={false}
         />
         <Toast toasts={toasts} onDismiss={dismissToast} />
       </div>
@@ -4961,6 +5317,17 @@ export default function App() {
             addToast('info', `تم إنشاء منصة «${newTenant.name}» بحالة «في انتظار الدفع». يرجى تسديد مبلغ الاشتراك المطلوب لتفعيل المنصة.`);
           }}
         />
+        <SyomaxSmartAssistant
+          context={{
+            viewScope: 'association_public',
+            userRole: 'association_admin',
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            activeSection: 'activation',
+          }}
+          lang={lang}
+          hasMobileBottomNav={false}
+        />
         <Toast toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
@@ -4994,6 +5361,17 @@ export default function App() {
             setIsMasterAdminOpen(true);
           }}
           onShowToast={(msg, type) => addToast(type, msg)}
+        />
+        <SyomaxSmartAssistant
+          context={{
+            viewScope: 'association_public',
+            userRole: 'visitor',
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            activeSection: 'suspended',
+          }}
+          lang={lang}
+          hasMobileBottomNav={false}
         />
         <Toast toasts={toasts} onDismiss={dismissToast} />
       </div>
@@ -5499,7 +5877,7 @@ export default function App() {
                 setReceiptModalData({ type: 'operation_receipt', operation: syntheticOp });
               }}
               onOpenMediaModal={handleOpenMediaModal}
-              onExportCSV={() => exportOperationsCSV(operations, assocCurrLabel)}
+              onExportCSV={() => exportOperationsCSV(operations, assocCurrLabel, false, lang)}
               onPrintReport={handleOpenOfficialFinancialReport}
               onDeleteOperation={role === 'admin' ? handleDeleteOperation : undefined}
               onBackToHome={() => setActiveTab('home')}
@@ -6128,6 +6506,25 @@ export default function App() {
           setIsMasterAdminOpen(true);
         }}
         onShowToast={(msg, type) => addToast(type, msg)}
+      />
+
+      {/* Official SYOMAX Smart Assistant Floating Widget */}
+      <SyomaxSmartAssistant
+        context={{
+          viewScope: activeTab === 'admin' ? 'association_dashboard' : 'association_public',
+          userRole:
+            hasValidAssociationAdminSession || isMasterAdminEnteringDashboard
+              ? 'association_admin'
+              : isAuthenticatedRegisteredMember
+              ? 'member'
+              : 'visitor',
+          tenantId: activeTenantId,
+          tenantName: settings.name || currentTenant.name,
+          activeSection: activeTab,
+        }}
+        lang={lang}
+        hasMobileBottomNav={true}
+        accentColor={settings.themeColors?.primaryColor}
       />
 
       {/* Toast Notifications */}

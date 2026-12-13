@@ -8,6 +8,8 @@ import {
 import type { ActivityItem, CurrentAdminSession } from '../types';
 import { firestoreSyncService } from '../services/firestoreSyncService';
 import { buildBearerAuthHeaders, getEffectiveAuthTokenForTenant, getMasterAuthToken } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
+import { parseTimestampMs, recordLocalMutationTimestamp } from '../utils/mediaPersistenceGuard';
 
 function getAdminHeader(_session?: CurrentAdminSession | null, tenantId?: string): Record<string, string> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
@@ -15,6 +17,14 @@ function getAdminHeader(_session?: CurrentAdminSession | null, tenantId?: string
     tenantId: activeTenant,
     includeTenantHeader: true,
   });
+}
+
+async function getAdminWriteHeaders(session?: CurrentAdminSession | null, tenantId?: string): Promise<Record<string, string>> {
+  const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+  return {
+    ...getAdminHeader(session, tenantId),
+    ...firebaseHeaders,
+  };
 }
 
 /**
@@ -45,7 +55,7 @@ export async function apiAddGalleryPhotos(
     };
   }
 
-  // 1. Update client local storage state & trigger Firestore sync immediately
+  // 1. Persist to Backend API (/api/activities/:id/gallery) first so unauthorized/expired sessions fail cleanly
   const currentActivities = getStoredActivities(activeTenant);
   const actIndex = currentActivities.findIndex((a) => a.id === activityId);
   let localUpdatedGallery: string[] = [...cleanUrls];
@@ -60,15 +70,8 @@ export async function apiAddGalleryPhotos(
       }
     }
     localUpdatedGallery = merged;
-    currentActivities[actIndex] = {
-      ...act,
-      coverImage: act.coverImage || (merged.length > 0 ? merged[0] : ''),
-      galleryImages: merged,
-    };
-    saveActivities(currentActivities, true, activeTenant);
   }
 
-  // 2. Persist to Backend API (/api/activities/:id/gallery)
   try {
     const res = await fetch(
       `/api/activities/${encodeURIComponent(activityId)}/gallery?tenantId=${encodeURIComponent(activeTenant)}`,
@@ -76,7 +79,7 @@ export async function apiAddGalleryPhotos(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...getAdminHeader(session, activeTenant),
+          ...(await getAdminWriteHeaders(session, activeTenant)),
         },
         body: JSON.stringify({
           images: cleanUrls,
@@ -91,6 +94,7 @@ export async function apiAddGalleryPhotos(
         const latestActivities = getStoredActivities(activeTenant).map((a) =>
           a.id === activityId ? data.activity : a
         );
+        recordLocalMutationTimestamp(`tenant:${activeTenant}:activities`, data.activity.updatedAt || Date.now());
         saveActivities(latestActivities, true, activeTenant);
         await firestoreSyncService.syncActivitiesToFirestore(activeTenant, latestActivities).catch(() => {});
         return {
@@ -100,15 +104,22 @@ export async function apiAddGalleryPhotos(
           activity: data.activity,
         };
       }
+    } else {
+      const errData = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('syomax-auth-expired', { detail: { tenantId: activeTenant } }));
+        }
+        throw new Error(errData.error || 'غير مصرح: يلزم تسجيل الدخول كمسؤول.');
+      }
+      if (res.status === 403) {
+        throw new Error(errData.error || 'غير مصرح لك بإضافة صور إلى المعرض.');
+      }
+      throw new Error(errData.error || `تعذر حفظ الصور الإضافية (${res.status})`);
     }
-  } catch (err) {
-    console.warn('[activitiesApi] POST /gallery fallback to full sync:', err);
-  }
-
-  // 3. Ensure Cloud Firestore is synced even if endpoint fallback was used
-  const latestLocal = getStoredActivities(activeTenant);
-  if (latestLocal.length > 0) {
-    await firestoreSyncService.syncActivitiesToFirestore(activeTenant, latestLocal).catch(() => {});
+  } catch (err: any) {
+    console.warn('[activitiesApi] POST /gallery failed:', err);
+    throw err;
   }
 
   return {
@@ -135,80 +146,65 @@ export async function apiDeleteSingleGalleryPhoto(
   activity?: ActivityItem;
 }> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
-  // 1. First, update client local storage state reliably
   const currentActivities = getStoredActivities(activeTenant);
   const actIndex = currentActivities.findIndex((a) => a.id === activityId);
 
-  let localUpdatedGallery: string[] = [];
+  let expectedGallery: string[] = [];
   if (actIndex !== -1) {
     const act = currentActivities[actIndex];
     const original = Array.isArray(act.galleryImages) ? [...act.galleryImages] : [];
-    localUpdatedGallery = original.filter((img, idx) => {
+    expectedGallery = original.filter((img, idx) => {
       if (imageUrl) return img !== imageUrl;
       return idx !== imageIndex;
     });
-
-    act.galleryImages = localUpdatedGallery;
-    if (act.coverImage === imageUrl || (original[imageIndex] && act.coverImage === original[imageIndex])) {
-      act.coverImage = localUpdatedGallery.length > 0 ? localUpdatedGallery[0] : '';
-    }
-
-    currentActivities[actIndex] = act;
-    saveActivities(currentActivities, true, activeTenant);
   }
 
-  // 2. Sync with Backend API
-  try {
-    const res = await fetch(
-      `/api/activities/${encodeURIComponent(activityId)}/gallery?tenantId=${encodeURIComponent(activeTenant)}`,
-      {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAdminHeader(session, activeTenant),
-        },
-        body: JSON.stringify({
-          index: imageIndex,
-          imageUrl,
-          tenantId: activeTenant,
-        }),
-      }
-    );
-
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && data.activity) {
-        // Sync server activity with local storage
-        const latestActivities = getStoredActivities(activeTenant).map((a) =>
-          a.id === activityId ? data.activity : a
-        );
-        saveActivities(latestActivities, true, activeTenant);
-        return {
-          success: true,
-          galleryImages: data.galleryImages || localUpdatedGallery,
-          message: data.message || 'تم حذف الصورة بنجاح',
-          activity: data.activity,
-        };
-      }
-    } else {
-      const errData = await res.json().catch(() => ({}));
-      if (res.status === 403 || res.status === 401) {
-        throw new Error(errData.error || 'غير مصرح لك بحذف صور المعرض الإضافية.');
-      }
+  // 1. Authoritatively delete via Backend API FIRST (never mutate local cache if unauthorized)
+  const res = await fetch(
+    `/api/activities/${encodeURIComponent(activityId)}/gallery?tenantId=${encodeURIComponent(activeTenant)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(await getAdminWriteHeaders(session, activeTenant)),
+      },
+      body: JSON.stringify({
+        index: imageIndex,
+        imageUrl,
+        tenantId: activeTenant,
+      }),
     }
-  } catch (err: any) {
-    console.warn('[activitiesApi] API call failed or in offline mode, kept client storage update:', err);
-    if (err.message && (err.message.includes('403') || err.message.includes('Unauthorized') || err.message.includes('غير مصرح'))) {
-      throw err;
+  );
+
+  if (res.ok) {
+    const data = await res.json();
+    if (data.success && data.activity) {
+      const latestActivities = getStoredActivities(activeTenant).map((a) =>
+        a.id === activityId ? data.activity : a
+      );
+      recordLocalMutationTimestamp(`tenant:${activeTenant}:activities`, data.activity.updatedAt || Date.now());
+      saveActivities(latestActivities, true, activeTenant);
+      await firestoreSyncService.syncActivitiesToFirestore(activeTenant, latestActivities).catch(() => {});
+      return {
+        success: true,
+        galleryImages: data.galleryImages || expectedGallery,
+        message: data.message || 'تم حذف الصورة بنجاح',
+        activity: data.activity,
+      };
     }
   }
 
-  return {
-    success: true,
-    galleryImages: localUpdatedGallery,
-    message: 'تم حذف الصورة المحددة بنجاح.',
-    activity: actIndex !== -1 ? currentActivities[actIndex] : undefined,
-  };
+  const errData = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('syomax-auth-expired', { detail: { tenantId: activeTenant } }));
+    }
+    throw new Error(errData.error || 'غير مصرح: يلزم تسجيل الدخول كمسؤول.');
+  }
+  if (res.status === 403) {
+    throw new Error(errData.error || 'غير مصرح لك بحذف صور المعرض الإضافية.');
+  }
+  throw new Error(errData.error || `تعذر حذف الصورة من الخادم (${res.status})`);
 }
 
 /**
@@ -225,67 +221,51 @@ export async function apiDeleteAllGalleryPhotos(
   activity?: ActivityItem;
 }> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
-  // 1. Local storage update
-  const currentActivities = getStoredActivities(activeTenant);
-  const actIndex = currentActivities.findIndex((a) => a.id === activityId);
 
-  if (actIndex !== -1) {
-    const act = currentActivities[actIndex];
-    act.galleryImages = [];
-    currentActivities[actIndex] = act;
-    saveActivities(currentActivities, true, activeTenant);
-  }
-
-  // 2. Server API sync
-  try {
-    const res = await fetch(
-      `/api/activities/${encodeURIComponent(activityId)}/gallery?all=true&tenantId=${encodeURIComponent(activeTenant)}`,
-      {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAdminHeader(session, activeTenant),
-        },
-        body: JSON.stringify({
-          all: true,
-          tenantId: activeTenant,
-        }),
-      }
-    );
-
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && data.activity) {
-        const latestActivities = getStoredActivities(activeTenant).map((a) =>
-          a.id === activityId ? data.activity : a
-        );
-        saveActivities(latestActivities, true, activeTenant);
-        return {
-          success: true,
-          galleryImages: [],
-          message: data.message || 'تم حذف جميع صور التوثيق الميداني بنجاح.',
-          activity: data.activity,
-        };
-      }
-    } else {
-      const errData = await res.json().catch(() => ({}));
-      if (res.status === 403 || res.status === 401) {
-        throw new Error(errData.error || 'غير مصرح لك بحذف صور المعرض الإضافية.');
-      }
+  const res = await fetch(
+    `/api/activities/${encodeURIComponent(activityId)}/gallery?all=true&tenantId=${encodeURIComponent(activeTenant)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(await getAdminWriteHeaders(session, activeTenant)),
+      },
+      body: JSON.stringify({
+        all: true,
+        tenantId: activeTenant,
+      }),
     }
-  } catch (err: any) {
-    console.warn('[activitiesApi] API call failed or offline mode:', err);
-    if (err.message && (err.message.includes('403') || err.message.includes('Unauthorized') || err.message.includes('غير مصرح'))) {
-      throw err;
+  );
+
+  if (res.ok) {
+    const data = await res.json();
+    if (data.success && data.activity) {
+      const latestActivities = getStoredActivities(activeTenant).map((a) =>
+        a.id === activityId ? data.activity : a
+      );
+      recordLocalMutationTimestamp(`tenant:${activeTenant}:activities`, data.activity.updatedAt || Date.now());
+      saveActivities(latestActivities, true, activeTenant);
+      await firestoreSyncService.syncActivitiesToFirestore(activeTenant, latestActivities).catch(() => {});
+      return {
+        success: true,
+        galleryImages: [],
+        message: data.message || 'تم حذف جميع صور التوثيق الميداني بنجاح.',
+        activity: data.activity,
+      };
     }
   }
 
-  return {
-    success: true,
-    galleryImages: [],
-    message: 'تم حذف جميع صور التوثيق الميداني بنجاح.',
-    activity: actIndex !== -1 ? currentActivities[actIndex] : undefined,
-  };
+  const errData = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('syomax-auth-expired', { detail: { tenantId: activeTenant } }));
+    }
+    throw new Error(errData.error || 'غير مصرح: يلزم تسجيل الدخول كمسؤول.');
+  }
+  if (res.status === 403) {
+    throw new Error(errData.error || 'غير مصرح لك بحذف صور المعرض الإضافية.');
+  }
+  throw new Error(errData.error || `تعذر حذف صور المعرض من الخادم (${res.status})`);
 }
 
 /**
@@ -315,7 +295,7 @@ export async function apiDeleteActivity(
       headers: {
         'Content-Type': 'application/json',
         'x-tenant-id': activeTenant,
-        ...getAdminHeader(session, activeTenant),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
       },
     });
 
@@ -394,7 +374,7 @@ export async function apiToggleActivityStatus(
         headers: {
           'Content-Type': 'application/json',
           'x-tenant-id': cleanTenant,
-          ...getAdminHeader(session, cleanTenant),
+          ...(await getAdminWriteHeaders(session, cleanTenant)),
         },
         body: JSON.stringify({ isActive, tenantId: cleanTenant }),
       }
@@ -447,7 +427,7 @@ export async function apiSyncActivities(
       headers: {
         'Content-Type': 'application/json',
         'x-tenant-id': activeTenant,
-        ...getAdminHeader(session, activeTenant),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
       },
       body: JSON.stringify({ activities, tenantId: activeTenant }),
     });
@@ -558,18 +538,17 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
                 map.set(fa.id, cleanFa);
                 firestoreHadNewer = true;
               } else {
-                const faItemTime = (fa as any).updatedAt
-                  ? new Date((fa as any).updatedAt).getTime()
-                  : (fa as any)._updatedAt
-                  ? new Date((fa as any)._updatedAt).getTime()
-                  : 0;
-                const serverItemTime = (existing as any).updatedAt
-                  ? new Date((existing as any).updatedAt).getTime()
-                  : serverDbTime;
-                const serverGalleryLen = Array.isArray(existing.galleryImages) ? existing.galleryImages.length : 0;
-                const faGalleryLen = Array.isArray(fa.galleryImages) ? fa.galleryImages.length : 0;
+                const faItemTime = Math.max(
+                  parseTimestampMs((fa as any)._updatedAt),
+                  parseTimestampMs((fa as any).updatedAt)
+                );
+                const serverItemTime = Math.max(
+                  parseTimestampMs((existing as any)._updatedAt),
+                  parseTimestampMs((existing as any).updatedAt),
+                  serverDbTime
+                );
 
-                if (faItemTime > serverItemTime + 1500) {
+                if (faItemTime > serverItemTime + 500) {
                   const { _updatedAt, ...cleanFa } = normalizedFa as any;
                   map.set(fa.id, {
                     ...existing,
@@ -582,14 +561,6 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
                       : {}),
                   });
                   firestoreHadNewer = true;
-                } else if (faGalleryLen > serverGalleryLen && faItemTime >= serverItemTime - 5000) {
-                  // Preserve server's authoritative isActive and proofs while rescuing any additional gallery photos
-                  map.set(fa.id, {
-                    ...existing,
-                    galleryImages: normalizedFa.galleryImages,
-                    isActive: existing.isActive !== false && (existing as any).isActive !== 'false',
-                  });
-                  firestoreHadNewer = true;
                 }
               }
             }
@@ -597,12 +568,13 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
 
           const mergedList = Array.from(map.values());
           if (firestoreHadNewer && getEffectiveAuthTokenForTenant(activeTenant)) {
+            const writeHeaders = await getAdminWriteHeaders(undefined, activeTenant);
             fetch(`/api/activities/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
                 'x-tenant-id': activeTenant,
-                ...getAdminHeader(undefined, activeTenant),
+                ...writeHeaders,
               },
               body: JSON.stringify({ activities: mergedList, tenantId: activeTenant }),
             }).catch(() => {});
@@ -824,7 +796,7 @@ export async function apiPublishReferenceVersion(
       headers: {
         'Content-Type': 'application/json',
         'x-tenant-id': 'tenant_nour',
-        ...getAdminHeader(session, 'tenant_nour'),
+        ...(await getAdminWriteHeaders(session, 'tenant_nour')),
       },
       body: JSON.stringify({ activities, author }),
     });

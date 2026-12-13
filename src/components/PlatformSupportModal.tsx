@@ -33,9 +33,11 @@ import confetti from 'canvas-confetti';
 import {
   submitPlatformSupportDonation,
   getPlatformSupportSettings,
+  syncPlatformSupportSettingsFromBackend,
   saveAllPlatformSupportDonations,
   getAllPlatformSupportDonations,
 } from '../platformSupportStorage';
+import { getPlatformPaymentSettings, syncPlatformPaymentSettingsFromBackend } from '../paymentStorage';
 import { PaymentMethod, PlatformSupportSettings, SupportDonationRecord } from '../types';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import { ensurePermanentImageUrl } from '../api/imageApi';
@@ -86,6 +88,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
   const { visitorCountryCode, visitorCountryNameAr, visitorCurrency } = useCurrency();
   const { lang, dir } = useLanguage();
   const [settings, setSettings] = useState<PlatformSupportSettings>(() => getPlatformSupportSettings());
+  const [exchangeRate, setExchangeRate] = useState<number>(() => getPlatformPaymentSettings().exchangeRate || 10);
   const [country, setCountry] = useState<string>(() => visitorCountryNameAr || 'المغرب');
   const [previewQrModal, setPreviewQrModal] = useState<string | null>(null);
   const [currency, setCurrency] = useState<'MAD' | 'USD'>(() =>
@@ -199,7 +202,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     }
   }, [availableMethods, selectedMethod]);
 
-  // Listen to live settings changes dispatched from Admin
+  // Listen to live settings changes dispatched from Admin & Firestore realtime sync
   useEffect(() => {
     const handleSettingsUpdate = (e: Event) => {
       const customEvent = e as CustomEvent<PlatformSupportSettings>;
@@ -209,8 +212,16 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
         setSettings(getPlatformSupportSettings());
       }
     };
+    const handlePaymentSettingsUpdate = () => {
+      setSettings(getPlatformSupportSettings());
+      setExchangeRate(getPlatformPaymentSettings().exchangeRate || 10);
+    };
     window.addEventListener('platform-support-settings-updated', handleSettingsUpdate);
-    return () => window.removeEventListener('platform-support-settings-updated', handleSettingsUpdate);
+    window.addEventListener('platform-payment-settings-updated', handlePaymentSettingsUpdate);
+    return () => {
+      window.removeEventListener('platform-support-settings-updated', handleSettingsUpdate);
+      window.removeEventListener('platform-payment-settings-updated', handlePaymentSettingsUpdate);
+    };
   }, []);
 
   // Keep PlatformSupportModal aligned with global top-bar visitor currency selection
@@ -219,11 +230,13 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     setCurrency(visitorCurrency.code === 'MAD' ? 'MAD' : 'USD');
   }, [visitorCountryCode, visitorCountryNameAr, visitorCurrency.code]);
 
-  // Load latest settings whenever modal opens and keep detected country synced
+  // Load latest settings directly from Cloud Firestore whenever modal opens and keep detected country synced
   useEffect(() => {
     if (isOpen) {
+      let active = true;
       const freshSettings = getPlatformSupportSettings();
       setSettings(freshSettings);
+      setExchangeRate(getPlatformPaymentSettings().exchangeRate || 10);
       setCountry(visitorCountryNameAr || 'المغرب');
       setErrorMessage(null);
       setCompletedDonation(null);
@@ -236,6 +249,26 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       if (!freshSettings.allowCustomAmount && selectedAmount === 'custom') {
         setSelectedAmount(validPresets[0] || 100);
       }
+
+      syncPlatformSupportSettingsFromBackend(true)
+        .then((synced) => {
+          if (active && synced) {
+            setSettings(synced);
+          }
+        })
+        .catch(() => {});
+
+      syncPlatformPaymentSettingsFromBackend(true)
+        .then((syncedPay) => {
+          if (active && syncedPay?.exchangeRate && Number(syncedPay.exchangeRate) >= 0.1) {
+            setExchangeRate(Number(syncedPay.exchangeRate));
+          }
+        })
+        .catch(() => {});
+
+      return () => {
+        active = false;
+      };
     }
   }, [isOpen, currency, visitorCountryNameAr]);
 
@@ -1308,7 +1341,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                           </span>
                           {currency === 'MAD' && (
                             <span className="text-[10px] text-slate-500 font-bold block">
-                              ≈ {(activeAmount / 10).toFixed(2)} USD
+                              ≈ {(activeAmount / (exchangeRate || 10)).toFixed(2)} USD
                             </span>
                           )}
                         </div>
@@ -1318,11 +1351,18 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         type="card"
                         amount={activeAmount}
                         currency={currency}
+                        country={country}
+                        exchangeRate={exchangeRate}
                         supporterName={supporterName}
                         supporterPhone={supporterPhone}
                         supporterMessage={supporterMessage}
                         onSuccess={handlePayPalSuccess}
                         onError={(err) => setErrorMessage(err)}
+                        onCancel={() =>
+                          setErrorMessage(
+                            tr('تم إلغاء عملية الدفع بالبطاقة قبل تأكيدها. لم يتم تسجيل أي عملية مدفوعة.', lang)
+                          )
+                        }
                       />
                     </div>
                   )}
@@ -1372,7 +1412,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                       </span>
                       {currency === 'MAD' && (
                         <span className="text-[10px] text-slate-500 font-bold block">
-                          ≈ {(activeAmount / 10).toFixed(2)} USD
+                          ≈ {(activeAmount / (exchangeRate || 10)).toFixed(2)} USD
                         </span>
                       )}
                     </div>
@@ -1380,13 +1420,21 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
 
                   {/* PayPal & Credit/Debit Card Checkout Component */}
                   <PayPalCheckoutButton
+                    type="both"
                     amount={activeAmount}
                     currency={currency}
+                    country={country}
+                    exchangeRate={exchangeRate}
                     supporterName={supporterName}
                     supporterPhone={supporterPhone}
                     supporterMessage={supporterMessage}
                     onSuccess={handlePayPalSuccess}
                     onError={(err) => setErrorMessage(err)}
+                    onCancel={() =>
+                      setErrorMessage(
+                        tr('تم إلغاء عملية الدفع عبر PayPal قبل تأكيدها. لم يتم تسجيل أي عملية مدفوعة.', lang)
+                      )
+                    }
                   />
 
                   {settings.paypal?.instructions && (

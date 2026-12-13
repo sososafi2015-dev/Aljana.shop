@@ -17,6 +17,8 @@ import { PHRASES_ZH_2 } from './locales/phrases_zh_2';
 import { PHRASES_JA_1 } from './locales/phrases_ja_1';
 import { PHRASES_JA_2 } from './locales/phrases_ja_2';
 import { PHRASES_EXTRA_UI } from './locales/phrases_extra_ui';
+import { PHRASES_DASHBOARD_ADMIN } from './locales/phrases_dashboard_admin';
+import { PHRASES_DASHBOARD_OPS } from './locales/phrases_dashboard_ops';
 
 export type FullPhraseEntry = PhraseEntry & Partial<Record<Language, string>>;
 
@@ -60,6 +62,8 @@ export function registerPhrases(entries: Record<string, FullPhraseEntry>) {
 }
 
 registerPhrases(PHRASES_EXTRA_UI);
+registerPhrases(PHRASES_DASHBOARD_ADMIN);
+registerPhrases(PHRASES_DASHBOARD_OPS);
 
 function interpolate(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return template;

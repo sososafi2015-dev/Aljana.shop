@@ -66,8 +66,12 @@ export const DEFAULT_SETUP_SERVICE_ITEMS: PlatformSetupServiceItem[] = [
   },
 ];
 
+export const DEFAULT_SETUP_SERVICE_BASELINE_ISO = '2026-12-10T00:00:00.000Z';
+export const DEFAULT_SETUP_SERVICE_BASELINE_VERSION = 4;
+
 export const DEFAULT_SETUP_SERVICE_CONFIG: PlatformSetupServiceConfig = {
-  serviceFeeMad: 150,
+  id: 'config',
+  serviceFeeMad: 100,
   currency: 'MAD',
   title: 'سنقوم بإعداد منصة جمعيتك نيابة عنك',
   introText:
@@ -75,10 +79,22 @@ export const DEFAULT_SETUP_SERVICE_CONFIG: PlatformSetupServiceConfig = {
   servicesHeading: 'تشمل خدمتنا:',
   serviceItems: DEFAULT_SETUP_SERVICE_ITEMS,
   goalText: '🤝 هدفنا هو أن نوفّر عليك الوقت والجهد، ونجعل منصة جمعيتك جاهزة للانطلاق.',
-  updatedAt: '2025-01-01T00:00:00.000Z',
+  updatedAt: DEFAULT_SETUP_SERVICE_BASELINE_ISO,
   updatedBy: 'النظام الرئيسي',
-  version: 1,
+  version: DEFAULT_SETUP_SERVICE_BASELINE_VERSION,
 };
+
+export function isLegacyUntouchedDefaultSetupConfig(raw: any): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const fee = Number(raw.serviceFeeMad);
+  if (fee !== 150) return false;
+  const updatedBy = typeof raw.updatedBy === 'string' ? raw.updatedBy.trim() : 'النظام الرئيسي';
+  if (updatedBy && updatedBy !== 'النظام الرئيسي') return false;
+  const ver = Number(raw.version || 1);
+  if (ver > 3) return false;
+  const updatedMs = Date.parse(String(raw.updatedAt || raw._updatedAt || '')) || 0;
+  return updatedMs === 0 || updatedMs < Date.parse('2026-12-01T00:00:00.000Z');
+}
 
 function getDataDir(): string {
   const dir = path.resolve(process.cwd(), 'data');
@@ -96,12 +112,13 @@ function getRequestsFilePath(): string {
   return path.join(getDataDir(), 'platform_setup_service_requests.json');
 }
 
-export function sanitizeSetupServiceConfig(raw: any, fallbackVersion = 1): PlatformSetupServiceConfig {
+export function sanitizeSetupServiceConfig(raw: any, fallbackVersion = DEFAULT_SETUP_SERVICE_BASELINE_VERSION): PlatformSetupServiceConfig {
   if (!raw || typeof raw !== 'object') {
     return { ...DEFAULT_SETUP_SERVICE_CONFIG };
   }
 
-  const parsedFee = Number(raw.serviceFeeMad);
+  const isLegacyDefault = isLegacyUntouchedDefaultSetupConfig(raw);
+  const parsedFee = isLegacyDefault ? DEFAULT_SETUP_SERVICE_CONFIG.serviceFeeMad : Number(raw.serviceFeeMad);
   const serviceFeeMad = Number.isFinite(parsedFee) && parsedFee > 0 ? Math.round(parsedFee * 100) / 100 : DEFAULT_SETUP_SERVICE_CONFIG.serviceFeeMad;
 
   const rawItems = Array.isArray(raw.serviceItems) && raw.serviceItems.length > 0
@@ -117,6 +134,7 @@ export function sanitizeSetupServiceConfig(raw: any, fallbackVersion = 1): Platf
     .filter((item: PlatformSetupServiceItem) => item.title.length > 0);
 
   return {
+    id: 'config',
     serviceFeeMad,
     currency: typeof raw.currency === 'string' && raw.currency.trim() ? raw.currency.trim() : 'MAD',
     title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : DEFAULT_SETUP_SERVICE_CONFIG.title,
@@ -124,9 +142,18 @@ export function sanitizeSetupServiceConfig(raw: any, fallbackVersion = 1): Platf
     servicesHeading: typeof raw.servicesHeading === 'string' && raw.servicesHeading.trim() ? raw.servicesHeading.trim() : DEFAULT_SETUP_SERVICE_CONFIG.servicesHeading,
     serviceItems: serviceItems.length > 0 ? serviceItems : DEFAULT_SETUP_SERVICE_ITEMS,
     goalText: typeof raw.goalText === 'string' && raw.goalText.trim() ? raw.goalText.trim() : DEFAULT_SETUP_SERVICE_CONFIG.goalText,
-    updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : DEFAULT_SETUP_SERVICE_CONFIG.updatedAt,
+    updatedAt: isLegacyDefault
+      ? DEFAULT_SETUP_SERVICE_BASELINE_ISO
+      : typeof raw.updatedAt === 'string' && raw.updatedAt
+      ? raw.updatedAt
+      : DEFAULT_SETUP_SERVICE_CONFIG.updatedAt,
     updatedBy: typeof raw.updatedBy === 'string' && raw.updatedBy ? raw.updatedBy : DEFAULT_SETUP_SERVICE_CONFIG.updatedBy,
-    version: typeof raw.version === 'number' && raw.version > 0 ? raw.version : fallbackVersion,
+    ...(typeof raw.updatedByUid === 'string' && raw.updatedByUid ? { updatedByUid: raw.updatedByUid } : {}),
+    version: isLegacyDefault
+      ? DEFAULT_SETUP_SERVICE_BASELINE_VERSION
+      : typeof raw.version === 'number' && raw.version > 0
+      ? raw.version
+      : fallbackVersion,
   };
 }
 
@@ -145,7 +172,15 @@ export function readServerSetupServiceConfig(): PlatformSetupServiceConfig {
   try {
     const raw = fs.readFileSync(filePath, 'utf-8');
     const parsed = JSON.parse(raw);
-    return sanitizeSetupServiceConfig(parsed);
+    const sanitized = sanitizeSetupServiceConfig(parsed);
+    if (isLegacyUntouchedDefaultSetupConfig(parsed)) {
+      try {
+        const tempPath = `${filePath}.tmp`;
+        fs.writeFileSync(tempPath, JSON.stringify(sanitized, null, 2), 'utf-8');
+        fs.renameSync(tempPath, filePath);
+      } catch {}
+    }
+    return sanitized;
   } catch (err) {
     console.error('Failed to read setup service config:', err);
     return { ...DEFAULT_SETUP_SERVICE_CONFIG };
@@ -157,11 +192,15 @@ export function writeServerSetupServiceConfig(
   updatedBy = 'الإدارة العامة للمنصة'
 ): PlatformSetupServiceConfig {
   const current = readServerSetupServiceConfig();
-  const nextVersion = (current.version || 1) + 1;
+  const nextVersion = Math.max(
+    DEFAULT_SETUP_SERVICE_BASELINE_VERSION + 1,
+    (current.version || DEFAULT_SETUP_SERVICE_BASELINE_VERSION) + 1
+  );
   const merged = sanitizeSetupServiceConfig(
     {
       ...current,
       ...incoming,
+      id: 'config',
       updatedAt: new Date().toISOString(),
       updatedBy: incoming.updatedBy || updatedBy,
       version: nextVersion,
@@ -258,11 +297,16 @@ export async function handleSetupServiceApi(
       let config = readServerSetupServiceConfig();
       try {
         const cloudConfig = await getDocFromFirebaseServer<PlatformSetupServiceConfig>('platform_setup_service', 'config');
-        if (cloudConfig && typeof cloudConfig.serviceFeeMad === 'number' && cloudConfig.serviceFeeMad > 0) {
+        if (
+          cloudConfig &&
+          !isLegacyUntouchedDefaultSetupConfig(cloudConfig) &&
+          typeof cloudConfig.serviceFeeMad === 'number' &&
+          cloudConfig.serviceFeeMad > 0
+        ) {
           const cloudVer = Number(cloudConfig.version || 0);
           const localVer = Number(config.version || 0);
-          if (cloudVer > localVer || (config.updatedAt === '2025-01-01T00:00:00.000Z' && cloudConfig.updatedAt !== '2025-01-01T00:00:00.000Z')) {
-            config = sanitizeSetupServiceConfig(cloudConfig, cloudVer || 1);
+          if (cloudVer > localVer || (config.updatedAt === DEFAULT_SETUP_SERVICE_BASELINE_ISO && cloudConfig.updatedAt !== DEFAULT_SETUP_SERVICE_BASELINE_ISO)) {
+            config = sanitizeSetupServiceConfig(cloudConfig, cloudVer || DEFAULT_SETUP_SERVICE_BASELINE_VERSION);
             const filePath = getConfigFilePath();
             fs.writeFileSync(filePath, JSON.stringify(config, null, 2), 'utf-8');
           }

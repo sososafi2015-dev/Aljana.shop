@@ -31,8 +31,11 @@ import {
   updatePlatformWhatsapp,
   updatePlatformAssociationsWhatsapp,
   fetchPlatformIdentity,
+  DEFAULT_PLATFORM_LOGO_URL,
+  ensurePlatformAssetsInFirebaseStorage,
 } from '../api/platformIdentityApi';
 import { uploadImageToServer } from '../api/imageApi';
+import { auth, BOOTSTRAP_ADMIN_EMAIL, signInWithGoogleForSuperAdmin } from '../firebase';
 
 interface Props {
   currentSession: MasterAdminSession | null;
@@ -66,6 +69,7 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
   const [logoPreviewError, setLogoPreviewError] = useState(false);
   const [logoSuccessMsg, setLogoSuccessMsg] = useState<string | null>(null);
   const [logoErrorMsg, setLogoErrorMsg] = useState<string | null>(null);
+  const [isSyncingCloudLogo, setIsSyncingCloudLogo] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Name Form State
@@ -317,6 +321,38 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
     } finally {
       setIsSavingLogo(false);
       setTimeout(() => setLogoUploadProgress(null), 600);
+    }
+  };
+
+  const handlePinLogoToFirebaseStorage = async () => {
+    setIsSyncingCloudLogo(true);
+    setLogoErrorMsg(null);
+    setLogoSuccessMsg(null);
+    try {
+      const isAuthorizedFirebaseUser =
+        Boolean(auth.currentUser?.emailVerified) &&
+        auth.currentUser?.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+      if (!isAuthorizedFirebaseUser) {
+        await signInWithGoogleForSuperAdmin();
+      }
+      const res = await ensurePlatformAssetsInFirebaseStorage(currentSession);
+      const fresh = await refetch();
+      if (fresh?.platformLogo) {
+        setPreviewLogo(fresh.platformLogo);
+        setLogoPreviewError(false);
+      }
+      const msg =
+        res.logoSynced || res.coverSynced
+          ? 'تم تثبيت الشعار وصورة غلاف التبرعات في Firebase Storage وربطهما بقاعدة بيانات Firestore بنجاح ✅'
+          : 'الشعار محفوظ ومربوط بالفعل في التخزين السحابي الدائم ✅';
+      setLogoSuccessMsg(msg);
+      onShowToast(msg, 'success');
+    } catch (err: any) {
+      const errMsg = err?.message || 'تعذر ربط التخزين السحابي Firebase Storage، يرجى المحاولة مرة أخرى.';
+      setLogoErrorMsg(errMsg);
+      onShowToast(errMsg, 'error');
+    } finally {
+      setIsSyncingCloudLogo(false);
     }
   };
 
@@ -660,7 +696,13 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
                         alt="معاينة شعار المنصة"
                         className="w-full h-full object-contain rounded-full select-none"
                         referrerPolicy="no-referrer"
-                        onError={() => setLogoPreviewError(true)}
+                        onError={(e) => {
+                          if (!e.currentTarget.src.endsWith(DEFAULT_PLATFORM_LOGO_URL)) {
+                            e.currentTarget.src = DEFAULT_PLATFORM_LOGO_URL;
+                          } else {
+                            setLogoPreviewError(true);
+                          }
+                        }}
                       />
                     </div>
                   ) : (
@@ -680,7 +722,13 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
                         alt="معاينة شعار المنصة"
                         className="w-full h-full object-contain rounded-full select-none"
                         referrerPolicy="no-referrer"
-                        onError={() => setLogoPreviewError(true)}
+                        onError={(e) => {
+                          if (!e.currentTarget.src.endsWith(DEFAULT_PLATFORM_LOGO_URL)) {
+                            e.currentTarget.src = DEFAULT_PLATFORM_LOGO_URL;
+                          } else {
+                            setLogoPreviewError(true);
+                          }
+                        }}
                       />
                     </div>
                   ) : (
@@ -701,11 +749,11 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
                 className="hidden"
               />
 
-              <div className="flex items-center justify-center gap-2 mt-3">
+              <div className="flex items-center justify-center gap-2 flex-wrap mt-3">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={isSavingLogo}
+                  disabled={isSavingLogo || isSyncingCloudLogo}
                   className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 transition-all flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
                 >
                   <Upload className="w-3.5 h-3.5" />
@@ -716,12 +764,24 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={handleRemoveLogo}
-                    disabled={isSavingLogo}
+                    disabled={isSavingLogo || isSyncingCloudLogo}
                     className="px-3 py-2 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 text-xs font-bold rounded-xl border border-rose-200 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
                     title="إزالة الشعار والعودة للرمز الافتراضي"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>إزالة</span>
+                  </button>
+                )}
+
+                {!(previewLogo || '').startsWith('https://firebasestorage.googleapis.com/') && (
+                  <button
+                    type="button"
+                    onClick={handlePinLogoToFirebaseStorage}
+                    disabled={isSavingLogo || isSyncingCloudLogo}
+                    className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold rounded-xl border border-emerald-200 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloudLogo ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingCloudLogo ? 'جارٍ التثبيت...' : 'تثبيت في Firebase Storage'}</span>
                   </button>
                 )}
               </div>

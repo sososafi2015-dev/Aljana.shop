@@ -569,6 +569,26 @@ export const PHRASES_ADMIN: Record<string, PhraseEntry> = {
   'تحديد مبلغ يدوي': { fr: 'Montant libre', en: 'Enter custom amount' },
   'أدخل مبلغ التبرع يدوياً:': { fr: 'Saisir le montant manuellement :', en: 'Enter custom amount:' },
   'الحد الأدنى:': { fr: 'Minimum :', en: 'Minimum:' },
+  'الحد الأدنى لمبلغ التبرع هو 100 درهم': {
+    fr: 'Le montant minimum du don est de 100 DH',
+    en: 'The minimum donation amount is 100 MAD',
+  },
+  'الحد الأدنى لمبلغ التبرع هو 100': {
+    fr: 'Le montant minimum du don est de 100',
+    en: 'The minimum donation amount is 100',
+  },
+  '100 أو أكثر (مثال: 150، 500، 1000)': {
+    fr: '100 ou plus (ex : 150, 500, 1000)',
+    en: '100 or more (e.g. 150, 500, 1000)',
+  },
+  'يرجى إدخال مبلغ لا يقل عن 100': {
+    fr: 'Veuillez saisir un montant d’au moins 100',
+    en: 'Please enter an amount of at least 100',
+  },
+  'الحد الأدنى 100': {
+    fr: 'Minimum 100',
+    en: 'Minimum 100',
+  },
   'مبلغ صالح ومعتمد:': { fr: 'Montant valide :', en: 'Valid amount:' },
   'مبلغ التبرع المحدد:': { fr: 'Montant sélectionné :', en: 'Selected Donation Amount:' },
   'بيانات المتبرع': { fr: 'Informations du donateur', en: 'Donor Information' },

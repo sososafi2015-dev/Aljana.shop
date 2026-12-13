@@ -505,6 +505,9 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
     setIsDeletingImage(true);
     setGalleryError(null);
 
+    const prevGallery = [...galleryImages];
+    const prevCover = coverImage;
+
     try {
       // 1. Remove targeted image ONLY without affecting any other image or their order
       const updatedGallery = galleryImages.filter((_, i) => i !== index);
@@ -520,13 +523,16 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
         if (onDeleteGalleryImage) {
           await onDeleteGalleryImage(editingActivity.id, index, url);
         } else {
-          await apiDeleteSingleGalleryPhoto(editingActivity.id, index, url, currentAdminSession);
+          await apiDeleteSingleGalleryPhoto(editingActivity.id, index, url, currentAdminSession, activeTenantId);
         }
       }
 
       setGallerySuccess(true);
       setTimeout(() => setGallerySuccess(false), 3000);
     } catch (err: any) {
+      // Roll back optimistic UI state when server rejects deletion (e.g., 401/403 or network error)
+      setGalleryImages(prevGallery);
+      setCoverImage(prevCover);
       console.error('Error deleting single gallery image:', err);
       setGalleryError(err.message || 'حدث خطأ أثناء حذف الصورة.');
     } finally {
@@ -545,6 +551,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
 
     setIsDeletingImage(true);
     setGalleryError(null);
+    const prevGallery = [...galleryImages];
 
     try {
       setGalleryImages([]);
@@ -554,13 +561,14 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
         if (onDeleteAllGalleryImages) {
           await onDeleteAllGalleryImages(editingActivity.id);
         } else {
-          await apiDeleteAllGalleryPhotos(editingActivity.id, currentAdminSession);
+          await apiDeleteAllGalleryPhotos(editingActivity.id, currentAdminSession, activeTenantId);
         }
       }
 
       setGallerySuccess(true);
       setTimeout(() => setGallerySuccess(false), 3000);
     } catch (err: any) {
+      setGalleryImages(prevGallery);
       console.error('Error deleting all gallery images:', err);
       setGalleryError(err.message || 'حدث خطأ أثناء حذف جميع الصور.');
     } finally {

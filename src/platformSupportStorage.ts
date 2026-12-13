@@ -1,6 +1,13 @@
 import { PlatformSupportSettings, CustomSupportPaymentMethod, SupportDonationRecord } from './types';
 import { loadData, saveData } from './storage';
 import { getMasterAuthToken } from './authSessionClient';
+import {
+  extractSettingsEpochMs,
+  fetchFirestoreSupportSettingsDoc,
+  fetchFirestorePaymentSettingsDoc,
+  writeSupportSettingsToFirestoreAndVerify,
+  writePaymentSettingsToFirestoreAndVerify,
+} from './utils/paymentFirestoreSync';
 
 export const PLATFORM_SUPPORT_STORAGE_KEY = 'chayef_platform_support_settings_v1';
 export const PLATFORM_SUPPORT_DONATIONS_STORAGE_KEY = 'chayef_platform_support_donations_v1';
@@ -62,139 +69,401 @@ export const defaultPlatformSupportSettings: PlatformSupportSettings = {
     instructions: 'الدفع المباشر والآمن عبر حساب PayPal أو البطاقات البنكية الدولية لدعم برامج وتطوير SYOMAX منصة العمل الجمعوي.',
     clientId: 'AaJbsftKG9QmDMZmcWCiJEGXISIeDhuWL7z7qSYDHT48-QcsJ6QhY_gMEWuvOuvFnhFRHZ4HwiOpjtZT',
     mode: 'sandbox',
-    isConnected: true,
+    isConnected: false,
     countriesMode: 'all',
     allowedCountries: [],
   },
   customMethods: [],
-  lastUpdated: new Date().toISOString(),
+  lastUpdated: '1970-01-01T00:00:00.000Z',
   updatedBy: 'الإدارة العامة',
 };
 
-/**
- * Returns the current platform support settings from persistent storage.
- */
-export function getPlatformSupportSettings(): PlatformSupportSettings {
-  const loaded = loadData<PlatformSupportSettings>(PLATFORM_SUPPORT_STORAGE_KEY, defaultPlatformSupportSettings);
-  
-  // Guarantee all nested keys exist in case of partial cached data
+function pickStr(primaryVal: unknown, fallbackVal: string): string {
+  return typeof primaryVal === 'string' ? primaryVal : fallbackVal;
+}
+
+function cleanBrandText(val: string): string {
+  return val
+    .replace(/\byoux\b/gi, 'SYOMAX')
+    .replace(/\bsyoumax\b/gi, 'SYOMAX')
+    .replace(/\bAljana\b/gi, 'SYOMAX');
+}
+
+export function normalizePlatformSupportSettings(raw: any): PlatformSupportSettings {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const srcBank = src.bankAccount || {};
+  const srcCash = src.cashPlus || {};
+  const srcCard = src.creditCard || {};
+  const srcPaypal = src.paypal || {};
+  const def = defaultPlatformSupportSettings;
+
   return {
-    ...defaultPlatformSupportSettings,
-    ...loaded,
-    presetAmountsMad: Array.isArray(loaded.presetAmountsMad) && loaded.presetAmountsMad.length > 0
-      ? loaded.presetAmountsMad
-      : defaultPlatformSupportSettings.presetAmountsMad,
-    presetAmountsUsd: Array.isArray(loaded.presetAmountsUsd) && loaded.presetAmountsUsd.length > 0
-      ? loaded.presetAmountsUsd
-      : defaultPlatformSupportSettings.presetAmountsUsd,
-    allowCustomAmount: typeof loaded.allowCustomAmount === 'boolean' ? loaded.allowCustomAmount : true,
+    ...def,
+    ...src,
+    presetAmountsMad:
+      Array.isArray(src.presetAmountsMad) && src.presetAmountsMad.length > 0
+        ? src.presetAmountsMad
+        : def.presetAmountsMad,
+    presetAmountsUsd:
+      Array.isArray(src.presetAmountsUsd) && src.presetAmountsUsd.length > 0
+        ? src.presetAmountsUsd
+        : def.presetAmountsUsd,
+    allowCustomAmount: typeof src.allowCustomAmount === 'boolean' ? src.allowCustomAmount : true,
+    minCustomAmountMad: typeof src.minCustomAmountMad === 'number' ? src.minCustomAmountMad : def.minCustomAmountMad,
+    minCustomAmountUsd: typeof src.minCustomAmountUsd === 'number' ? src.minCustomAmountUsd : def.minCustomAmountUsd,
     bankAccount: {
-      ...defaultPlatformSupportSettings.bankAccount,
-      ...(loaded.bankAccount || {}),
-      accountHolder: (loaded.bankAccount?.accountHolder || defaultPlatformSupportSettings.bankAccount.accountHolder)
-        .replace(/\byoux\b/gi, 'SYOMAX')
-        .replace(/\bsyoumax\b/gi, 'SYOMAX')
-        .replace(/\bAljana\b/gi, 'SYOMAX'),
-      countriesMode: loaded.bankAccount?.countriesMode || 'all',
-      allowedCountries: Array.isArray(loaded.bankAccount?.allowedCountries)
-        ? loaded.bankAccount.allowedCountries
-        : defaultPlatformSupportSettings.bankAccount.allowedCountries,
+      ...def.bankAccount,
+      ...srcBank,
+      enabled: typeof srcBank.enabled === 'boolean' ? srcBank.enabled : def.bankAccount.enabled,
+      accountHolder: cleanBrandText(pickStr(srcBank.accountHolder, def.bankAccount.accountHolder)),
+      bankName: pickStr(srcBank.bankName, def.bankAccount.bankName),
+      rib: pickStr(srcBank.rib, def.bankAccount.rib),
+      iban: pickStr(srcBank.iban, def.bankAccount.iban),
+      additionalInstructions: pickStr(srcBank.additionalInstructions, def.bankAccount.additionalInstructions),
+      countriesMode: srcBank.countriesMode || 'all',
+      allowedCountries: Array.isArray(srcBank.allowedCountries)
+        ? srcBank.allowedCountries
+        : def.bankAccount.allowedCountries,
     },
     cashPlus: {
-      ...defaultPlatformSupportSettings.cashPlus,
-      ...(loaded.cashPlus || {}),
-      beneficiaryName: (loaded.cashPlus?.beneficiaryName || defaultPlatformSupportSettings.cashPlus.beneficiaryName)
-        .replace(/\byoux\b/gi, 'SYOMAX')
-        .replace(/\bsyoumax\b/gi, 'SYOMAX')
-        .replace(/\bAljana\b/gi, 'SYOMAX'),
-      qrCodeEnabled: typeof loaded.cashPlus?.qrCodeEnabled === 'boolean' ? loaded.cashPlus.qrCodeEnabled : false,
-      qrCodeUrl: loaded.cashPlus?.qrCodeUrl || '',
-      qrCodeFileName: loaded.cashPlus?.qrCodeFileName || '',
-      qrCodeInstructions: loaded.cashPlus?.qrCodeInstructions || defaultPlatformSupportSettings.cashPlus.qrCodeInstructions,
-      countriesMode: loaded.cashPlus?.countriesMode || 'all',
-      allowedCountries: Array.isArray(loaded.cashPlus?.allowedCountries)
-        ? loaded.cashPlus.allowedCountries
-        : defaultPlatformSupportSettings.cashPlus.allowedCountries,
+      ...def.cashPlus,
+      ...srcCash,
+      enabled: typeof srcCash.enabled === 'boolean' ? srcCash.enabled : def.cashPlus.enabled,
+      beneficiaryName: cleanBrandText(pickStr(srcCash.beneficiaryName, def.cashPlus.beneficiaryName)),
+      phone: pickStr(srcCash.phone, def.cashPlus.phone),
+      accountOrRef: pickStr(srcCash.accountOrRef, def.cashPlus.accountOrRef),
+      instructions: pickStr(srcCash.instructions, def.cashPlus.instructions),
+      qrCodeEnabled: typeof srcCash.qrCodeEnabled === 'boolean' ? srcCash.qrCodeEnabled : false,
+      qrCodeUrl: typeof srcCash.qrCodeUrl === 'string' ? srcCash.qrCodeUrl : '',
+      qrCodeFileName: typeof srcCash.qrCodeFileName === 'string' ? srcCash.qrCodeFileName : '',
+      qrCodeInstructions: pickStr(srcCash.qrCodeInstructions, def.cashPlus.qrCodeInstructions || ''),
+      countriesMode: srcCash.countriesMode || 'all',
+      allowedCountries: Array.isArray(srcCash.allowedCountries)
+        ? srcCash.allowedCountries
+        : def.cashPlus.allowedCountries,
     },
     creditCard: {
-      ...defaultPlatformSupportSettings.creditCard,
-      ...(loaded.creditCard || {}),
-      instructions: (loaded.creditCard?.instructions || defaultPlatformSupportSettings.creditCard.instructions)
-        .replace(/\byoux\b/gi, 'SYOMAX')
-        .replace(/\bsyoumax\b/gi, 'SYOMAX')
-        .replace(/\bAljana\b/gi, 'SYOMAX'),
-      countriesMode: loaded.creditCard?.countriesMode || 'all',
-      allowedCountries: Array.isArray(loaded.creditCard?.allowedCountries)
-        ? loaded.creditCard.allowedCountries
-        : defaultPlatformSupportSettings.creditCard.allowedCountries,
+      ...def.creditCard,
+      ...srcCard,
+      enabled: typeof srcCard.enabled === 'boolean' ? srcCard.enabled : def.creditCard.enabled,
+      gatewayName: pickStr(srcCard.gatewayName, def.creditCard.gatewayName),
+      paymentUrl: typeof srcCard.paymentUrl === 'string' ? srcCard.paymentUrl : '',
+      instructions: cleanBrandText(pickStr(srcCard.instructions, def.creditCard.instructions)),
+      countriesMode: srcCard.countriesMode || 'all',
+      allowedCountries: Array.isArray(srcCard.allowedCountries)
+        ? srcCard.allowedCountries
+        : def.creditCard.allowedCountries,
     },
     paypal: {
-      ...defaultPlatformSupportSettings.paypal,
-      ...(loaded.paypal || {}),
-      instructions: (loaded.paypal?.instructions || defaultPlatformSupportSettings.paypal.instructions)
-        .replace(/\byoux\b/gi, 'SYOMAX')
-        .replace(/\bsyoumax\b/gi, 'SYOMAX')
-        .replace(/\bAljana\b/gi, 'SYOMAX'),
-      countriesMode: loaded.paypal?.countriesMode || 'all',
-      allowedCountries: Array.isArray(loaded.paypal?.allowedCountries)
-        ? loaded.paypal.allowedCountries
-        : defaultPlatformSupportSettings.paypal.allowedCountries,
+      ...def.paypal,
+      ...srcPaypal,
+      enabled: typeof srcPaypal.enabled === 'boolean' ? srcPaypal.enabled : def.paypal.enabled,
+      email: pickStr(srcPaypal.email, def.paypal.email),
+      paymentUrl: typeof srcPaypal.paymentUrl === 'string' ? srcPaypal.paymentUrl : '',
+      instructions: cleanBrandText(pickStr(srcPaypal.instructions, def.paypal.instructions)),
+      clientId: pickStr(srcPaypal.clientId, def.paypal.clientId || ''),
+      mode: srcPaypal.mode === 'live' ? 'live' : 'sandbox',
+      isConnected: typeof srcPaypal.isConnected === 'boolean' ? srcPaypal.isConnected : def.paypal.isConnected,
+      countriesMode: srcPaypal.countriesMode || 'all',
+      allowedCountries: Array.isArray(srcPaypal.allowedCountries)
+        ? srcPaypal.allowedCountries
+        : def.paypal.allowedCountries,
     },
-    customMethods: Array.isArray(loaded.customMethods)
-      ? loaded.customMethods.map((m) => ({
+    customMethods: Array.isArray(src.customMethods)
+      ? src.customMethods.map((m: CustomSupportPaymentMethod) => ({
           ...m,
           countriesMode: m.countriesMode || 'all',
           allowedCountries: Array.isArray(m.allowedCountries) ? m.allowedCountries : [],
         }))
       : [],
+    lastUpdated: typeof src.lastUpdated === 'string' ? src.lastUpdated : def.lastUpdated,
+    updatedBy: typeof src.updatedBy === 'string' ? src.updatedBy : def.updatedBy,
   };
 }
 
 /**
- * Saves and persists platform support settings, broadcasting changes across the app.
+ * Returns the current platform support settings from local cache (hydrated from Firestore).
  */
-export function savePlatformSupportSettings(settings: PlatformSupportSettings, updatedBy = 'الإدارة العامة للمنصة'): void {
-  const updated: PlatformSupportSettings = {
-    ...settings,
-    lastUpdated: new Date().toISOString(),
-    updatedBy,
-  };
+export function getPlatformSupportSettings(): PlatformSupportSettings {
+  const loaded = loadData<PlatformSupportSettings>(PLATFORM_SUPPORT_STORAGE_KEY, defaultPlatformSupportSettings);
+  return normalizePlatformSupportSettings(loaded);
+}
 
-  saveData(PLATFORM_SUPPORT_STORAGE_KEY, updated);
+/**
+ * Applies an incoming Cloud Firestore snapshot (`platform_support_settings/main`) to local cache & UI
+ * strictly guarded by timestamp so older payloads never overwrite newer saved edits.
+ */
+export function applyRealtimePlatformSupportSettings(remoteData: Record<string, any>): void {
+  if (!remoteData || typeof remoteData !== 'object') return;
+  const local = getPlatformSupportSettings();
+  const localTs = extractSettingsEpochMs(local);
+  const remoteTs = extractSettingsEpochMs(remoteData);
+  const localVer = Number((local as any).version || 0);
+  const remoteVer = Number(remoteData.version || 0);
 
-  // Broadcast custom event so the modal and main portal update immediately without manual reload
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('platform-support-settings-updated', { detail: updated }));
+  if (localTs > 0 && remoteTs > 0 && remoteTs < localTs && remoteVer <= localVer) {
+    return;
   }
 
-  // Sync to backend API if available (Master Admin authenticated)
-  const masterToken = getMasterAuthToken();
-  if (masterToken) {
-    fetch('/api/platform-support/settings', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${masterToken}`,
-      },
-      body: JSON.stringify(updated),
-    }).catch(() => {});
+  const normalized = normalizePlatformSupportSettings({
+    ...remoteData,
+    lastUpdated:
+      remoteTs > 0 ? new Date(remoteTs).toISOString() : remoteData.lastUpdated || new Date().toISOString(),
+  });
+
+  saveData(PLATFORM_SUPPORT_STORAGE_KEY, normalized);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('platform-support-settings-updated', { detail: normalized }));
   }
 }
 
-// Initial client-side sync from backend permanent database
+/**
+ * Synchronizes platform support settings strictly from Cloud Firestore (primary source of truth)
+ * and backend storage, never allowing older disk defaults to overwrite newer Firestore edits.
+ */
+export async function syncPlatformSupportSettingsFromBackend(
+  forceServer = true
+): Promise<PlatformSupportSettings> {
+  let firestoreSupport: Record<string, any> | null = null;
+  let firestorePayment: Record<string, any> | null = null;
+  let backendSupport: Record<string, any> | null = null;
+
+  await Promise.all([
+    fetchFirestoreSupportSettingsDoc(forceServer)
+      .then((docData) => {
+        firestoreSupport = docData;
+      })
+      .catch(() => {}),
+    fetchFirestorePaymentSettingsDoc(forceServer)
+      .then((docData) => {
+        firestorePayment = docData;
+      })
+      .catch(() => {}),
+    fetch(`/api/platform-support/settings?_t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.success && data.settings) {
+          backendSupport = data.settings;
+        }
+      })
+      .catch(() => {}),
+  ]);
+
+  const currentLocal = getPlatformSupportSettings();
+  const localTs = extractSettingsEpochMs(currentLocal);
+  const fsSupportTs = extractSettingsEpochMs(firestoreSupport);
+  const fsPaymentTs = extractSettingsEpochMs(firestorePayment);
+  const backendTs = extractSettingsEpochMs(backendSupport);
+
+  // Cloud Firestore is authoritative whenever its timestamp >= backend disk JSON & local cache
+  let chosenRaw: any = currentLocal;
+  let chosenTs = localTs;
+
+  if (backendSupport && backendTs > chosenTs && fsSupportTs === 0) {
+    chosenRaw = backendSupport;
+    chosenTs = backendTs;
+  }
+  if (firestoreSupport && (fsSupportTs >= chosenTs || chosenTs === 0 || backendTs > fsSupportTs === false)) {
+    if (fsSupportTs >= backendTs && fsSupportTs >= localTs) {
+      chosenRaw = firestoreSupport;
+      chosenTs = fsSupportTs;
+    } else if (backendSupport && backendTs > fsSupportTs && fsSupportTs === 0) {
+      chosenRaw = backendSupport;
+      chosenTs = backendTs;
+    } else if (fsSupportTs > 0 && fsSupportTs >= localTs) {
+      chosenRaw = firestoreSupport;
+      chosenTs = fsSupportTs;
+    }
+  }
+
+  let normalized = normalizePlatformSupportSettings(chosenRaw);
+
+  // If platform_payment_settings/main in Firestore has newer unified Bank/CashPlus edits, reflect them
+  if (firestorePayment && fsPaymentTs > chosenTs) {
+    normalized = normalizePlatformSupportSettings({
+      ...normalized,
+      bankAccount: {
+        ...normalized.bankAccount,
+        ...(firestorePayment.bankAccount || {}),
+      },
+      cashPlus: {
+        ...normalized.cashPlus,
+        ...(firestorePayment.cashPlus || {}),
+      },
+      creditCard: {
+        ...normalized.creditCard,
+        ...(firestorePayment.creditCard || {}),
+      },
+      paypal: {
+        ...normalized.paypal,
+        ...(firestorePayment.paypal || {}),
+        clientId: firestorePayment.paypal?.clientId || normalized.paypal.clientId,
+        mode: firestorePayment.paypal?.mode || normalized.paypal.mode,
+        isConnected: firestorePayment.paypal?.isConnected ?? normalized.paypal.isConnected,
+      },
+      lastUpdated: firestorePayment.lastUpdated || new Date(fsPaymentTs).toISOString(),
+    });
+  }
+
+  // Always overlay live authoritative server PayPal gateway state (clientId, mode, isConnected, businessEmail)
+  // because PayPal API credentials live exclusively on the server vault/env and are never stored in Firestore.
+  if (backendSupport?.paypal) {
+    const srvPp = backendSupport.paypal;
+    normalized = normalizePlatformSupportSettings({
+      ...normalized,
+      paypal: {
+        ...normalized.paypal,
+        clientId: srvPp.clientId || normalized.paypal.clientId,
+        mode: srvPp.mode === 'live' ? 'live' : 'sandbox',
+        isConnected: Boolean(srvPp.isConnected),
+        email: (srvPp.isConnected && srvPp.email) ? srvPp.email : (normalized.paypal.email || srvPp.email),
+      },
+    });
+  }
+
+  saveData(PLATFORM_SUPPORT_STORAGE_KEY, normalized);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('platform-support-settings-updated', { detail: normalized }));
+  }
+  return normalized;
+}
+
+/**
+ * Permanently persists Platform Support settings (including Bank Account & Cash Plus) directly to Cloud Firestore,
+ * verifies persistence via `getDocFromServer`, keeps `platform_payment_settings/main` synchronized,
+ * and updates local cache + backend disk ONLY after Firestore confirms the save.
+ */
+export async function savePlatformSupportSettingsPermanent(
+  settings: PlatformSupportSettings,
+  updatedBy = 'الإدارة العامة للمنصة',
+  options?: { skipPaymentSync?: boolean }
+): Promise<{
+  ok: boolean;
+  savedToFirestore: boolean;
+  requiresFirebaseAuth?: boolean;
+  settings: PlatformSupportSettings;
+  error?: string;
+}> {
+  const { clientSecret: _stripSecret, ...safePaypal } = (settings.paypal || {}) as any;
+  const candidate = normalizePlatformSupportSettings({
+    ...settings,
+    paypal: safePaypal,
+    lastUpdated: new Date().toISOString(),
+    updatedBy,
+  });
+
+  // 1. Write & verify in Cloud Firestore (`platform_support_settings/main`)
+  const fsSupportRes = await writeSupportSettingsToFirestoreAndVerify(candidate, updatedBy);
+  if (!fsSupportRes.ok || !fsSupportRes.data) {
+    return {
+      ok: false,
+      savedToFirestore: false,
+      requiresFirebaseAuth: fsSupportRes.requiresFirebaseAuth,
+      settings: getPlatformSupportSettings(),
+      error: fsSupportRes.error || 'تعذر تأكيد حفظ التعديلات في قاعدة بيانات Firebase Firestore.',
+    };
+  }
+
+  const confirmedSupport = normalizePlatformSupportSettings({
+    ...candidate,
+    ...fsSupportRes.data,
+  });
+
+  // 2. Keep `platform_payment_settings/main` unified in Firestore so Bank & Cash Plus match platform-wide
+  if (!options?.skipPaymentSync) {
+    const existingPaymentDoc = await fetchFirestorePaymentSettingsDoc(true);
+    const localPaymentRaw = loadData<any>('chayef_platform_payment_settings_v1', {});
+    const basePayment = existingPaymentDoc || localPaymentRaw || {};
+    const mergedPaymentPayload: any = {
+      activationFeeMad: Number(basePayment.activationFeeMad) > 0 ? Number(basePayment.activationFeeMad) : 180,
+      activationFeeUsd: Number(basePayment.activationFeeUsd) > 0 ? Number(basePayment.activationFeeUsd) : 18,
+      adCreationFeeMad: Number(basePayment.adCreationFeeMad) > 0 ? Number(basePayment.adCreationFeeMad) : 199,
+      adCreationFeeUsd: Number(basePayment.adCreationFeeUsd) > 0 ? Number(basePayment.adCreationFeeUsd) : 20,
+      exchangeRate: Number(basePayment.exchangeRate) >= 0.1 ? Number(basePayment.exchangeRate) : 10,
+      activationNoticeText:
+        basePayment.activationNoticeText ||
+        'لا يُسمح بالدخول إلى لوحة التحكم أو استخدام واجهة المنصة أو عرضها للعموم قبل تسديد مبلغ الاشتراك المطلوب والحصول على موافقة الإدارة العامة.',
+      bankAccount: confirmedSupport.bankAccount,
+      cashPlus: confirmedSupport.cashPlus,
+      creditCard: confirmedSupport.creditCard,
+      paypal: confirmedSupport.paypal,
+      lastUpdated: confirmedSupport.lastUpdated || new Date().toISOString(),
+      updatedBy,
+    };
+
+    const fsPaySyncRes = await writePaymentSettingsToFirestoreAndVerify(mergedPaymentPayload, updatedBy);
+    if (!fsPaySyncRes.ok || !fsPaySyncRes.data) {
+      return {
+        ok: false,
+        savedToFirestore: false,
+        requiresFirebaseAuth: fsPaySyncRes.requiresFirebaseAuth,
+        settings: confirmedSupport,
+        error:
+          fsPaySyncRes.error ||
+          'تم حفظ بيانات الدعم، لكن تعذر مزامنة معلومات الدفع الموحدة مع مستند platform_payment_settings في Firebase.',
+      };
+    }
+
+    const syncedPaymentData = {
+      ...mergedPaymentPayload,
+      ...fsPaySyncRes.data,
+    };
+    saveData('chayef_platform_payment_settings_v1', syncedPaymentData);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('platform-payment-settings-updated', { detail: syncedPaymentData }));
+    }
+  }
+
+  // 3. Mirror verified Firestore settings to backend disk if master admin token is active
+  const masterToken = getMasterAuthToken();
+  if (masterToken) {
+    try {
+      await fetch('/api/platform-support/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify(confirmedSupport),
+      });
+    } catch (err) {
+      console.warn('[platformSupportStorage] Backend mirror sync notice:', err);
+    }
+  }
+
+  // 4. Commit to local cache & notify live UI components ONLY after confirmed Firestore save
+  saveData(PLATFORM_SUPPORT_STORAGE_KEY, confirmedSupport);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('platform-support-settings-updated', { detail: confirmedSupport }));
+  }
+
+  return {
+    ok: true,
+    savedToFirestore: true,
+    settings: confirmedSupport,
+  };
+}
+
+/**
+ * Legacy synchronous wrapper retained for internal cache synchronization (never fakes Firestore persistence).
+ */
+export function savePlatformSupportSettings(settings: PlatformSupportSettings, updatedBy = 'الإدارة العامة للمنصة'): void {
+  const updated = normalizePlatformSupportSettings({
+    ...settings,
+    lastUpdated: settings.lastUpdated || new Date().toISOString(),
+    updatedBy,
+  });
+
+  saveData(PLATFORM_SUPPORT_STORAGE_KEY, updated);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('platform-support-settings-updated', { detail: updated }));
+  }
+}
+
+// Initial client-side sync from Cloud Firestore & backend (timestamp-guarded)
 if (typeof window !== 'undefined') {
-  fetch('/api/platform-support/settings')
-    .then((res) => {
-      if (res.ok) return res.json();
-      return null;
-    })
-    .then((data) => {
-      if (data && data.success && data.settings) {
-        saveData(PLATFORM_SUPPORT_STORAGE_KEY, data.settings);
-        window.dispatchEvent(new CustomEvent('platform-support-settings-updated', { detail: data.settings }));
-      }
-    })
-    .catch(() => {});
+  syncPlatformSupportSettingsFromBackend(true).catch(() => {});
 }
 
 // ==================== PLATFORM SUPPORT DONATIONS STORAGE & ACCOUNT ====================
@@ -244,7 +513,7 @@ export function saveAllPlatformSupportDonations(donations: SupportDonationRecord
  * Recorded exclusively in the Platform Support Account (حساب دعم وتطوير المنصة).
  */
 export async function submitPlatformSupportDonation(
-  input: SubmitPlatformSupportInput & { paypalOrderId?: string; verifiedByPayPal?: boolean }
+  input: SubmitPlatformSupportInput & { paypalOrderId?: string; verifiedByPayPal?: boolean; mode?: 'sandbox' | 'live' }
 ): Promise<{ success: boolean; donation?: SupportDonationRecord; error?: string }> {
   try {
     const isVerifiedPayPal = Boolean(input.verifiedByPayPal && input.paypalOrderId);
@@ -264,7 +533,7 @@ export async function submitPlatformSupportDonation(
       paymentMethod: input.paymentMethod,
       paypalOrderId: input.paypalOrderId,
       status: isVerifiedPayPal ? 'confirmed' : 'pending',
-      mode: 'sandbox',
+      mode: input.mode === 'live' ? 'live' : 'sandbox',
       createdAt: now,
       submittedAt: now,
       reviewedAt: isVerifiedPayPal ? now : undefined,

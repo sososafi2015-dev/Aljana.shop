@@ -2,7 +2,15 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { loadServerEnvOnce } from './src/server/persistentSecretsVault';
 import { applyCorsAndSecurityHeaders } from './src/server/securityMiddleware';
+import {
+  applySeoRobotsHeader,
+  handleSeoEndpoints,
+  injectSeoIntoHtml,
+} from './src/server/seoHandler';
+
+loadServerEnvOnce();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -56,10 +64,21 @@ async function startServer() {
     }
 
     const isApi = isApiRoute;
-    const isBinaryAsset = req.url.startsWith('/api/images/') || req.url.startsWith('/api/videos/stream/');
+    const isBinaryAsset =
+      req.url.startsWith('/api/images/') || req.url.startsWith('/api/videos/stream/');
     applyCorsAndSecurityHeaders(req, res, { isApi, isBinaryAsset });
+    applySeoRobotsHeader(req, res);
+
     if (req.method === 'OPTIONS') {
       res.status(200).end();
+      return;
+    }
+    next();
+  });
+
+  // Dynamic SEO endpoints (/robots.txt, /sitemap.xml, /llms.txt) before static files
+  app.use((req, res, next) => {
+    if (handleSeoEndpoints(req, res)) {
       return;
     }
     next();
@@ -107,19 +126,25 @@ async function startServer() {
     );
   }
 
-  // SPA fallback for all non-API routes on any custom domain
+  // SPA fallback with server-side SEO meta, JSON-LD & semantic crawler HTML injection
   app.use((req, res, next) => {
     if (req.url.startsWith('/api/')) {
       next();
       return;
     }
     if (fs.existsSync(indexHtmlPath)) {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-      res.setHeader('Surrogate-Control', 'no-store');
-      res.status(200).sendFile(indexHtmlPath);
+      try {
+        const rawHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+        const seoHtml = injectSeoIntoHtml(rawHtml, req.originalUrl || req.url, req);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+        res.setHeader('Surrogate-Control', 'no-store');
+        res.status(200).send(seoHtml);
+      } catch {
+        res.status(200).sendFile(indexHtmlPath);
+      }
     } else {
       res.status(404).send('Application build not found. Please run npm run build.');
     }

@@ -15,9 +15,13 @@ import {
   stripSecretsDeep,
   validateSafeUploadedBuffer,
 } from './securityMiddleware';
+import {
+  readAllVaultFileCandidates,
+  writeVaultFileWithPersistentMirror,
+  getPersistentMirrorDirs,
+} from './persistentSecretsVault';
 
-export const DEFAULT_DONATIONS_COVER_IMAGE =
-  'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80';
+export const DEFAULT_DONATIONS_COVER_IMAGE = '/donations-cover.jpg';
 export const DEFAULT_DONATIONS_COVER_OPACITY = 85;
 
 export const DEFAULT_WATCH_VIDEOS_COVER_IMAGE =
@@ -85,10 +89,10 @@ export const DEFAULT_PORTAL_SETTINGS: PlatformPortalSettings = {
     pillarsSubtitle: 'كل جمعية تنضم للمنصة تحصل تلقائياً على نسخة مستقلة كاملة من كافة وظائف قالب جمعية النور',
     pillar1Title: 'إدارة مالية شفافة بالكامل',
     pillar1Desc: 'لوحة تحكم للمصاريف والمداخيل، إيصالات الدفع، إثباتات الفواتير، ومتابعة الرصيد المالي المباشر مع عزل تام عن سائر الجمعيات.',
-    pillar2Title: 'سجلات الأعضاء والاشتراكات',
-    pillar2Desc: 'استمارة تسجيل قابلة للتخصيص، نظام اشتراكات شهرية، وبطاقات عضوية ذكية قابلة للطباعة برمز QR.',
-    pillar3Title: 'أدمن بدرجات وصلاحيات دقيقة',
-    pillar3Desc: 'صاحب الجمعية (Super Admin) يمتلك الصلاحية الكاملة لإضافة أدمن من الدرجة الثانية مع تحديد الصلاحيات لكل قسم بشكل مستقل.',
+    pillar2Title: 'إدارة المنخرطين والاشتراكات',
+    pillar2Desc: 'إدارة وتتبع المنخرطين واشتراكاتهم، مع إمكانية تسجيل المنخرطين عن بُعد',
+    pillar3Title: 'أدمن من الدرجة الثانية بصلاحيات محدودة',
+    pillar3Desc: 'يمكن للأدمن الرئيسي تعيين موظفين أو مساعدين ومنحهم صلاحيات محددة للقيام بمهام وأعمال معينة داخل الجمعية',
     pillar4Title: 'إنشاء حملات التبرع',
     pillar4Desc: 'إمكانية إنشاء وإدارة حملات التبرع لتمويل المشاريع الخيرية وجمع المساهمات الداعمة بكل سهولة وشفافية من خلال لوحة التحكم الخاصة بكل جمعية.',
     pillar5Title: 'عرض جميع الأعمال والأنشطة',
@@ -104,10 +108,76 @@ export const DEFAULT_PORTAL_SETTINGS: PlatformPortalSettings = {
 };
 
 const DB_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.join(DB_DIR, 'portal_settings_database.json');
+const DB_FILENAME = 'portal_settings_database.json';
+const DB_FILE = path.join(DB_DIR, DB_FILENAME);
 
 // In-memory cache
 let inMemoryPortalSettings: PlatformPortalSettings | null = null;
+
+function parsePortalSettingsObject(parsed: any, currentPlatformName: string): PlatformPortalSettings {
+  const loadedTexts = {
+    ...DEFAULT_PORTAL_SETTINGS.texts,
+    ...(parsed.texts || {}),
+  };
+  if (currentPlatformName && !parsed.texts?.headerBrandName) {
+    loadedTexts.headerBrandName = currentPlatformName;
+  }
+  if (loadedTexts.headerBrandName) {
+    loadedTexts.headerBrandName = loadedTexts.headerBrandName
+      .replace(/منظومة الجنى الرقمية للعمل الجمعوي/g, 'SYOMAX منصة العمل الجمعوي')
+      .replace(/\byoux\b/gi, 'SYOMAX')
+      .replace(/\bsyoumax\b/gi, 'SYOMAX')
+      .replace(/\bAljana\b/gi, 'SYOMAX');
+  }
+  if (loadedTexts.footerBrandName) {
+    loadedTexts.footerBrandName = loadedTexts.footerBrandName
+      .replace(/منظومة الجنى الرقمية للعمل الجمعوي/g, 'SYOMAX منصة العمل الجمعوي')
+      .replace(/\byoux\b/gi, 'SYOMAX')
+      .replace(/\bsyoumax\b/gi, 'SYOMAX')
+      .replace(/\bAljana\b/gi, 'SYOMAX');
+  }
+  if (typeof loadedTexts.pillar2Title === 'string' && loadedTexts.pillar2Title.trim() === 'سجلات الأعضاء والاشتراكات') {
+    loadedTexts.pillar2Title = DEFAULT_PORTAL_SETTINGS.texts.pillar2Title;
+  }
+  if (typeof loadedTexts.pillar2Desc === 'string' && loadedTexts.pillar2Desc.trim() === 'استمارة تسجيل قابلة للتخصيص') {
+    loadedTexts.pillar2Desc = DEFAULT_PORTAL_SETTINGS.texts.pillar2Desc;
+  }
+  if (typeof loadedTexts.pillar3Title === 'string' && loadedTexts.pillar3Title.trim() === 'أدمن بدرجات وصلاحيات دقيقة') {
+    loadedTexts.pillar3Title = DEFAULT_PORTAL_SETTINGS.texts.pillar3Title;
+  }
+  if (
+    typeof loadedTexts.pillar3Desc === 'string' &&
+    (loadedTexts.pillar3Desc.trim() === 'صاحب الجمعية يمتلك الصلاحية الكاملة' ||
+      loadedTexts.pillar3Desc.trim() ===
+        'يمكن للأدمن الرئيسي تعيين موظفين أو مساعدين ومنحهم صلاحيات محدودة للقيام بمهام وأعمال معينة داخل الجمعية')
+  ) {
+    loadedTexts.pillar3Desc = DEFAULT_PORTAL_SETTINGS.texts.pillar3Desc;
+  }
+
+  const rawWatchColors = {
+    ...DEFAULT_WATCH_VIDEOS_COLORS,
+    ...(parsed.watchVideosColors || {}),
+  };
+  if (!rawWatchColors.buttonBgColor || rawWatchColors.buttonBgColor.toLowerCase() === '#ff6b00') {
+    rawWatchColors.buttonBgColor = '#dc2626';
+  }
+  if (!rawWatchColors.buttonTextColor) {
+    rawWatchColors.buttonTextColor = '#ffffff';
+  }
+
+  return {
+    visibility: {
+      ...DEFAULT_PORTAL_SETTINGS.visibility,
+      ...(parsed.visibility || {}),
+    },
+    texts: loadedTexts,
+    theme: parsed.theme || DEFAULT_PORTAL_SETTINGS.theme,
+    watchVideosColors: rawWatchColors,
+    logoUrl: parsed.logoUrl || parsed.texts?.platformLogoUrl || '',
+    lastUpdated: parsed.lastUpdated || '1970-01-01T00:00:00.000Z',
+    updatedBy: parsed.updatedBy || 'Super Admin',
+  };
+}
 
 export function loadPortalSettingsDatabase(forceFresh = false): PlatformPortalSettings {
   if (!forceFresh && inMemoryPortalSettings) {
@@ -131,57 +201,34 @@ export function loadPortalSettingsDatabase(forceFresh = false): PlatformPortalSe
       }
     } catch {}
 
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        const loadedTexts = {
-          ...DEFAULT_PORTAL_SETTINGS.texts,
-          ...(parsed.texts || {}),
-        };
-        if (currentPlatformName && !parsed.texts?.headerBrandName) {
-          loadedTexts.headerBrandName = currentPlatformName;
-        }
-        if (loadedTexts.headerBrandName) {
-          loadedTexts.headerBrandName = loadedTexts.headerBrandName
-            .replace(/منظومة الجنى الرقمية للعمل الجمعوي/g, 'SYOMAX منصة العمل الجمعوي')
-            .replace(/\byoux\b/gi, 'SYOMAX')
-            .replace(/\bsyoumax\b/gi, 'SYOMAX')
-            .replace(/\bAljana\b/gi, 'SYOMAX');
-        }
-        if (loadedTexts.footerBrandName) {
-          loadedTexts.footerBrandName = loadedTexts.footerBrandName
-            .replace(/منظومة الجنى الرقمية للعمل الجمعوي/g, 'SYOMAX منصة العمل الجمعوي')
-            .replace(/\byoux\b/gi, 'SYOMAX')
-            .replace(/\bsyoumax\b/gi, 'SYOMAX')
-            .replace(/\bAljana\b/gi, 'SYOMAX');
-        }
+    const candidates = readAllVaultFileCandidates(DB_FILENAME);
+    let bestSettings: PlatformPortalSettings | null = null;
+    let bestTs = -1;
+    let bestSource: 'primary' | 'mirror' | null = null;
 
-        const rawWatchColors = {
-          ...DEFAULT_WATCH_VIDEOS_COLORS,
-          ...(parsed.watchVideosColors || {}),
-        };
-        if (!rawWatchColors.buttonBgColor || rawWatchColors.buttonBgColor.toLowerCase() === '#ff6b00') {
-          rawWatchColors.buttonBgColor = '#dc2626';
+    for (const c of candidates) {
+      try {
+        const parsed = JSON.parse(c.content);
+        if (!parsed || typeof parsed !== 'object') continue;
+        const normalized = parsePortalSettingsObject(parsed, currentPlatformName);
+        const ts = Date.parse(normalized.lastUpdated || '1970-01-01T00:00:00.000Z');
+        const effectiveTs = Number.isFinite(ts) ? ts : 0;
+        if (effectiveTs > bestTs) {
+          bestTs = effectiveTs;
+          bestSettings = normalized;
+          bestSource = c.source;
         }
-        if (!rawWatchColors.buttonTextColor) {
-          rawWatchColors.buttonTextColor = '#ffffff';
-        }
-
-        inMemoryPortalSettings = {
-          visibility: {
-            ...DEFAULT_PORTAL_SETTINGS.visibility,
-            ...(parsed.visibility || {}),
-          },
-          texts: loadedTexts,
-          theme: parsed.theme || DEFAULT_PORTAL_SETTINGS.theme,
-          watchVideosColors: rawWatchColors,
-          logoUrl: parsed.logoUrl || '',
-          lastUpdated: parsed.lastUpdated || new Date().toISOString(),
-          updatedBy: parsed.updatedBy || 'Super Admin',
-        };
-        return inMemoryPortalSettings;
+      } catch {
+        // Ignore malformed candidate
       }
+    }
+
+    if (bestSettings) {
+      inMemoryPortalSettings = bestSettings;
+      if (bestSource === 'mirror') {
+        savePortalSettingsDatabase(bestSettings);
+      }
+      return inMemoryPortalSettings;
     }
   } catch (err) {
     console.error('[PortalSettingsDB] Error loading database:', err);
@@ -189,6 +236,12 @@ export function loadPortalSettingsDatabase(forceFresh = false): PlatformPortalSe
 
   inMemoryPortalSettings = {
     ...DEFAULT_PORTAL_SETTINGS,
+    logoUrl: '/syomax-logo.jpg',
+    texts: {
+      ...DEFAULT_PORTAL_SETTINGS.texts,
+      platformLogoUrl: '/syomax-logo.jpg',
+      donationsSectionCoverImage: DEFAULT_DONATIONS_COVER_IMAGE,
+    },
     lastUpdated: '1970-01-01T00:00:00.000Z',
   };
   savePortalSettingsDatabase(inMemoryPortalSettings);
@@ -202,6 +255,7 @@ export function savePortalSettingsDatabase(settings: PlatformPortalSettings): vo
     }
     const sanitized = writeJsonFileAtomicSync(DB_FILE, settings, 'portal_cover');
     inMemoryPortalSettings = sanitized;
+    writeVaultFileWithPersistentMirror(DB_FILENAME, JSON.stringify(sanitized, null, 2));
   } catch (err) {
     console.error('[PortalSettingsDB] Error saving to disk:', err);
     throw new Error('تعذر حفظ بيانات إعدادات واجهة المنصة على القرص الدائم');
@@ -248,6 +302,23 @@ async function saveBase64Image(
     const tmpPath = `${diskPath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmpPath, buffer);
     fs.renameSync(tmpPath, diskPath);
+  }
+
+  for (const mirrorBase of getPersistentMirrorDirs()) {
+    try {
+      const mirrorImagesDir = path.join(mirrorBase, 'images');
+      if (!fs.existsSync(mirrorImagesDir)) {
+        fs.mkdirSync(mirrorImagesDir, { recursive: true, mode: 0o700 });
+      }
+      const mirrorPath = path.join(mirrorImagesDir, filename);
+      if (!fs.existsSync(mirrorPath)) {
+        const tmpMirror = `${mirrorPath}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmpMirror, buffer);
+        fs.renameSync(tmpMirror, mirrorPath);
+      }
+    } catch {
+      // Non-fatal
+    }
   }
 
   const imageUrl = `/api/images/${filename}`;

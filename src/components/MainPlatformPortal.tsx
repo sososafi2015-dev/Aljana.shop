@@ -58,6 +58,9 @@ import {
   getLocalizedCountryName,
 } from '../utils/languageEngine';
 
+import { PublicInfoPages, type PublicInfoPageKey } from './PublicInfoPages';
+import { getPageSeoMetadata, normalizeSeoLang, type PublicPageKey } from '../seo/seoRegistry';
+
 interface MainPlatformPortalProps {
   onSelectTenant: (tenantId: string, fromDonations?: boolean) => void;
   onOpenCreateWizard: () => void;
@@ -66,6 +69,8 @@ interface MainPlatformPortalProps {
   onDirectDonate?: (assoc: AssociationTenant) => void;
   initialDonationsOpen?: boolean;
   onDonationsPageOpenChange?: (isOpen: boolean) => void;
+  activePublicPage?: PublicPageKey;
+  onNavigatePublicPage?: (page: PublicPageKey) => void;
 }
 
 export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
@@ -76,6 +81,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
   onDirectDonate,
   initialDonationsOpen = false,
   onDonationsPageOpenChange,
+  activePublicPage = 'home',
+  onNavigatePublicPage,
 }) => {
   // Only the Master Template "جمعية النور للتنمية والتضامن" is shown on the public portal
   const tenants = getPublicPortalTenants();
@@ -216,8 +223,38 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
   const visibility = portalSettings.visibility || DEFAULT_PORTAL_SETTINGS.visibility;
   const texts = portalSettings.texts || DEFAULT_PORTAL_SETTINGS.texts;
 
+  // Render dedicated SEO/GEO public informational pages (/about, /features, /associations, /faq, /contact)
+  if (
+    activePublicPage === 'about' ||
+    activePublicPage === 'features' ||
+    activePublicPage === 'associations' ||
+    activePublicPage === 'faq' ||
+    activePublicPage === 'contact'
+  ) {
+    return (
+      <PublicInfoPages
+        page={activePublicPage as PublicInfoPageKey}
+        onNavigatePage={(target) => {
+          if (target === 'donations') {
+            handleOpenDonations();
+          } else if (target === 'association_template') {
+            onSelectTenant(MASTER_TEMPLATE_TENANT_ID);
+          } else {
+            onNavigatePublicPage?.(target);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }}
+        onOpenCreateWizard={onOpenCreateWizard}
+        onOpenCertifiedTemplate={() => onSelectTenant(MASTER_TEMPLATE_TENANT_ID)}
+        onSelectTenant={(tid) => onSelectTenant(tid)}
+        publicTenants={tenants}
+        whatsappNumber={platformIdentity?.whatsapp}
+      />
+    );
+  }
+
   // If user opens the dedicated donations page, render the full dedicated page
-  if (isDonationsPageOpen) {
+  if (isDonationsPageOpen || activePublicPage === 'donations') {
     return (
       <DonationProjectsPage
         onBackToHome={handleCloseDonations}
@@ -324,11 +361,16 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               {(platformIdentity?.platformLogo || portalSettings.logoUrl || texts.platformLogoUrl) ? (
                 <div className="h-12 w-12 sm:h-14 sm:w-14 md:h-16 md:w-16 rounded-full bg-white border-2 border-emerald-500/30 shadow-md shadow-emerald-900/10 flex items-center justify-center p-1 shrink-0 overflow-hidden transition-all duration-300 group-hover:scale-105 group-hover:border-emerald-600 group-hover:shadow-lg group-active:scale-95">
                   <img
-                    src={platformIdentity?.platformLogo || portalSettings.logoUrl || texts.platformLogoUrl}
+                    src={platformIdentity?.platformLogo || portalSettings.logoUrl || texts.platformLogoUrl || '/syomax-logo.jpg'}
                     alt={texts.headerBrandName || platformIdentity?.platformName || 'شعار المنصة'}
                     className="w-full h-full object-contain rounded-full select-none pointer-events-none"
                     referrerPolicy="no-referrer"
                     loading="eager"
+                    onError={(e) => {
+                      if (!e.currentTarget.src.endsWith('/syomax-logo.jpg')) {
+                        e.currentTarget.src = '/syomax-logo.jpg';
+                      }
+                    }}
                   />
                 </div>
               ) : (
@@ -632,6 +674,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               const isTemplate = assoc.isTemplate || assoc.id === MASTER_TEMPLATE_TENANT_ID;
               const isInactive = assoc.status === 'inactive';
               const localizedAssocName = getLocalizedAssociationName(assoc, lang);
+              const showcaseDisplayTitle = isTemplate
+                ? tr('قالب أساسي لمنصة الجمعيات', lang)
+                : localizedAssocName;
               const localizedTagline = getLocalizedAssociationTagline(assoc, lang);
               const localizedCity = getLocalizedCityName(assoc.city, assoc.country, lang);
               const localizedCountry = getLocalizedCountryName(assoc.country, lang);
@@ -646,6 +691,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     <img
                       src={assoc.bannerImageUrl || 'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1200&q=80'}
                       alt={localizedAssocName}
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t md:bg-gradient-to-l from-slate-950/90 via-slate-950/40 to-transparent" />
@@ -701,7 +748,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
 
                       {/* Association Title */}
                       <h3 className="text-2xl sm:text-3xl font-black text-slate-900 leading-tight">
-                        {localizedAssocName}
+                        {showcaseDisplayTitle}
                       </h3>
 
                       {/* Tagline / Description */}
@@ -840,6 +887,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 const isInactive = assoc.status === 'inactive';
                 const assocCurr = resolveAssociationCurrency(null, assoc);
                 const localizedAssocName = getLocalizedAssociationName(assoc, lang);
+                const cardDisplayTitle = isTemplate
+                  ? tr('قالب أساسي لمنصة الجمعيات', lang)
+                  : localizedAssocName;
                 const localizedTagline = getLocalizedAssociationTagline(assoc, lang);
                 const localizedCity = getLocalizedCityName(assoc.city, assoc.country, lang);
                 const localizedCountry = getLocalizedCountryName(assoc.country, lang);
@@ -906,7 +956,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     <div className="p-6 flex-1 flex flex-col justify-between space-y-4">
                       <div>
                         <h3 className="text-lg font-black text-slate-900 leading-snug">
-                          {localizedAssocName}
+                          {cardDisplayTitle}
                         </h3>
                         {localizedTagline && (
                           <p className="text-xs sm:text-sm text-slate-500 mt-1.5 line-clamp-2 leading-relaxed">
@@ -1312,9 +1362,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-teal-500/10 text-teal-400 flex items-center justify-center">
                   <Users className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">{tr(texts.pillar2Title || 'سجلات الأعضاء والاشتراكات', lang)}</h3>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar2Title || 'إدارة المنخرطين والاشتراكات', lang)}</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  {tr(texts.pillar2Desc || 'استمارة تسجيل قابلة للتخصيص، نظام اشتراكات شهرية، وبطاقات عضوية ذكية قابلة للطباعة برمز QR.', lang)}
+                  {tr(texts.pillar2Desc || 'إدارة وتتبع المنخرطين واشتراكاتهم، مع إمكانية تسجيل المنخرطين عن بُعد', lang)}
                 </p>
               </div>
 
@@ -1323,9 +1373,9 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center">
                   <ShieldCheck className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">{tr(texts.pillar3Title || 'أدمن بدرجات وصلاحيات دقيقة', lang)}</h3>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar3Title || 'أدمن من الدرجة الثانية بصلاحيات محدودة', lang)}</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  {tr(texts.pillar3Desc || 'صاحب الجمعية (Super Admin) يمتلك الصلاحية الكاملة لإضافة أدمن من الدرجة الثانية مع تحديد الصلاحيات لكل قسم بشكل مستقل.', lang)}
+                  {tr(texts.pillar3Desc || 'يمكن للأدمن الرئيسي تعيين موظفين أو مساعدين ومنحهم صلاحيات محددة للقيام بمهام وأعمال معينة داخل الجمعية', lang)}
                 </p>
               </div>
 
@@ -1409,7 +1459,19 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
             >
               {(platformIdentity?.platformLogo || portalSettings.logoUrl || texts.platformLogoUrl) ? (
                 <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white border border-emerald-500/40 p-0.5 flex items-center justify-center overflow-hidden shrink-0 shadow-sm group-hover:border-emerald-400 transition-colors">
-                  <img src={platformIdentity?.platformLogo || portalSettings.logoUrl || texts.platformLogoUrl} alt="" className="w-full h-full object-contain rounded-full pointer-events-none" referrerPolicy="no-referrer" />
+                  <img
+                    src={platformIdentity?.platformLogo || portalSettings.logoUrl || texts.platformLogoUrl || '/syomax-logo.jpg'}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    className="w-full h-full object-contain rounded-full pointer-events-none"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      if (!e.currentTarget.src.endsWith('/syomax-logo.jpg')) {
+                        e.currentTarget.src = '/syomax-logo.jpg';
+                      }
+                    }}
+                  />
                 </div>
               ) : (
                 <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center overflow-hidden shrink-0 group-hover:bg-emerald-500/30 transition-colors">
@@ -1422,6 +1484,42 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   : tr(texts.footerBrandName || 'SYOMAX منصة العمل الجمعوي - Smart Multi-Association Platform', lang)}
               </span>
             </div>
+
+            <nav aria-label="روابط تعريفية بالمنصة" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[11px] font-semibold">
+              {(() => {
+                const seoL = normalizeSeoLang(lang);
+                const links: Array<{ key: PublicPageKey; href: string; label: string }> = [
+                  { key: 'about', href: '/about', label: getPageSeoMetadata('about', seoL).breadcrumbLabel },
+                  { key: 'features', href: '/features', label: getPageSeoMetadata('features', seoL).breadcrumbLabel },
+                  { key: 'associations', href: '/associations', label: getPageSeoMetadata('associations', seoL).breadcrumbLabel },
+                  { key: 'donations', href: '/donations', label: getPageSeoMetadata('donations', seoL).breadcrumbLabel },
+                  { key: 'faq', href: '/faq', label: getPageSeoMetadata('faq', seoL).breadcrumbLabel },
+                  { key: 'contact', href: '/contact', label: getPageSeoMetadata('contact', seoL).breadcrumbLabel },
+                  { key: 'association_template', href: '/association/nour', label: getPageSeoMetadata('association_template', seoL).breadcrumbLabel },
+                ];
+                return links.map((lnk) => (
+                  <a
+                    key={lnk.key}
+                    href={lnk.href}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                      e.preventDefault();
+                      if (lnk.key === 'donations') {
+                        handleOpenDonations();
+                      } else if (lnk.key === 'association_template') {
+                        onSelectTenant(MASTER_TEMPLATE_TENANT_ID);
+                      } else {
+                        onNavigatePublicPage?.(lnk.key);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }
+                    }}
+                    className="text-slate-400 hover:text-emerald-400 transition-colors"
+                  >
+                    {lnk.label}
+                  </a>
+                ));
+              })()}
+            </nav>
 
             <div className="flex flex-col sm:flex-row items-center gap-3">
               {showMasterAdminEntry && (

@@ -19,7 +19,8 @@ import {
   enforceRateLimit,
   validateSafeUploadedBuffer,
 } from './securityMiddleware';
-import { isOrderConfirmedByPayPal } from './paypalApiHandler';
+import { isOrderConfirmedByPayPal, readPayPalConfig } from './paypalApiHandler';
+import { readSupportSettingsFromDisk } from './platformSupportApiHandler';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const PAYMENTS_FILE = path.join(DATA_DIR, 'platform_payments.json');
@@ -277,17 +278,32 @@ const defaultServerPaymentSettings = {
   },
   paypal: {
     enabled: true,
-    email: 'payments@smart-associations.org',
+    email: 'sb-onuud40741552@business.example.com',
     instructions: 'إتمام عملية الدفع الآمن عبر حساب PayPal أو البطاقات الدولية المعتمدة من أي دولة حول العالم.',
   },
   lastUpdated: new Date().toISOString(),
   updatedBy: 'الإدارة العامة للمنصة',
 };
 
+function pickStrField(inVal: any, baseVal: any, defVal: string): string {
+  if (typeof inVal === 'string') return inVal;
+  if (typeof baseVal === 'string') return baseVal;
+  return defVal;
+}
+
 function mergePaymentSettingsSafe(base: any, incoming: any): any {
   const defBank = defaultServerPaymentSettings.bankAccount;
+  const defCash = defaultServerPaymentSettings.cashPlus;
+  const defCard = defaultServerPaymentSettings.creditCard;
+  const defPaypal = defaultServerPaymentSettings.paypal;
   const baseBank = base?.bankAccount || {};
   const inBank = incoming?.bankAccount || {};
+  const baseCash = base?.cashPlus || {};
+  const inCash = incoming?.cashPlus || {};
+  const baseCard = base?.creditCard || {};
+  const inCard = incoming?.creditCard || {};
+  const basePaypal = base?.paypal || {};
+  const inPaypal = incoming?.paypal || {};
 
   return {
     ...defaultServerPaymentSettings,
@@ -302,43 +318,125 @@ function mergePaymentSettingsSafe(base: any, incoming: any): any {
       ...baseBank,
       ...inBank,
       enabled: inBank.enabled ?? baseBank.enabled ?? defBank.enabled,
-      accountHolder:
-        (inBank.accountHolder && String(inBank.accountHolder).trim()) ||
-        (baseBank.accountHolder && String(baseBank.accountHolder).trim()) ||
-        defBank.accountHolder,
-      bankName:
-        (inBank.bankName && String(inBank.bankName).trim()) ||
-        (baseBank.bankName && String(baseBank.bankName).trim()) ||
-        defBank.bankName,
-      rib:
-        (inBank.rib && String(inBank.rib).trim()) ||
-        (baseBank.rib && String(baseBank.rib).trim()) ||
-        defBank.rib,
-      iban:
-        (inBank.iban && String(inBank.iban).trim()) ||
-        (baseBank.iban && String(baseBank.iban).trim()) ||
-        defBank.iban,
-      additionalInstructions:
-        (inBank.additionalInstructions && String(inBank.additionalInstructions).trim()) ||
-        (baseBank.additionalInstructions && String(baseBank.additionalInstructions).trim()) ||
-        defBank.additionalInstructions,
+      accountHolder: pickStrField(inBank.accountHolder, baseBank.accountHolder, defBank.accountHolder),
+      bankName: pickStrField(inBank.bankName, baseBank.bankName, defBank.bankName),
+      rib: pickStrField(inBank.rib, baseBank.rib, defBank.rib),
+      iban: pickStrField(inBank.iban, baseBank.iban, defBank.iban),
+      additionalInstructions: pickStrField(
+        inBank.additionalInstructions,
+        baseBank.additionalInstructions,
+        defBank.additionalInstructions
+      ),
     },
     cashPlus: {
-      ...defaultServerPaymentSettings.cashPlus,
-      ...(base?.cashPlus || {}),
-      ...(incoming?.cashPlus || {}),
+      ...defCash,
+      ...baseCash,
+      ...inCash,
+      enabled: inCash.enabled ?? baseCash.enabled ?? defCash.enabled,
+      beneficiaryName: pickStrField(inCash.beneficiaryName, baseCash.beneficiaryName, defCash.beneficiaryName),
+      phone: pickStrField(inCash.phone, baseCash.phone, defCash.phone),
+      accountOrRef: pickStrField(inCash.accountOrRef, baseCash.accountOrRef, defCash.accountOrRef),
+      instructions: pickStrField(inCash.instructions, baseCash.instructions, defCash.instructions),
     },
     creditCard: {
-      ...defaultServerPaymentSettings.creditCard,
-      ...(base?.creditCard || {}),
-      ...(incoming?.creditCard || {}),
+      ...defCard,
+      ...baseCard,
+      ...inCard,
+      enabled: inCard.enabled ?? baseCard.enabled ?? defCard.enabled,
+      gatewayName: pickStrField(inCard.gatewayName, baseCard.gatewayName, defCard.gatewayName),
+      paymentUrl: pickStrField(inCard.paymentUrl, baseCard.paymentUrl, ''),
+      instructions: pickStrField(inCard.instructions, baseCard.instructions, defCard.instructions),
+      ...(inCard.countriesMode || baseCard.countriesMode
+        ? { countriesMode: inCard.countriesMode || baseCard.countriesMode }
+        : {}),
+      ...(Array.isArray(inCard.allowedCountries) || Array.isArray(baseCard.allowedCountries)
+        ? { allowedCountries: inCard.allowedCountries || baseCard.allowedCountries }
+        : {}),
     },
-    paypal: {
-      ...defaultServerPaymentSettings.paypal,
-      ...(base?.paypal || {}),
-      ...(incoming?.paypal || {}),
-    },
+    paypal: (() => {
+      const mergedPaypal: Record<string, any> = {
+        ...defPaypal,
+        ...basePaypal,
+        ...inPaypal,
+        enabled: inPaypal.enabled ?? basePaypal.enabled ?? defPaypal.enabled,
+        email: pickStrField(inPaypal.email, basePaypal.email, defPaypal.email),
+        paymentUrl: pickStrField(inPaypal.paymentUrl, basePaypal.paymentUrl, ''),
+        instructions: pickStrField(inPaypal.instructions, basePaypal.instructions, defPaypal.instructions),
+        ...(inPaypal.clientId || basePaypal.clientId ? { clientId: inPaypal.clientId || basePaypal.clientId } : {}),
+        ...(inPaypal.mode || basePaypal.mode ? { mode: inPaypal.mode || basePaypal.mode } : {}),
+        ...(typeof (inPaypal.isConnected ?? basePaypal.isConnected) === 'boolean'
+          ? { isConnected: inPaypal.isConnected ?? basePaypal.isConnected }
+          : {}),
+        ...(inPaypal.countriesMode || basePaypal.countriesMode
+          ? { countriesMode: inPaypal.countriesMode || basePaypal.countriesMode }
+          : {}),
+        ...(Array.isArray(inPaypal.allowedCountries) || Array.isArray(basePaypal.allowedCountries)
+          ? { allowedCountries: inPaypal.allowedCountries || basePaypal.allowedCountries }
+          : {}),
+      };
+      delete mergedPaypal.clientSecret;
+      delete mergedPaypal.apiSecret;
+      delete mergedPaypal.sandboxAccountPassword;
+      return mergedPaypal;
+    })(),
   };
+}
+
+function enrichSettingsWithCentralPayPalAndCard(settings: any): any {
+  try {
+    const supportSettings = readSupportSettingsFromDisk();
+    const ppConfig = readPayPalConfig();
+    const supportTs = supportSettings?.lastUpdated ? new Date(supportSettings.lastUpdated).getTime() : 0;
+    const payTs = settings?.lastUpdated ? new Date(settings.lastUpdated).getTime() : 0;
+    const preferSupport = supportTs > payTs;
+
+    const baseCard: Record<string, any> = settings?.creditCard || {};
+    const supCard: Record<string, any> = supportSettings?.creditCard || {};
+    const basePp: Record<string, any> = settings?.paypal || {};
+    const supPp: Record<string, any> = supportSettings?.paypal || {};
+
+    const mergedCard = {
+      ...baseCard,
+      ...(preferSupport ? supCard : {}),
+      enabled: preferSupport
+        ? (supCard.enabled ?? baseCard.enabled ?? true)
+        : (baseCard.enabled ?? supCard.enabled ?? true),
+      gatewayName: (preferSupport ? supCard.gatewayName : baseCard.gatewayName) || supCard.gatewayName || baseCard.gatewayName || defaultServerPaymentSettings.creditCard.gatewayName,
+      paymentUrl: (preferSupport ? supCard.paymentUrl : baseCard.paymentUrl) || supCard.paymentUrl || baseCard.paymentUrl || '',
+      instructions: (preferSupport ? supCard.instructions : baseCard.instructions) || supCard.instructions || baseCard.instructions || defaultServerPaymentSettings.creditCard.instructions,
+      countriesMode: baseCard.countriesMode || supCard.countriesMode || 'all',
+      allowedCountries: Array.isArray(baseCard.allowedCountries)
+        ? baseCard.allowedCountries
+        : (Array.isArray(supCard.allowedCountries) ? supCard.allowedCountries : []),
+    };
+
+    const rawPp: Record<string, any> = {
+      ...basePp,
+      ...(preferSupport ? supPp : {}),
+      enabled: preferSupport
+        ? (supPp.enabled ?? basePp.enabled ?? true)
+        : (basePp.enabled ?? supPp.enabled ?? true),
+      email: ppConfig.businessEmail || (preferSupport ? supPp.email : basePp.email) || supPp.email || basePp.email || defaultServerPaymentSettings.paypal.email,
+      paymentUrl: (preferSupport ? supPp.paymentUrl : basePp.paymentUrl) || supPp.paymentUrl || basePp.paymentUrl || '',
+      instructions: (preferSupport ? supPp.instructions : basePp.instructions) || supPp.instructions || basePp.instructions || defaultServerPaymentSettings.paypal.instructions,
+      clientId: ppConfig.clientId || '',
+      mode: ppConfig.mode || 'sandbox',
+      isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
+      countriesMode: basePp.countriesMode || supPp.countriesMode || 'all',
+      allowedCountries: Array.isArray(basePp.allowedCountries)
+        ? basePp.allowedCountries
+        : (Array.isArray(supPp.allowedCountries) ? supPp.allowedCountries : []),
+    };
+    delete rawPp.clientSecret;
+
+    return {
+      ...settings,
+      creditCard: mergedCard,
+      paypal: rawPp,
+    };
+  } catch {
+    return settings;
+  }
 }
 
 function readSettingsFromDisk(): any {
@@ -367,7 +465,7 @@ function writeSettingsToDisk(settings: any): any {
     const existing = readSettingsFromDisk() || defaultServerPaymentSettings;
     const merged = mergePaymentSettingsSafe(existing, {
       ...settings,
-      lastUpdated: new Date().toISOString(),
+      lastUpdated: settings.lastUpdated || new Date().toISOString(),
     });
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(merged, null, 2), 'utf-8');
     return merged;
@@ -449,6 +547,7 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       } catch (e) {
         console.warn('[platformPaymentsApiHandler] Firestore settings sync notice:', e);
       }
+      settings = enrichSettingsWithCentralPayPalAndCard(settings);
       return sendJson(res, 200, { success: true, settings }, req);
     }
 
@@ -458,8 +557,16 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       if (!caller) return true;
 
       const body = await readBody(req);
+      const { paypal: incomingPaypal, ...restBody } = body || {};
+      const safePaypal = incomingPaypal && typeof incomingPaypal === 'object' ? { ...incomingPaypal } : undefined;
+      if (safePaypal) {
+        delete safePaypal.clientSecret;
+        delete safePaypal.apiSecret;
+        delete safePaypal.sandboxAccountPassword;
+      }
       const saved = writeSettingsToDisk({
-        ...body,
+        ...restBody,
+        ...(safePaypal ? { paypal: safePaypal } : {}),
         updatedBy: caller.displayName,
       });
       try {
@@ -470,7 +577,7 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       } catch (e) {
         console.warn('[platformPaymentsApiHandler] Firestore settings write notice:', e);
       }
-      return sendJson(res, 200, { success: true, settings: saved, message: 'تم حفظ إعدادات الدفع بنجاح.' }, req);
+      return sendJson(res, 200, { success: true, settings: enrichSettingsWithCentralPayPalAndCard(saved), message: 'تم حفظ إعدادات الدفع بنجاح.' }, req);
     }
 
     // 3. GET /api/platform-payments (Platform Admin OR Tenant Admin scoped to own tenantId)

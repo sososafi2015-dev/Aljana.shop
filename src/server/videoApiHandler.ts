@@ -242,17 +242,18 @@ export async function handleVideoApi(
         saveVideosRegistry(records);
       }
 
-      persistFileToCloudFirestore(thumbBuffer, {
+      const cloudPersisted = await persistFileToCloudFirestore(thumbBuffer, {
         filename: thumbFileName,
         originalName: thumbFileName,
         mimeType: imgCheck.mime,
         size: thumbBuffer.length,
         url: thumbnailUrl,
+        tenantId: String(req.headers['x-tenant-id'] || parsed.tenantId || 'tenant_nour'),
         category: 'video_thumbnails',
         recordId: safeVideoId,
         uploadedBy: caller.displayName,
         uploadedByUid: caller.subjectId,
-      }).catch(() => {});
+      }).catch(() => false);
 
       sendJson(
         res,
@@ -261,6 +262,8 @@ export async function handleVideoApi(
           success: true,
           thumbnailUrl,
           thumbnailFileName: thumbFileName,
+          fileId: thumbFileName,
+          cloudPersisted,
         },
         req
       );
@@ -480,22 +483,29 @@ export async function handleVideoApi(
       filtered.unshift(record);
       saveVideosRegistry(filtered);
 
+      let cloudPersisted = false;
       try {
         const videoBuf =
-          totalAssembledBytes <= 15 * 1024 * 1024
+          totalAssembledBytes <= 95 * 1024 * 1024
             ? fs.readFileSync(finalFilePath)
             : Buffer.alloc(0);
-        await persistFileToCloudFirestore(videoBuf, {
-          filename: fileName,
-          originalName,
-          mimeType: record.mimeType,
-          size: totalAssembledBytes,
-          url: streamUrl,
-          category: 'videos',
-          recordId: activityId || videoId,
-          uploadedBy: caller.displayName,
-          uploadedByUid: caller.subjectId,
-        });
+        if (videoBuf.length > 0) {
+          cloudPersisted = await persistFileToCloudFirestore(videoBuf, {
+            filename: fileName,
+            originalName,
+            mimeType: record.mimeType,
+            size: totalAssembledBytes,
+            url: streamUrl,
+            tenantId: String(req.headers['x-tenant-id'] || body.tenantId || 'tenant_nour'),
+            category: 'videos',
+            recordId: activityId || videoId,
+            thumbnailUrl: record.thumbnailUrl,
+            duration: record.duration,
+            resolution: record.resolution,
+            uploadedBy: caller.displayName,
+            uploadedByUid: caller.subjectId,
+          });
+        }
       } catch {}
 
       sendJson(
@@ -504,6 +514,8 @@ export async function handleVideoApi(
         {
           success: true,
           video: record,
+          fileId: fileName,
+          cloudPersisted,
         },
         req
       );
@@ -532,11 +544,13 @@ export async function handleVideoApi(
       }
 
       const originalName = path.basename(
-        req.headers['x-file-name']
-          ? decodeURIComponent(String(req.headers['x-file-name']))
+        req.headers['x-file-name'] || req.headers['x-video-filename']
+          ? decodeURIComponent(String(req.headers['x-file-name'] || req.headers['x-video-filename']))
           : 'activity-video.mp4'
       );
-      const mimeType = String(req.headers['x-mime-type'] || req.headers['content-type'] || 'video/mp4');
+      const mimeType = String(
+        req.headers['x-mime-type'] || req.headers['x-video-mimetype'] || req.headers['content-type'] || 'video/mp4'
+      );
       const activityId = req.headers['x-activity-id'] ? String(req.headers['x-activity-id']) : undefined;
       const duration = Number(req.headers['x-duration'] || 0);
       const width = Number(req.headers['x-width'] || 1280);
@@ -632,32 +646,47 @@ export async function handleVideoApi(
           filtered.unshift(record);
           saveVideosRegistry(filtered);
 
-          const finalizeCloud = async () => {
+          const finalizeCloud = async (): Promise<boolean> => {
             try {
               const videoBuf =
-                totalBytes <= 15 * 1024 * 1024 && fs.existsSync(filePath)
+                totalBytes <= 95 * 1024 * 1024 && fs.existsSync(filePath)
                   ? fs.readFileSync(filePath)
                   : Buffer.alloc(0);
-              await persistFileToCloudFirestore(videoBuf, {
+              if (videoBuf.length === 0) return false;
+              return await persistFileToCloudFirestore(videoBuf, {
                 filename: fileName,
                 originalName,
                 mimeType: record.mimeType,
                 size: totalBytes,
                 url: streamUrl,
-                category: 'videos',
+                tenantId: String(req.headers['x-tenant-id'] || 'tenant_nour'),
+                category: String(req.headers['x-storage-category'] || 'videos'),
                 recordId: activityId || videoId,
+                thumbnailUrl: record.thumbnailUrl,
+                duration: record.duration,
+                resolution: record.resolution,
                 uploadedBy: caller.displayName,
                 uploadedByUid: caller.subjectId,
               });
-            } catch {}
+            } catch {
+              return false;
+            }
           };
-          finalizeCloud().finally(() => {
+          finalizeCloud().then((cloudPersisted) => {
             sendJson(
               res,
               201,
               {
                 success: true,
                 video: record,
+                url: streamUrl,
+                streamUrl,
+                permanentUrl: streamUrl,
+                videoId,
+                filename: fileName,
+                fileId: fileName,
+                size: totalBytes,
+                cloudPersisted,
               },
               req
             );
@@ -712,9 +741,37 @@ export async function handleVideoApi(
     if (!filePath || !fs.existsSync(filePath)) {
       let physical = findPhysicalVideoFile(videoId);
       if (!physical) {
-        const candidateName = path.basename(record?.fileName || `${path.basename(videoId)}.mp4`);
-        await restoreFileFromCloudFirestore(candidateName, VIDEOS_DIR);
-        physical = findPhysicalVideoFile(videoId);
+        const baseId = path.basename(videoId);
+        const candidates = Array.from(
+          new Set(
+            [
+              record?.fileName ? path.basename(record.fileName) : '',
+              `${baseId}.mp4`,
+              `${baseId}.webm`,
+              `${baseId}.mov`,
+              `${baseId}.m4v`,
+              `${baseId}.ogv`,
+              baseId,
+            ].filter(Boolean)
+          )
+        );
+        for (const candidateName of candidates) {
+          const restored = await restoreFileFromCloudFirestore(candidateName, VIDEOS_DIR);
+          if (restored && restored.length > 0) {
+            physical = findPhysicalVideoFile(videoId);
+            if (!physical) {
+              const directPath = resolveContainedPath(VIDEOS_DIR, candidateName);
+              if (directPath && fs.existsSync(directPath)) {
+                physical = {
+                  filePath: directPath,
+                  fileName: candidateName,
+                  mimeType: getExtensionFromMime('', candidateName) === '.webm' ? 'video/webm' : 'video/mp4',
+                };
+              }
+            }
+            if (physical) break;
+          }
+        }
       }
       if (physical) {
         filePath = physical.filePath;

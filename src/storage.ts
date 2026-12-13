@@ -1,4 +1,4 @@
-import { Member, FinancialOperation, ActivityItem, AuditLog, AssociationSettings, MemberRegistrationField, UIElementConfig, Poll, PollVote, MemberCardSettings, MemberContribution, ContributionStatus, BoardMember, SubAdmin, CurrentAdminSession, DonationCampaign, CampaignContribution, ContributionTypeConfig, DEFAULT_DONATION_PRESETS } from './types';
+import { Member, FinancialOperation, ActivityItem, AuditLog, AssociationSettings, MemberRegistrationField, UIElementConfig, Poll, PollVote, MemberCardSettings, MemberContribution, ContributionStatus, BoardMember, SubAdmin, CurrentAdminSession, DonationCampaign, CampaignContribution, ContributionTypeConfig, DEFAULT_DONATION_PRESETS, Language } from './types';
 import { initialMembers, initialOperations, initialActivities, initialAuditLogs, initialSettings, initialRegistrationFields, initialUIElements, initialPolls, initialMemberCardSettings, initialContributions, initialBoardMembers, initialSubAdmins, defaultStoreThemeColors, initialCampaigns, initialCampaignContributions, initialContributionTypes } from './initialData';
 import { applyStoreTheme } from './utils/themeEngine';
 import { 
@@ -13,9 +13,13 @@ import {
   saveGlobalDonationPresets
 } from './contributionTypesStorage';
 import { firestoreSyncService } from './services/firestoreSyncService';
+import { getFirebaseIdTokenHeader } from './firebase';
+import { recordLocalMutationTimestamp } from './utils/mediaPersistenceGuard';
 import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from './authSessionClient';
 import { normalizeAssociationDomains } from './utils/associationDomains';
-import { resolveAssociationCurrency, getCurrencyLabel } from './utils/currencyEngine';
+import { getCurrencyForCountry, resolveAssociationCurrency, getCurrencyLabel } from './utils/currencyEngine';
+import { getDefaultLanguageForCountry, isSupportedLanguage } from './utils/languageEngine';
+import { tr } from './i18n/tr';
 import {
   resolveActualPaymentState,
   isPaidIncomeOperation,
@@ -398,10 +402,12 @@ export async function persistTenantCollectionToBackend(
       console.warn('[Storage] Firestore sync notice:', syncErr);
     }
 
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-tenant-id': cleanTenant,
       'x-user-role': isEffectiveAdmin ? 'admin' : (currentRole || 'member'),
+      ...fbHeaders,
     };
     const authToken = getEffectiveAuthTokenForTenant(cleanTenant);
     if (authToken) {
@@ -410,6 +416,7 @@ export async function persistTenantCollectionToBackend(
     if (loggedInMemberId) {
       headers['x-member-id'] = loggedInMemberId;
     }
+    recordLocalMutationTimestamp(`tenant:${cleanTenant}:${key}`, Date.now());
 
     const bodyPayload: Record<string, any> = {
       tenantId: cleanTenant,
@@ -1723,10 +1730,42 @@ export const getStoredSettings = (tenantId?: string): AssociationSettings => {
 
   const resolvedBank = resolveEffectiveBankSettings(loaded, tenantMeta as any);
   const resolvedCountry = loaded?.country || tenantMeta?.country || (current === 'tenant_nour' ? 'المغرب' : undefined);
-  const resolvedCurrency = resolveAssociationCurrency(
-    { ...loaded, country: resolvedCountry },
-    tenantMeta || resolvedCountry
-  );
+  const countryAutoCurrency = getCurrencyForCountry(resolvedCountry || 'المغرب');
+  const countryAutoLanguage = getDefaultLanguageForCountry(resolvedCountry || 'المغرب');
+  const rawIsAutoCurrency = loaded?.isAutoCurrency ?? (tenantMeta as any)?.isAutoCurrency;
+  const resolvedCurrency =
+    rawIsAutoCurrency === true
+      ? countryAutoCurrency
+      : resolveAssociationCurrency(
+          { ...loaded, country: resolvedCountry },
+          tenantMeta || resolvedCountry
+        );
+  const resolvedIsAutoCurrency =
+    rawIsAutoCurrency !== undefined
+      ? rawIsAutoCurrency
+      : resolvedCurrency.code === countryAutoCurrency.code;
+
+  const rawIsAutoLanguage = loaded?.isAutoLanguage ?? (tenantMeta as any)?.isAutoLanguage;
+  const candidateLang =
+    isSupportedLanguage(loaded?.defaultLanguage)
+      ? loaded.defaultLanguage
+      : isSupportedLanguage(tenantMeta?.defaultLanguage)
+        ? tenantMeta.defaultLanguage
+        : undefined;
+  let resolvedDefaultLanguage: Language;
+  if (rawIsAutoLanguage === false && candidateLang) {
+    resolvedDefaultLanguage = candidateLang;
+  } else if (rawIsAutoLanguage === true) {
+    resolvedDefaultLanguage = countryAutoLanguage;
+  } else if (candidateLang && !(candidateLang === 'ar' && countryAutoLanguage !== 'ar')) {
+    resolvedDefaultLanguage = candidateLang;
+  } else {
+    resolvedDefaultLanguage = countryAutoLanguage;
+  }
+  const resolvedIsAutoLanguage =
+    rawIsAutoLanguage !== undefined
+      ? rawIsAutoLanguage
+      : resolvedDefaultLanguage === countryAutoLanguage;
 
   const withAccessControl: AssociationSettings = {
     ...initialSettings,
@@ -1740,6 +1779,9 @@ export const getStoredSettings = (tenantId?: string): AssociationSettings => {
     currencyFr: resolvedCurrency.shortFr,
     currencyEn: resolvedCurrency.code,
     currencyCode: resolvedCurrency.code,
+    defaultLanguage: resolvedDefaultLanguage,
+    isAutoLanguage: resolvedIsAutoLanguage,
+    isAutoCurrency: resolvedIsAutoCurrency,
     ribBank: resolvedBank.ribBank,
     bankName: resolvedBank.bankName,
     tagline: (loaded?.tagline && loaded.tagline !== initialSettings.tagline)
@@ -1805,8 +1847,17 @@ export function resolveEffectiveBankSettings(
 export const saveSettings = (settings: AssociationSettings, updateTimestamp: boolean = true, tenantId?: string) => {
   const current = tenantId || getActiveTenantIdFromStorage();
   const resolvedBank = resolveEffectiveBankSettings(settings);
+  const resolvedCurr = resolveAssociationCurrency(settings, settings?.country);
+  const resolvedLang: Language = isSupportedLanguage(settings?.defaultLanguage)
+    ? settings.defaultLanguage
+    : getDefaultLanguageForCountry(settings?.country || 'المغرب');
   const normalizedSettings: AssociationSettings = {
     ...settings,
+    currency: resolvedCurr.shortAr,
+    currencyFr: resolvedCurr.shortFr,
+    currencyEn: resolvedCurr.code,
+    currencyCode: resolvedCurr.code,
+    defaultLanguage: resolvedLang,
     ribBank: resolvedBank.ribBank,
     bankName: resolvedBank.bankName,
     associationDomains: normalizeAssociationDomains(settings?.associationDomains),
@@ -1856,6 +1907,11 @@ export const saveSettings = (settings: AssociationSettings, updateTimestamp: boo
               name: cleanNewName,
               nameFr: cleanNewNameFr,
               nameEn: cleanNewNameEn,
+              country: normalizedSettings.country || allTenants[idx].country,
+              currency: normalizedSettings.currencyCode || allTenants[idx].currency,
+              defaultLanguage: normalizedSettings.defaultLanguage || allTenants[idx].defaultLanguage,
+              ...(normalizedSettings.isAutoLanguage !== undefined ? { isAutoLanguage: normalizedSettings.isAutoLanguage } : {}),
+              ...(normalizedSettings.isAutoCurrency !== undefined ? { isAutoCurrency: normalizedSettings.isAutoCurrency } : {}),
               tagline: normalizedSettings.tagline !== undefined ? normalizedSettings.tagline : allTenants[idx].tagline,
               whatsapp: normalizedSettings.whatsapp !== undefined ? normalizedSettings.whatsapp : allTenants[idx].whatsapp,
               phone: normalizedSettings.phone !== undefined ? normalizedSettings.phone : allTenants[idx].phone,
@@ -2098,10 +2154,12 @@ export const saveGlobalRegistrationFieldsForAllTenants = async (
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return true;
 
   try {
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const masterAuthHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-tenant-id': 'tenant_nour',
       'x-user-role': 'admin',
+      ...fbHeaders,
     };
     const masterTok = getMasterAuthToken() || getEffectiveAuthTokenForTenant('tenant_nour');
     if (masterTok) {
@@ -2318,38 +2376,48 @@ export const getStoredMemberCardSettings = (tenantId?: string): MemberCardSettin
 };
 export const saveMemberCardSettings = (cardSettings: MemberCardSettings, tenantId?: string, syncBackend: boolean = true): Promise<boolean> => {
   const current = tenantId || getActiveTenantIdFromStorage();
-  saveData(getScopedKey(KEYS.MEMBER_CARD_SETTINGS, current), cardSettings);
   const cleanTenant = !current || current === 'portal' ? 'tenant_nour' : current;
-  if (syncBackend) {
-    firestoreSyncService.saveMemberCardSettingsToFirestore(cleanTenant, cardSettings).catch(() => {});
-  }
-  // Synchronize with server backend database
+  const nowIso = new Date().toISOString();
+  const stampedSettings = { ...cardSettings, _updatedAt: nowIso, updatedAt: nowIso } as MemberCardSettings & { _updatedAt?: string; updatedAt?: string };
+  saveData(getScopedKey(KEYS.MEMBER_CARD_SETTINGS, current), stampedSettings);
+  recordLocalMutationTimestamp(`tenant:${cleanTenant}:member_card`, Date.now());
+  const firestorePromise = syncBackend
+    ? firestoreSyncService.saveMemberCardSettingsToFirestore(cleanTenant, stampedSettings).catch(() => false)
+    : Promise.resolve(true);
+  // Synchronize with server backend database (forwarding Firebase ID token for Cloud Firestore persistence)
   if (syncBackend && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
-    const cardHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'x-tenant-id': cleanTenant,
-    };
-    const cardToken = getEffectiveAuthTokenForTenant(cleanTenant);
-    if (cardToken) {
-      cardHeaders['Authorization'] = `Bearer ${cardToken}`;
-    }
-    return fetch(`/api/card-settings?tenantId=${encodeURIComponent(cleanTenant)}`, {
-      method: 'POST',
-      headers: cardHeaders,
-      body: JSON.stringify({ tenantId: cleanTenant, settings: cardSettings }),
-    })
-      .then(async (res) => {
-        if (!res.ok) return false;
+    return (async () => {
+      try {
+        const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+        const cardHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'x-tenant-id': cleanTenant,
+          ...fbHeaders,
+        };
+        const cardToken = getEffectiveAuthTokenForTenant(cleanTenant);
+        if (cardToken) {
+          cardHeaders['Authorization'] = `Bearer ${cardToken}`;
+        }
+        const [res, fsOk] = await Promise.all([
+          fetch(`/api/card-settings?tenantId=${encodeURIComponent(cleanTenant)}`, {
+            method: 'POST',
+            headers: cardHeaders,
+            body: JSON.stringify({ tenantId: cleanTenant, settings: stampedSettings }),
+          }).catch(() => null),
+          firestorePromise,
+        ]);
+        if (!res || !res.ok) return Boolean(fsOk);
         const data = await res.json().catch(() => null);
         if (data?.success && data.settings) {
           saveData(getScopedKey(KEYS.MEMBER_CARD_SETTINGS, cleanTenant), data.settings);
+          recordLocalMutationTimestamp(`tenant:${cleanTenant}:member_card`, data.settings.updatedAt || Date.now());
         }
-        return Boolean(data?.success);
-      })
-      .catch((err) => {
+        return Boolean(data?.success || fsOk);
+      } catch (err) {
         console.warn('[CardSettings] Background sync warning:', err);
-        return false;
-      });
+        return Boolean(await firestorePromise);
+      }
+    })();
   }
   return Promise.resolve(true);
 };
@@ -3286,22 +3354,31 @@ export const exportBackupJSON = () => {
 export const exportOperationsCSV = (
   operations: FinancialOperation[],
   currencyLabel?: string,
-  includeUnconfirmed: boolean = false
+  includeUnconfirmed: boolean = false,
+  lang: Language = 'ar'
 ) => {
   const resolvedLabel =
-    currencyLabel || getCurrencyLabel(resolveAssociationCurrency(getStoredSettings()), 'ar');
+    currencyLabel || getCurrencyLabel(resolveAssociationCurrency(getStoredSettings()), lang);
   const exportableOps = includeUnconfirmed
     ? operations
     : (operations || []).filter((op) => isPaidIncomeOperation(op) || isApprovedExpenseOperation(op));
-  const headers = ['رقم المعاملة', 'البيان', 'النوع', 'الفئة', `المبلغ (${resolvedLabel})`, 'التاريخ', 'المسؤول'];
+  const headers = [
+    tr('رقم المعاملة', lang),
+    tr('البيان', lang),
+    tr('النوع', lang),
+    tr('الفئة', lang),
+    `${tr('المبلغ', lang)} (${resolvedLabel})`,
+    tr('التاريخ', lang),
+    tr('المسؤول', lang),
+  ];
   const rows = exportableOps.map((op) => [
     `"${op.code}"`,
     `"${op.title.replace(/"/g, '""')}"`,
-    `"${op.type === 'income' ? 'مدخول / اشتراك' : 'مصروف خيري'}"`,
-    `"${op.category}"`,
+    `"${op.type === 'income' ? tr('مدخول / اشتراك', lang) : tr('مصروف خيري', lang)}"`,
+    `"${tr(op.category, lang)}"`,
     `"${op.amount}"`,
     `"${op.date}"`,
-    `"${op.addedBy || 'إدارة الجمعية'}"`,
+    `"${op.addedBy || tr('إدارة الجمعية', lang)}"`,
   ]);
 
   const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -3309,7 +3386,7 @@ export const exportOperationsCSV = (
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `سجل_العمليات_المالية_SYOMAX_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `syomax_financial_operations_${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

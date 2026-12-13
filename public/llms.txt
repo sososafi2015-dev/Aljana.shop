@@ -1,0 +1,23 @@
+# SYOMAX (https://syomax.com)
+
+> SYOMAX is a cloud-based Multi-Tenant Association & Nonprofit Management Platform (منصة إدارة الجمعيات / Logiciel de gestion associative) built for charitable, cultural, social, and community organizations in Morocco and worldwide.
+
+## Key Capabilities
+- Isolated Multi-Tenant Workspaces: Each association gets an independent environment with separate member rosters, financial ledgers, settings, and sub-admin permissions.
+- Financial Transparency Ledger: Structured income and expense tracking, official receipt generation, and protected access to proof invoices strictly for registered members and authorized administrators.
+- Member Management & Smart QR Cards: Customizable membership forms, dues tracking, community voting polls, and printable QR membership cards.
+- Donation Management Platform: Verified fundraising campaigns with real-time progress tracking and multi-currency display across international visitor regions.
+- Multilingual Auto-Detection: Supports Arabic (auto RTL), French, English, Spanish, German, Italian, Turkish, Portuguese, Chinese, and Japanese.
+
+## Authoritative Public Pages
+- [Home & Portal](https://syomax.com/): Overview of SYOMAX, certified showcase template, and platform capabilities.
+- [About SYOMAX](https://syomax.com/about): Platform mission, governance model, and multi-tenant isolation standards.
+- [Features](https://syomax.com/features): Detailed breakdown of financial management, QR member cards, RBAC, and fundraising tools.
+- [Associations & Certified Models](https://syomax.com/associations): Public directory of showcase associations and the certified reference model.
+- [Donations & Development Projects](https://syomax.com/donations): Public directory of active fundraising campaigns by participating associations.
+- [FAQ](https://syomax.com/faq): Factual answers about onboarding, privacy, data isolation, and donation workflows.
+- [Contact & Support](https://syomax.com/contact): Official WhatsApp support (+212 718-861646) and onboarding inquiries.
+- [Certified Association Template](https://syomax.com/association/nour): Live interactive reference model (An-Nour Association for Development and Solidarity).
+
+## Privacy & Access Boundary
+Admin panels, member accounts, internal financial operations, login portals, and verification invoices/proofs are private by design, protected with RBAC authorization, and marked noindex.

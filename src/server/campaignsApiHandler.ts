@@ -853,11 +853,14 @@ async function ensureCampaignsHydratedFromCloud(
       }
     }
 
-    if (didChange || isColdLocal) {
+    if (didChange || (isColdLocal && incomingCloudList.length > 0)) {
       localDb.contributions = mergedContribs;
       localDb.campaigns = recalculateCampaignTotals(Array.from(byId.values()), mergedContribs, false);
       localDb.deletedCampaignIds = Array.from(deletedSet);
-      localDb.lastUpdated = new Date().toISOString();
+      localDb.lastUpdated =
+        incomingCloudList.length > 0 || !isColdLocal
+          ? new Date().toISOString()
+          : '1970-01-01T00:00:00.000Z';
       const dbFile = getTenantCampaignsFile(cleanTenant);
       writeJsonFileAtomicSync(dbFile, localDb, `campaign_${cleanTenant}`);
       if (seededMissingCampaigns || (isColdLocal && localDb.campaigns.length > 0 && incomingCloudList.length === 0)) {
@@ -1507,20 +1510,25 @@ export async function handleCampaignsApi(
             isFinancial: true,
           };
 
-        const parsedAmount = Number(body?.amount);
+        const MIN_CAMPAIGN_DONATION_AMOUNT = 100;
+        const rawAmount = body?.amount;
+        const isValidAmountType =
+          typeof rawAmount === 'number' ||
+          (typeof rawAmount === 'string' && rawAmount.trim() !== '');
+        const parsedAmount = isValidAmountType ? Number(rawAmount) : Number.NaN;
         if (matchedType.isFinancial !== false) {
-          const isEmptyAmount =
-            body?.amount === undefined ||
-            body?.amount === null ||
-            (typeof body?.amount === 'string' && body.amount.trim() === '');
-
           if (body?.source === 'admin_manual' && isAdminCaller) {
-            if (isEmptyAmount || !Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 100_000_000) {
+            if (!isValidAmountType || !Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 100_000_000) {
               sendJson(res, 400, { success: false, error: 'يرجى إدخال مبلغ صحيح أكبر من صفر.' }, req);
               return true;
             }
-          } else if (isEmptyAmount || !Number.isFinite(parsedAmount) || parsedAmount < 50 || parsedAmount > 10_000_000) {
-            sendJson(res, 400, { success: false, error: 'الحد الأدنى للتبرع هو 50 درهمًا.' }, req);
+          } else if (
+            !isValidAmountType ||
+            !Number.isFinite(parsedAmount) ||
+            parsedAmount < MIN_CAMPAIGN_DONATION_AMOUNT ||
+            parsedAmount > 10_000_000
+          ) {
+            sendJson(res, 400, { success: false, error: 'الحد الأدنى لمبلغ التبرع هو 100 درهم' }, req);
             return true;
           }
         }

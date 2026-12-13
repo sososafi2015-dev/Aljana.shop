@@ -3,10 +3,24 @@ export type { PlatformPaymentSettings, TenantPaymentRecord, PaymentMethod, Payme
 import { loadData, saveData } from './storage';
 import { getAllTenants, saveAllTenants, getTenantById, getActiveTenantId } from './tenantStorage';
 import { saveAdCampaign, createOrUpdateAdCampaignRequest } from './adCampaignStorage';
-import { getPlatformSupportSettings, savePlatformSupportSettings, submitPlatformSupportDonation, confirmPlatformSupportDonation } from './platformSupportStorage';
+import {
+  getPlatformSupportSettings,
+  normalizePlatformSupportSettings,
+  savePlatformSupportSettingsPermanent,
+  PLATFORM_SUPPORT_STORAGE_KEY,
+  submitPlatformSupportDonation,
+  confirmPlatformSupportDonation,
+} from './platformSupportStorage';
 import { db } from './firebase';
 import { doc, getDoc, setDoc, collection, getDocs, deleteDoc } from 'firebase/firestore';
 import { getMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
+import {
+  extractSettingsEpochMs,
+  fetchFirestorePaymentSettingsDoc,
+  fetchFirestoreSupportSettingsDoc,
+  writePaymentSettingsToFirestoreAndVerify,
+  verifyFirebaseAdminSession,
+} from './utils/paymentFirestoreSync';
 
 export const PAYMENT_STORAGE_KEYS = {
   SETTINGS: 'chayef_platform_payment_settings_v1',
@@ -45,12 +59,92 @@ export const defaultPlatformPaymentSettings: PlatformPaymentSettings = {
   },
   paypal: {
     enabled: true,
-    email: 'payments@smart-associations.org',
+    email: 'sb-onuud40741552@business.example.com',
     instructions: 'إتمام عملية الدفع الآمن عبر حساب PayPal أو البطاقات الدولية المعتمدة من أي دولة حول العالم.',
+    clientId: 'AaJbsftKG9QmDMZmcWCiJEGXISIeDhuWL7z7qSYDHT48-QcsJ6QhY_gMEWuvOuvFnhFRHZ4HwiOpjtZT',
+    mode: 'sandbox',
   },
-  lastUpdated: new Date().toISOString(),
+  lastUpdated: '1970-01-01T00:00:00.000Z',
   updatedBy: 'الإدارة العامة',
 };
+
+function pickStr(val: unknown, fallback: string): string {
+  return typeof val === 'string' ? val : fallback;
+}
+
+function cleanBrand(val: string): string {
+  return val
+    .replace(/\byoux\b/gi, 'SYOMAX')
+    .replace(/\bsyoumax\b/gi, 'SYOMAX')
+    .replace(/\bAljana\b/gi, 'SYOMAX');
+}
+
+export function normalizePlatformPaymentSettings(raw: any): PlatformPaymentSettings {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const def = defaultPlatformPaymentSettings;
+  const srcBank = src.bankAccount || {};
+  const srcCash = src.cashPlus || {};
+  const srcCard = src.creditCard || {};
+  const srcPaypal = src.paypal || {};
+
+  return {
+    ...def,
+    ...src,
+    activationFeeMad: Number(src.activationFeeMad) > 0 ? Number(src.activationFeeMad) : def.activationFeeMad,
+    activationFeeUsd: Number(src.activationFeeUsd) > 0 ? Number(src.activationFeeUsd) : def.activationFeeUsd,
+    adCreationFeeMad: Number(src.adCreationFeeMad) > 0 ? Number(src.adCreationFeeMad) : def.adCreationFeeMad,
+    adCreationFeeUsd: Number(src.adCreationFeeUsd) > 0 ? Number(src.adCreationFeeUsd) : def.adCreationFeeUsd,
+    exchangeRate: Number(src.exchangeRate) >= 0.1 ? Number(src.exchangeRate) : def.exchangeRate,
+    activationNoticeText:
+      typeof src.activationNoticeText === 'string' && src.activationNoticeText.trim().length > 0
+        ? src.activationNoticeText
+        : DEFAULT_ACTIVATION_NOTICE_TEXT,
+    bankAccount: {
+      ...def.bankAccount,
+      ...srcBank,
+      enabled: typeof srcBank.enabled === 'boolean' ? srcBank.enabled : def.bankAccount.enabled,
+      accountHolder: cleanBrand(pickStr(srcBank.accountHolder, def.bankAccount.accountHolder)),
+      bankName: pickStr(srcBank.bankName, def.bankAccount.bankName),
+      rib: pickStr(srcBank.rib, def.bankAccount.rib),
+      iban: pickStr(srcBank.iban, def.bankAccount.iban),
+      additionalInstructions: pickStr(srcBank.additionalInstructions, def.bankAccount.additionalInstructions),
+    },
+    cashPlus: {
+      ...def.cashPlus,
+      ...srcCash,
+      enabled: typeof srcCash.enabled === 'boolean' ? srcCash.enabled : def.cashPlus.enabled,
+      beneficiaryName: cleanBrand(pickStr(srcCash.beneficiaryName, def.cashPlus.beneficiaryName)),
+      phone: pickStr(srcCash.phone, def.cashPlus.phone),
+      accountOrRef: pickStr(srcCash.accountOrRef, def.cashPlus.accountOrRef),
+      instructions: pickStr(srcCash.instructions, def.cashPlus.instructions),
+    },
+    creditCard: {
+      ...def.creditCard,
+      ...srcCard,
+      enabled: typeof srcCard.enabled === 'boolean' ? srcCard.enabled : def.creditCard.enabled,
+      gatewayName: pickStr(srcCard.gatewayName, def.creditCard.gatewayName),
+      paymentUrl: typeof srcCard.paymentUrl === 'string' ? srcCard.paymentUrl : '',
+      instructions: pickStr(srcCard.instructions, def.creditCard.instructions),
+      countriesMode: srcCard.countriesMode === 'specific' ? 'specific' : 'all',
+      allowedCountries: Array.isArray(srcCard.allowedCountries) ? srcCard.allowedCountries : [],
+    },
+    paypal: {
+      ...def.paypal,
+      ...srcPaypal,
+      enabled: typeof srcPaypal.enabled === 'boolean' ? srcPaypal.enabled : def.paypal.enabled,
+      email: pickStr(srcPaypal.email, def.paypal.email),
+      paymentUrl: typeof srcPaypal.paymentUrl === 'string' ? srcPaypal.paymentUrl : '',
+      instructions: pickStr(srcPaypal.instructions, def.paypal.instructions),
+      clientId: typeof srcPaypal.clientId === 'string' ? srcPaypal.clientId : '',
+      mode: srcPaypal.mode === 'live' ? 'live' : 'sandbox',
+      isConnected: typeof srcPaypal.isConnected === 'boolean' ? srcPaypal.isConnected : undefined,
+      countriesMode: srcPaypal.countriesMode === 'specific' ? 'specific' : 'all',
+      allowedCountries: Array.isArray(srcPaypal.allowedCountries) ? srcPaypal.allowedCountries : [],
+    },
+    lastUpdated: typeof src.lastUpdated === 'string' ? src.lastUpdated : def.lastUpdated,
+    updatedBy: typeof src.updatedBy === 'string' ? src.updatedBy : def.updatedBy,
+  };
+}
 
 export function getPlatformPaymentSettings(): PlatformPaymentSettings {
   const loaded = loadData<PlatformPaymentSettings & { _feeMigratedV2?: boolean }>(
@@ -73,91 +167,191 @@ export function getPlatformPaymentSettings(): PlatformPaymentSettings {
   }
 
   const supportSettings = getPlatformSupportSettings();
-  const defBank = defaultPlatformPaymentSettings.bankAccount;
-  const srcBank = supportSettings.bankAccount || loaded.bankAccount || ({} as any);
+  const loadedTs = extractSettingsEpochMs(loaded);
+  const supportTs = extractSettingsEpochMs(supportSettings);
 
-  return {
-    ...defaultPlatformPaymentSettings,
+  // If supportSettings is newer, adopt all central payment methods; otherwise still enrich central PayPal/Card fields
+  if (supportTs > loadedTs) {
+    return normalizePlatformPaymentSettings({
+      ...loaded,
+      bankAccount: {
+        ...loaded.bankAccount,
+        ...supportSettings.bankAccount,
+      },
+      cashPlus: {
+        ...loaded.cashPlus,
+        ...supportSettings.cashPlus,
+      },
+      creditCard: {
+        ...loaded.creditCard,
+        ...supportSettings.creditCard,
+      },
+      paypal: {
+        ...loaded.paypal,
+        ...supportSettings.paypal,
+      },
+      lastUpdated: supportSettings.lastUpdated || loaded.lastUpdated,
+    });
+  }
+
+  return normalizePlatformPaymentSettings({
     ...loaded,
-    activationFeeMad: Number(loaded.activationFeeMad) > 0 ? Number(loaded.activationFeeMad) : 180,
-    activationFeeUsd: Number(loaded.activationFeeUsd) > 0 ? Number(loaded.activationFeeUsd) : 18,
-    activationNoticeText: (loaded.activationNoticeText || '').trim() || defaultPlatformPaymentSettings.activationNoticeText,
-    bankAccount: {
-      ...defBank,
-      ...srcBank,
-      enabled: srcBank.enabled ?? defBank.enabled,
-      accountHolder: ((srcBank.accountHolder && srcBank.accountHolder.trim()) || (loaded.bankAccount?.accountHolder && loaded.bankAccount.accountHolder.trim()) || defBank.accountHolder)
-        .replace(/\byoux\b/gi, 'SYOMAX')
-        .replace(/\bsyoumax\b/gi, 'SYOMAX')
-        .replace(/\bAljana\b/gi, 'SYOMAX'),
-      bankName: (srcBank.bankName && srcBank.bankName.trim()) || (loaded.bankAccount?.bankName && loaded.bankAccount.bankName.trim()) || defBank.bankName,
-      rib: (srcBank.rib && srcBank.rib.trim()) || (loaded.bankAccount?.rib && loaded.bankAccount.rib.trim()) || defBank.rib,
-      iban: (srcBank.iban && srcBank.iban.trim()) || (loaded.bankAccount?.iban && loaded.bankAccount.iban.trim()) || defBank.iban,
-      additionalInstructions:
-        (srcBank.additionalInstructions && srcBank.additionalInstructions.trim()) ||
-        (loaded.bankAccount?.additionalInstructions && loaded.bankAccount.additionalInstructions.trim()) ||
-        defBank.additionalInstructions,
-    },
-    cashPlus: {
-      ...defaultPlatformPaymentSettings.cashPlus,
-      ...(loaded.cashPlus || {}),
-      ...(supportSettings.cashPlus || {}),
-    },
     creditCard: {
-      ...defaultPlatformPaymentSettings.creditCard,
+      ...supportSettings.creditCard,
       ...(loaded.creditCard || {}),
-      ...(supportSettings.creditCard || {}),
+      paymentUrl: (loaded.creditCard as any)?.paymentUrl || supportSettings.creditCard?.paymentUrl || '',
+      countriesMode: (loaded.creditCard as any)?.countriesMode || supportSettings.creditCard?.countriesMode || 'all',
+      allowedCountries: Array.isArray((loaded.creditCard as any)?.allowedCountries) && (loaded.creditCard as any).allowedCountries.length > 0
+        ? (loaded.creditCard as any).allowedCountries
+        : (supportSettings.creditCard?.allowedCountries || []),
     },
     paypal: {
-      ...defaultPlatformPaymentSettings.paypal,
+      ...supportSettings.paypal,
       ...(loaded.paypal || {}),
-      ...(supportSettings.paypal || {}),
+      email: loaded.paypal?.email || supportSettings.paypal?.email,
+      paymentUrl: (loaded.paypal as any)?.paymentUrl || supportSettings.paypal?.paymentUrl || '',
+      clientId: (loaded.paypal as any)?.clientId || supportSettings.paypal?.clientId || '',
+      mode: (loaded.paypal as any)?.mode || supportSettings.paypal?.mode || 'sandbox',
+      isConnected: (loaded.paypal as any)?.isConnected ?? supportSettings.paypal?.isConnected,
+      countriesMode: (loaded.paypal as any)?.countriesMode || supportSettings.paypal?.countriesMode || 'all',
+      allowedCountries: Array.isArray((loaded.paypal as any)?.allowedCountries) && (loaded.paypal as any).allowedCountries.length > 0
+        ? (loaded.paypal as any).allowedCountries
+        : (supportSettings.paypal?.allowedCountries || []),
     },
-  };
+  });
 }
 
-export function savePlatformPaymentSettings(settings: PlatformPaymentSettings): void {
-  const updated: PlatformPaymentSettings & { _feeMigratedV2?: boolean } = {
+/**
+ * Applies a Cloud Firestore snapshot (`platform_payment_settings/main`) in real time across devices & tabs.
+ */
+export function applyRealtimePlatformPaymentSettings(remoteData: Record<string, any>): void {
+  if (!remoteData || typeof remoteData !== 'object') return;
+  const local = getPlatformPaymentSettings();
+  const localTs = extractSettingsEpochMs(local);
+  const remoteTs = extractSettingsEpochMs(remoteData);
+  const localVer = Number((local as any).version || 0);
+  const remoteVer = Number(remoteData.version || 0);
+
+  if (localTs > 0 && remoteTs > 0 && remoteTs < localTs && remoteVer <= localVer) {
+    return;
+  }
+
+  const normalized = normalizePlatformPaymentSettings({
+    ...remoteData,
+    lastUpdated:
+      remoteTs > 0 ? new Date(remoteTs).toISOString() : remoteData.lastUpdated || new Date().toISOString(),
+  });
+
+  saveData(PAYMENT_STORAGE_KEYS.SETTINGS, { ...normalized, _feeMigratedV2: true });
+
+  // Also keep support settings cache aligned if incoming timestamp is newer
+  const currentSupport = getPlatformSupportSettings();
+  if (remoteTs >= extractSettingsEpochMs(currentSupport)) {
+    const syncedSupport = normalizePlatformSupportSettings({
+      ...currentSupport,
+      bankAccount: {
+        ...currentSupport.bankAccount,
+        ...normalized.bankAccount,
+        countriesMode: (remoteData.bankAccount?.countriesMode ?? currentSupport.bankAccount?.countriesMode) || 'all',
+        allowedCountries:
+          remoteData.bankAccount?.allowedCountries ?? currentSupport.bankAccount?.allowedCountries ?? ['المغرب'],
+      },
+      cashPlus: {
+        ...currentSupport.cashPlus,
+        ...normalized.cashPlus,
+        countriesMode: (remoteData.cashPlus?.countriesMode ?? currentSupport.cashPlus?.countriesMode) || 'all',
+        allowedCountries:
+          remoteData.cashPlus?.allowedCountries ?? currentSupport.cashPlus?.allowedCountries ?? ['المغرب'],
+        qrCodeEnabled: remoteData.cashPlus?.qrCodeEnabled ?? currentSupport.cashPlus?.qrCodeEnabled,
+        qrCodeUrl: remoteData.cashPlus?.qrCodeUrl ?? currentSupport.cashPlus?.qrCodeUrl,
+        qrCodeFileName: remoteData.cashPlus?.qrCodeFileName ?? currentSupport.cashPlus?.qrCodeFileName,
+        qrCodeInstructions:
+          remoteData.cashPlus?.qrCodeInstructions ?? currentSupport.cashPlus?.qrCodeInstructions,
+      },
+      creditCard: {
+        ...currentSupport.creditCard,
+        ...normalized.creditCard,
+      },
+      paypal: {
+        ...currentSupport.paypal,
+        ...normalized.paypal,
+      },
+      lastUpdated: normalized.lastUpdated,
+    });
+    saveData(PLATFORM_SUPPORT_STORAGE_KEY, syncedSupport);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('platform-support-settings-updated', { detail: syncedSupport }));
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('platform-payment-settings-updated', { detail: normalized }));
+    window.dispatchEvent(new CustomEvent('ad-creation-fee-updated', { detail: normalized }));
+  }
+}
+
+/**
+ * Permanently persists payment settings (including Bank Account & Cash Plus) to Cloud Firestore,
+ * verifies persistence via `getDocFromServer`, keeps `platform_support_settings/main` synchronized,
+ * and updates local cache + backend disk ONLY after Firestore confirmation.
+ */
+export async function savePlatformPaymentSettingsPermanent(
+  settings: PlatformPaymentSettings,
+  updatedBy = 'الإدارة العامة للمنصة',
+  options?: { skipSupportSync?: boolean }
+): Promise<{
+  ok: boolean;
+  savedToFirestore: boolean;
+  requiresFirebaseAuth?: boolean;
+  settings: PlatformPaymentSettings;
+  error?: string;
+}> {
+  const candidate = normalizePlatformPaymentSettings({
     ...settings,
     activationFeeMad: Number(settings.activationFeeMad) > 0 ? Number(settings.activationFeeMad) : 180,
     activationFeeUsd: Number(settings.activationFeeUsd) > 0 ? Number(settings.activationFeeUsd) : 18,
     activationNoticeText: (settings.activationNoticeText || '').trim() || DEFAULT_ACTIVATION_NOTICE_TEXT,
     lastUpdated: new Date().toISOString(),
-    _feeMigratedV2: true,
-  };
-  saveData(PAYMENT_STORAGE_KEYS.SETTINGS, updated);
+    updatedBy,
+  });
 
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('platform-payment-settings-updated', { detail: updated }));
-    window.dispatchEvent(new CustomEvent('ad-creation-fee-updated', { detail: updated }));
+  // 1. Write to Cloud Firestore & verify directly from server (`getDocFromServer`)
+  const fsRes = await writePaymentSettingsToFirestoreAndVerify(candidate, updatedBy);
+  if (!fsRes.ok || !fsRes.data) {
+    return {
+      ok: false,
+      savedToFirestore: false,
+      requiresFirebaseAuth: fsRes.requiresFirebaseAuth,
+      settings: getPlatformPaymentSettings(),
+      error: fsRes.error || 'تعذر تأكيد حفظ إعدادات الدفع في قاعدة بيانات Firebase Firestore.',
+    };
   }
 
-  // Sync to Firestore for cloud persistence across devices and sessions
-  try {
-    const docRef = doc(db, 'platform_payment_settings', 'main');
-    setDoc(docRef, { ...updated, _updatedAt: new Date().toISOString() }, { merge: true }).catch((fsErr) => {
-      console.warn('[paymentStorage] Firestore payment settings sync warning:', fsErr);
-    });
-  } catch (e) {
-    console.warn('[paymentStorage] Firestore setup warning:', e);
-  }
+  const confirmed = normalizePlatformPaymentSettings({
+    ...candidate,
+    ...fsRes.data,
+  });
 
-  // Sync to platform support settings so they remain completely unified
-  try {
-    const currentSupport = getPlatformSupportSettings();
-    const updatedSupport = {
+  // 2. Synchronize Bank Account, Cash Plus, Credit Card, and PayPal into `platform_support_settings/main`
+  if (!options?.skipSupportSync) {
+    const existingSupportDoc = await fetchFirestoreSupportSettingsDoc(true);
+    const currentSupport = existingSupportDoc
+      ? normalizePlatformSupportSettings(existingSupportDoc)
+      : getPlatformSupportSettings();
+
+    const updatedSupport = normalizePlatformSupportSettings({
       ...currentSupport,
       bankAccount: {
         ...currentSupport.bankAccount,
-        ...settings.bankAccount,
-        countriesMode: currentSupport.bankAccount?.countriesMode,
-        allowedCountries: currentSupport.bankAccount?.allowedCountries,
+        ...confirmed.bankAccount,
+        countriesMode: currentSupport.bankAccount?.countriesMode || 'all',
+        allowedCountries: currentSupport.bankAccount?.allowedCountries || ['المغرب'],
       },
       cashPlus: {
         ...currentSupport.cashPlus,
-        ...settings.cashPlus,
-        countriesMode: currentSupport.cashPlus?.countriesMode,
-        allowedCountries: currentSupport.cashPlus?.allowedCountries,
+        ...confirmed.cashPlus,
+        countriesMode: currentSupport.cashPlus?.countriesMode || 'all',
+        allowedCountries: currentSupport.cashPlus?.allowedCountries || ['المغرب'],
         qrCodeEnabled: currentSupport.cashPlus?.qrCodeEnabled,
         qrCodeUrl: currentSupport.cashPlus?.qrCodeUrl,
         qrCodeFileName: currentSupport.cashPlus?.qrCodeFileName,
@@ -165,127 +359,216 @@ export function savePlatformPaymentSettings(settings: PlatformPaymentSettings): 
       },
       creditCard: {
         ...currentSupport.creditCard,
-        ...settings.creditCard,
-        countriesMode: currentSupport.creditCard?.countriesMode,
-        allowedCountries: currentSupport.creditCard?.allowedCountries,
+        ...confirmed.creditCard,
+        countriesMode: currentSupport.creditCard?.countriesMode || 'all',
+        allowedCountries: currentSupport.creditCard?.allowedCountries || [],
       },
       paypal: {
         ...currentSupport.paypal,
-        ...settings.paypal,
-        countriesMode: currentSupport.paypal?.countriesMode,
-        allowedCountries: currentSupport.paypal?.allowedCountries,
+        ...confirmed.paypal,
+        clientId: currentSupport.paypal?.clientId,
+        mode: currentSupport.paypal?.mode,
+        isConnected: currentSupport.paypal?.isConnected,
+        paymentUrl: currentSupport.paypal?.paymentUrl,
+        countriesMode: currentSupport.paypal?.countriesMode || 'all',
+        allowedCountries: currentSupport.paypal?.allowedCountries || [],
       },
-    };
-    savePlatformSupportSettings(updatedSupport, 'الإدارة العامة (تحديث متزامن)');
-  } catch (err) {
-    console.error('Error syncing support settings from platform payment settings:', err);
+    });
+
+    const supportSyncRes = await savePlatformSupportSettingsPermanent(
+      updatedSupport,
+      updatedBy,
+      { skipPaymentSync: true }
+    );
+
+    if (!supportSyncRes.ok) {
+      return {
+        ok: false,
+        savedToFirestore: false,
+        requiresFirebaseAuth: supportSyncRes.requiresFirebaseAuth,
+        settings: confirmed,
+        error:
+          supportSyncRes.error ||
+          'تم حفظ إعدادات التفعيل، لكن تعذر توحيد ومزامنة معلومات البنك وCash Plus مع مستند الدعم في Firebase.',
+      };
+    }
   }
 
-  // Sync with backend API asynchronously (Master Admin only)
+  // 3. Mirror verified settings to backend Express disk storage (if master admin JWT exists)
   const masterToken = getMasterAuthToken();
   if (masterToken) {
-    fetch('/api/platform-payments/settings', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${masterToken}`,
-      },
-      body: JSON.stringify(updated),
-    }).catch(() => {});
+    try {
+      await fetch('/api/platform-payments/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${masterToken}`,
+        },
+        body: JSON.stringify({ ...confirmed, _feeMigratedV2: true }),
+      });
+    } catch (err) {
+      console.warn('[paymentStorage] Backend mirror sync notice:', err);
+    }
+  }
+
+  // 4. Persist to local cache and emit UI events ONLY after confirmed Firestore persistence
+  saveData(PAYMENT_STORAGE_KEYS.SETTINGS, { ...confirmed, _feeMigratedV2: true });
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('platform-payment-settings-updated', { detail: confirmed }));
+    window.dispatchEvent(new CustomEvent('ad-creation-fee-updated', { detail: confirmed }));
+  }
+
+  return {
+    ok: true,
+    savedToFirestore: true,
+    settings: confirmed,
+  };
+}
+
+/**
+ * Internal cache-only updater retained for backward compatibility where permanent async writes run separately.
+ */
+export function savePlatformPaymentSettings(settings: PlatformPaymentSettings): void {
+  const updated = normalizePlatformPaymentSettings({
+    ...settings,
+    activationFeeMad: Number(settings.activationFeeMad) > 0 ? Number(settings.activationFeeMad) : 180,
+    activationFeeUsd: Number(settings.activationFeeUsd) > 0 ? Number(settings.activationFeeUsd) : 18,
+    activationNoticeText: (settings.activationNoticeText || '').trim() || DEFAULT_ACTIVATION_NOTICE_TEXT,
+    lastUpdated: settings.lastUpdated || new Date().toISOString(),
+  });
+  saveData(PAYMENT_STORAGE_KEYS.SETTINGS, { ...updated, _feeMigratedV2: true });
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('platform-payment-settings-updated', { detail: updated }));
+    window.dispatchEvent(new CustomEvent('ad-creation-fee-updated', { detail: updated }));
   }
 }
 
 /**
- * Fetches platform payment settings from server and Firestore, and synchronizes with localStorage
+ * Fetches platform payment settings directly from Cloud Firestore (`getDocFromServer`) and backend,
+ * ensuring Cloud Firestore is the primary unified source of truth and stale defaults never overwrite saved edits.
  */
-export async function syncPlatformPaymentSettingsFromBackend(): Promise<PlatformPaymentSettings> {
+export async function syncPlatformPaymentSettingsFromBackend(
+  forceServer = true
+): Promise<PlatformPaymentSettings> {
   let backendSettings: any = null;
-  let firestoreSettings: any = null;
+  let firestorePayment: any = null;
+  let firestoreSupport: any = null;
 
-  // 1. Fetch from persistent backend disk
-  try {
-    const res = await fetch(`/api/platform-payments/settings?_t=${Date.now()}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.success && data.settings) {
-        backendSettings = data.settings;
-      }
-    }
-  } catch (err) {
-    console.warn('[paymentStorage] syncPlatformPaymentSettingsFromBackend backend fetch failed:', err);
+  await Promise.all([
+    fetch(`/api/platform-payments/settings?_t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.success && data.settings) {
+          backendSettings = data.settings;
+        }
+      })
+      .catch(() => {}),
+    fetchFirestorePaymentSettingsDoc(forceServer)
+      .then((docData) => {
+        firestorePayment = docData;
+      })
+      .catch(() => {}),
+    fetchFirestoreSupportSettingsDoc(forceServer)
+      .then((docData) => {
+        firestoreSupport = docData;
+      })
+      .catch(() => {}),
+  ]);
+
+  const currentLocal = getPlatformPaymentSettings();
+  const localTs = extractSettingsEpochMs(currentLocal);
+  const backendTs = extractSettingsEpochMs(backendSettings);
+  const fsPayTs = extractSettingsEpochMs(firestorePayment);
+  const fsSupTs = extractSettingsEpochMs(firestoreSupport);
+
+  // Cloud Firestore wins whenever its timestamp >= backend & local
+  let primaryRaw: any = currentLocal;
+  let chosenTs = localTs;
+
+  if (backendSettings && backendTs > chosenTs && fsPayTs === 0) {
+    primaryRaw = backendSettings;
+    chosenTs = backendTs;
+  }
+  if (firestorePayment && fsPayTs >= backendTs && fsPayTs >= chosenTs) {
+    primaryRaw = firestorePayment;
+    chosenTs = fsPayTs;
+  } else if (firestorePayment && fsPayTs > 0 && chosenTs === 0) {
+    primaryRaw = firestorePayment;
+    chosenTs = fsPayTs;
   }
 
-  // 2. Fetch from Firestore for cloud persistence
-  try {
-    const docRef = doc(db, 'platform_payment_settings', 'main');
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      firestoreSettings = snap.data();
-    }
-  } catch (fsErr) {
-    console.warn('[paymentStorage] Firestore fetch warning:', fsErr);
+  let merged = normalizePlatformPaymentSettings(primaryRaw);
+
+  // Always align central PayPal & Credit Card gateway metadata (clientId, mode, isConnected, countries) with central source
+  const centralGateway = firestoreSupport || backendSettings;
+  if (centralGateway) {
+    merged = normalizePlatformPaymentSettings({
+      ...merged,
+      creditCard: {
+        ...(centralGateway.creditCard || {}),
+        ...(fsSupTs > chosenTs ? (firestoreSupport?.creditCard || {}) : (merged.creditCard || {})),
+        paymentUrl: (fsSupTs > chosenTs ? firestoreSupport?.creditCard?.paymentUrl : merged.creditCard?.paymentUrl) || centralGateway.creditCard?.paymentUrl || '',
+        countriesMode: (merged.creditCard as any)?.countriesMode || centralGateway.creditCard?.countriesMode || 'all',
+        allowedCountries: (merged.creditCard as any)?.allowedCountries?.length
+          ? (merged.creditCard as any).allowedCountries
+          : (centralGateway.creditCard?.allowedCountries || []),
+      },
+      paypal: {
+        ...(centralGateway.paypal || {}),
+        ...(fsSupTs > chosenTs ? (firestoreSupport?.paypal || {}) : (merged.paypal || {})),
+        clientId: backendSettings?.paypal?.clientId || (merged.paypal as any)?.clientId || firestoreSupport?.paypal?.clientId || '',
+        mode: backendSettings?.paypal?.mode || (merged.paypal as any)?.mode || firestoreSupport?.paypal?.mode || 'sandbox',
+        isConnected: backendSettings?.paypal?.isConnected ?? (merged.paypal as any)?.isConnected ?? firestoreSupport?.paypal?.isConnected,
+        countriesMode: (merged.paypal as any)?.countriesMode || centralGateway.paypal?.countriesMode || 'all',
+        allowedCountries: (merged.paypal as any)?.allowedCountries?.length
+          ? (merged.paypal as any).allowedCountries
+          : (centralGateway.paypal?.allowedCountries || []),
+      },
+    });
   }
 
-  const current = getPlatformPaymentSettings();
-  const defBank = defaultPlatformPaymentSettings.bankAccount;
-
-  // Determine the most recent authoritative source between backend and Firestore
-  const backendTime = backendSettings?.lastUpdated ? new Date(backendSettings.lastUpdated).getTime() : 0;
-  const firestoreTime = firestoreSettings?.lastUpdated ? new Date(firestoreSettings.lastUpdated).getTime() : 0;
-  const primaryRemote = firestoreTime >= backendTime ? (firestoreSettings || backendSettings) : (backendSettings || firestoreSettings);
-  const secondaryRemote = firestoreTime >= backendTime ? backendSettings : firestoreSettings;
-
-  const mergedBank = {
-    ...defBank,
-    ...(current.bankAccount || {}),
-    ...(secondaryRemote?.bankAccount || {}),
-    ...(primaryRemote?.bankAccount || {}),
-  };
-
-  const merged: PlatformPaymentSettings & { _feeMigratedV2?: boolean } = {
-    ...current,
-    ...(secondaryRemote || {}),
-    ...(primaryRemote || {}),
-    _feeMigratedV2: true,
-    bankAccount: {
-      ...mergedBank,
-      enabled: mergedBank.enabled ?? defBank.enabled,
-      accountHolder: (mergedBank.accountHolder && String(mergedBank.accountHolder).trim()) || current.bankAccount.accountHolder || defBank.accountHolder,
-      bankName: (mergedBank.bankName && String(mergedBank.bankName).trim()) || current.bankAccount.bankName || defBank.bankName,
-      rib: (mergedBank.rib && String(mergedBank.rib).trim()) || current.bankAccount.rib || defBank.rib,
-      iban: (mergedBank.iban && String(mergedBank.iban).trim()) || current.bankAccount.iban || defBank.iban,
-      additionalInstructions:
-        (mergedBank.additionalInstructions && String(mergedBank.additionalInstructions).trim()) ||
-        current.bankAccount.additionalInstructions ||
-        defBank.additionalInstructions,
-    },
-    cashPlus: {
-      ...current.cashPlus,
-      ...(secondaryRemote?.cashPlus || {}),
-      ...(primaryRemote?.cashPlus || {}),
-    },
-    creditCard: {
-      ...current.creditCard,
-      ...(secondaryRemote?.creditCard || {}),
-      ...(primaryRemote?.creditCard || {}),
-    },
-    paypal: {
-      ...current.paypal,
-      ...(secondaryRemote?.paypal || {}),
-      ...(primaryRemote?.paypal || {}),
-    },
-  };
-
-  // Ensure valid positive numbers with fallback to 180 MAD and 18 USD
-  merged.activationFeeMad = Number(merged.activationFeeMad) > 0 ? Number(merged.activationFeeMad) : 180;
-  merged.activationFeeUsd = Number(merged.activationFeeUsd) > 0 ? Number(merged.activationFeeUsd) : 18;
-
-  // Reconcile activation notice text with fallback to default
-  if (!merged.activationNoticeText || !merged.activationNoticeText.trim()) {
-    merged.activationNoticeText = DEFAULT_ACTIVATION_NOTICE_TEXT;
+  // If platform_support_settings/main in Firestore was updated even more recently, apply its payment methods
+  if (firestoreSupport && fsSupTs > chosenTs) {
+    merged = normalizePlatformPaymentSettings({
+      ...merged,
+      bankAccount: {
+        ...merged.bankAccount,
+        ...(firestoreSupport.bankAccount || {}),
+      },
+      cashPlus: {
+        ...merged.cashPlus,
+        ...(firestoreSupport.cashPlus || {}),
+      },
+      creditCard: {
+        ...merged.creditCard,
+        ...(firestoreSupport.creditCard || {}),
+      },
+      paypal: {
+        ...merged.paypal,
+        ...(firestoreSupport.paypal || {}),
+      },
+      lastUpdated: firestoreSupport.lastUpdated || new Date(fsSupTs).toISOString(),
+    });
   }
 
-  saveData(PAYMENT_STORAGE_KEYS.SETTINGS, merged);
+  // Always overlay live authoritative server PayPal gateway metadata (clientId, mode, isConnected, businessEmail)
+  // because PayPal API credentials live exclusively on the server vault/env and are never stored in Firestore.
+  if (backendSettings?.paypal) {
+    const srvPp = backendSettings.paypal;
+    merged = normalizePlatformPaymentSettings({
+      ...merged,
+      paypal: {
+        ...merged.paypal,
+        clientId: srvPp.clientId || (merged.paypal as any)?.clientId,
+        mode: srvPp.mode === 'live' ? 'live' : 'sandbox',
+        isConnected: Boolean(srvPp.isConnected),
+        email: (srvPp.isConnected && srvPp.email) ? srvPp.email : (merged.paypal.email || srvPp.email),
+      },
+    });
+  }
+
+  saveData(PAYMENT_STORAGE_KEYS.SETTINGS, { ...merged, _feeMigratedV2: true });
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('platform-payment-settings-updated', { detail: merged }));
   }
@@ -294,38 +577,40 @@ export async function syncPlatformPaymentSettingsFromBackend(): Promise<Platform
 
 /**
  * Updates specifically the activation notice text displayed at the top of the payment/activation screen
- * and persists it permanently in localStorage, backend disk database, and Firestore.
+ * while strictly preserving the latest Bank Account & Cash Plus details from Firestore.
  */
 export async function updatePlatformActivationNoticeText(
   noticeText: string,
   updatedBy: string = 'المدير العام للمنصة'
 ): Promise<PlatformPaymentSettings> {
-  const current = getPlatformPaymentSettings();
+  const latest = await syncPlatformPaymentSettingsFromBackend(true).catch(() => getPlatformPaymentSettings());
   const cleanedText = (noticeText || '').trim() || DEFAULT_ACTIVATION_NOTICE_TEXT;
 
   const updated: PlatformPaymentSettings = {
-    ...current,
+    ...latest,
     activationNoticeText: cleanedText,
     lastUpdated: new Date().toISOString(),
     updatedBy,
   };
 
-  savePlatformPaymentSettings(updated);
+  const fsCheck = await verifyFirebaseAdminSession();
+  if (fsCheck.authorized) {
+    const res = await savePlatformPaymentSettingsPermanent(updated, updatedBy, { skipSupportSync: true });
+    if (res.ok) return res.settings;
+    throw new Error(res.error || 'تعذر حفظ نص التنبيه في قاعدة بيانات Firebase.');
+  }
 
-  try {
-    const masterToken = getMasterAuthToken();
-    if (masterToken) {
-      await fetch('/api/platform-payments/settings', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${masterToken}`,
-        },
-        body: JSON.stringify(updated),
-      });
-    }
-  } catch (err) {
-    console.warn('[paymentStorage] updatePlatformActivationNoticeText backend sync warning:', err);
+  savePlatformPaymentSettings(updated);
+  const masterToken = getMasterAuthToken();
+  if (masterToken) {
+    await fetch('/api/platform-payments/settings', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${masterToken}`,
+      },
+      body: JSON.stringify(updated),
+    });
   }
 
   return updated;
@@ -333,43 +618,44 @@ export async function updatePlatformActivationNoticeText(
 
 /**
  * Updates specifically the platform activation fee (MAD and optional USD) by the Super Admin
- * and persists it permanently in localStorage and the backend database.
+ * while preserving the latest Bank Account & Cash Plus details from Firestore.
  */
 export async function updatePlatformActivationFee(
   amountMad: number,
   amountUsd?: number,
   updatedBy: string = 'المدير العام للمنصة'
 ): Promise<PlatformPaymentSettings> {
-  const current = getPlatformPaymentSettings();
+  const latest = await syncPlatformPaymentSettingsFromBackend(true).catch(() => getPlatformPaymentSettings());
   const validMad = Math.max(1, Math.round(amountMad));
-  const rate = current.exchangeRate || 10;
+  const rate = latest.exchangeRate || 10;
   const validUsd = amountUsd !== undefined && amountUsd > 0 ? Math.round(amountUsd) : Math.max(1, Math.round(validMad / rate));
 
   const updated: PlatformPaymentSettings = {
-    ...current,
+    ...latest,
     activationFeeMad: validMad,
     activationFeeUsd: validUsd,
     lastUpdated: new Date().toISOString(),
     updatedBy,
   };
 
-  savePlatformPaymentSettings(updated);
+  const fsCheck = await verifyFirebaseAdminSession();
+  if (fsCheck.authorized) {
+    const res = await savePlatformPaymentSettingsPermanent(updated, updatedBy, { skipSupportSync: true });
+    if (res.ok) return res.settings;
+    throw new Error(res.error || 'تعذر حفظ مبلغ التفعيل في قاعدة بيانات Firebase.');
+  }
 
-  // Await the backend post to guarantee persistence on disk
-  try {
-    const masterToken = getMasterAuthToken();
-    if (masterToken) {
-      await fetch('/api/platform-payments/settings', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${masterToken}`,
-        },
-        body: JSON.stringify(updated),
-      });
-    }
-  } catch (err) {
-    console.warn('[paymentStorage] updatePlatformActivationFee backend sync warning:', err);
+  savePlatformPaymentSettings(updated);
+  const masterToken = getMasterAuthToken();
+  if (masterToken) {
+    await fetch('/api/platform-payments/settings', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${masterToken}`,
+      },
+      body: JSON.stringify(updated),
+    });
   }
 
   return updated;
@@ -377,33 +663,40 @@ export async function updatePlatformActivationFee(
 
 /**
  * Updates specifically the ad creation and promotion fee (MAD and optional USD) by the General Administration
- * and persists it permanently in localStorage and the backend database.
+ * while preserving the latest Bank Account & Cash Plus details from Firestore.
  */
 export async function updateAdCreationFee(
   amountMad: number,
   amountUsd?: number,
   updatedBy: string = 'المدير العام للمنصة'
 ): Promise<PlatformPaymentSettings> {
-  const current = getPlatformPaymentSettings();
+  const latest = await syncPlatformPaymentSettingsFromBackend(true).catch(() => getPlatformPaymentSettings());
   const validMad = Math.max(1, Math.round(amountMad));
-  const rate = current.exchangeRate || 9.95;
+  const rate = latest.exchangeRate || 9.95;
   const validUsd = amountUsd !== undefined && amountUsd > 0 ? Math.round(amountUsd) : Math.max(1, Math.round(validMad / rate));
 
   const updated: PlatformPaymentSettings = {
-    ...current,
+    ...latest,
     adCreationFeeMad: validMad,
     adCreationFeeUsd: validUsd,
     lastUpdated: new Date().toISOString(),
     updatedBy,
   };
 
-  savePlatformPaymentSettings(updated);
+  const fsCheck = await verifyFirebaseAdminSession();
+  if (fsCheck.authorized) {
+    const res = await savePlatformPaymentSettingsPermanent(updated, updatedBy, { skipSupportSync: true });
+    if (!res.ok) {
+      throw new Error(res.error || 'تعذر حفظ رسوم الإعلان في قاعدة بيانات Firebase.');
+    }
+  } else {
+    savePlatformPaymentSettings(updated);
+  }
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('ad-creation-fee-updated', { detail: updated }));
   }
 
-  // Await the backend post to guarantee persistence on disk
   const masterToken = getMasterAuthToken();
   if (masterToken) {
     try {
@@ -411,7 +704,7 @@ export async function updateAdCreationFee(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${masterToken}`,
+          Authorization: `Bearer ${masterToken}`,
         },
         body: JSON.stringify(updated),
       });
@@ -419,13 +712,12 @@ export async function updateAdCreationFee(
       console.warn('[paymentStorage] updateAdCreationFee backend sync warning:', err);
     }
 
-    // Also sync with ad-campaigns/settings endpoint for multi-path redundancy
     try {
       await fetch('/api/ad-campaigns/settings', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${masterToken}`,
+          Authorization: `Bearer ${masterToken}`,
         },
         body: JSON.stringify(updated),
       });
@@ -1083,6 +1375,7 @@ export interface CreatePaymentInput {
   periodEnd?: string;
   monthsCount?: number;
   adCampaignTitle?: string;
+  adCampaignRequestId?: string;
 }
 
 /**
@@ -1140,6 +1433,7 @@ export function submitTenantPayment(input: CreatePaymentInput): { success: boole
     periodEnd: input.periodEnd,
     monthsCount: input.monthsCount,
     adCampaignTitle: input.adCampaignTitle,
+    adCampaignRequestId: input.adCampaignRequestId,
     createdAt: now,
     submittedAt: now,
     transactionReference: refCode,
@@ -1297,7 +1591,7 @@ export function submitPlatformSupportPayment(input: SubmitPlatformSupportInput):
 
   const refCode = input.transactionReference || `SUP-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
   const now = new Date().toISOString();
-  const isInstant = input.paymentMethod === 'credit_card' || input.paymentMethod === 'paypal';
+  const isInstant = Boolean((input as any).verifiedByPayPal && (input as any).paypalOrderId);
 
   const virtualTicket: TenantPaymentRecord = {
     id: `sup_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
@@ -1316,7 +1610,7 @@ export function submitPlatformSupportPayment(input: SubmitPlatformSupportInput):
     createdAt: now,
     submittedAt: now,
     reviewedAt: isInstant ? now : undefined,
-    reviewedBy: isInstant ? 'النظام الإلكتروني الآمن' : undefined,
+    reviewedBy: isInstant ? 'PayPal Verified Gateway' : undefined,
     transactionReference: refCode,
     proofDocumentUrl: input.proofDocumentUrl,
     proofFileName: input.proofFileName,

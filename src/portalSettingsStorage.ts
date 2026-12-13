@@ -1,14 +1,20 @@
 import { PlatformPortalSettings, PlatformPortalThemeSettings, WatchVideosSectionColorSettings } from './types';
 import { ensurePermanentImageUrl } from './api/imageApi';
-import { db } from './firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { db, auth, getFirebaseIdTokenHeader } from './firebase';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { getMasterAuthToken } from './authSessionClient';
+import {
+  isIncomingSnapshotStale,
+  isPermanentMediaUrl,
+  parseTimestampMs,
+  recordLocalMutationTimestamp,
+  safeDeleteOldStorageFileIfReplaced,
+} from './utils/mediaPersistenceGuard';
 
 export const PORTAL_SETTINGS_STORAGE_KEY = 'smart_platform_portal_ui_settings_v1';
 export const PORTAL_SETTINGS_EVENT = 'portal-settings-changed';
 
-export const DEFAULT_DONATIONS_COVER_IMAGE =
-  'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80';
+export const DEFAULT_DONATIONS_COVER_IMAGE = '/donations-cover.jpg';
 export const DEFAULT_DONATIONS_COVER_OPACITY = 85; // 85% opacity overlay
 
 export const DEFAULT_WATCH_VIDEOS_COVER_IMAGE =
@@ -123,10 +129,10 @@ export const DEFAULT_PORTAL_SETTINGS: PlatformPortalSettings = {
     pillarsSubtitle: 'كل جمعية تنضم للمنصة تحصل تلقائياً على نسخة مستقلة كاملة من كافة وظائف قالب جمعية النور',
     pillar1Title: 'إدارة مالية شفافة بالكامل',
     pillar1Desc: 'لوحة تحكم للمصاريف والمداخيل، إيصالات الدفع، إثباتات الفواتير، ومتابعة الرصيد المالي المباشر مع عزل تام عن سائر الجمعيات.',
-    pillar2Title: 'سجلات الأعضاء والاشتراكات',
-    pillar2Desc: 'استمارة تسجيل قابلة للتخصيص، نظام اشتراكات شهرية، وبطاقات عضوية ذكية قابلة للطباعة برمز QR.',
-    pillar3Title: 'أدمن بدرجات وصلاحيات دقيقة',
-    pillar3Desc: 'صاحب الجمعية (Super Admin) يمتلك الصلاحية الكاملة لإضافة أدمن من الدرجة الثانية مع تحديد الصلاحيات لكل قسم بشكل مستقل.',
+    pillar2Title: 'إدارة المنخرطين والاشتراكات',
+    pillar2Desc: 'إدارة وتتبع المنخرطين واشتراكاتهم، مع إمكانية تسجيل المنخرطين عن بُعد',
+    pillar3Title: 'أدمن من الدرجة الثانية بصلاحيات محدودة',
+    pillar3Desc: 'يمكن للأدمن الرئيسي تعيين موظفين أو مساعدين ومنحهم صلاحيات محددة للقيام بمهام وأعمال معينة داخل الجمعية',
     pillar4Title: 'إنشاء حملات التبرع',
     pillar4Desc: 'إمكانية إنشاء وإدارة حملات التبرع لتمويل المشاريع الخيرية وجمع المساهمات الداعمة بكل سهولة وشفافية من خلال لوحة التحكم الخاصة بكل جمعية.',
     pillar5Title: 'عرض جميع الأعمال والأنشطة',
@@ -164,6 +170,23 @@ function normalizePortalTexts(texts: any): PlatformPortalSettings['texts'] {
       .replace(/\byoux\b/gi, 'SYOMAX')
       .replace(/\bsyoumax\b/gi, 'SYOMAX')
       .replace(/\bAljana\b/gi, 'SYOMAX');
+  }
+  if (typeof merged.pillar2Title === 'string' && merged.pillar2Title.trim() === 'سجلات الأعضاء والاشتراكات') {
+    merged.pillar2Title = DEFAULT_PORTAL_SETTINGS.texts.pillar2Title;
+  }
+  if (typeof merged.pillar2Desc === 'string' && merged.pillar2Desc.trim() === 'استمارة تسجيل قابلة للتخصيص') {
+    merged.pillar2Desc = DEFAULT_PORTAL_SETTINGS.texts.pillar2Desc;
+  }
+  if (typeof merged.pillar3Title === 'string' && merged.pillar3Title.trim() === 'أدمن بدرجات وصلاحيات دقيقة') {
+    merged.pillar3Title = DEFAULT_PORTAL_SETTINGS.texts.pillar3Title;
+  }
+  if (
+    typeof merged.pillar3Desc === 'string' &&
+    (merged.pillar3Desc.trim() === 'صاحب الجمعية يمتلك الصلاحية الكاملة' ||
+      merged.pillar3Desc.trim() ===
+        'يمكن للأدمن الرئيسي تعيين موظفين أو مساعدين ومنحهم صلاحيات محدودة للقيام بمهام وأعمال معينة داخل الجمعية')
+  ) {
+    merged.pillar3Desc = DEFAULT_PORTAL_SETTINGS.texts.pillar3Desc;
   }
   return merged;
 }
@@ -263,7 +286,12 @@ function reconcileSettings(base: PlatformPortalSettings, fresh: any): PlatformPo
 export function applyRealtimePortalSettings(incoming: any): void {
   if (!incoming || typeof incoming !== 'object') return;
   const current = getPortalSettings();
+  const incomingTs = incoming.lastUpdated || incoming._updatedAt || incoming.updatedAt;
+  if (isIncomingSnapshotStale('portal_settings', incomingTs, current.lastUpdated)) {
+    return;
+  }
   const next = reconcileSettings(current, incoming);
+  cachedPortalSettings = next;
   safeSetLocalStorage(PORTAL_SETTINGS_STORAGE_KEY, next);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(PORTAL_SETTINGS_EVENT, { detail: next }));
@@ -308,28 +336,37 @@ export async function fetchPortalSettings(): Promise<PlatformPortalSettings> {
     console.warn('[PortalSettingsStorage] Firestore fetch warning:', fsErr);
   }
 
-  // 3. Reconcile backend disk and Firestore
+  // 3. Reconcile backend disk and Firestore strictly by latest timestamp
   let authoritative: PlatformPortalSettings = backendSettings || getPortalSettings();
   if (!backendSettings && firestoreSettings) {
     authoritative = reconcileSettings(DEFAULT_PORTAL_SETTINGS, firestoreSettings);
-  } else if (backendSettings && firestoreSettings && firestoreSettings.lastUpdated) {
-    const fsTime = new Date(firestoreSettings.lastUpdated || firestoreSettings._updatedAt || 0).getTime();
-    const diskTime = backendSettings.lastUpdated ? new Date(backendSettings.lastUpdated).getTime() : 0;
+  } else if (backendSettings && firestoreSettings) {
+    const fsTime = parseTimestampMs(
+      firestoreSettings.lastUpdated || firestoreSettings._updatedAt || firestoreSettings.updatedAt
+    );
+    const diskTime = parseTimestampMs(backendSettings.lastUpdated);
 
     if (fsTime > diskTime) {
       authoritative = reconcileSettings(backendSettings, firestoreSettings);
       const masterToken = getMasterAuthToken();
       if (masterToken) {
+        const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
         fetch('/api/portal-settings', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${masterToken}`,
+            ...firebaseHeaders,
           },
           body: JSON.stringify({ settings: authoritative, updatedBy: authoritative.updatedBy || 'Super Admin' }),
         }).catch(console.warn);
       }
     }
+  }
+
+  const currentCached = getPortalSettings();
+  if (isIncomingSnapshotStale('portal_settings', authoritative.lastUpdated, currentCached.lastUpdated)) {
+    return currentCached;
   }
 
   cachedPortalSettings = authoritative;
@@ -346,34 +383,37 @@ export async function fetchPortalSettings(): Promise<PlatformPortalSettings> {
  * Saves settings to backend database and Firestore permanently with verified read-back
  */
 export async function savePortalSettings(settings: PlatformPortalSettings): Promise<PlatformPortalSettings> {
-  // 1. Offload all images permanently before writing to database
+  const prevSettings = getPortalSettings();
+  const prevCover = prevSettings.texts?.donationsSectionCoverImage || '';
+  const prevLogo = prevSettings.logoUrl || prevSettings.texts?.platformLogoUrl || '';
+  const prevHero = prevSettings.texts?.heroBackgroundImage || '';
+  const prevWatchCover = prevSettings.watchVideosColors?.coverImageUrl || '';
+
+  // 1. Offload all images permanently before writing to database (fail explicitly instead of saving raw data: URLs)
   let coverImage =
     settings.texts?.donationsSectionCoverImage !== undefined
       ? settings.texts.donationsSectionCoverImage
       : DEFAULT_DONATIONS_COVER_IMAGE;
   if (coverImage && coverImage.startsWith('data:image/')) {
-    try {
-      coverImage = await ensurePermanentImageUrl(coverImage, { category: 'portal_covers' });
-    } catch (e) {
-      console.warn('[PortalSettingsStorage] Cover image storage upload notice:', e);
+    coverImage = await ensurePermanentImageUrl(coverImage, { category: 'portal_covers' });
+    if (!isPermanentMediaUrl(coverImage)) {
+      throw new Error('فشل رفع صورة غلاف قسم التبرعات إلى التخزين الدائم.');
     }
   }
 
   let logoUrl = settings.logoUrl ?? settings.texts?.platformLogoUrl ?? '';
   if (logoUrl && logoUrl.startsWith('data:image/')) {
-    try {
-      logoUrl = await ensurePermanentImageUrl(logoUrl, { category: 'portal_logos' });
-    } catch (e) {
-      console.warn('[PortalSettingsStorage] Logo storage upload notice:', e);
+    logoUrl = await ensurePermanentImageUrl(logoUrl, { category: 'portal_logos' });
+    if (!isPermanentMediaUrl(logoUrl)) {
+      throw new Error('فشل رفع شعار المنصة إلى التخزين الدائم.');
     }
   }
 
   let heroBackgroundImage = settings.texts?.heroBackgroundImage || '';
   if (heroBackgroundImage && heroBackgroundImage.startsWith('data:image/')) {
-    try {
-      heroBackgroundImage = await ensurePermanentImageUrl(heroBackgroundImage, { category: 'portal_hero' });
-    } catch (e) {
-      console.warn('[PortalSettingsStorage] Hero background upload notice:', e);
+    heroBackgroundImage = await ensurePermanentImageUrl(heroBackgroundImage, { category: 'portal_hero' });
+    if (!isPermanentMediaUrl(heroBackgroundImage)) {
+      throw new Error('فشل رفع صورة خلفية الواجهة الرئيسية إلى التخزين الدائم.');
     }
   }
 
@@ -382,12 +422,11 @@ export async function savePortalSettings(settings: PlatformPortalSettings): Prom
       ? settings.watchVideosColors.coverImageUrl
       : DEFAULT_WATCH_VIDEOS_COLORS.coverImageUrl;
   if (watchVideosCoverImage && watchVideosCoverImage.startsWith('data:image/')) {
-    try {
-      watchVideosCoverImage = await ensurePermanentImageUrl(watchVideosCoverImage, {
-        category: 'portal_watch_videos_covers',
-      });
-    } catch (e) {
-      console.warn('[PortalSettingsStorage] Watch videos cover image upload notice:', e);
+    watchVideosCoverImage = await ensurePermanentImageUrl(watchVideosCoverImage, {
+      category: 'portal_watch_videos_covers',
+    });
+    if (!isPermanentMediaUrl(watchVideosCoverImage)) {
+      throw new Error('فشل رفع صورة غلاف قسم الفيديوهات إلى التخزين الدائم.');
     }
   }
 
@@ -427,12 +466,14 @@ export async function savePortalSettings(settings: PlatformPortalSettings): Prom
 
   // 2. Synchronize with backend disk database FIRST and verify HTTP success
   const masterToken = getMasterAuthToken();
+  const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
   const res = await fetch('/api/portal-settings', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
       ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+      ...firebaseHeaders,
     },
     body: JSON.stringify({ settings: payloadToSave, watchVideosColors: payloadToSave.watchVideosColors, updatedBy: 'Super Admin' }),
   });
@@ -453,20 +494,28 @@ export async function savePortalSettings(settings: PlatformPortalSettings): Prom
 
   const serverSavedSettings = reconcileSettings(DEFAULT_PORTAL_SETTINGS, data.settings);
 
-  // 3. Synchronize with Firestore database
-  try {
-    const docRef = doc(db, 'portal_settings', 'main');
-    await setDoc(
-      docRef,
-      {
-        ...serverSavedSettings,
+  // 3. Synchronize with Firestore database (adhering strictly to hardened firestore.rules isValidPortalSetting)
+  if (auth.currentUser && auth.currentUser.emailVerified) {
+    try {
+      const docRef = doc(db, 'portal_settings', 'main');
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingCreatedAt = existingSnap?.exists() ? existingSnap.data()?.createdAt : null;
+      await setDoc(docRef, {
+        id: 'main',
+        visibility: serverSavedSettings.visibility,
+        texts: serverSavedSettings.texts,
+        theme: serverSavedSettings.theme,
+        watchVideosColors: serverSavedSettings.watchVideosColors,
+        logoUrl: serverSavedSettings.logoUrl || serverSavedSettings.texts?.platformLogoUrl || '',
         lastUpdated: serverSavedSettings.lastUpdated || nowIso,
+        updatedBy: serverSavedSettings.updatedBy || 'Super Admin',
         _updatedAt: serverSavedSettings.lastUpdated || nowIso,
-      },
-      { merge: true }
-    );
-  } catch (fsErr) {
-    console.warn('[PortalSettingsStorage] Firestore write notice (relying on server database):', fsErr);
+        createdAt: existingCreatedAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (fsErr) {
+      console.warn('[PortalSettingsStorage] Firestore write notice (relying on server database):', fsErr);
+    }
   }
 
   // 4. MANDATORY VERIFICATION READ-BACK: Confirm persistence by reading back from the server
@@ -490,7 +539,12 @@ export async function savePortalSettings(settings: PlatformPortalSettings): Prom
 
   const verifiedSettings = reconcileSettings(DEFAULT_PORTAL_SETTINGS, verifyData.settings);
 
-  // 5. Update runtime cache and localStorage with verified server record
+  // 5. Update runtime cache, monotonic guard timestamps, and localStorage with verified server record
+  const verifiedTs = verifiedSettings.lastUpdated || nowIso;
+  recordLocalMutationTimestamp('portal_settings', verifiedTs);
+  if (verifiedSettings.logoUrl || verifiedSettings.texts?.platformLogoUrl) {
+    recordLocalMutationTimestamp('platform_identity', verifiedTs);
+  }
   cachedPortalSettings = verifiedSettings;
   safeSetLocalStorage(PORTAL_SETTINGS_STORAGE_KEY, verifiedSettings);
 
@@ -499,19 +553,38 @@ export async function savePortalSettings(settings: PlatformPortalSettings): Prom
     window.dispatchEvent(new CustomEvent(PORTAL_SETTINGS_EVENT, { detail: verifiedSettings }));
   }
 
+  // 6b. Safely clean up replaced old Firebase Storage files ONLY AFTER verified persistence
+  safeDeleteOldStorageFileIfReplaced(prevCover, verifiedSettings.texts?.donationsSectionCoverImage).catch(() => {});
+  safeDeleteOldStorageFileIfReplaced(prevLogo, verifiedSettings.logoUrl || verifiedSettings.texts?.platformLogoUrl).catch(() => {});
+  safeDeleteOldStorageFileIfReplaced(prevHero, verifiedSettings.texts?.heroBackgroundImage).catch(() => {});
+  safeDeleteOldStorageFileIfReplaced(prevWatchCover, verifiedSettings.watchVideosColors?.coverImageUrl).catch(() => {});
+
   // 7. Keep Platform Identity (Firestore + all mounted components) immediately in sync with the new logo
   try {
     const syncedLogo = verifiedSettings.logoUrl || verifiedSettings.texts?.platformLogoUrl || '';
     const syncTs = verifiedSettings.lastUpdated || nowIso;
-    await setDoc(
-      doc(db, 'platform_identity', 'main'),
-      {
+    if (auth.currentUser && auth.currentUser.emailVerified) {
+      const idRef = doc(db, 'platform_identity', 'main');
+      const existingIdSnap = await getDoc(idRef).catch(() => null);
+      const existingIdData = existingIdSnap?.exists() ? (existingIdSnap.data() as any) : {};
+      await setDoc(idRef, {
+        id: 'main',
+        platformName:
+          existingIdData.platformName ||
+          verifiedSettings.texts?.headerBrandName ||
+          'SYOMAX منصة العمل الجمعوي',
         platformLogo: syncedLogo,
-        updatedAt: syncTs,
+        logo: syncedLogo,
+        whatsapp: existingIdData.whatsapp || '00212718861646',
+        whatsappNumber: existingIdData.whatsapp || '00212718861646',
+        associationsWhatsapp: existingIdData.associationsWhatsapp || existingIdData.whatsapp || '00212718861646',
+        hasCustomPin: Boolean(existingIdData.hasCustomPin),
+        updatedBy: verifiedSettings.updatedBy || 'Super Admin',
         _updatedAt: syncTs,
-      },
-      { merge: true }
-    ).catch(() => {});
+        createdAt: existingIdData.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
     const identityModule = await import('./api/platformIdentityApi');
     identityModule.syncPlatformIdentityLogoLocally(syncedLogo, syncTs);
   } catch (idSyncErr) {
@@ -526,12 +599,14 @@ export async function savePortalSettings(settings: PlatformPortalSettings): Prom
  */
 export async function resetPortalSettingsToDefaults(): Promise<PlatformPortalSettings> {
   const masterToken = getMasterAuthToken();
+  const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
   const res = await fetch('/api/portal-settings/reset', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
       ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+      ...firebaseHeaders,
     },
     body: JSON.stringify({}),
   });
@@ -557,12 +632,28 @@ export async function resetPortalSettingsToDefaults(): Promise<PlatformPortalSet
     updatedBy: 'Super Admin (Reset to Defaults)',
   });
 
-  // Also reset in Firestore
-  try {
-    const docRef = doc(db, 'portal_settings', 'main');
-    await setDoc(docRef, { ...defaultClone, _updatedAt: nowIso }, { merge: true });
-  } catch (fsErr) {
-    console.warn('[PortalSettingsStorage] Firestore reset notice:', fsErr);
+  // Also reset in Firestore (adhering strictly to hardened firestore.rules)
+  if (auth.currentUser && auth.currentUser.emailVerified) {
+    try {
+      const docRef = doc(db, 'portal_settings', 'main');
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingCreatedAt = existingSnap?.exists() ? existingSnap.data()?.createdAt : null;
+      await setDoc(docRef, {
+        id: 'main',
+        visibility: defaultClone.visibility,
+        texts: defaultClone.texts,
+        theme: defaultClone.theme,
+        watchVideosColors: defaultClone.watchVideosColors,
+        logoUrl: defaultClone.logoUrl || '',
+        lastUpdated: nowIso,
+        updatedBy: defaultClone.updatedBy || 'Super Admin',
+        _updatedAt: nowIso,
+        createdAt: existingCreatedAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (fsErr) {
+      console.warn('[PortalSettingsStorage] Firestore reset notice:', fsErr);
+    }
   }
 
   cachedPortalSettings = defaultClone;
@@ -572,13 +663,8 @@ export async function resetPortalSettingsToDefaults(): Promise<PlatformPortalSet
   }
 
   try {
-    await setDoc(
-      doc(db, 'platform_identity', 'main'),
-      { platformLogo: '', updatedAt: nowIso, _updatedAt: nowIso },
-      { merge: true }
-    ).catch(() => {});
     const identityModule = await import('./api/platformIdentityApi');
-    identityModule.syncPlatformIdentityLogoLocally('', nowIso);
+    identityModule.syncPlatformIdentityLogoLocally(defaultClone.logoUrl || '', nowIso);
   } catch {}
 
   return defaultClone;

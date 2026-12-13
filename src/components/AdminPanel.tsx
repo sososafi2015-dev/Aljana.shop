@@ -34,7 +34,9 @@ import {
   LayoutDashboard,
   Sparkles,
   LogOut,
-  User
+  User,
+  Globe,
+  Info
 } from 'lucide-react';
 import { 
   AssociationSettings, 
@@ -97,13 +99,24 @@ import {
   toggleAssociationDomain,
 } from '../utils/associationDomains';
 import { SmartAmount } from './SmartAmount';
-import { resolveAssociationCurrency, getCountryDisplayName, getCurrencyFullName, getCurrencyLabel } from '../utils/currencyEngine';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import {
+  CURRENCY_DEFINITIONS,
+  getCountryDisplayName,
+  getCurrencyByCode,
+  getCurrencyForCountry,
+  getCurrencyFullName,
+  getCurrencyLabel,
+  resolveAssociationCurrency,
+} from '../utils/currencyEngine';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import {
   formatLocalizedDate,
+  getDefaultLanguageForCountry,
   getLocalizedAssociationName,
   getLocalizedText,
+  LANGUAGE_LIST,
 } from '../utils/languageEngine';
 
 interface AdminPanelProps {
@@ -260,7 +273,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onBackToMasterAdmin,
   onLogoutAdmin,
 }) => {
-  const { lang: ctxLang } = useLanguage();
+  const { lang: ctxLang, clearScopeOverride } = useLanguage();
   const lang = propLang || ctxLang;
   const t = translations[lang] as any;
 
@@ -607,6 +620,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleSettingsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const resolvedBank = resolveEffectiveBankSettings(formData, settings);
+    const selectedCurrDef = formData.currencyCode
+      ? getCurrencyByCode(formData.currencyCode)
+      : resolveAssociationCurrency(formData, formData.country || currentTenant?.country);
     const trimmedUsername =
       typeof formData.adminUsername === 'string'
         ? formData.adminUsername.trim()
@@ -614,6 +630,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const mergedSettings: AssociationSettings = {
       ...settings,
       ...formData,
+      currency: selectedCurrDef.shortAr,
+      currencyFr: selectedCurrDef.shortFr,
+      currencyEn: selectedCurrDef.code,
+      currencyCode: selectedCurrDef.code,
       adminUsername: trimmedUsername,
       ribBank: resolvedBank.ribBank,
       bankName: resolvedBank.bankName,
@@ -638,6 +658,72 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSavedSuccess(true);
       setIsDomainsDropdownOpen(false);
       setTimeout(() => setSavedSuccess(false), 3000);
+    }
+  };
+
+  const handleSaveLanguageAndCurrency = async () => {
+    const resolvedBank = resolveEffectiveBankSettings(formData, settings);
+    const effectiveCountry = formData.country || currentTenant?.country || settings.country || 'المغرب';
+    const selectedCurrDef = formData.currencyCode
+      ? getCurrencyByCode(formData.currencyCode)
+      : getCurrencyForCountry(effectiveCountry);
+    const nextLang = formData.defaultLanguage || getDefaultLanguageForCountry(effectiveCountry);
+    const mergedSettings: AssociationSettings = {
+      ...settings,
+      ...formData,
+      country: effectiveCountry,
+      defaultLanguage: nextLang,
+      isAutoLanguage: formData.isAutoLanguage ?? false,
+      currency: selectedCurrDef.shortAr,
+      currencyFr: selectedCurrDef.shortFr,
+      currencyEn: selectedCurrDef.code,
+      currencyCode: selectedCurrDef.code,
+      isAutoCurrency: formData.isAutoCurrency ?? false,
+      ribBank: resolvedBank.ribBank,
+      bankName: resolvedBank.bankName,
+      associationDomains: normalizeAssociationDomains(formData.associationDomains),
+    };
+    const ok = await onUpdateSettings(mergedSettings);
+    if (ok !== false) {
+      clearScopeOverride(activeTenantId || currentTenant?.id);
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3000);
+      addToast?.('success', tr('تم حفظ واعتماد إعدادات اللغة والعملة بشكل دائم.', nextLang));
+    }
+  };
+
+  const handleResetLanguageAndCurrencyToAuto = async () => {
+    const resolvedBank = resolveEffectiveBankSettings(formData, settings);
+    const effectiveCountry = formData.country || currentTenant?.country || settings.country || 'المغرب';
+    const autoLang = getDefaultLanguageForCountry(effectiveCountry);
+    const autoCurr = getCurrencyForCountry(effectiveCountry);
+
+    const nextFormData: AssociationSettings = {
+      ...formData,
+      country: effectiveCountry,
+      defaultLanguage: autoLang,
+      isAutoLanguage: true,
+      currency: autoCurr.shortAr,
+      currencyFr: autoCurr.shortFr,
+      currencyEn: autoCurr.code,
+      currencyCode: autoCurr.code,
+      isAutoCurrency: true,
+    };
+    setFormData(nextFormData);
+
+    const mergedSettings: AssociationSettings = {
+      ...settings,
+      ...nextFormData,
+      ribBank: resolvedBank.ribBank,
+      bankName: resolvedBank.bankName,
+      associationDomains: normalizeAssociationDomains(formData.associationDomains),
+    };
+    const ok = await onUpdateSettings(mergedSettings);
+    if (ok !== false) {
+      clearScopeOverride(activeTenantId || currentTenant?.id);
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3000);
+      addToast?.('info', tr('تمت استعادة اللغة والعملة التلقائيتين حسب بلد الجمعية بنجاح.', autoLang));
     }
   };
 
@@ -765,8 +851,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         </div>
 
-        {/* Quick Add Buttons, Return to Overview & Logout Button */}
+        {/* Quick Add Buttons, Language Switcher, Return to Overview & Logout Button */}
         <div className="flex flex-wrap items-center gap-2">
+          <LanguageSwitcher variant="dark" compact />
           {currentAdminSession?.isMasterPlatformAdmin && onBackToMasterAdmin && (
             <button
               type="button"
@@ -1761,6 +1848,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           onContributionsUpdated={onUpdateCampaignContributions || (() => {})}
           onContributionTypesUpdated={onUpdateContributionTypes || (() => {})}
           addToast={addToast || ((_, msg) => alert(msg))}
+          lang={lang}
         />
       )}
 
@@ -2216,29 +2304,196 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             </div>
 
-            {/* Automatic Country & Official Accounting Currency Display */}
-            <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                  <Coins className="w-4.5 h-4.5" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-bold text-emerald-800 block">
-                    {tr('الدولة والعملة المحاسبية الرسمية للجمعية (مربوطة تلقائيًا)', lang)}
-                  </span>
-                  <div className="text-xs sm:text-sm font-black text-slate-900 mt-0.5 flex flex-wrap items-center gap-2">
-                    <span>{getCountryDisplayName(formData.country || currentTenant?.country || 'MA', lang)}</span>
-                    <span className="text-slate-300">•</span>
-                    <span className="text-emerald-800">
-                      {getCurrencyFullName(assocCurrency, lang)} ({getCurrencyLabel(assocCurrency, lang)} / {assocCurrency.code})
+            {/* Language & Currency Settings Section (اللغة والعملة) */}
+            {(() => {
+              const effectiveCountry = formData.country || currentTenant?.country || settings.country || 'المغرب';
+              const autoRecommendedLang = getDefaultLanguageForCountry(effectiveCountry);
+              const autoRecommendedCurr = getCurrencyForCountry(effectiveCountry);
+              const autoLangMeta = LANGUAGE_LIST.find((l) => l.code === autoRecommendedLang) || LANGUAGE_LIST[0];
+              const currentSelectedLang = formData.defaultLanguage || autoRecommendedLang;
+              const currentSelectedCurr = formData.currencyCode
+                ? getCurrencyByCode(formData.currencyCode)
+                : resolveAssociationCurrency(formData, effectiveCountry);
+              const isLangAuto = formData.isAutoLanguage !== false;
+              const isCurrAuto = formData.isAutoCurrency !== false;
+
+              return (
+                <div
+                  id="admin-settings-language-currency-section"
+                  className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-emerald-50/80 via-white to-slate-50 border border-emerald-200 shadow-2xs space-y-4"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-emerald-100">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                        <Globe className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h4 className="font-black text-sm sm:text-base text-slate-900">
+                          {tr('اللغة والعملة', lang)}
+                        </h4>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          {tr('تخصيص لغة لوحة التحكم والعملة المحاسبية المعتمدة للجمعية', lang)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white text-emerald-800 border border-emerald-200 flex items-center gap-1">
+                        <Coins className="w-3.5 h-3.5" />
+                        <span>
+                          {currentSelectedCurr.code} • {getCurrencyLabel(currentSelectedCurr, lang)}
+                        </span>
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2.5 py-1 rounded-lg border ${
+                          isLangAuto && isCurrAuto
+                            ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                            : 'bg-amber-50 text-amber-900 border-amber-300'
+                        }`}
+                      >
+                        {isLangAuto && isCurrAuto
+                          ? tr('إعدادات تلقائية حسب البلد', lang)
+                          : tr('مخصصة يدوياً', lang)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Country Auto Recommendation Summary */}
+                  <div className="p-3 rounded-xl bg-white border border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+                    <div className="flex items-center gap-1.5 text-slate-700">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="font-semibold">{tr('البلد المسجل للجمعية:', lang)}</span>
+                      <strong className="text-slate-900">{getCountryDisplayName(effectiveCountry, lang)}</strong>
+                    </div>
+                    <span className="text-slate-300 hidden sm:inline">|</span>
+                    <div className="flex items-center gap-1.5 text-slate-600">
+                      <span>{tr('اللغة التلقائية للبلد:', lang)}</span>
+                      <strong className="text-emerald-800">
+                        {autoLangMeta.flag} {autoLangMeta.nativeName}
+                      </strong>
+                    </div>
+                    <span className="text-slate-300 hidden sm:inline">|</span>
+                    <div className="flex items-center gap-1.5 text-slate-600">
+                      <span>{tr('العملة التلقائية للبلد:', lang)}</span>
+                      <strong className="text-emerald-800">
+                        {getCurrencyFullName(autoRecommendedCurr, lang)} ({autoRecommendedCurr.code})
+                      </strong>
+                    </div>
+                  </div>
+
+                  {/* Language & Currency Selectors */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* Dashboard Language Selector */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="admin-settings-language-select"
+                          className="block text-xs font-bold text-slate-800"
+                        >
+                          {tr('لغة لوحة التحكم', lang)}
+                        </label>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                          {isLangAuto ? tr('تلقائي حسب البلد', lang) : tr('محدد يدوياً', lang)}
+                        </span>
+                      </div>
+                      <select
+                        id="admin-settings-language-select"
+                        value={currentSelectedLang}
+                        onChange={(e) => {
+                          const nextLang = e.target.value as Language;
+                          setFormData((prev) => ({
+                            ...prev,
+                            defaultLanguage: nextLang,
+                            isAutoLanguage: false,
+                          }));
+                        }}
+                        className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-xs sm:text-sm font-bold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 outline-hidden cursor-pointer"
+                      >
+                        {LANGUAGE_LIST.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.flag} {l.nativeName} ({lang === 'ar' ? l.labelAr : lang === 'fr' ? l.labelFr : l.labelEn})
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                        {tr('تنطبق على القوائم، الإعدادات، الإشعارات، التقارير، والنماذج داخل لوحة التحكم.', lang)}
+                      </p>
+                    </div>
+
+                    {/* Association Official Currency Selector */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="admin-settings-currency-select"
+                          className="block text-xs font-bold text-slate-800"
+                        >
+                          {tr('العملة المعتمدة للجمعية', lang)}
+                        </label>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                          {isCurrAuto ? tr('تلقائي حسب البلد', lang) : tr('محدد يدوياً', lang)}
+                        </span>
+                      </div>
+                      <select
+                        id="admin-settings-currency-select"
+                        value={currentSelectedCurr.code}
+                        onChange={(e) => {
+                          const picked = getCurrencyByCode(e.target.value);
+                          setFormData((prev) => ({
+                            ...prev,
+                            currencyCode: picked.code,
+                            currency: picked.shortAr,
+                            currencyFr: picked.shortFr,
+                            currencyEn: picked.code,
+                            isAutoCurrency: false,
+                          }));
+                        }}
+                        className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-xs sm:text-sm font-bold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 outline-hidden cursor-pointer"
+                      >
+                        {Object.values(CURRENCY_DEFINITIONS).map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {getCurrencyFullName(c, lang)} ({getCurrencyLabel(c, lang)} • {c.code})
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                        {tr('تُعتمد في التبرعات، الاشتراكات، المداخيل، المصاريف، الأرصدة، والتقارير المالية.', lang)}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Accounting Integrity Notice */}
+                  <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2.5 leading-relaxed">
+                    <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      {tr('تنبيه محاسبي: هذه العملة هي العملة الفعلية المعتمدة للمعاملات والسجلات المالية للجمعية. تغيير العملة يحدّث الرمز وطريقة العرض دون حذف أو تعديل قيم المعاملات السابقة ودون أي تحويل تلقائي لعدم وجود سعر صرف صريح.', lang)}
                     </span>
                   </div>
+
+                  {/* Quick Actions: Save Permanently & Reset to Auto */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      id="admin-settings-save-lang-curr-btn"
+                      onClick={handleSaveLanguageAndCurrency}
+                      className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-all cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{tr('حفظ اللغة والعملة', lang)}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      id="admin-settings-reset-lang-curr-btn"
+                      onClick={handleResetLanguageAndCurrencyToAuto}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs transition-all cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-slate-600" />
+                      <span>{tr('العودة إلى الإعدادات التلقائية', lang)}</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white text-emerald-800 border border-emerald-200 shrink-0">
-                {tr('المرجع المحاسبي الرسمي', lang)}
-              </span>
-            </div>
+              );
+            })()}
 
             {/* مجالات الجمعية (Multi-select with default: جميع المجالات) */}
             <div className="space-y-2" id="admin-settings-association-domains-field">

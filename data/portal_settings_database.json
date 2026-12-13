@@ -7,15 +7,15 @@
     "masterTemplateShowcase": true,
     "catalogSection": true,
     "donationsSection": true,
-    "searchFilter": true,
-    "cityFilter": true,
+    "searchFilter": false,
+    "cityFilter": false,
     "pillarsSection": true,
     "footerSection": true
   },
   "texts": {
     "announcementBadge": "الإصدار المعتمد 2026",
     "announcementText": "المنصة السحابية الموحدة لإدارة الجمعيات بنظام استقلال البيانات التام والصلاحيات المتعددة",
-    "headerBrandName": "SYOMAX منصة للعمل الجمعوي",
+    "headerBrandName": "SYOMAX منصة العمل الجمعوي",
     "headerBrandTagline": "منظومة رقمية شاملة لإدارة وتطوير العمل الجمعوي",
     "createAssociationButtonText": "إنشاء منصة احترافية للجمعية",
     "heroBadge": "نظام مستقل لكل جمعية • Multi-Tenant & Multi-User Architecture",
@@ -33,7 +33,7 @@
     "donationsSectionTitle": "تبرع وشارك في مشاريع التنمية",
     "donationsSectionDesc": "ساهم وشارك في الخير.",
     "donationsSectionCoverImage": "/api/images/img-14c1a98e525c0ae1.png",
-    "donationsSectionCoverOverlayOpacity": 60,
+    "donationsSectionCoverOverlayOpacity": 70,
     "searchPlaceholder": "ابحث عن جمعية بالاسم أو المدينة...",
     "pillarsTitle": "ماذا تحصل كل جمعية عند إنشائها؟",
     "pillarsSubtitle": "كل جمعية تنضم للمنصة تحصل تلقائياً على نسخة مستقلة كاملة",
@@ -49,28 +49,28 @@
     "pillar5Desc": "قسم مخصص لعرض وتوثيق كافة الأعمال والأنشطة الخيرية والتنموية بالصور والتفاصيل أمام الزوار والمنخرطين بطريقة منظمة واحترافية.",
     "pillar6Title": "إستفادة من تبرعات مالية",
     "pillar6Desc": "استفد من تبرعات مالية ومساهمات المنخرطين الجدد والمحسنين، واستقطب دعم القطاع الخاص والجالية المقيمة بالخارج، لبناء شراكات وتمويل مشاريعك الخيرية والتنموية وتحقيق أثر أكبر في المجتمع.",
-    "footerBrandName": "SYOMAX منصة للعمل الجمعوي - Smart Multi-Association Platform",
+    "footerBrandName": "SYOMAX منصة العمل الجمعوي - Smart Multi-Association Platform",
     "footerCopyrightText": "جميع الحقوق محفوظة © 2026",
-    "platformLogoUrl": "/api/images/img-a0a3de2d1f25a52b.png",
+    "platformLogoUrl": "/api/images/img-709989248012dbae.png",
     "heroBackgroundImage": "",
     "heroBackgroundOverlayOpacity": 85
   },
   "theme": {
+    "cardBackground": "#ffffff",
     "primaryColor": "#059669",
     "secondaryColor": "#0f172a",
-    "accentColor": "#0d9488",
+    "buttonColor": "#059669",
     "backgroundColor": "#f8fafc",
+    "accentColor": "#0d9488",
     "heroGradientStart": "#0f172a",
-    "heroGradientEnd": "#064e3b",
-    "cardBackground": "#ffffff",
-    "buttonColor": "#059669"
+    "heroGradientEnd": "#064e3b"
   },
   "watchVideosColors": {
     "titleBgColor": "#064e3b",
     "badgeBgColor": "#065f46",
     "badgeTextColor": "#a7f3d0",
     "outerSectionBgColor": "#f8fafc",
-    "cardBgColor": "#022c22",
+    "cardBgColor": "#8a4004",
     "cardSecondaryBgColor": "#064e3b",
     "cardBorderColor": "#059669",
     "coverImageUrl": "https://images.unsplash.com/photo-1551434678-e076c223a692?auto=format&fit=crop&w=1400&q=80",
@@ -85,7 +85,7 @@
     "iconColor": "#ffffff",
     "interactiveAccentColor": "#ff6b00"
   },
-  "logoUrl": "/api/images/img-a0a3de2d1f25a52b.png",
-  "lastUpdated": "2026-11-20T10:54:43.823Z",
+  "logoUrl": "/api/images/img-709989248012dbae.png",
+  "lastUpdated": "2026-12-02T11:18:40.500Z",
   "updatedBy": "Super Admin"
 }

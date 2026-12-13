@@ -135,6 +135,10 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Modèle certifié',
     en: 'Certified Model',
   },
+  'قالب أساسي لمنصة الجمعيات': {
+    fr: 'Modèle de base pour la plateforme des associations',
+    en: 'Base Template for the Associations Platform',
+  },
   'الرجوع إلى الصفحة الرئيسية للمنصة': {
     fr: 'Retour à l’accueil de la plateforme',
     en: 'Back to Main Platform Home',
@@ -319,21 +323,21 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Tableau de bord des recettes et dépenses, reçus, justificatifs et suivi du solde en temps réel avec isolation totale.',
     en: 'Income and expense dashboard, payment receipts, invoice proofs, and live balance tracking with full tenant isolation.',
   },
-  'سجلات الأعضاء والاشتراكات': {
-    fr: 'Registres des membres et cotisations',
-    en: 'Member & Subscription Records',
+  'إدارة المنخرطين والاشتراكات': {
+    fr: 'Gestion des adhérents et des cotisations',
+    en: 'Member and Subscription Management',
   },
-  'استمارة تسجيل قابلة للتخصيص، نظام اشتراكات شهرية، وبطاقات عضوية ذكية قابلة للطباعة برمز QR.': {
-    fr: 'Formulaire d’inscription personnalisable, gestion des cotisations et cartes d’adhérent imprimables avec QR code.',
-    en: 'Customizable registration forms, subscription tracking, and printable smart membership cards with QR codes.',
+  'إدارة وتتبع المنخرطين واشتراكاتهم، مع إمكانية تسجيل المنخرطين عن بُعد': {
+    fr: 'Gestion et suivi des adhérents et de leurs cotisations, avec possibilité d’inscription à distance.',
+    en: 'Manage and track members and subscriptions, with remote member registration support.',
   },
-  'أدمن بدرجات وصلاحيات دقيقة': {
-    fr: 'Administrateurs avec permissions granulaires',
-    en: 'Multi-Level Admin Permissions',
+  'أدمن من الدرجة الثانية بصلاحيات محدودة': {
+    fr: 'Administrateur de second niveau avec permissions limitées',
+    en: 'Second-level admin with limited permissions',
   },
-  'صاحب الجمعية (Super Admin) يمتلك الصلاحية الكاملة لإضافة أدمن من الدرجة الثانية مع تحديد الصلاحيات لكل قسم بشكل مستقل.': {
-    fr: 'Le responsable principal (Super Admin) dispose de tous les droits pour déléguer des accès précis par section aux sous-administrateurs.',
-    en: 'The association owner (Super Admin) has full authority to add secondary admins with granular per-section permissions.',
+  'يمكن للأدمن الرئيسي تعيين موظفين أو مساعدين ومنحهم صلاحيات محددة للقيام بمهام وأعمال معينة داخل الجمعية': {
+    fr: 'L’administrateur principal peut nommer des employés ou des assistants et leur accorder des permissions spécifiques pour effectuer certaines tâches au sein de l’association.',
+    en: 'The main admin can assign employees or assistants and grant them specific permissions to perform certain tasks within the association.',
   },
   'إنشاء حملات التبرع': {
     fr: 'Création de campagnes de dons',

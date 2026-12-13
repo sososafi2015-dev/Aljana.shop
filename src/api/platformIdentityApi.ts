@@ -1,22 +1,103 @@
 import { useState, useEffect } from 'react';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db } from '../firebase';
-import { syncPortalLogoLocally } from '../portalSettingsStorage';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  db,
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  signInWithGoogleForSuperAdmin,
+  uploadToFirebaseStorage,
+  getFirebaseIdTokenHeader,
+} from '../firebase';
+import {
+  syncPortalLogoLocally,
+  getPortalSettings,
+  savePortalSettings,
+  DEFAULT_DONATIONS_COVER_IMAGE,
+} from '../portalSettingsStorage';
 import type { PlatformIdentitySettings, MasterAdminSession } from '../types';
-import { setMasterAuthToken, getMasterAuthToken } from '../authSessionClient';
+import { setMasterAuthToken, getMasterAuthToken, clearMasterAuthToken } from '../authSessionClient';
+import {
+  beginMutationSequence,
+  isIncomingSnapshotStale,
+  isLatestMutationSequence,
+  isPermanentMediaUrl,
+  parseTimestampMs,
+  recordLocalMutationTimestamp,
+  safeDeleteOldStorageFileIfReplaced,
+  verifyMediaUrlAccessible,
+} from '../utils/mediaPersistenceGuard';
 
 export const PLATFORM_IDENTITY_STORAGE_KEY = 'smart_platform_identity_v1';
 export const PLATFORM_IDENTITY_EVENT = 'platform-identity-changed';
+export const DEFAULT_PLATFORM_LOGO_URL = '/syomax-logo.jpg';
 
 export const DEFAULT_PLATFORM_IDENTITY: PlatformIdentitySettings = {
   platformName: 'SYOMAX منصة العمل الجمعوي',
-  platformLogo: '',
+  platformLogo: DEFAULT_PLATFORM_LOGO_URL,
   whatsapp: '00212718861646',
   associationsWhatsapp: '00212718861646',
   hasCustomPin: false,
+  needsMasterPasswordSetup: false,
   updatedAt: new Date().toISOString(),
   updatedBy: 'System',
 };
+
+function toIsoTimestamp(val: any): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  if (typeof val?.toDate === 'function') {
+    try {
+      return val.toDate().toISOString();
+    } catch {}
+  }
+  if (typeof val?.seconds === 'number') {
+    return new Date(val.seconds * 1000).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+async function persistPlatformIdentityDocToFirestore(params: {
+  platformName: string;
+  platformLogo: string;
+  whatsapp: string;
+  associationsWhatsapp: string;
+  hasCustomPin: boolean;
+  updatedAtIso: string;
+  updatedBy: string;
+}): Promise<boolean> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    return false;
+  }
+  try {
+    const idRef = doc(db, 'platform_identity', 'main');
+    const existingSnap = await getDoc(idRef).catch(() => null);
+    const existingCreatedAt = existingSnap?.exists() ? existingSnap.data()?.createdAt : null;
+
+    await setDoc(idRef, {
+      id: 'main',
+      platformName: params.platformName.slice(0, 200),
+      platformLogo: (params.platformLogo || '').slice(0, 2048),
+      logo: (params.platformLogo || '').slice(0, 2048),
+      whatsapp: (params.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp || '').slice(0, 40),
+      whatsappNumber: (params.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp || '').slice(0, 40),
+      associationsWhatsapp: (
+        params.associationsWhatsapp ||
+        params.whatsapp ||
+        DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp ||
+        ''
+      ).slice(0, 40),
+      hasCustomPin: Boolean(params.hasCustomPin),
+      updatedBy: (params.updatedBy || 'Super Admin').slice(0, 160),
+      _updatedAt: params.updatedAtIso,
+      createdAt: existingCreatedAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    console.warn('[PlatformIdentityApi] Firestore platform_identity write notice:', err);
+    return false;
+  }
+}
 
 function normalizeBrandName(name?: string): string {
   if (!name) return DEFAULT_PLATFORM_IDENTITY.platformName;
@@ -115,6 +196,10 @@ export function syncPlatformIdentityLogoLocally(logoUrl: string, updatedAt?: str
 export function applyRealtimePlatformIdentity(incoming: Partial<PlatformIdentitySettings> & { _updatedAt?: string }): void {
   if (!incoming || typeof incoming !== 'object') return;
   const current = getCachedPlatformIdentity();
+  const incomingTs = incoming._updatedAt || incoming.updatedAt;
+  if (isIncomingSnapshotStale('platform_identity', incomingTs, current.updatedAt)) {
+    return;
+  }
   const next: PlatformIdentitySettings = {
     platformName: normalizeBrandName(incoming.platformName || current.platformName),
     platformLogo: incoming.platformLogo !== undefined ? (incoming.platformLogo || '') : (current.platformLogo || ''),
@@ -125,7 +210,7 @@ export function applyRealtimePlatformIdentity(incoming: Partial<PlatformIdentity
       current.associationsWhatsapp ||
       DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
     hasCustomPin: incoming.hasCustomPin !== undefined ? Boolean(incoming.hasCustomPin) : current.hasCustomPin,
-    updatedAt: incoming.updatedAt || incoming._updatedAt || current.updatedAt || new Date().toISOString(),
+    updatedAt: toIsoTimestamp(incomingTs) || current.updatedAt || new Date().toISOString(),
     updatedBy: incoming.updatedBy || current.updatedBy,
   };
   inMemoryIdentity = next;
@@ -163,14 +248,17 @@ export async function fetchPlatformIdentity(): Promise<PlatformIdentitySettings>
       if (data && data.success && data.identity) {
         backendIdentity = {
           platformName: normalizeBrandName(data.identity.platformName),
-          platformLogo: data.identity.platformLogo || '',
+          platformLogo: data.identity.platformLogo || DEFAULT_PLATFORM_LOGO_URL,
           whatsapp: data.identity.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp,
           associationsWhatsapp:
             data.identity.associationsWhatsapp ||
             data.identity.whatsapp ||
             DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
           hasCustomPin: Boolean(data.identity.hasCustomPin),
-          updatedAt: data.identity.updatedAt,
+          needsMasterPasswordSetup: Boolean(
+            data.needsMasterPasswordSetup ?? data.identity.needsMasterPasswordSetup
+          ),
+          updatedAt: toIsoTimestamp(data.identity.updatedAt),
           updatedBy: data.identity.updatedBy,
         };
       }
@@ -187,14 +275,20 @@ export async function fetchPlatformIdentity(): Promise<PlatformIdentitySettings>
       if (fsData && typeof fsData === 'object') {
         firestoreIdentity = {
           platformName: normalizeBrandName(fsData.platformName),
-          platformLogo: typeof fsData.platformLogo === 'string' ? fsData.platformLogo : '',
-          whatsapp: fsData.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp,
+          platformLogo:
+            typeof fsData.platformLogo === 'string' && fsData.platformLogo.trim()
+              ? fsData.platformLogo.trim()
+              : typeof fsData.logo === 'string' && fsData.logo.trim()
+              ? fsData.logo.trim()
+              : DEFAULT_PLATFORM_LOGO_URL,
+          whatsapp: fsData.whatsapp || fsData.whatsappNumber || DEFAULT_PLATFORM_IDENTITY.whatsapp,
           associationsWhatsapp:
             fsData.associationsWhatsapp ||
             fsData.whatsapp ||
+            fsData.whatsappNumber ||
             DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
           hasCustomPin: Boolean(fsData.hasCustomPin),
-          updatedAt: fsData.updatedAt || fsData._updatedAt,
+          updatedAt: toIsoTimestamp(fsData._updatedAt || fsData.updatedAt),
           updatedBy: fsData.updatedBy || 'Super Admin',
         };
       }
@@ -203,16 +297,18 @@ export async function fetchPlatformIdentity(): Promise<PlatformIdentitySettings>
     console.warn('[PlatformIdentityApi] Firestore fetch identity notice:', fsErr);
   }
 
-  // 3. Reconcile backend vs Cloud Firestore by timestamp (read-only on public client)
+  // 3. Reconcile backend vs Cloud Firestore strictly by monotonic timestamp (never revert newer logo to older URL)
   let fresh: PlatformIdentitySettings | null = null;
   if (backendIdentity && firestoreIdentity) {
-    const backendTs = new Date(backendIdentity.updatedAt || 0).getTime();
-    const fsTs = new Date(firestoreIdentity.updatedAt || 0).getTime();
+    const backendTs = parseTimestampMs(backendIdentity.updatedAt);
+    const fsTs = parseTimestampMs(firestoreIdentity.updatedAt);
+
     if (fsTs > backendTs) {
       fresh = {
         ...backendIdentity,
         ...firestoreIdentity,
         hasCustomPin: backendIdentity.hasCustomPin || firestoreIdentity.hasCustomPin,
+        needsMasterPasswordSetup: backendIdentity.needsMasterPasswordSetup,
       };
     } else {
       fresh = backendIdentity;
@@ -224,13 +320,20 @@ export async function fetchPlatformIdentity(): Promise<PlatformIdentitySettings>
   }
 
   if (fresh) {
+    if (!fresh.platformLogo) {
+      fresh.platformLogo = DEFAULT_PLATFORM_LOGO_URL;
+    }
     const currentCached = getCachedPlatformIdentity();
+    if (isIncomingSnapshotStale('platform_identity', fresh.updatedAt, currentCached.updatedAt)) {
+      return currentCached;
+    }
     const hasDifferences =
       currentCached.platformName !== fresh.platformName ||
       currentCached.platformLogo !== fresh.platformLogo ||
       currentCached.whatsapp !== fresh.whatsapp ||
       currentCached.associationsWhatsapp !== fresh.associationsWhatsapp ||
-      currentCached.hasCustomPin !== fresh.hasCustomPin;
+      currentCached.hasCustomPin !== fresh.hasCustomPin ||
+      currentCached.needsMasterPasswordSetup !== fresh.needsMasterPasswordSetup;
 
     inMemoryIdentity = fresh;
     safeSetLocalStorage(fresh);
@@ -319,7 +422,158 @@ export async function apiUnifiedMasterAdminLogin(password: string): Promise<Unif
 }
 
 /**
- * Resets Master PIN to platform default 9999 (Super Admin only)
+ * Verifies whether the locally stored Master/Sub-Admin JWT session is still valid on the server.
+ */
+export async function apiVerifyMasterAdminSession(): Promise<{
+  valid: boolean;
+  role?: 'super_admin' | 'secondary_admin';
+  isMaster?: boolean;
+}> {
+  const token = getMasterAuthToken();
+  const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+  if (!token && !Object.keys(firebaseHeaders).length) {
+    return { valid: false };
+  }
+  try {
+    const res = await fetch(`/api/platform-admin/verify-session?_t=${Date.now()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...firebaseHeaders,
+      },
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        clearMasterAuthToken();
+      }
+      return { valid: false };
+    }
+    const data = await res.json();
+    if (data?.valid && data?.authToken) {
+      setMasterAuthToken(data.authToken);
+    }
+    return {
+      valid: Boolean(data?.valid && data?.success),
+      role: data?.role,
+      isMaster: Boolean(data?.isMaster),
+    };
+  } catch {
+    // On transient network error keep current session rather than forcefully logging out
+    return { valid: true };
+  }
+}
+
+/**
+ * Verified Google/Firebase Auth login for the Super Admin account.
+ * Simultaneously establishes Firebase Auth (for direct Firebase Storage & Firestore writes)
+ * and a signed backend Master Super Admin JWT session.
+ */
+export async function apiFirebaseSuperAdminLogin(): Promise<UnifiedLoginResult> {
+  try {
+    const { idToken } = await signInWithGoogleForSuperAdmin();
+    const res = await fetch('/api/platform-admin/firebase-login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ idToken }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        error: data.error || 'تعذر التحقق من صلاحية المشرف العام عبر حساب Google.',
+      };
+    }
+
+    const authToken = data.authToken || data.session?.token;
+    if (authToken) {
+      setMasterAuthToken(authToken);
+    }
+
+    // Trigger silent background sync of logo & donations cover into Firebase Storage + Firestore
+    ensurePlatformAssetsInFirebaseStorage(data.session).catch(() => {});
+
+    return {
+      success: true,
+      verified: true,
+      role: 'super_admin',
+      session: data.session,
+      message: data.message,
+    };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return {
+        success: false,
+        error: 'تم إلغاء نافذة تسجيل الدخول عبر Google.',
+      };
+    }
+    if (code === 'auth/popup-blocked') {
+      return {
+        success: false,
+        error: 'قام المتصفح بحظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة والمحاولة مرة أخرى.',
+      };
+    }
+    return {
+      success: false,
+      error: err?.message || 'تعذر تسجيل الدخول عبر حساب Google المعتمد.',
+    };
+  }
+}
+
+/**
+ * One-time secure Super Admin password activation (ONLY allowed when the server has no stored hash
+ * and no MASTER_ADMIN_PASSWORD env var; permanently locked with 403 once configured).
+ */
+export async function apiBootstrapClaimSuperAdmin(
+  password: string,
+  confirmPassword: string
+): Promise<UnifiedLoginResult> {
+  try {
+    const res = await fetch('/api/platform-admin/bootstrap-claim', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        password: String(password || '').trim(),
+        confirmPassword: String(confirmPassword || '').trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        error: data.error || 'تعذر تفعيل كلمة مرور المشرف العام.',
+      };
+    }
+    const authToken = data.authToken || data.session?.token;
+    if (authToken) {
+      setMasterAuthToken(authToken);
+    }
+    await fetchPlatformIdentity();
+    return {
+      success: true,
+      verified: true,
+      role: 'super_admin',
+      session: data.session,
+      message: data.message,
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'تعذر الاتصال بالخادم لتفعيل كلمة المرور.',
+    };
+  }
+}
+
+/**
+ * Resets Master PIN to server-configured MASTER_ADMIN_PASSWORD (Super Admin only)
  */
 export async function resetPlatformSecretPin(
   session?: MasterAdminSession | null
@@ -330,15 +584,18 @@ export async function resetPlatformSecretPin(
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        ...getAdminAuthHeaders(session),
+        ...(await getAdminAuthHeadersWithFirebase(session)),
       },
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
-      return { success: false, error: data.error || 'فشل استعادة الرمز الافتراضي' };
+      return { success: false, error: data.error || 'فشل استعادة كلمة المرور المعتمدة' };
+    }
+    if (data.authToken) {
+      setMasterAuthToken(data.authToken);
     }
     await fetchPlatformIdentity();
-    return { success: true, message: data.message || 'تمت استعادة رمز الدخول الافتراضي (9999) بنجاح ✅' };
+    return { success: true, message: data.message || 'تمت استعادة كلمة المرور الرئيسية بنجاح ✅' };
   } catch (err: any) {
     return { success: false, error: err.message || 'حدث خطأ في الاتصال بالخادم' };
   }
@@ -360,8 +617,16 @@ function getAdminAuthHeaders(_session?: MasterAdminSession | null): Record<strin
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+async function getAdminAuthHeadersWithFirebase(session?: MasterAdminSession | null): Promise<Record<string, string>> {
+  const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+  return {
+    ...getAdminAuthHeaders(session),
+    ...firebaseHeaders,
+  };
+}
+
 /**
- * Updates Master PIN securely (Super Admin only)
+ * Updates Master PIN securely (Super Admin only) and refreshes active Bearer token immediately
  */
 export async function updatePlatformSecretPin(
   params: { currentPin?: string; newPin: string; confirmPin: string },
@@ -373,13 +638,16 @@ export async function updatePlatformSecretPin(
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        ...getAdminAuthHeaders(session),
+        ...(await getAdminAuthHeadersWithFirebase(session)),
       },
       body: JSON.stringify(params),
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
       return { success: false, error: data.error || 'فشل تحديث الرمز السري' };
+    }
+    if (data.authToken) {
+      setMasterAuthToken(data.authToken);
     }
     // Re-fetch to update state
     await fetchPlatformIdentity();
@@ -398,13 +666,15 @@ export async function updatePlatformLogo(
   logo: string,
   session?: MasterAdminSession | null
 ): Promise<{ success: boolean; logo?: string; message?: string; error?: string }> {
+  const mutationSeq = beginMutationSequence('platform_identity_logo');
+  const previousLogo = getCachedPlatformIdentity().platformLogo || '';
   try {
     const res = await fetch('/api/platform-identity/update-logo', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        ...getAdminAuthHeaders(session),
+        ...(await getAdminAuthHeadersWithFirebase(session)),
       },
       body: JSON.stringify({ logo }),
     });
@@ -414,6 +684,16 @@ export async function updatePlatformLogo(
     }
 
     const savedLogo = typeof data.logo === 'string' ? data.logo : logo;
+    if (savedLogo && !isPermanentMediaUrl(savedLogo)) {
+      return { success: false, error: 'تعذر تحويل الشعار إلى رابط دائم محفوظ.' };
+    }
+    if (savedLogo) {
+      const reachable = await verifyMediaUrlAccessible(savedLogo).catch(() => true);
+      if (!reachable) {
+        return { success: false, error: 'تم الرفع لكن تعذر التحقق من الوصول إلى ملف الشعار الجديد.' };
+      }
+    }
+
     const updatedAt = data.updatedAt || new Date().toISOString();
     const updatedBy = session?.fullName || session?.username || 'Super Admin';
     const current = getCachedPlatformIdentity();
@@ -425,40 +705,52 @@ export async function updatePlatformLogo(
       updatedBy,
     };
 
+    // Guard against concurrent saves overwriting a newer update
+    if (!isLatestMutationSequence('platform_identity_logo', mutationSeq)) {
+      return { success: true, logo: getCachedPlatformIdentity().platformLogo };
+    }
+
+    recordLocalMutationTimestamp('platform_identity', updatedAt);
+    recordLocalMutationTimestamp('portal_settings', updatedAt);
+
     // Double-persist authoritatively from client SDK to Cloud Firestore (`platform_identity/main` & `portal_settings/main`)
+    // adhering strictly to hardened firestore.rules (`isValidPlatformIdentity` & `isValidPortalSetting`)
     try {
-      await Promise.all([
-        setDoc(
-          doc(db, 'platform_identity', 'main'),
-          {
-            platformName: updatedIdentity.platformName,
-            platformLogo: savedLogo,
-            whatsapp: updatedIdentity.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp,
-            associationsWhatsapp:
-              updatedIdentity.associationsWhatsapp ||
-              updatedIdentity.whatsapp ||
-              DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
-            hasCustomPin: Boolean(updatedIdentity.hasCustomPin),
-            updatedAt,
-            updatedBy,
-            _updatedAt: updatedAt,
+      await persistPlatformIdentityDocToFirestore({
+        platformName: updatedIdentity.platformName,
+        platformLogo: savedLogo,
+        whatsapp: updatedIdentity.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp || '',
+        associationsWhatsapp:
+          updatedIdentity.associationsWhatsapp ||
+          updatedIdentity.whatsapp ||
+          DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp ||
+          '',
+        hasCustomPin: Boolean(updatedIdentity.hasCustomPin),
+        updatedAtIso: updatedAt,
+        updatedBy,
+      });
+
+      if (auth.currentUser && auth.currentUser.emailVerified) {
+        const portalRef = doc(db, 'portal_settings', 'main');
+        const portalSnap = await getDoc(portalRef).catch(() => null);
+        const existingPortal = portalSnap?.exists() ? (portalSnap.data() as any) : {};
+        await setDoc(portalRef, {
+          id: 'main',
+          visibility: existingPortal.visibility || getPortalSettings().visibility,
+          texts: {
+            ...(existingPortal.texts || getPortalSettings().texts),
+            platformLogoUrl: savedLogo,
           },
-          { merge: true }
-        ),
-        setDoc(
-          doc(db, 'portal_settings', 'main'),
-          {
-            logoUrl: savedLogo,
-            texts: {
-              platformLogoUrl: savedLogo,
-            },
-            lastUpdated: updatedAt,
-            updatedBy,
-            _updatedAt: updatedAt,
-          },
-          { merge: true }
-        ),
-      ]);
+          theme: existingPortal.theme || getPortalSettings().theme,
+          watchVideosColors: existingPortal.watchVideosColors || getPortalSettings().watchVideosColors,
+          logoUrl: savedLogo,
+          lastUpdated: updatedAt,
+          updatedBy,
+          _updatedAt: updatedAt,
+          createdAt: existingPortal.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     } catch (fsErr) {
       console.warn('[PlatformIdentityApi] Client Firestore mirror notice (server already persisted):', fsErr);
     }
@@ -475,6 +767,11 @@ export async function updatePlatformLogo(
 
     // Immediately sync portal settings cache & broadcast PORTAL_SETTINGS_EVENT so MainPlatformPortal updates right away
     syncPortalLogoLocally(savedLogo, updatedAt);
+
+    // Safely delete the old Firebase Storage logo ONLY AFTER the new logo is saved and verified accessible
+    if (previousLogo && savedLogo && previousLogo !== savedLogo) {
+      safeDeleteOldStorageFileIfReplaced(previousLogo, savedLogo).catch(() => {});
+    }
 
     return {
       success: true,
@@ -500,7 +797,7 @@ export async function updatePlatformName(
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        ...getAdminAuthHeaders(session),
+        ...(await getAdminAuthHeadersWithFirebase(session)),
       },
       body: JSON.stringify({ name }),
     });
@@ -534,7 +831,7 @@ export async function updatePlatformWhatsapp(
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        ...getAdminAuthHeaders(session),
+        ...(await getAdminAuthHeadersWithFirebase(session)),
       },
       body: JSON.stringify({ whatsapp }),
     });
@@ -567,7 +864,7 @@ export async function updatePlatformAssociationsWhatsapp(
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        ...getAdminAuthHeaders(session),
+        ...(await getAdminAuthHeadersWithFirebase(session)),
       },
       body: JSON.stringify({ associationsWhatsapp }),
     });
@@ -585,6 +882,109 @@ export async function updatePlatformAssociationsWhatsapp(
     console.error('[PlatformIdentityApi] updatePlatformAssociationsWhatsapp error:', err);
     return { success: false, error: err.message || 'حدث خطأ أثناء حفظ رقم واتساب الجمعيات' };
   }
+}
+
+let assetsMigrationRunning = false;
+
+/**
+ * Ensures both the Platform Logo and the Donations Section Cover Image are permanently stored
+ * in Firebase Storage (`platform/logos/...` & `platform/covers/...`) and their permanent
+ * `https://firebasestorage.googleapis.com/...` URLs are linked in Cloud Firestore.
+ * Safe and idempotent: runs automatically once the Super Admin is authenticated in Firebase Auth.
+ */
+export async function ensurePlatformAssetsInFirebaseStorage(
+  session?: MasterAdminSession | null
+): Promise<{ logoSynced: boolean; coverSynced: boolean }> {
+  if (assetsMigrationRunning) return { logoSynced: false, coverSynced: false };
+  if (
+    !auth.currentUser ||
+    !auth.currentUser.emailVerified ||
+    auth.currentUser.email?.toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return { logoSynced: false, coverSynced: false };
+  }
+
+  assetsMigrationRunning = true;
+  let logoSynced = false;
+  let coverSynced = false;
+
+  try {
+    const identity = await fetchPlatformIdentity();
+    const currentLogo = (identity.platformLogo || '').trim();
+    const isLogoInFirebaseStorage = currentLogo.startsWith('https://firebasestorage.googleapis.com/');
+
+    // ONLY migrate the exact currently configured logo; NEVER fall back to DEFAULT_PLATFORM_LOGO_URL
+    // when a custom logo exists (prevents accidental rollback to the default SYOMAX logo).
+    if (!isLogoInFirebaseStorage && currentLogo && !currentLogo.startsWith('data:')) {
+      try {
+        const resp = await fetch(currentLogo, { cache: 'no-store' });
+        if (resp.ok) {
+          const blob = await resp.blob();
+          if (blob && blob.size >= 100 && blob.type.startsWith('image/')) {
+            const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+            const versionedName = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_syomax-logo.${ext}`;
+            const cloudLogoUrl = await uploadToFirebaseStorage(blob, `platform/logos/${versionedName}`, {
+              tenantId: 'portal',
+              category: 'logos',
+              fileName: versionedName,
+              contentType: blob.type,
+              maxSizeMB: 20,
+            });
+            if (cloudLogoUrl && cloudLogoUrl.startsWith('https://firebasestorage.googleapis.com/')) {
+              await updatePlatformLogo(cloudLogoUrl, session);
+              logoSynced = true;
+            }
+          }
+        }
+      } catch {
+        // Keep existing configured logo intact — never overwrite with defaults
+      }
+    }
+
+    const portal = getPortalSettings();
+    const currentCover = (portal.texts?.donationsSectionCoverImage || '').trim();
+    const isCoverInFirebaseStorage = currentCover.startsWith('https://firebasestorage.googleapis.com/');
+
+    // ONLY migrate the exact currently configured cover; NEVER revert to DEFAULT_DONATIONS_COVER_IMAGE
+    if (!isCoverInFirebaseStorage && currentCover && !currentCover.startsWith('data:')) {
+      try {
+        const resp = await fetch(currentCover, { cache: 'no-store' });
+        if (resp.ok) {
+          const blob = await resp.blob();
+          if (blob && blob.size >= 100 && blob.type.startsWith('image/')) {
+            const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+            const versionedName = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_syomax-donations-cover.${ext}`;
+            const cloudCoverUrl = await uploadToFirebaseStorage(blob, `platform/covers/${versionedName}`, {
+              tenantId: 'portal',
+              category: 'covers',
+              fileName: versionedName,
+              contentType: blob.type,
+              maxSizeMB: 20,
+            });
+            if (cloudCoverUrl && cloudCoverUrl.startsWith('https://firebasestorage.googleapis.com/')) {
+              const latestPortal = getPortalSettings();
+              await savePortalSettings({
+                ...latestPortal,
+                texts: {
+                  ...latestPortal.texts,
+                  donationsSectionCoverImage: cloudCoverUrl,
+                },
+              });
+              coverSynced = true;
+            }
+          }
+        }
+      } catch {
+        // Keep existing configured cover intact — never overwrite with defaults
+      }
+    }
+  } catch (err) {
+    console.warn('[PlatformIdentityApi] Auto Firebase Storage sync notice:', err);
+  } finally {
+    assetsMigrationRunning = false;
+  }
+
+  return { logoSynced, coverSynced };
 }
 
 /**

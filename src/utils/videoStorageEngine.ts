@@ -11,9 +11,15 @@ import {
   isDirectBucketUploadAvailable,
   markDirectBucketRestricted,
   firebaseConfig,
+  getFirebaseIdToken,
+  getFirebaseIdTokenHeader,
+  persistBlobToFirestoreChunks,
+  sanitizeCloudMediaFileId,
+  dataUrlToBlob,
 } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { isPermanentMediaUrl, verifyMediaUrlAccessible } from './mediaPersistenceGuard';
 
 const VIDEO_SETTINGS_KEY = 'chayef_video_storage_settings_v1';
 
@@ -208,6 +214,7 @@ async function uploadSingleChunkWithRetry(
   let lastError: Error | null = null;
   const resolvedTenant = tenantId || resolveCurrentTenantId();
   const authToken = getEffectiveAuthTokenForTenant(resolvedTenant);
+  const firebaseIdToken = await getFirebaseIdToken();
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
@@ -224,6 +231,9 @@ async function uploadSingleChunkWithRetry(
         }
         if (authToken) {
           xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+        }
+        if (firebaseIdToken) {
+          xhr.setRequestHeader('x-firebase-id-token', firebaseIdToken);
         }
 
         xhr.upload.onprogress = (event) => {
@@ -344,9 +354,11 @@ export async function uploadVideoToObjectStorage(
     }
 
     try {
+      const fbHeaders = await getFirebaseIdTokenHeader();
       const thumbHeaders: Record<string, string> = {
         'Content-Type': 'application/json',
         'x-tenant-id': activeTenantId,
+        ...fbHeaders,
       };
       const thumbToken = getEffectiveAuthTokenForTenant(activeTenantId);
       if (thumbToken) {
@@ -360,9 +372,26 @@ export async function uploadVideoToObjectStorage(
           dataUrl: inspection.thumbnailDataUrl,
         }),
       });
-      if (thumbRes.ok && !thumbnailSaved) {
-        thumbnailSaved = true;
-        finalThumbnailUrl = `/api/videos/thumbnail/${videoId}`;
+      if (thumbRes.ok) {
+        const thumbJson = await thumbRes.json().catch(() => null);
+        if (!thumbnailSaved) {
+          thumbnailSaved = true;
+          finalThumbnailUrl = `/api/videos/thumbnail/${videoId}`;
+        }
+        if (!thumbJson?.cloudPersisted && auth.currentUser) {
+          try {
+            const converted = dataUrlToBlob(inspection.thumbnailDataUrl);
+            await persistBlobToFirestoreChunks(converted.blob, {
+              fileId: `${videoId}.jpg`,
+              originalName: `${videoId}_thumb.jpg`,
+              mimeType: converted.mimeType || 'image/jpeg',
+              tenantId: activeTenantId,
+              category: 'thumbnails',
+              url: `/api/videos/thumbnail/${videoId}`,
+              recordId: activityId || videoId,
+            });
+          } catch {}
+        }
       }
     } catch (e) {
       console.warn('Could not pre-upload thumbnail to server:', e);
@@ -463,28 +492,43 @@ export async function uploadVideoToObjectStorage(
       isUploadedDirectly: true,
     };
 
-    try {
-      await setDoc(doc(db, 'media_files', videoId), {
-        id: videoId,
-        fileName: file.name,
-        storagePath,
-        bucket: firebaseConfig.storageBucket,
-        contentType: file.type || 'video/mp4',
-        size: file.size,
-        url: firebaseUrl,
-        thumbnailUrl: finalThumbnailUrl,
-        tenantId: activeTenantId,
-        category: 'videos',
-        recordId: activityId || videoId,
-        uploadedAt: new Date().toISOString(),
-        uploadedBy: userInfo.email,
-        uploadedByUid: userInfo.uid,
-        activityId: activityId || null,
-        duration: inspection.duration,
-        resolution: inspection.resolutionLabel,
-      }, { merge: true });
-    } catch (dbErr) {
-      console.warn('[videoStorageEngine] Could not register in Firestore media_files:', dbErr);
+    if (auth.currentUser) {
+      try {
+        const docRef = doc(db, 'media_files', videoId);
+        const existingSnap = await getDoc(docRef).catch(() => null);
+        const existingCreatedAt = existingSnap?.exists() ? existingSnap.data()?.createdAt : null;
+        const fbRecord: Record<string, any> = {
+          id: videoId,
+          fileName: file.name.slice(0, 255),
+          originalName: file.name.slice(0, 255),
+          storagePath: storagePath.slice(0, 512),
+          bucket: firebaseConfig.storageBucket,
+          contentType: String(file.type || 'video/mp4').split(';')[0].trim().slice(0, 128),
+          size: Math.max(1, file.size),
+          url: firebaseUrl.slice(0, 2048),
+          tenantId: activeTenantId,
+          category: 'videos',
+          recordId: String(activityId || videoId).slice(0, 160),
+          isPublic: true,
+          storageBackend: 'firebase_storage',
+          uploadedAt: new Date().toISOString(),
+          uploadedBy: String(auth.currentUser.email || userInfo.email || 'user').slice(0, 254),
+          uploadedByUid: auth.currentUser.uid,
+          duration: Math.max(0, Math.min(86400, Number(inspection.duration) || 0)),
+          resolution: String(inspection.resolutionLabel || '720p HD').slice(0, 64),
+          createdAt: existingCreatedAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (finalThumbnailUrl && finalThumbnailUrl.trim()) {
+          fbRecord.thumbnailUrl = finalThumbnailUrl.trim().slice(0, 2048);
+        }
+        if (activityId && activityId.trim()) {
+          fbRecord.activityId = activityId.trim().slice(0, 160);
+        }
+        await setDoc(docRef, fbRecord);
+      } catch (dbErr) {
+        console.warn('[videoStorageEngine] Could not register in Firestore media_files:', dbErr);
+      }
     }
 
     onProgress?.({
@@ -541,9 +585,11 @@ export async function uploadVideoToObjectStorage(
     statusText: 'جارٍ تثبيت ملف الفيديو في قاعدة البيانات الدائمة...',
   });
 
+  const fbCompleteHeaders = await getFirebaseIdTokenHeader();
   const completeHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-tenant-id': activeTenantId,
+    ...fbCompleteHeaders,
   };
   const completeToken = getEffectiveAuthTokenForTenant(activeTenantId);
   if (completeToken) {
@@ -586,35 +632,45 @@ export async function uploadVideoToObjectStorage(
     resolution: serverVideo.resolution,
     storageKey: serverVideo.storageKey,
     cdnUrl: serverVideo.cdnUrl,
-    thumbnailUrl: serverVideo.thumbnailUrl || finalThumbnailUrl || inspection.thumbnailDataUrl || '',
+    thumbnailUrl:
+      (isPermanentMediaUrl(serverVideo.thumbnailUrl) ? serverVideo.thumbnailUrl : '') ||
+      (isPermanentMediaUrl(finalThumbnailUrl) ? finalThumbnailUrl : '') ||
+      '',
     processingStatus: 'ready',
     uploadedAt: serverVideo.uploadedAt,
     isUploadedDirectly: true,
   };
 
-  // Record in Firestore media_files
-  try {
-    await setDoc(doc(db, 'media_files', serverVideo.id), {
-      id: serverVideo.id,
-      fileName: serverVideo.originalName,
-      storagePath,
-      bucket: firebaseConfig.storageBucket,
-      contentType: serverVideo.mimeType,
-      size: serverVideo.fileSize,
-      url: serverVideo.cdnUrl,
-      thumbnailUrl: metadata.thumbnailUrl,
+  // Guarantee permanent Cloud Firestore binary backup (`storage_chunks` + `media_files`)
+  // if the server was unable to commit chunks directly during `/api/videos/upload-complete`.
+  const resolvedVideoFileId = sanitizeCloudMediaFileId(
+    completeJson.fileId || serverVideo.fileName || `${serverVideo.id}.mp4`
+  );
+  if (!completeJson.cloudPersisted && resolvedVideoFileId && auth.currentUser) {
+    onProgress?.({
+      phase: 'uploading',
+      percent: 98,
+      statusText: 'جارٍ حفظ نسخة دائمة من الفيديو في التخزين السحابي...',
+    });
+    await persistBlobToFirestoreChunks(file, {
+      fileId: resolvedVideoFileId,
+      originalName: serverVideo.originalName || file.name,
+      mimeType: serverVideo.mimeType || file.type || 'video/mp4',
       tenantId: activeTenantId,
       category: 'videos',
+      url: serverVideo.cdnUrl,
+      storagePath,
       recordId: activityId || serverVideo.id,
-      uploadedAt: serverVideo.uploadedAt,
-      uploadedBy: userInfo.email,
-      uploadedByUid: userInfo.uid,
-      activityId: activityId || null,
+      activityId: activityId || undefined,
+      thumbnailUrl: metadata.thumbnailUrl || undefined,
       duration: serverVideo.duration,
       resolution: serverVideo.resolution,
-    }, { merge: true });
-  } catch (e) {
-    console.warn('[videoStorageEngine] Could not register fallback in Firestore:', e);
+    });
+  }
+
+  const streamReachable = await verifyMediaUrlAccessible(metadata.cdnUrl, { isVideo: true }).catch(() => true);
+  if (!streamReachable) {
+    throw new Error('تعذر التحقق من الوصول إلى ملف الفيديو بعد رفعه. يرجى المحاولة مرة أخرى.');
   }
 
   onProgress?.({
@@ -672,8 +728,10 @@ export async function deleteVideoFromObjectStorage(videoIdOrUrl: string): Promis
 
   try {
     const activeTenantId = resolveCurrentTenantId();
+    const fbDeleteHeaders = await getFirebaseIdTokenHeader();
     const deleteHeaders: Record<string, string> = {
       'x-tenant-id': activeTenantId,
+      ...fbDeleteHeaders,
     };
     const deleteToken = getEffectiveAuthTokenForTenant(activeTenantId);
     if (deleteToken) {

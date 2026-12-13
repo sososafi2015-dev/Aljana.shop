@@ -43,12 +43,17 @@ import { cloneReferenceActivitiesForNewTenant } from './utils/referenceContentVe
 import { calculateUnifiedAssociationFinancials } from './utils/transparencyUtils';
 import { firestoreSyncService } from './services/firestoreSyncService';
 import { campaignsApi } from './api/campaignsApi';
-import { db } from './firebase';
+import { db, getFirebaseIdTokenHeader } from './firebase';
 import { doc, setDoc } from 'firebase/firestore';
 import { ensurePermanentImageUrl } from './api/imageApi';
+import {
+  extractRecordTimestampMs,
+  getLocalMutationTimestamp,
+  recordLocalMutationTimestamp,
+} from './utils/mediaPersistenceGuard';
 import { setTenantAuthToken, clearMasterAuthToken, getMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
-import { getCurrencyForCountry, resolveCountryIsoCode } from './utils/currencyEngine';
-import { getDefaultLanguageForCountry, hasArabicText } from './utils/languageEngine';
+import { getCurrencyByCode, getCurrencyForCountry, resolveAssociationCurrency, resolveCountryIsoCode } from './utils/currencyEngine';
+import { getDefaultLanguageForCountry, hasArabicText, isSupportedLanguage } from './utils/languageEngine';
 
 export const MASTER_TEMPLATE_TENANT_ID = 'tenant_nour';
 
@@ -72,6 +77,23 @@ const TENANT_STORAGE_KEYS = {
   MASTER_ADMIN_SESSION: 'chayef_master_admin_session_v2',
   DELETED_TENANT_IDS: 'chayef_deleted_tenant_ids_v1',
 };
+
+const pendingTenantRegistrations = new Map<string, Promise<string | null>>();
+
+/**
+ * Ensures any newly created association tenant registration has finished
+ * POST /api/tenants so its server-signed authToken is ready before checkout.
+ */
+export async function ensureTenantRegisteredAndAuthed(tenantId: string): Promise<string | null> {
+  if (!tenantId) return null;
+  const inFlight = pendingTenantRegistrations.get(tenantId);
+  if (inFlight) {
+    try {
+      await inFlight;
+    } catch {}
+  }
+  return getEffectiveAuthTokenForTenant(tenantId);
+}
 
 // Pre-seeded Demo Associations
 export const defaultTenants: AssociationTenant[] = [
@@ -519,6 +541,15 @@ export function getPublicPortalTenants(): AssociationTenant[] {
 
 export function saveAllTenants(tenants: AssociationTenant[]): void {
   saveData(TENANT_STORAGE_KEYS.ALL_TENANTS, tenants);
+  if (Array.isArray(tenants)) {
+    const now = Date.now();
+    for (const t of tenants) {
+      if (t?.id) {
+        const ts = extractRecordTimestampMs(t);
+        if (ts > 0) recordLocalMutationTimestamp(`tenant_meta:${t.id}`, Math.max(ts, now));
+      }
+    }
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: tenants }));
   }
@@ -528,20 +559,27 @@ export function saveAllTenants(tenants: AssociationTenant[]): void {
     if (masterTok) {
       const owners = loadData<AssociationOwner[]>(TENANT_STORAGE_KEYS.ALL_OWNERS, defaultOwners);
       const deletedTenantIds = Array.from(getDeletedTenantIds());
-      fetch('/api/tenants/sync', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${masterTok}`,
-        },
-        body: JSON.stringify({ tenants, owners, deletedTenantIds }),
-      }).catch(() => {});
+      getFirebaseIdTokenHeader()
+        .catch(() => ({}))
+        .then((fbHeaders) =>
+          fetch('/api/tenants/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${masterTok}`,
+              ...fbHeaders,
+            },
+            body: JSON.stringify({ tenants, owners, deletedTenantIds }),
+          })
+        )
+        .catch(() => {});
     }
   } catch {}
 }
 
 /**
  * Applies live Cloud Firestore tenant snapshot updates to local cache & UI without triggering write-back loops
+ * and strictly rejecting older snapshots so newly uploaded logos/banners are never reverted.
  */
 export function applyRealtimeTenants(incomingTenants: AssociationTenant[]): void {
   if (!Array.isArray(incomingTenants) || incomingTenants.length === 0) return;
@@ -561,6 +599,16 @@ export function applyRealtimeTenants(incomingTenants: AssociationTenant[]): void
     if (!prev) {
       mergedMap.set(incoming.id, incoming);
     } else {
+      const incomingTs = extractRecordTimestampMs(incoming);
+      const prevTs = Math.max(
+        extractRecordTimestampMs(prev),
+        getLocalMutationTimestamp(`tenant_meta:${incoming.id}`),
+        getLocalMutationTimestamp(`tenant:${incoming.id}:settings`)
+      );
+      if (prevTs > 0 && (incomingTs <= 0 || incomingTs + 500 < prevTs)) {
+        // Stale Firestore snapshot — keep newer local logoUrl / bannerImageUrl and fields
+        continue;
+      }
       mergedMap.set(incoming.id, {
         ...prev,
         ...incoming,
@@ -654,15 +702,30 @@ export async function syncTenantsFromBackend(force = false): Promise<Association
               if (!existing) {
                 mergedMap.set(st.id, st);
               } else {
-                mergedMap.set(st.id, {
-                  ...existing,
-                  ...st,
-                  ownerUsername: st.ownerUsername || existing.ownerUsername,
-                  status: st.status || existing.status,
-                  logoUrl: st.logoUrl !== undefined && st.logoUrl !== '' ? st.logoUrl : existing.logoUrl,
-                  bannerImageUrl: st.bannerImageUrl !== undefined && st.bannerImageUrl !== '' ? st.bannerImageUrl : existing.bannerImageUrl,
-                  legalDocument: st.legalDocument || existing.legalDocument,
-                });
+                const serverTs = extractRecordTimestampMs(st);
+                const localTs = Math.max(
+                  extractRecordTimestampMs(existing),
+                  getLocalMutationTimestamp(`tenant_meta:${st.id}`),
+                  getLocalMutationTimestamp(`tenant:${st.id}:settings`)
+                );
+                if (localTs > 0 && (serverTs <= 0 || serverTs + 500 < localTs)) {
+                  mergedMap.set(st.id, {
+                    ...st,
+                    ...existing,
+                    logoUrl: existing.logoUrl || st.logoUrl,
+                    bannerImageUrl: existing.bannerImageUrl || st.bannerImageUrl,
+                  });
+                } else {
+                  mergedMap.set(st.id, {
+                    ...existing,
+                    ...st,
+                    ownerUsername: st.ownerUsername || existing.ownerUsername,
+                    status: st.status || existing.status,
+                    logoUrl: st.logoUrl !== undefined && st.logoUrl !== '' ? st.logoUrl : existing.logoUrl,
+                    bannerImageUrl: st.bannerImageUrl !== undefined && st.bannerImageUrl !== '' ? st.bannerImageUrl : existing.bannerImageUrl,
+                    legalDocument: st.legalDocument || existing.legalDocument,
+                  });
+                }
               }
             }
 
@@ -714,11 +777,13 @@ export async function syncTenantsFromBackend(force = false): Promise<Association
 
         // If local had any tenants not yet on the server, push the merged state back to the server (Master Admin only)
         if (localHadUnsyncedTenants && masterTok) {
+          const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
           fetch('/api/tenants/sync', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'Authorization': `Bearer ${masterTok}`,
+              ...fbHeaders,
             },
             body: JSON.stringify({
               tenants: mergedTenants,
@@ -1058,14 +1123,20 @@ export function saveAllOwners(owners: AssociationOwner[]): void {
     if (masterTok) {
       const tenants = loadData<AssociationTenant[]>(TENANT_STORAGE_KEYS.ALL_TENANTS, defaultTenants);
       const deletedTenantIds = Array.from(getDeletedTenantIds());
-      fetch('/api/tenants/sync', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${masterTok}`,
-        },
-        body: JSON.stringify({ tenants, owners, deletedTenantIds }),
-      }).catch(() => {});
+      getFirebaseIdTokenHeader()
+        .catch(() => ({}))
+        .then((fbHeaders) =>
+          fetch('/api/tenants/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${masterTok}`,
+              ...fbHeaders,
+            },
+            body: JSON.stringify({ tenants, owners, deletedTenantIds }),
+          })
+        )
+        .catch(() => {});
     }
   } catch {}
 }
@@ -1161,6 +1232,8 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
     city: cleanCity,
     currency: autoCurrency.code,
     defaultLanguage: autoDefaultLanguage,
+    isAutoLanguage: true,
+    isAutoCurrency: true,
     slug: `assoc-${timestamp}`,
     logoUrl: 'https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80',
     bannerImageUrl: 'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80',
@@ -1282,6 +1355,8 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
     currencyEn: autoCurrency.code,
     currencyCode: autoCurrency.code,
     defaultLanguage: autoDefaultLanguage,
+    isAutoLanguage: true,
+    isAutoCurrency: true,
     phone: newOwner.phone,
     whatsapp: newOwner.phone,
     address: `${cleanCity}، ${cleanCountry}`,
@@ -1368,60 +1443,65 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
 
   // Sync to backend sequentially: POST /api/tenants FIRST (hashes password with scrypt and returns signed authToken),
   // then persist settings, cloned activities, and cloned polls with Authorization Bearer token.
-  try {
-    fetch('/api/tenants', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...newTenant,
-        ownerUsername: cleanUsername || undefined,
-        passwordHash,
-        passwordSalt: salt,
-        password: cleanPassword,
-        hasCustomPassword: true,
-      }),
-    })
-      .then(async (tenantRes) => {
-        const createdJson = await tenantRes.json().catch(() => null);
-        if (createdJson?.authToken) {
-          setTenantAuthToken(newTenantId, createdJson.authToken);
-        }
-        const resolvedToken = createdJson?.authToken || getEffectiveAuthTokenForTenant(newTenantId);
-        const authHeaders: Record<string, string> = {
-          'Content-Type': 'application/json',
-          'x-tenant-id': newTenantId,
-          ...(resolvedToken ? { 'Authorization': `Bearer ${resolvedToken}` } : {}),
-        };
-        saveBoardMembers(initialBoard, newTenantId, true).catch(() => {});
-        await Promise.all([
-          fetch(`/api/settings?tenantId=${encodeURIComponent(newTenantId)}`, {
-            method: 'POST',
-            headers: authHeaders,
-            body: JSON.stringify({
-              settings: freshSettings,
-              lastUpdated: new Date().toISOString(),
-            }),
-          }).catch(() => {}),
-          fetch(`/api/activities/sync?tenantId=${encodeURIComponent(newTenantId)}`, {
-            method: 'POST',
-            headers: authHeaders,
-            body: JSON.stringify({
-              activities: clonedActivities,
-              tenantId: newTenantId,
-            }),
-          }).catch(() => {}),
-          fetch(`/api/polls/sync?tenantId=${encodeURIComponent(newTenantId)}`, {
-            method: 'POST',
-            headers: authHeaders,
-            body: JSON.stringify({
-              polls: clonedPolls,
-              tenantId: newTenantId,
-            }),
-          }).catch(() => {}),
-        ]);
-      })
-      .catch(() => {});
-  } catch {}
+  const registrationPromise: Promise<string | null> = (async () => {
+    try {
+      const tenantRes = await fetch('/api/tenants', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...newTenant,
+          ownerUsername: cleanUsername || undefined,
+          passwordHash,
+          passwordSalt: salt,
+          password: cleanPassword,
+          hasCustomPassword: true,
+        }),
+      });
+      const createdJson = await tenantRes.json().catch(() => null);
+      if (createdJson?.authToken) {
+        setTenantAuthToken(newTenantId, createdJson.authToken);
+      }
+      const resolvedToken = createdJson?.authToken || getEffectiveAuthTokenForTenant(newTenantId);
+      const authHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-tenant-id': newTenantId,
+        ...(resolvedToken ? { 'Authorization': `Bearer ${resolvedToken}` } : {}),
+      };
+      saveBoardMembers(initialBoard, newTenantId, true).catch(() => {});
+      await Promise.all([
+        fetch(`/api/settings?tenantId=${encodeURIComponent(newTenantId)}`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            settings: freshSettings,
+            lastUpdated: new Date().toISOString(),
+          }),
+        }).catch(() => {}),
+        fetch(`/api/activities/sync?tenantId=${encodeURIComponent(newTenantId)}`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            activities: clonedActivities,
+            tenantId: newTenantId,
+          }),
+        }).catch(() => {}),
+        fetch(`/api/polls/sync?tenantId=${encodeURIComponent(newTenantId)}`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            polls: clonedPolls,
+            tenantId: newTenantId,
+          }),
+        }).catch(() => {}),
+      ]);
+      return resolvedToken || null;
+    } catch {
+      return getEffectiveAuthTokenForTenant(newTenantId);
+    } finally {
+      pendingTenantRegistrations.delete(newTenantId);
+    }
+  })();
+  pendingTenantRegistrations.set(newTenantId, registrationPromise);
 
   // Sync cloned activities permanently to Cloud Firestore
   try {
@@ -1863,11 +1943,28 @@ export async function updateTenantDetailsPermanent(
         (serverTenant.bankName && serverTenant.bankName.trim()) ||
         (currentSettings.bankName && currentSettings.bankName.trim()) ||
         initialSettings.bankName;
+      const resolvedCurrDef = serverTenant.currency
+        ? getCurrencyByCode(serverTenant.currency)
+        : resolveAssociationCurrency(currentSettings, serverTenant);
+      const resolvedTenantLang = isSupportedLanguage(serverTenant.defaultLanguage)
+        ? serverTenant.defaultLanguage
+        : isSupportedLanguage(currentSettings.defaultLanguage)
+          ? currentSettings.defaultLanguage
+          : getDefaultLanguageForCountry(serverTenant.country || currentSettings.country || 'المغرب');
       const updatedSettings: AssociationSettings = {
         ...currentSettings,
         name: serverTenant.name || currentSettings.name,
         nameFr: serverTenant.nameFr ?? currentSettings.nameFr,
         nameEn: serverTenant.nameEn ?? currentSettings.nameEn,
+        country: serverTenant.country || currentSettings.country,
+        city: serverTenant.city || currentSettings.city,
+        currency: resolvedCurrDef.shortAr,
+        currencyFr: resolvedCurrDef.shortFr,
+        currencyEn: resolvedCurrDef.code,
+        currencyCode: resolvedCurrDef.code,
+        defaultLanguage: resolvedTenantLang,
+        ...(serverTenant.isAutoLanguage !== undefined ? { isAutoLanguage: serverTenant.isAutoLanguage } : {}),
+        ...(serverTenant.isAutoCurrency !== undefined ? { isAutoCurrency: serverTenant.isAutoCurrency } : {}),
         tagline: serverTenant.tagline ?? currentSettings.tagline,
         description: serverTenant.description ?? currentSettings.description,
         address: serverTenant.address || (serverTenant.city && serverTenant.country ? `${serverTenant.city}، ${serverTenant.country}` : currentSettings.address),
@@ -1902,6 +1999,12 @@ export async function updateTenantDetailsPermanent(
     // 6. Firestore synchronization: update tenant document and settings document
     try {
       if (db) {
+        const fsCurrDef = serverTenant.currency
+          ? getCurrencyByCode(serverTenant.currency)
+          : getCurrencyForCountry(serverTenant.country || 'المغرب');
+        const fsLang = isSupportedLanguage(serverTenant.defaultLanguage)
+          ? serverTenant.defaultLanguage
+          : getDefaultLanguageForCountry(serverTenant.country || 'المغرب');
         await Promise.all([
           setDoc(doc(db, 'tenants', tenantId), {
             ...serverTenant,
@@ -1911,6 +2014,15 @@ export async function updateTenantDetailsPermanent(
             name: serverTenant.name,
             nameFr: serverTenant.nameFr || '',
             nameEn: serverTenant.nameEn || '',
+            country: serverTenant.country || '',
+            city: serverTenant.city || '',
+            currency: fsCurrDef.shortAr,
+            currencyFr: fsCurrDef.shortFr,
+            currencyEn: fsCurrDef.code,
+            currencyCode: fsCurrDef.code,
+            defaultLanguage: fsLang,
+            ...(serverTenant.isAutoLanguage !== undefined ? { isAutoLanguage: serverTenant.isAutoLanguage } : {}),
+            ...(serverTenant.isAutoCurrency !== undefined ? { isAutoCurrency: serverTenant.isAutoCurrency } : {}),
             tagline: serverTenant.tagline || '',
             description: serverTenant.description || '',
             address: serverTenant.address || `${serverTenant.city}، ${serverTenant.country}`,

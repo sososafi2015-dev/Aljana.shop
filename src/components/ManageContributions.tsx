@@ -48,7 +48,9 @@ import {
   UnifiedAssociationFinancials,
 } from '../utils/transparencyUtils';
 import { SmartAmount } from './SmartAmount';
-import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { resolveAssociationCurrency, getCurrencyFullName, getCurrencyLabel } from '../utils/currencyEngine';
+import { SUPPORTED_LANGUAGES } from '../utils/languageEngine';
+import { tr } from '../i18n/tr';
 
 interface ManageContributionsProps {
   contributions: MemberContribution[];
@@ -90,6 +92,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
   canDelete = false,
 }) => {
   const t = translations[lang] as any;
+  const isRtl = lang === 'ar';
   const assocCurrency = useMemo(() => resolveAssociationCurrency(settings), [settings]);
   const currLabel = getCurrencyLabel(assocCurrency, lang);
 
@@ -260,26 +263,27 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
 
     const targetMember = members.find(m => m.id === selectedMemberId);
     if (!targetMember) {
-      setFormError('يرجى اختيار المنخرط.');
+      setFormError(tr('يرجى اختيار المنخرط.', lang));
       return;
     }
 
     const numAmount = Number(formAmount);
     if (!numAmount || numAmount <= 0) {
-      setFormError(t.invalidAmountError || 'يرجى إدخال مبلغ صحيح ورقمي أكبر من 0.');
+      setFormError(t.invalidAmountError || tr('يرجى إدخال مبلغ صحيح ورقمي أكبر من 0.', lang));
       return;
     }
 
     const now = new Date();
     const effectiveStatus: ContributionStatus = formCategory === 'membership_fee' ? 'pending' : formStatus;
     const isEffectivePaid = effectiveStatus === 'completed';
+    const timeLocale = SUPPORTED_LANGUAGES[lang]?.locale || 'ar-MA';
     onAddContribution({
       memberId: targetMember.id,
       memberCode: targetMember.memberCode,
       memberName: targetMember.fullName,
       amount: numAmount,
       date: formDate || now.toISOString().slice(0, 10),
-      time: now.toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      time: now.toLocaleTimeString(timeLocale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       status: effectiveStatus,
       isPaid: isEffectivePaid,
       paymentStatus: isEffectivePaid ? 'paid' : effectiveStatus,
@@ -295,15 +299,26 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
 
   // Export CSV
   const handleExportCSV = () => {
-    const headers = ['رقم المساهمة', 'رقم العضوية', 'اسم المنخرط', `المبلغ (${currLabel})`, 'نوع المساهمة', 'طريقة الدفع', 'الحالة', 'التاريخ', 'الوقت', 'ملاحظات'];
+    const headers = [
+      tr('رقم المساهمة', lang),
+      tr('رقم العضوية', lang),
+      tr('اسم المنخرط', lang),
+      `${tr('المبلغ', lang)} (${currLabel})`,
+      tr('نوع المساهمة', lang),
+      tr('طريقة الدفع', lang),
+      tr('الحالة', lang),
+      tr('التاريخ', lang),
+      tr('الوقت', lang),
+      tr('ملاحظات', lang),
+    ];
     const rows = filteredContributions.map(c => [
       `"${c.id}"`,
       `"${c.memberCode}"`,
       `"${c.memberName.replace(/"/g, '""')}"`,
       `"${c.amount}"`,
-      `"${c.category === 'membership_fee' ? (t.catMembershipFee || 'واجب انخراط') : c.category === 'donation' ? (t.catDonation || 'تبرع ومساهمة') : (c.category === 'project_support' || (c.category as string) === 'initiative_proposal') ? (t.catProjectSupport || t.catInitiativeProposal || 'اقترح عمل مبادرة خاصة بمساهمتي') : (t.catOther || t.catCharityZakat || 'صدقة، زكاة')}"`,
-      `"${c.paymentMethod === 'bank_transfer' ? 'تحويل بنكي' : c.paymentMethod === 'cash' ? 'نقدي' : c.paymentMethod === 'check' ? 'شيك' : 'إلكتروني'}"`,
-      `"${c.status === 'completed' ? 'مكتملة وموثقة' : isUnpaidContributionStatus(c.status) ? 'لم يتم الدفع' : 'قيد المراجعة'}"`,
+      `"${c.category === 'membership_fee' ? (t.catMembershipFee || tr('واجب انخراط', lang)) : c.category === 'donation' ? (t.catDonation || tr('تبرع ومساهمة', lang)) : (c.category === 'project_support' || (c.category as string) === 'initiative_proposal') ? (t.catProjectSupport || t.catInitiativeProposal || tr('اقترح عمل مبادرة خاصة بمساهمتي', lang)) : (t.catOther || t.catCharityZakat || tr('صدقة، زكاة', lang))}"`,
+      `"${c.paymentMethod === 'bank_transfer' ? tr('تحويل بنكي', lang) : c.paymentMethod === 'cash' ? tr('نقدي', lang) : c.paymentMethod === 'check' ? tr('شيك', lang) : tr('إلكتروني', lang)}"`,
+      `"${c.status === 'completed' ? tr('مكتملة وموثقة', lang) : isUnpaidContributionStatus(c.status) ? tr('لم يتم الدفع', lang) : tr('قيد المراجعة', lang)}"`,
       `"${c.date}"`,
       `"${c.time || ''}"`,
       `"${(c.notes || '').replace(/"/g, '""')}"`,
@@ -314,7 +329,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `سجل_مساهمات_المنخرطين_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `syomax_member_contributions_${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -324,26 +339,26 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
   // Category translation helper
   const getCategoryLabel = (category: ContributionCategory) => {
     switch (category) {
-      case 'membership_fee': return t.catMembershipFee || 'واجب الانخراط السنوي';
-      case 'donation': return t.catDonation || 'تبرع ومساهمة خيرية';
+      case 'membership_fee': return t.catMembershipFee || tr('واجب الانخراط السنوي', lang);
+      case 'donation': return t.catDonation || tr('تبرع ومساهمة خيرية', lang);
       case 'project_support':
       case 'initiative_proposal' as any: 
-        return t.catProjectSupport || t.catInitiativeProposal || 'اقترح عمل مبادرة خاصة بمساهمتي';
+        return t.catProjectSupport || t.catInitiativeProposal || tr('اقترح عمل مبادرة خاصة بمساهمتي', lang);
       case 'other':
       case 'charity_zakat' as any:
       default: 
-        return t.catOther || t.catCharityZakat || 'صدقة، زكاة';
+        return t.catOther || t.catCharityZakat || tr('صدقة، زكاة', lang);
     }
   };
 
   // Payment method label helper
   const getPaymentMethodLabel = (method: PaymentMethodType) => {
     switch (method) {
-      case 'bank_transfer': return 'الحساب البنكي (تحويل)';
-      case 'cash': return 'نقدًا';
-      case 'check': return 'شيك بنكي';
-      case 'online': return t.methodOnline || 'تطبيق بنكي';
-      default: return t.methodOther || 'أخرى';
+      case 'bank_transfer': return tr('الحساب البنكي (تحويل)', lang);
+      case 'cash': return tr('نقدًا', lang);
+      case 'check': return tr('شيك بنكي', lang);
+      case 'online': return t.methodOnline || tr('تطبيق بنكي', lang);
+      default: return t.methodOther || tr('أخرى', lang);
     }
   };
 
@@ -353,34 +368,34 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 text-xs font-bold whitespace-nowrap">
             <Landmark className="w-3.5 h-3.5 text-blue-600" />
-            <span>الحساب البنكي</span>
+            <span>{tr('الحساب البنكي', lang)}</span>
           </span>
         );
       case 'cash':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold whitespace-nowrap">
             <Banknote className="w-3.5 h-3.5 text-emerald-600" />
-            <span>نقدًا</span>
+            <span>{tr('نقدًا', lang)}</span>
           </span>
         );
       case 'check':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-50 text-purple-800 border border-purple-200 text-xs font-bold whitespace-nowrap">
             <Receipt className="w-3.5 h-3.5 text-purple-600" />
-            <span>شيك بنكي</span>
+            <span>{tr('شيك بنكي', lang)}</span>
           </span>
         );
       case 'online':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-bold whitespace-nowrap">
             <CreditCard className="w-3.5 h-3.5 text-indigo-600" />
-            <span>تطبيق بنكي</span>
+            <span>{tr('تطبيق بنكي', lang)}</span>
           </span>
         );
       default:
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold whitespace-nowrap">
-            <span>{t.methodOther || 'أخرى'}</span>
+            <span>{t.methodOther || tr('أخرى', lang)}</span>
           </span>
         );
     }
@@ -483,28 +498,28 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
             </div>
             {(effectiveUnified.metrics.totalPendingAmount > 0 || effectiveUnified.metrics.totalUnpaidAmount > 0) && (
               <span className="text-[10px] text-teal-700/90 mt-1 block font-medium">
-                المدفوعة فعلياً فقط (مستبعد: {(effectiveUnified.metrics.totalPendingAmount + effectiveUnified.metrics.totalUnpaidAmount).toLocaleString()} بانتظار الدفع/غير مدفوعة)
+                {tr('المدفوعة فعلياً فقط (مستبعد:', lang)} {(effectiveUnified.metrics.totalPendingAmount + effectiveUnified.metrics.totalUnpaidAmount).toLocaleString()} {tr('بانتظار الدفع/غير مدفوعة)', lang)}
               </span>
             )}
           </div>
 
           <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
             <span className="text-xs text-slate-600 font-semibold block">
-              {t.totalContributionsCount || 'عدد العمليات المسجلة'}
+              {t.totalContributionsCount || tr('عدد العمليات المسجلة', lang)}
             </span>
             <div className="text-xl sm:text-2xl font-black text-slate-900 mt-1 font-mono">
-              {totalCount} <span className="text-xs font-normal text-slate-500">عملية</span>
+              {totalCount} <span className="text-xs font-normal text-slate-500">{tr('عملية', lang)}</span>
             </div>
           </div>
 
           <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200">
             <span className="text-xs text-emerald-800 font-semibold block">
-              حالة المساهمات
+              {tr('حالة المساهمات', lang)}
             </span>
             <div className="text-xs sm:text-sm font-bold text-slate-800 mt-2 flex flex-wrap items-center gap-2 justify-between">
-              <span className="text-emerald-700">🟢 مكتملة: {completedCount}</span>
-              {pendingCount > 0 && <span className="text-amber-700 font-bold">⏳ {t.contribStatusPending || 'قيد المراجعة'}: {pendingCount}</span>}
-              {unpaidCount > 0 && <span className="text-rose-700 font-bold">🔴 {t.contribStatusUnpaid || 'لم يتم الدفع'}: {unpaidCount}</span>}
+              <span className="text-emerald-700">🟢 {tr('مكتملة:', lang)} {completedCount}</span>
+              {pendingCount > 0 && <span className="text-amber-700 font-bold">⏳ {t.contribStatusPending || tr('قيد المراجعة', lang)}: {pendingCount}</span>}
+              {unpaidCount > 0 && <span className="text-rose-700 font-bold">🔴 {t.contribStatusUnpaid || tr('لم يتم الدفع', lang)}: {unpaidCount}</span>}
             </div>
           </div>
         </div>
@@ -517,10 +532,10 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={t.searchContributionsPlaceholder || 'بحث بالاسم، رقم العضوية...'}
-              className="w-full pl-4 pr-10 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm outline-none focus:border-emerald-500 focus:bg-white transition"
+              placeholder={t.searchContributionsPlaceholder || tr('بحث بالاسم، رقم العضوية...', lang)}
+              className="w-full ps-10 pe-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm outline-none focus:border-emerald-500 focus:bg-white transition"
             />
-            <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
           </div>
 
           {/* Status Filter */}
@@ -530,10 +545,10 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
               onChange={(e) => setStatusFilter(e.target.value as any)}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm outline-none focus:border-emerald-500 focus:bg-white transition"
             >
-              <option value="all">{t.allStatuses || 'جميع الحالات'}</option>
-              <option value="completed">{t.contribStatusCompleted || 'مكتملة وموثقة'}</option>
-              <option value="pending">{t.contribStatusPending || 'قيد المراجعة'}</option>
-              <option value="unpaid">{t.contribStatusUnpaid || 'لم يتم الدفع'}</option>
+              <option value="all">{t.allStatuses || tr('جميع الحالات', lang)}</option>
+              <option value="completed">{t.contribStatusCompleted || tr('مكتملة وموثقة', lang)}</option>
+              <option value="pending">{t.contribStatusPending || tr('قيد المراجعة', lang)}</option>
+              <option value="unpaid">{t.contribStatusUnpaid || tr('لم يتم الدفع', lang)}</option>
             </select>
           </div>
 
@@ -544,11 +559,11 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
               onChange={(e) => setCategoryFilter(e.target.value as any)}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm outline-none focus:border-emerald-500 focus:bg-white transition"
             >
-              <option value="all">جميع أنواع المساهمات</option>
-              <option value="membership_fee">{t.catMembershipFee || 'واجب الانخراط السنوي'}</option>
-              <option value="donation">{t.catDonation || 'تبرع ومساهمة خيرية'}</option>
-              <option value="project_support">{t.catProjectSupport || t.catInitiativeProposal || 'اقترح عمل مبادرة خاصة بمساهمتي'}</option>
-              <option value="other">{t.catOther || t.catCharityZakat || 'صدقة، زكاة'}</option>
+              <option value="all">{tr('جميع أنواع المساهمات', lang)}</option>
+              <option value="membership_fee">{t.catMembershipFee || tr('واجب الانخراط السنوي', lang)}</option>
+              <option value="donation">{t.catDonation || tr('تبرع ومساهمة خيرية', lang)}</option>
+              <option value="project_support">{t.catProjectSupport || t.catInitiativeProposal || tr('اقترح عمل مبادرة خاصة بمساهمتي', lang)}</option>
+              <option value="other">{t.catOther || t.catCharityZakat || tr('صدقة، زكاة', lang)}</option>
             </select>
           </div>
 
@@ -563,11 +578,11 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
               }}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm outline-none focus:border-emerald-500 focus:bg-white transition"
             >
-              <option value="date-desc">الأحدث أولاً</option>
-              <option value="date-asc">الأقدم أولاً</option>
-              <option value="amount-desc">المبلغ: من الأعلى للأقل</option>
-              <option value="amount-asc">المبلغ: من الأقل للأعلى</option>
-              <option value="member-asc">اسم المنخرط أ-ي</option>
+              <option value="date-desc">{tr('الأحدث أولاً', lang)}</option>
+              <option value="date-asc">{tr('الأقدم أولاً', lang)}</option>
+              <option value="amount-desc">{tr('المبلغ: من الأعلى للأقل', lang)}</option>
+              <option value="amount-asc">{tr('المبلغ: من الأقل للأعلى', lang)}</option>
+              <option value="member-asc">{tr('اسم المنخرط أ-ي', lang)}</option>
             </select>
           </div>
         </div>
@@ -580,22 +595,22 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
             <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
               <Coins className="w-6 h-6" />
             </div>
-            <h4 className="font-bold text-slate-700 text-sm">لا توجد مساهمات مطابقة</h4>
-            <p className="text-xs text-slate-500">جرب تعديل خيارات البحث أو تصفية الحالة.</p>
+            <h4 className="font-bold text-slate-700 text-sm">{tr('لا توجد مساهمات مطابقة', lang)}</h4>
+            <p className="text-xs text-slate-500">{tr('جرب تعديل خيارات البحث أو تصفية الحالة.', lang)}</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-right border-collapse">
+            <table className={`w-full ${isRtl ? 'text-right' : 'text-left'} border-collapse`}>
               <thead>
                 <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-600 text-xs font-bold">
-                  <th className="py-3.5 px-4">المنخرط / المتبرع</th>
-                  <th className="py-3.5 px-4">المبلغ</th>
-                  <th className="py-3.5 px-4">نوع المساهمة</th>
-                  <th className="py-3.5 px-4">طريقة الدفع</th>
-                  <th className="py-3.5 px-4">إثبات الدفع</th>
-                  <th className="py-3.5 px-4">التاريخ والوقت</th>
-                  <th className="py-3.5 px-4">الحالة</th>
-                  <th className="py-3.5 px-4 text-center">إجراءات</th>
+                  <th className="py-3.5 px-4">{tr('المنخرط / المتبرع', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('المبلغ', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('نوع المساهمة', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('طريقة الدفع', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('إثبات الدفع', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('التاريخ والوقت', lang)}</th>
+                  <th className="py-3.5 px-4">{tr('الحالة', lang)}</th>
+                  <th className="py-3.5 px-4 text-center">{tr('إجراءات', lang)}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
@@ -615,7 +630,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                               <span className="text-[11px] text-emerald-700 font-mono font-semibold">{item.memberCode}</span>
                               {item.campaignTitle && (
                                 <span className="text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded-md font-medium">
-                                  حملة: {item.campaignTitle}
+                                  {tr('حملة:', lang)} {item.campaignTitle}
                                 </span>
                               )}
                             </div>
@@ -674,13 +689,13 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                             type="button"
                             onClick={() => setPreviewProofContrib(item)}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition cursor-pointer"
-                            title="عرض ومراجعة صورة إثبات التحويل البنكي"
+                            title={tr('عرض ومراجعة صورة إثبات التحويل البنكي', lang)}
                           >
                             <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>عرض إثبات الدفع</span>
+                            <span>{tr('عرض إثبات الدفع', lang)}</span>
                           </button>
                         ) : (
-                          <span className="text-slate-400 text-[11px]">غير مرفق</span>
+                          <span className="text-slate-400 text-[11px]">{tr('غير مرفق', lang)}</span>
                         )}
                       </td>
 
@@ -703,7 +718,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                               type="button"
                               onClick={() => setPreviewProofContrib(item)}
                               className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
-                              title="معاينة إثبات الدفع"
+                              title={tr('معاينة إثبات الدفع', lang)}
                             >
                               <Eye className="w-4 h-4" />
                             </button>
@@ -711,7 +726,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                           <button
                             onClick={() => onPrintReceipt(item)}
                             className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
-                            title="عرض وطباعة الوصل"
+                            title={tr('عرض وطباعة الوصل', lang)}
                           >
                             <Printer className="w-4 h-4" />
                           </button>
@@ -722,7 +737,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                                 setContributionToDelete(item);
                               }}
                               className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                              title="حذف من السجل"
+                              title={tr('حذف من السجل', lang)}
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -751,7 +766,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2 text-slate-900 font-black text-lg">
                   <Coins className="w-5 h-5 text-emerald-600" />
-                  <span>تسجيل مساهمة جديدة للمنخرط</span>
+                  <span>{tr('تسجيل مساهمة جديدة للمنخرط', lang)}</span>
                 </div>
                 <button
                   onClick={() => setIsAddModalOpen(false)}
@@ -772,7 +787,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                 {/* Select Member */}
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-slate-700">
-                    المنخرط المعني <span className="text-rose-500">*</span>
+                    {tr('المنخرط المعني', lang)} <span className="text-rose-500">*</span>
                   </label>
                   <select
                     value={selectedMemberId}
@@ -782,7 +797,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                   >
                     {members.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.fullName} ({m.memberCode}) - الهاتف: {m.phone}
+                        {m.fullName} ({m.memberCode}) - {m.phone}
                       </option>
                     ))}
                   </select>
@@ -791,7 +806,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                 {/* Amount */}
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-slate-700">
-                    المبلغ ({assocCurrency.nameAr}) <span className="text-rose-500">*</span>
+                    {tr('المبلغ', lang)} ({getCurrencyFullName(assocCurrency, lang)}) <span className="text-rose-500">*</span>
                   </label>
                   <div className="relative">
                     <input
@@ -801,10 +816,10 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                       step="any"
                       value={formAmount}
                       onChange={(e) => setFormAmount(e.target.value === '' ? '' : Number(e.target.value))}
-                      className="w-full pl-14 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500 font-mono font-bold bg-slate-50 focus:bg-white text-slate-900"
+                      className="w-full pe-14 ps-4 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500 font-mono font-bold bg-slate-50 focus:bg-white text-slate-900"
                       placeholder="1000"
                     />
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500">
+                    <span className="absolute end-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500">
                       {currLabel}
                     </span>
                   </div>
@@ -819,33 +834,33 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <label className="block text-xs font-bold text-slate-700">
-                      نوع المساهمة
+                      {tr('نوع المساهمة', lang)}
                     </label>
                     <select
                       value={formCategory}
                       onChange={(e) => setFormCategory(e.target.value as any)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs outline-none focus:border-emerald-500 bg-slate-50 text-slate-900"
                     >
-                      <option value="membership_fee">{t.catMembershipFee || 'واجب الانخراط السنوي'}</option>
-                      <option value="donation">{t.catDonation || 'تبرع ومساهمة خيرية'}</option>
-                      <option value="project_support">{t.catProjectSupport || t.catInitiativeProposal || 'اقترح عمل مبادرة خاصة بمساهمتي'}</option>
-                      <option value="other">{t.catOther || t.catCharityZakat || 'صدقة، زكاة'}</option>
+                      <option value="membership_fee">{t.catMembershipFee || tr('واجب الانخراط السنوي', lang)}</option>
+                      <option value="donation">{t.catDonation || tr('تبرع ومساهمة خيرية', lang)}</option>
+                      <option value="project_support">{t.catProjectSupport || t.catInitiativeProposal || tr('اقترح عمل مبادرة خاصة بمساهمتي', lang)}</option>
+                      <option value="other">{t.catOther || t.catCharityZakat || tr('صدقة، زكاة', lang)}</option>
                     </select>
                   </div>
 
                   <div className="space-y-1.5">
                     <label className="block text-xs font-bold text-slate-700">
-                      طريقة الدفع
+                      {tr('طريقة الدفع', lang)}
                     </label>
                     <select
                       value={formPaymentMethod}
                       onChange={(e) => setFormPaymentMethod(e.target.value as any)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs outline-none focus:border-emerald-500 bg-slate-50 text-slate-900"
                     >
-                      <option value="bank_transfer">{t.methodBankTransfer || 'تحويل بنكي (RIB)'}</option>
-                      <option value="cash">{t.methodCash || 'دفع نقدي مباشر'}</option>
-                      <option value="check">{t.methodCheck || 'شيك بنكي'}</option>
-                      <option value="online">{t.methodOnline || 'تطبيق بنكي'}</option>
+                      <option value="bank_transfer">{t.methodBankTransfer || tr('تحويل بنكي (RIB)', lang)}</option>
+                      <option value="cash">{t.methodCash || tr('دفع نقدي مباشر', lang)}</option>
+                      <option value="check">{t.methodCheck || tr('شيك بنكي', lang)}</option>
+                      <option value="online">{t.methodOnline || tr('تطبيق بنكي', lang)}</option>
                     </select>
                   </div>
                 </div>
@@ -854,7 +869,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <label className="block text-xs font-bold text-slate-700">
-                      التاريخ
+                      {tr('التاريخ', lang)}
                     </label>
                     <input
                       type="date"
@@ -866,12 +881,12 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
 
                   <div className="space-y-1.5">
                     <label className="block text-xs font-bold text-slate-700">
-                      الحالة الأولية
+                      {tr('الحالة الأولية', lang)}
                     </label>
                     {formCategory === 'membership_fee' ? (
                       <div className="p-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-bold flex items-center gap-2">
                         <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
-                        <span>قيد المراجعة (تلقائياً لجميع واجبات الانخراط)</span>
+                        <span>{tr('قيد المراجعة (تلقائياً لجميع واجبات الانخراط)', lang)}</span>
                       </div>
                     ) : (
                       <select
@@ -879,9 +894,9 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                         onChange={(e) => setFormStatus(e.target.value as any)}
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs outline-none focus:border-emerald-500 bg-slate-50 text-slate-900"
                       >
-                        <option value="pending">{t.contribStatusPending || 'قيد المراجعة'}</option>
-                        <option value="completed">{t.contribStatusCompleted || 'مكتملة وموثقة'}</option>
-                        <option value="unpaid">{t.contribStatusUnpaid || 'لم يتم الدفع'}</option>
+                        <option value="pending">{t.contribStatusPending || tr('قيد المراجعة', lang)}</option>
+                        <option value="completed">{t.contribStatusCompleted || tr('مكتملة وموثقة', lang)}</option>
+                        <option value="unpaid">{t.contribStatusUnpaid || tr('لم يتم الدفع', lang)}</option>
                       </select>
                     )}
                   </div>
@@ -890,13 +905,13 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                 {/* Notes */}
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-slate-700">
-                    ملاحظات أو بيان (اختياري)
+                    {tr('ملاحظات أو بيان (اختياري)', lang)}
                   </label>
                   <input
                     type="text"
                     value={formNotes}
                     onChange={(e) => setFormNotes(e.target.value)}
-                    placeholder="بيان إضافي للعملية..."
+                    placeholder={tr('بيان إضافي للعملية...', lang)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs outline-none focus:border-emerald-500 bg-slate-50 text-slate-900"
                   />
                 </div>
@@ -908,14 +923,14 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                     onClick={() => setIsAddModalOpen(false)}
                     className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50 transition"
                   >
-                    إلغاء
+                    {tr('إلغاء', lang)}
                   </button>
                   <button
                     type="submit"
                     className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-2 shadow-sm transition"
                   >
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>حفظ وتوثيق المساهمة</span>
+                    <span>{tr('حفظ وتوثيق المساهمة', lang)}</span>
                   </button>
                 </div>
               </form>
@@ -939,13 +954,13 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                   <Trash2 className="w-5 h-5" />
                 </div>
                 <div>
-                  <h4 className="font-bold text-slate-900 text-base">تأكيد حذف المساهمة</h4>
-                  <p className="text-xs text-slate-500">حذف هذه العملية من سجل مساهمات الجمعية</p>
+                  <h4 className="font-bold text-slate-900 text-base">{tr('تأكيد حذف المساهمة', lang)}</h4>
+                  <p className="text-xs text-slate-500">{tr('حذف هذه العملية من سجل مساهمات الجمعية', lang)}</p>
                 </div>
               </div>
 
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                هل أنت متأكد من حذف مساهمة المنخرط <strong className="text-slate-900">{contributionToDelete.memberName}</strong> بقيمة <strong className="text-emerald-700 font-mono">{contributionToDelete.amount.toLocaleString()} {currLabel}</strong> المسجلة بتاريخ {contributionToDelete.date}؟
+                {tr('هل أنت متأكد من حذف مساهمة المنخرط', lang)} <strong className="text-slate-900">{contributionToDelete.memberName}</strong> ({contributionToDelete.amount.toLocaleString()} {currLabel}) — {contributionToDelete.date}؟
               </p>
 
               <div className="flex items-center justify-end gap-3 pt-2">
@@ -953,7 +968,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                   onClick={() => setContributionToDelete(null)}
                   className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50 transition"
                 >
-                  إلغاء
+                  {tr('إلغاء', lang)}
                 </button>
                 <button
                   onClick={() => {
@@ -963,7 +978,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                   className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition flex items-center gap-1.5"
                 >
                   <Trash2 className="w-4 h-4" />
-                  <span>تأكيد الحذف</span>
+                  <span>{tr('تأكيد الحذف', lang)}</span>
                 </button>
               </div>
             </motion.div>
@@ -992,10 +1007,10 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                   </div>
                   <div>
                     <h4 className="font-bold text-white text-sm sm:text-base">
-                      مراجعة صورة إثبات الدفع (التحويل البنكي)
+                      {tr('مراجعة صورة إثبات الدفع (التحويل البنكي)', lang)}
                     </h4>
                     <p className="text-xs text-emerald-100 mt-0.5">
-                      المتبرع: {previewProofContrib.memberName} — المبلغ:{' '}
+                      {tr('المتبرع:', lang)} {previewProofContrib.memberName} — {tr('المبلغ:', lang)}{' '}
                       <SmartAmount
                         amount={previewProofContrib.amount}
                         baseCurrencyCode={assocCurrency.code}
@@ -1018,7 +1033,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
               <div className="p-4 sm:p-6 bg-slate-950 overflow-y-auto flex-1 flex items-center justify-center">
                 <img
                   src={previewProofContrib.proofImageUrl || previewProofContrib.receiptUrl}
-                  alt="صورة إثبات الدفع"
+                  alt={tr('صورة إثبات الدفع', lang)}
                   className="max-h-[60vh] w-auto object-contain rounded-2xl border border-slate-800 shadow-lg mx-auto"
                 />
               </div>
@@ -1027,11 +1042,11 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-slate-600">
                   {previewProofContrib.campaignTitle && (
                     <span>
-                      الحملة: <strong className="text-slate-900">{previewProofContrib.campaignTitle}</strong> •
+                      {tr('الحملة:', lang)} <strong className="text-slate-900">{previewProofContrib.campaignTitle}</strong> •
                     </span>
                   )}
                   <span>
-                    التاريخ: <strong className="font-mono text-slate-900">{previewProofContrib.date}</strong>
+                    {tr('التاريخ:', lang)} <strong className="font-mono text-slate-900">{previewProofContrib.date}</strong>
                   </span>
                 </div>
                 <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
@@ -1043,14 +1058,14 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                     className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold transition flex items-center gap-1.5"
                   >
                     <Download className="w-4 h-4" />
-                    <span>تحميل الصورة</span>
+                    <span>{tr('تحميل الصورة', lang)}</span>
                   </a>
                   <button
                     type="button"
                     onClick={() => setPreviewProofContrib(null)}
                     className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition cursor-pointer"
                   >
-                    إغلاق
+                    {tr('إغلاق', lang)}
                   </button>
                 </div>
               </div>

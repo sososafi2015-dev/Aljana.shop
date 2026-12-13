@@ -88,6 +88,11 @@ export const AssociationTopBanner: React.FC<AssociationTopBannerProps> = ({
                   alt="SYOMAX"
                   className="w-full h-full object-contain rounded-full"
                   referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    if (!e.currentTarget.src.endsWith('/syomax-logo.jpg')) {
+                      e.currentTarget.src = '/syomax-logo.jpg';
+                    }
+                  }}
                 />
               </div>
             ) : (

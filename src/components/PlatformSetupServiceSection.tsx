@@ -46,8 +46,17 @@ import {
   fetchSetupServiceRequestsFromServer,
   submitSetupServicePaymentRequest,
   updateSetupServiceRequestStatus,
+  upsertConfirmedSetupServiceRequestLocal,
 } from '../setupServiceStorage';
-import { getPlatformSupportSettings } from '../platformSupportStorage';
+import {
+  getPlatformSupportSettings,
+  syncPlatformSupportSettingsFromBackend,
+} from '../platformSupportStorage';
+import {
+  getPlatformPaymentSettings,
+  syncPlatformPaymentSettingsFromBackend,
+} from '../paymentStorage';
+import { isPaymentMethodAllowedInCountry } from '../data/countriesData';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import {
@@ -77,7 +86,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
 
   // Live Config State
   const [config, setConfig] = useState<PlatformSetupServiceConfig>(() => getSetupServiceConfigSync());
-  const [draftFeeInput, setDraftFeeInput] = useState<string>(() => String(getSetupServiceConfigSync().serviceFeeMad || 150));
+  const [draftFeeInput, setDraftFeeInput] = useState<string>(() => String(getSetupServiceConfigSync().serviceFeeMad || 100));
   const [draftTitle, setDraftTitle] = useState<string>(() => getSetupServiceConfigSync().title);
   const [draftIntroText, setDraftIntroText] = useState<string>(() => getSetupServiceConfigSync().introText);
   const [draftServicesHeading, setDraftServicesHeading] = useState<string>(() => getSetupServiceConfigSync().servicesHeading);
@@ -88,8 +97,11 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
   const [saveBanner, setSaveBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [feeValidationError, setFeeValidationError] = useState<string | null>(null);
 
-  // Platform Support Payment Settings (Reused directly from قسم دعم المنصة)
+  // Platform Support & Payment Settings (Unified central source of truth)
   const [supportSettings, setSupportSettings] = useState<PlatformSupportSettings>(() => getPlatformSupportSettings());
+  const [paymentSettings, setPaymentSettings] = useState(() => getPlatformPaymentSettings());
+  const resolvedTenantId = tenant?.id || (adminSession && !adminSession.isMasterPlatformAdmin ? adminSession.tenantId : '') || '';
+  const activeCountry = tenant?.country || 'المغرب';
 
   // Payment Flow State for Association
   const [showPaymentPanel, setShowPaymentPanel] = useState<boolean>(false);
@@ -142,12 +154,19 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       setRequests(serverReqs);
     });
 
-    // Refresh Platform Support payment settings from backend
-    fetch('/api/platform-support/settings')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (mounted && data?.settings) {
-          setSupportSettings(data.settings);
+    // Refresh unified payment settings from central backend/Firestore
+    syncPlatformSupportSettingsFromBackend(true)
+      .then((synced) => {
+        if (mounted && synced) {
+          setSupportSettings(synced);
+        }
+      })
+      .catch(() => {});
+
+    syncPlatformPaymentSettingsFromBackend(true)
+      .then((synced) => {
+        if (mounted && synced) {
+          setPaymentSettings(synced);
         }
       })
       .catch(() => {});
@@ -156,12 +175,14 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       const custom = e as CustomEvent<PlatformSetupServiceConfig>;
       if (custom.detail && mounted) {
         setConfig(custom.detail);
+        setDraftFeeInput(String(custom.detail.serviceFeeMad));
       }
     };
 
     const handleSupportSettingsEvent = () => {
       if (mounted) {
         setSupportSettings(getPlatformSupportSettings());
+        setPaymentSettings(getPlatformPaymentSettings());
       }
     };
 
@@ -173,12 +194,14 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
 
     window.addEventListener('setup-service-config-updated', handleConfigEvent);
     window.addEventListener('platform-support-settings-updated', handleSupportSettingsEvent);
+    window.addEventListener('platform-payment-settings-updated', handleSupportSettingsEvent);
     window.addEventListener('setup-service-requests-updated', handleRequestsEvent);
 
     return () => {
       mounted = false;
       window.removeEventListener('setup-service-config-updated', handleConfigEvent);
       window.removeEventListener('platform-support-settings-updated', handleSupportSettingsEvent);
+      window.removeEventListener('platform-payment-settings-updated', handleSupportSettingsEvent);
       window.removeEventListener('setup-service-requests-updated', handleRequestsEvent);
     };
   }, [isSuperAdminManager, tenant?.id]);
@@ -189,7 +212,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     if (tenant?.ownerPhone && !applicantPhone) setApplicantPhone(tenant.ownerPhone);
   }, [tenant?.ownerName, tenant?.ownerPhone]);
 
-  // Build enabled payment methods list from Platform Support settings
+  // Build enabled payment methods list filtered cleanly by association country (same rules as Platform Support)
   const availablePaymentMethods = React.useMemo(() => {
     const methods: {
       id: string;
@@ -200,7 +223,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       customObj?: any;
     }[] = [];
 
-    if (supportSettings.bankAccount?.enabled) {
+    if (supportSettings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(supportSettings.bankAccount, activeCountry)) {
       methods.push({
         id: 'bank_transfer',
         label: 'تحويل بنكي (الحساب البنكي)',
@@ -210,7 +233,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       });
     }
 
-    if (supportSettings.cashPlus?.enabled) {
+    if (supportSettings.cashPlus?.enabled && isPaymentMethodAllowedInCountry(supportSettings.cashPlus, activeCountry)) {
       methods.push({
         id: 'cash_plus',
         label: 'كاش بليس (Cash Plus)',
@@ -220,7 +243,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       });
     }
 
-    if (supportSettings.creditCard?.enabled) {
+    if (supportSettings.creditCard?.enabled && isPaymentMethodAllowedInCountry(supportSettings.creditCard, activeCountry)) {
       methods.push({
         id: 'credit_card',
         label: 'البطاقة البنكية الإلكترونية',
@@ -230,7 +253,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       });
     }
 
-    if (supportSettings.paypal?.enabled) {
+    if (supportSettings.paypal?.enabled && isPaymentMethodAllowedInCountry(supportSettings.paypal, activeCountry)) {
       methods.push({
         id: 'paypal',
         label: 'بايبال (PayPal)',
@@ -242,7 +265,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
 
     if (Array.isArray(supportSettings.customMethods)) {
       for (const cm of supportSettings.customMethods) {
-        if (cm && cm.enabled) {
+        if (cm && cm.enabled && isPaymentMethodAllowedInCountry(cm, activeCountry)) {
           methods.push({
             id: cm.id,
             label: cm.name,
@@ -256,7 +279,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     }
 
     return methods;
-  }, [supportSettings]);
+  }, [supportSettings, activeCountry]);
 
   // Ensure selectedMethod is valid
   useEffect(() => {
@@ -334,7 +357,11 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
         setDraftFeeInput(String(result.config.serviceFeeMad));
         setSaveBanner({
           type: 'success',
-          text: 'تم حفظ التعديلات بنجاح',
+          text: result.savedToFirestore
+            ? 'تم حفظ التعديلات وتثبيتها دائمًا في الخادم وFirebase Firestore بنجاح.'
+            : result.requiresFirebaseAuth
+            ? 'تم حفظ التعديلات في قاعدة بيانات الخادم بنجاح. لتثبيتها سحابيًا في Firebase Firestore بعد إعادة النشر، يرجى ربط حساب المشرف في Firebase.'
+            : 'تم حفظ التعديلات بنجاح',
         });
         if (onSaveSuccess) {
           onSaveSuccess(result.config);
@@ -350,7 +377,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     }
   };
 
-  // Restore default explanatory text and 150 MAD price
+  // Restore default explanatory text and 100 MAD price
   const handleRestoreDefaults = () => {
     setDraftFeeInput(String(DEFAULT_SETUP_SERVICE_CONFIG.serviceFeeMad));
     setDraftTitle(DEFAULT_SETUP_SERVICE_CONFIG.title);
@@ -422,15 +449,37 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     }
   };
 
-  // Submit setup service payment request
+  const isInstantOnlineGateway = Boolean(
+    activeMethodObj &&
+      (activeMethodObj.type === 'paypal' ||
+        (activeMethodObj.type === 'credit_card' && !supportSettings.creditCard?.paymentUrl))
+  );
+
+  // Submit setup service payment request (manual receipt / external payment link review only)
   const handleSubmitServicePayment = async () => {
     setPaymentMessage(null);
 
-    const effectiveTenantId = tenant?.id || adminSession?.tenantId || 'master_preview_tenant';
+    if (!resolvedTenantId) {
+      setPaymentMessage({
+        type: 'error',
+        text: 'يرجى الدخول من لوحة تحكم الجمعية لربط طلب الدفع بحساب جمعيتكم الرسمي.',
+      });
+      return;
+    }
+
+    const effectiveTenantId = resolvedTenantId;
     const effectiveTenantName = tenant?.name || 'جمعية مسجلة بالمنصة';
 
     if (!activeMethodObj) {
       setPaymentMessage({ type: 'error', text: 'يرجى اختيار طريقة الدفع أولاً.' });
+      return;
+    }
+
+    if (isInstantOnlineGateway) {
+      setPaymentMessage({
+        type: 'error',
+        text: 'يرجى إتمام الدفع عبر زر PayPal أو البطاقة البنكية أعلاه؛ لا يتم تأكيد الطلب إلا بعد استلام الموافقة الرسمية من خادم الدفع.',
+      });
       return;
     }
 
@@ -443,6 +492,14 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       setPaymentMessage({
         type: 'error',
         text: 'يرجى رفع صورة وصل الدفع من معرض الهاتف أو الجهاز لإتمام إرسال الطلب للمراجعة.',
+      });
+      return;
+    }
+
+    if (activeMethodObj.type === 'credit_card' && supportSettings.creditCard?.paymentUrl && !transactionRef.trim() && !receiptPreviewUrl) {
+      setPaymentMessage({
+        type: 'error',
+        text: 'يرجى إدخال مرجع المعاملة أو إرفاق إشعار الأداء بعد إتمام الدفع عبر رابط البطاقة للمراجعة.',
       });
       return;
     }
@@ -551,6 +608,13 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     return requests.filter((r) => r.tenantId === tenant.id);
   }, [requests, tenant?.id]);
 
+  const existingUnpaidRequest = React.useMemo(() => {
+    if (!resolvedTenantId) return undefined;
+    return tenantRequests.find(
+      (r) => r.tenantId === resolvedTenantId && r.paymentStatus !== 'verified'
+    );
+  }, [tenantRequests, resolvedTenantId]);
+
   const filteredAdminRequests = React.useMemo(() => {
     if (statusFilter === 'all') return requests;
     if (statusFilter === 'pending_review') return requests.filter((r) => r.paymentStatus === 'pending_review');
@@ -588,7 +652,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                 type="button"
                 onClick={handleRestoreDefaults}
                 className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 border border-white/20 transition-all cursor-pointer"
-                title="استعادة القيم الافتراضية (150 درهم والنص الأصلي)"
+                title="استعادة القيم الافتراضية (100 درهم والنص الأصلي)"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>استعادة الافتراضي</span>
@@ -647,7 +711,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                     مبلغ خدمة إعداد منصة الجمعية (بالدرهم المغربي MAD)
                   </label>
                   <p className="text-xs text-slate-600">
-                    المبلغ الافتراضي يبدأ بـ 150 درهمًا مغربيًا. عند تعديله وحفظه، يُطبّق السعر الجديد تلقائيًا ويظهر لجميع الجمعيات عند فتح القسم.
+                    المبلغ الافتراضي يبدأ بـ 100 درهم مغربي. عند تعديله وحفظه، يُطبّق السعر الجديد تلقائيًا ويظهر لجميع الجمعيات عند فتح القسم.
                   </p>
                 </div>
 
@@ -665,7 +729,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                           ? 'border-rose-400 bg-rose-50 text-rose-900'
                           : 'border-emerald-500 bg-emerald-50/40 text-emerald-950 focus:border-emerald-600'
                       }`}
-                      placeholder="150"
+                      placeholder="100"
                     />
                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
                       درهم (MAD)
@@ -1005,20 +1069,20 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
           </div>
         </div>
 
-        <div className="p-6 space-y-6">
+        <div className="p-4 sm:p-6 space-y-6">
           {/* Association Identity Banner */}
           {tenant && (
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 font-black flex items-center justify-center">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 font-black flex items-center justify-center shrink-0">
                   {tenant.name.charAt(0)}
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="text-xs text-slate-500 block">الجمعية الطالبة للخدمة:</span>
-                  <strong className="text-sm font-black text-slate-900">{tenant.name}</strong>
+                  <strong className="text-sm font-black text-slate-900 break-words">{tenant.name}</strong>
                 </div>
               </div>
-              <div className="text-xs text-slate-600 font-semibold">
+              <div className="text-xs text-slate-600 font-semibold min-w-0 break-all">
                 معرف الجمعية: <span className="font-mono text-slate-800">{tenant.id}</span>
               </div>
             </div>
@@ -1042,7 +1106,10 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => setSelectedMethod(m.id)}
+                      onClick={() => {
+                        setSelectedMethod(m.id);
+                        setPaymentMessage(null);
+                      }}
                       className={`p-4 rounded-xl border-2 text-right transition-all cursor-pointer flex flex-col justify-between gap-2 ${
                         isSelected
                           ? 'border-emerald-600 bg-emerald-50/70 shadow-xs'
@@ -1109,10 +1176,10 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                   </div>
 
                   {supportSettings.bankAccount.rib && (
-                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-3">
-                      <div>
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
                         <span className="text-xs text-slate-500 block">رقم التعريف البنكي (RIB - 24 رقمًا)</span>
-                        <strong className="text-sm md:text-base font-mono font-black text-emerald-900 tracking-wider dir-ltr block">
+                        <strong className="text-sm md:text-base font-mono font-black text-emerald-900 tracking-wider dir-ltr block break-all">
                           {supportSettings.bankAccount.rib}
                         </strong>
                       </div>
@@ -1128,10 +1195,10 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                   )}
 
                   {supportSettings.bankAccount.iban && (
-                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-3">
-                      <div>
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
                         <span className="text-xs text-slate-500 block">رقم IBAN الدولي</span>
-                        <strong className="text-sm font-mono font-black text-slate-800 dir-ltr block">
+                        <strong className="text-sm font-mono font-black text-slate-800 dir-ltr block break-all">
                           {supportSettings.bankAccount.iban}
                         </strong>
                       </div>
@@ -1242,29 +1309,67 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                   </div>
 
                   {!supportSettings.creditCard.paymentUrl && (
-                    <div className="bg-white p-4 rounded-xl border border-slate-200">
-                      <PayPalCheckoutButton
-                        type="card"
-                        amount={config.serviceFeeMad}
-                        currency="MAD"
-                        purpose="setup_service"
-                        tenantId={tenant?.id || adminSession?.tenantId || 'master_preview_tenant'}
-                        tenantName={tenant?.name || 'جمعية مسجلة بالمنصة'}
-                        supporterName={applicantName || tenant?.name || 'جمعية مسجلة'}
-                        supporterPhone={applicantPhone}
-                        supporterMessage={`تسديد خدمة إعداد منصة الجمعية: ${tenant?.name || ''}`}
-                        onSuccess={async (donation) => {
-                          const confirmedRef = donation.paypalOrderId || donation.id;
-                          setTransactionRef(confirmedRef);
-                          setPaymentMessage({
-                            type: 'success',
-                            text: `تم تأكيد عملية الدفع بالبطاقة البنكية عبر PayPal بنجاح وتوثيقها في النظام (رقم العملية: ${confirmedRef}). تم تسجيل وتأكيد طلب إعداد المنصة!`,
-                          });
-                          const refreshed = await fetchSetupServiceRequestsFromServer(isSuperAdminManager ? undefined : tenant?.id);
-                          setRequests(refreshed);
-                        }}
-                        onError={(err) => setPaymentMessage({ type: 'error', text: err })}
-                      />
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 overflow-hidden space-y-3">
+                      {!resolvedTenantId ? (
+                        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+                          يرجى الدخول من لوحة تحكم الجمعية لإتمام الدفع بالبطاقة البنكية وربط الطلب تلقائياً بجمعيتكم.
+                        </div>
+                      ) : (
+                        <PayPalCheckoutButton
+                          type="card"
+                          amount={config.serviceFeeMad}
+                          currency={config.currency || 'MAD'}
+                          country={activeCountry}
+                          exchangeRate={paymentSettings.exchangeRate}
+                          purpose="setup_service"
+                          requestId={existingUnpaidRequest?.id}
+                          tenantId={resolvedTenantId}
+                          tenantName={tenant?.name || 'جمعية مسجلة بالمنصة'}
+                          tenantSlug={tenant?.slug || ''}
+                          ownerId={tenant?.ownerId || adminSession?.id || ''}
+                          ownerName={applicantName.trim() || tenant?.ownerName || adminSession?.fullName || 'مسؤول الجمعية'}
+                          ownerPhone={applicantPhone.trim() || tenant?.ownerPhone || adminSession?.phone || ''}
+                          supporterName={applicantName.trim() || tenant?.ownerName || tenant?.name || 'جمعية مسجلة'}
+                          supporterPhone={applicantPhone.trim() || tenant?.ownerPhone || ''}
+                          supporterMessage={`تسديد خدمة إعداد منصة الجمعية: ${tenant?.name || ''}`}
+                          onSuccess={async (donation, fullResult) => {
+                            const confirmedRef = donation.paypalOrderId || donation.transactionId || donation.id;
+                            setTransactionRef(confirmedRef);
+                            if (fullResult?.setupRequest) {
+                              upsertConfirmedSetupServiceRequestLocal(fullResult.setupRequest);
+                            }
+                            setPaymentMessage({
+                              type: 'success',
+                              text: `تم تأكيد عملية الدفع بالبطاقة البنكية بنجاح وتوثيقها في النظام (رقم العملية: ${confirmedRef}). تم تأكيد طلب إعداد المنصة والبدء في المعالجة!`,
+                            });
+                            const refreshed = await fetchSetupServiceRequestsFromServer(isSuperAdminManager ? undefined : tenant?.id);
+                            setRequests(refreshed);
+                          }}
+                          onCancel={() =>
+                            setPaymentMessage({
+                              type: 'error',
+                              text: 'تم إلغاء عملية الدفع بالبطاقة قبل تأكيدها. لم يتم تسجيل أي طلب مدفوع.',
+                            })
+                          }
+                          onError={(err) => setPaymentMessage({ type: 'error', text: err })}
+                        />
+                      )}
+                      {paymentMessage && isInstantOnlineGateway && (
+                        <div
+                          className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
+                            paymentMessage.type === 'success'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                              : 'bg-rose-50 border-rose-200 text-rose-950'
+                          }`}
+                        >
+                          {paymentMessage.type === 'success' ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                          )}
+                          <div className="font-bold leading-relaxed">{paymentMessage.text}</div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1294,29 +1399,67 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                     )}
                   </div>
 
-                  <div className="bg-white p-4 rounded-xl border border-slate-200">
-                    <PayPalCheckoutButton
-                      type="both"
-                      amount={config.serviceFeeMad}
-                      currency="MAD"
-                      purpose="setup_service"
-                      tenantId={tenant?.id || adminSession?.tenantId || 'master_preview_tenant'}
-                      tenantName={tenant?.name || 'جمعية مسجلة بالمنصة'}
-                      supporterName={applicantName || tenant?.name || 'جمعية مسجلة'}
-                      supporterPhone={applicantPhone}
-                      supporterMessage={`تسديد خدمة إعداد منصة الجمعية: ${tenant?.name || ''}`}
-                      onSuccess={async (donation) => {
-                        const confirmedRef = donation.paypalOrderId || donation.id;
-                        setTransactionRef(confirmedRef);
-                        setPaymentMessage({
-                          type: 'success',
-                          text: `تم تأكيد عملية الدفع عبر PayPal بنجاح وتوثيقها في النظام (رقم العملية: ${confirmedRef}). تم تسجيل وتأكيد طلب إعداد المنصة!`,
-                        });
-                        const refreshed = await fetchSetupServiceRequestsFromServer(isSuperAdminManager ? undefined : tenant?.id);
-                        setRequests(refreshed);
-                      }}
-                      onError={(err) => setPaymentMessage({ type: 'error', text: err })}
-                    />
+                  <div className="bg-white p-4 rounded-xl border border-slate-200 overflow-hidden space-y-3">
+                    {!resolvedTenantId ? (
+                      <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+                        يرجى الدخول من لوحة تحكم الجمعية لإتمام الدفع عبر PayPal وربط الطلب تلقائياً بجمعيتكم.
+                      </div>
+                    ) : (
+                      <PayPalCheckoutButton
+                        type="both"
+                        amount={config.serviceFeeMad}
+                        currency={config.currency || 'MAD'}
+                        country={activeCountry}
+                        exchangeRate={paymentSettings.exchangeRate}
+                        purpose="setup_service"
+                        requestId={existingUnpaidRequest?.id}
+                        tenantId={resolvedTenantId}
+                        tenantName={tenant?.name || 'جمعية مسجلة بالمنصة'}
+                        tenantSlug={tenant?.slug || ''}
+                        ownerId={tenant?.ownerId || adminSession?.id || ''}
+                        ownerName={applicantName.trim() || tenant?.ownerName || adminSession?.fullName || 'مسؤول الجمعية'}
+                        ownerPhone={applicantPhone.trim() || tenant?.ownerPhone || adminSession?.phone || ''}
+                        supporterName={applicantName.trim() || tenant?.ownerName || tenant?.name || 'جمعية مسجلة'}
+                        supporterPhone={applicantPhone.trim() || tenant?.ownerPhone || ''}
+                        supporterMessage={`تسديد خدمة إعداد منصة الجمعية: ${tenant?.name || ''}`}
+                        onSuccess={async (donation, fullResult) => {
+                          const confirmedRef = donation.paypalOrderId || donation.transactionId || donation.id;
+                          setTransactionRef(confirmedRef);
+                          if (fullResult?.setupRequest) {
+                            upsertConfirmedSetupServiceRequestLocal(fullResult.setupRequest);
+                          }
+                          setPaymentMessage({
+                            type: 'success',
+                            text: `تم تأكيد عملية الدفع عبر PayPal بنجاح وتوثيقها في النظام (رقم العملية: ${confirmedRef}). تم تأكيد طلب إعداد المنصة والبدء في المعالجة!`,
+                          });
+                          const refreshed = await fetchSetupServiceRequestsFromServer(isSuperAdminManager ? undefined : tenant?.id);
+                          setRequests(refreshed);
+                        }}
+                        onCancel={() =>
+                          setPaymentMessage({
+                            type: 'error',
+                            text: 'تم إلغاء عملية الدفع عبر PayPal قبل تأكيدها. لم يتم تسجيل أي طلب مدفوع.',
+                          })
+                        }
+                        onError={(err) => setPaymentMessage({ type: 'error', text: err })}
+                      />
+                    )}
+                    {paymentMessage && isInstantOnlineGateway && (
+                      <div
+                        className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
+                          paymentMessage.type === 'success'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                            : 'bg-rose-50 border-rose-200 text-rose-950'
+                        }`}
+                      >
+                        {paymentMessage.type === 'success' ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        )}
+                        <div className="font-bold leading-relaxed">{paymentMessage.text}</div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1396,33 +1539,35 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                رقم عملية التحويل أو المرجع (اختياري)
-              </label>
-              <input
-                type="text"
-                value={transactionRef}
-                onChange={(e) => setTransactionRef(e.target.value)}
-                placeholder="مثال: REF-982341"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
+          {!isInstantOnlineGateway && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  رقم عملية التحويل أو المرجع (اختياري)
+                </label>
+                <input
+                  type="text"
+                  value={transactionRef}
+                  onChange={(e) => setTransactionRef(e.target.value)}
+                  placeholder="مثال: REF-982341"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                ملاحظات أو توجيهات خاصة بإعداد منصة جمعيتكم (اختياري)
-              </label>
-              <input
-                type="text"
-                value={requestNotes}
-                onChange={(e) => setRequestNotes(e.target.value)}
-                placeholder="أوقات التواصل المفضلة أو تفاصيل إضافية..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  ملاحظات أو توجيهات خاصة بإعداد منصة جمعيتكم (اختياري)
+                </label>
+                <input
+                  type="text"
+                  value={requestNotes}
+                  onChange={(e) => setRequestNotes(e.target.value)}
+                  placeholder="أوقات التواصل المفضلة أو تفاصيل إضافية..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Native File Picker for Payment Proof (Bank Transfer & Cash Plus only) */}
           {(activeMethodObj?.type === 'bank_transfer' ||
@@ -1532,7 +1677,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
             </div>
           )}
 
-          {paymentMessage && (
+          {paymentMessage && !isInstantOnlineGateway && (
             <div
               className={`p-4 rounded-xl border flex items-start gap-3 ${
                 paymentMessage.type === 'success'
@@ -1573,25 +1718,31 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                 <span>إغلاق واجهة الدفع والعودة للقسم</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleSubmitServicePayment}
-                disabled={isSubmittingRequest || isUploadingReceipt}
-                data-testid="submit-setup-service-request-btn"
-                className="px-7 py-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-60 cursor-pointer shrink-0"
-              >
-                {isSubmittingRequest ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>جاري تسجيل طلب الخدمة...</span>
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck className="w-5 h-5" />
-                    <span>تسديد مبلغ الخدمة وإرسال إثبات الدفع ({config.serviceFeeMad} درهم)</span>
-                  </>
-                )}
-              </button>
+              {isInstantOnlineGateway ? (
+                <div className="px-5 py-3.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 font-bold text-xs text-center">
+                  يرجى الضغط على زر PayPal أو البطاقة البنكية أعلاه لإتمام الدفع وتأكيد الطلب آلياً
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSubmitServicePayment}
+                  disabled={isSubmittingRequest || isUploadingReceipt}
+                  data-testid="submit-setup-service-request-btn"
+                  className="px-7 py-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-60 cursor-pointer shrink-0"
+                >
+                  {isSubmittingRequest ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>جاري تسجيل طلب الخدمة...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-5 h-5" />
+                      <span>تسديد مبلغ الخدمة وإرسال إثبات الدفع ({config.serviceFeeMad} درهم)</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>

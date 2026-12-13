@@ -37,6 +37,7 @@ import {
 import {
   getTenantSubscriptionDetails,
   getPlatformPaymentSettings,
+  syncPlatformPaymentSettingsFromBackend,
   getAllTenantPayments,
   saveAllTenantPayments,
   confirmPaymentAndActivateTenant,
@@ -106,6 +107,7 @@ export const PlatformSubscriptionRenewalsAdmin: React.FC<PlatformSubscriptionRen
 
   useEffect(() => {
     refreshAllData();
+    syncPlatformPaymentSettingsFromBackend(true).catch(() => {});
   }, []);
 
   // Compute all tenant subscription statuses and filter strictly for remainingDays <= 20

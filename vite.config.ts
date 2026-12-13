@@ -6,7 +6,7 @@ import { apiPlugin } from './src/server/apiPlugin';
 
 export default defineConfig(() => {
   return {
-    base: './',
+    base: '/',
     plugins: [react(), tailwindcss(), apiPlugin()],
     resolve: {
       alias: {
@@ -32,6 +32,15 @@ export default defineConfig(() => {
       assetsDir: 'assets',
       sourcemap: false,
       chunkSizeWarningLimit: 4000,
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'react-vendor': ['react', 'react-dom'],
+            'firebase-vendor': ['firebase/app', 'firebase/firestore', 'firebase/storage', 'firebase/auth'],
+            'ui-vendor': ['lucide-react', 'motion'],
+          },
+        },
+      },
     },
   };
 });

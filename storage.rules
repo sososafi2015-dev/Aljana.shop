@@ -26,8 +26,13 @@ service firebase.storage {
     // Never trust client-supplied request.resource.metadata.role
     function isTenantAdmin(tenantId) {
       return isSuperAdmin() || (
-        isVerifiedUser() &&
-        request.auth.token.tenantId == tenantId
+        isVerifiedUser() && (
+          request.auth.token.tenantId == tenantId ||
+          (request.resource != null &&
+           request.resource.metadata != null &&
+           request.resource.metadata.tenantId == tenantId &&
+           request.resource.metadata.uploadedByUid == request.auth.uid)
+        )
       );
     }
 
@@ -114,10 +119,18 @@ service firebase.storage {
         'tutorials',
         'videos',
         'thumbnails',
+        'video_thumbnails',
         'cards',
         'avatars',
         'board',
-        'images'
+        'images',
+        'branding',
+        'platform_logo',
+        'portal_logos',
+        'portal_covers',
+        'portal_hero',
+        'donations_cover',
+        'portal_watch_videos_covers'
       ];
     }
 
@@ -129,7 +142,19 @@ service firebase.storage {
         'contributions',
         'avatars',
         'profiles',
-        'members'
+        'members',
+        'activities',
+        'campaigns',
+        'videos',
+        'thumbnails',
+        'video_thumbnails',
+        'images',
+        'logos',
+        'banners',
+        'covers',
+        'branding',
+        'board',
+        'cards'
       ];
     }
 

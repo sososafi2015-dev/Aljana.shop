@@ -1,6 +1,10 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
+import {
+  getOrCreatePersistentSessionSecret,
+  loadServerEnvOnce,
+} from './persistentSecretsVault';
+
+loadServerEnvOnce();
 
 const ARABIC_INDIC_DIGITS = '٠١٢٣٤٥٦٧٨٩';
 const EXTENDED_ARABIC_INDIC_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
@@ -245,7 +249,7 @@ export type AuthTokenRole =
   | 'sub_admin'
   | 'platform_sub_admin'
   | 'master_super_admin';
-export type AuthLoginOrigin = 'association_member' | 'association_admin' | 'main_portal_admin';
+export type AuthLoginOrigin = 'association_member' | 'association_admin' | 'main_portal_admin' | 'firebase_verified';
 
 export interface AuthSessionPayload {
   role: AuthTokenRole;
@@ -257,37 +261,7 @@ export interface AuthSessionPayload {
 }
 
 function getServerTokenSecret(): string {
-  const envSecret = process.env.SESSION_SECRET;
-  if (envSecret && envSecret.trim().length >= 16) {
-    return envSecret.trim();
-  }
-  const g = globalThis as Record<string, any>;
-  if (g.__chayefSessionSecret && typeof g.__chayefSessionSecret === 'string') {
-    return g.__chayefSessionSecret;
-  }
-
-  try {
-    const dataDir = path.resolve(process.cwd(), 'data');
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true });
-    }
-    const secretFile = path.join(dataDir, '.session_secret');
-    if (fs.existsSync(secretFile)) {
-      const existing = fs.readFileSync(secretFile, 'utf8').trim();
-      if (existing.length >= 32) {
-        g.__chayefSessionSecret = existing;
-        return existing;
-      }
-    }
-    const generated = crypto.randomBytes(32).toString('hex');
-    fs.writeFileSync(secretFile, generated, { encoding: 'utf8', mode: 0o600 });
-    g.__chayefSessionSecret = generated;
-    return generated;
-  } catch {
-    const ephemeral = crypto.randomBytes(32).toString('hex');
-    g.__chayefSessionSecret = ephemeral;
-    return ephemeral;
-  }
+  return getOrCreatePersistentSessionSecret();
 }
 
 function toBase64Url(input: string | Buffer): string {

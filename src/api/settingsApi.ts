@@ -2,6 +2,7 @@ import type { AssociationSettings } from '../types';
 import { firestoreSyncService } from '../services/firestoreSyncService';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
 
 export interface SettingsApiResponse {
   success: boolean;
@@ -118,9 +119,11 @@ export async function apiSyncSettings(
 
   try {
     const token = getEffectiveAuthTokenForTenant(activeTenant);
+    const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-tenant-id': activeTenant,
+      ...firebaseHeaders,
     };
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;

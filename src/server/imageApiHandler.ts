@@ -27,10 +27,114 @@ import {
   getProtectedProofOwners,
   registerProtectedProofFile,
 } from './proofAccessRegistry';
+import { getPersistentMirrorDirs } from './persistentSecretsVault';
 
 function ensureImagesDir() {
   ensureStorageDirectories();
   syncLocalMediaToCloudInBackground();
+}
+
+const LEGACY_PUBLIC_ASSET_RECOVERY_MAP: Record<string, string> = {
+  'img-709989248012dbae.png': 'syomax-logo.jpg',
+  'img-14c1a98e525c0ae1.png': 'donations-cover.jpg',
+};
+
+function mirrorImageToPersistentVault(filename: string, buffer: Buffer): void {
+  const safeName = path.basename(filename);
+  for (const baseDir of getPersistentMirrorDirs()) {
+    try {
+      const mirrorImagesDir = path.join(baseDir, 'images');
+      if (!fs.existsSync(mirrorImagesDir)) {
+        fs.mkdirSync(mirrorImagesDir, { recursive: true, mode: 0o700 });
+      }
+      const targetPath = path.join(mirrorImagesDir, safeName);
+      if (!fs.existsSync(targetPath)) {
+        const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmpPath, buffer);
+        fs.renameSync(tmpPath, targetPath);
+      }
+    } catch {
+      // Non-fatal if a mirror path is unwritable
+    }
+  }
+}
+
+function restoreImageFromPersistentVault(filename: string, destPath: string): boolean {
+  const safeName = path.basename(filename);
+  for (const baseDir of getPersistentMirrorDirs()) {
+    try {
+      const mirrorPath = path.join(baseDir, 'images', safeName);
+      if (fs.existsSync(mirrorPath)) {
+        const buf = fs.readFileSync(mirrorPath);
+        if (buf.length > 0) {
+          const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+          fs.writeFileSync(tmpPath, buf);
+          fs.renameSync(tmpPath, destPath);
+          return true;
+        }
+      }
+    } catch {
+      // Try next mirror
+    }
+  }
+
+  // Auto-recover known legacy platform logo & donations cover assets from bundled public/ files
+  const bundledFileName = LEGACY_PUBLIC_ASSET_RECOVERY_MAP[safeName];
+  if (bundledFileName) {
+    const publicCandidates = [
+      path.resolve(process.cwd(), 'public', bundledFileName),
+      path.resolve(process.cwd(), 'dist', bundledFileName),
+    ];
+    for (const candidate of publicCandidates) {
+      try {
+        if (fs.existsSync(candidate)) {
+          const buf = fs.readFileSync(candidate);
+          if (buf.length > 0) {
+            const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+            fs.writeFileSync(tmpPath, buf);
+            fs.renameSync(tmpPath, destPath);
+            mirrorImageToPersistentVault(safeName, buf);
+            return true;
+          }
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+
+  return false;
+}
+
+function detectMimeFromFileHeader(filePath: string, fallbackExt: string): string {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const head = Buffer.alloc(16);
+    const bytesRead = fs.readSync(fd, head, 0, 16, 0);
+    fs.closeSync(fd);
+    if (bytesRead >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    if (bytesRead >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) {
+      return 'image/png';
+    }
+    if (bytesRead >= 6 && head.subarray(0, 6).toString('ascii').startsWith('GIF8')) {
+      return 'image/gif';
+    }
+    if (
+      bytesRead >= 12 &&
+      head.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      head.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return 'image/webp';
+    }
+    if (bytesRead >= 4 && head.subarray(0, 4).toString('ascii') === '%PDF') {
+      return 'application/pdf';
+    }
+  } catch {
+    // Fallback to extension mapping
+  }
+  return getMimeFromExt(fallbackExt);
 }
 
 const PUBLIC_UPLOAD_CATEGORIES = new Set([
@@ -205,12 +309,14 @@ export async function handleImageApi(
         fs.renameSync(tmpPath, filePath);
       }
 
+      mirrorImageToPersistentVault(filename, buffer);
+
       const imageUrl = `/api/images/${filename}`;
       if (isProofCategory) {
         registerProtectedProofFile(filename, tenantId);
       }
 
-      await persistFileToCloudFirestore(buffer, {
+      const cloudPersisted = await persistFileToCloudFirestore(buffer, {
         filename,
         originalName: path.basename(rawName),
         mimeType: validation.mime,
@@ -231,8 +337,10 @@ export async function handleImageApi(
           success: true,
           url: imageUrl,
           filename,
+          fileId: filename,
           size: buffer.length,
           mimeType: validation.mime,
+          cloudPersisted,
         },
         req
       );
@@ -304,10 +412,12 @@ export async function handleImageApi(
       if (isProofCategory) {
         registerProtectedProofFile(filename, normalizeTenantId(rawTenant));
       }
+      let cloudPersisted = false;
       const filePath = resolveContainedPath(IMAGES_DIR, filename);
       if (filePath && fs.existsSync(filePath)) {
         const buffer = fs.readFileSync(filePath);
-        await persistFileToCloudFirestore(buffer, {
+        mirrorImageToPersistentVault(filename, buffer);
+        cloudPersisted = await persistFileToCloudFirestore(buffer, {
           filename,
           originalName: path.basename(String(parsed.fileName || filename)),
           mimeType: validation.mime,
@@ -328,6 +438,10 @@ export async function handleImageApi(
           success: true,
           url: permanentUrl,
           filename,
+          fileId: filename,
+          mimeType: validation.mime,
+          size: rawBuf.length,
+          cloudPersisted,
         },
         req
       );
@@ -419,11 +533,14 @@ export async function handleImageApi(
     }
 
     if (!fs.existsSync(filePath)) {
-      const restored = await restoreFileFromCloudFirestore(safeFilename, IMAGES_DIR);
-      if (!restored || !fs.existsSync(filePath)) {
-        res.statusCode = 404;
-        res.end('Image not found');
-        return true;
+      const restoredFromVault = restoreImageFromPersistentVault(safeFilename, filePath);
+      if (!restoredFromVault || !fs.existsSync(filePath)) {
+        const restored = await restoreFileFromCloudFirestore(safeFilename, IMAGES_DIR);
+        if (!restored || !fs.existsSync(filePath)) {
+          res.statusCode = 404;
+          res.end('Image not found');
+          return true;
+        }
       }
     }
 
@@ -432,7 +549,7 @@ export async function handleImageApi(
       const ext = path.extname(safeFilename);
       res.statusCode = 200;
       applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
-      res.setHeader('Content-Type', getMimeFromExt(ext));
+      res.setHeader('Content-Type', detectMimeFromFileHeader(filePath, ext));
       res.setHeader('Content-Length', stat.size);
       if (proofProtection.isProtected) {
         res.setHeader('Cache-Control', 'private, no-store, must-revalidate');

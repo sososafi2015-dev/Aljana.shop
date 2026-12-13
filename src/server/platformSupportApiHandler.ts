@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import fs from 'fs';
 import path from 'path';
 import type { PlatformSupportSettings, SupportDonationRecord } from '../types';
-import { readPayPalConfig, writePayPalConfig, isOrderConfirmedByPayPal } from './paypalApiHandler';
+import { readPayPalConfig, isOrderConfirmedByPayPal } from './paypalApiHandler';
 import { offloadBase64ToDisk } from './storageEngine';
 import {
   applyCorsAndSecurityHeaders,
@@ -96,9 +96,9 @@ export const DEFAULT_PLATFORM_SUPPORT_SETTINGS: PlatformSupportSettings = {
     email: 'sb-onuud40741552@business.example.com',
     paymentUrl: '',
     instructions: 'الدفع المباشر والآمن عبر حساب PayPal أو البطاقات البنكية الدولية لدعم برامج وتطوير SYOMAX منصة العمل الجمعوي.',
-    clientId: 'AaJbsftKG9QmDMZmcWCiJEGXISIeDhuWL7z7qSYDHT48-QcsJ6QhY_gMEWuvOuvFnhFRHZ4HwiOpjtZT',
+    clientId: '',
     mode: 'sandbox',
-    isConnected: true,
+    isConnected: false,
     countriesMode: 'all',
     allowedCountries: [],
   },
@@ -141,9 +141,10 @@ export function readSupportSettingsFromDisk(): PlatformSupportSettings {
         paypal: {
           ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal,
           ...(parsed.paypal || {}),
-          clientId: ppConfig.clientId || parsed.paypal?.clientId || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.clientId,
-          mode: ppConfig.mode || parsed.paypal?.mode || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.mode,
-          isConnected: ppConfig.isConnected ?? parsed.paypal?.isConnected ?? DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.isConnected,
+          clientId: ppConfig.clientId || '',
+          mode: ppConfig.mode || 'sandbox',
+          isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
+          email: ppConfig.businessEmail || parsed.paypal?.email || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.email,
         },
         customMethods: Array.isArray(parsed.customMethods) ? parsed.customMethods : [],
       };
@@ -158,9 +159,10 @@ export function readSupportSettingsFromDisk(): PlatformSupportSettings {
     ...DEFAULT_PLATFORM_SUPPORT_SETTINGS,
     paypal: {
       ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal,
-      clientId: ppConfig.clientId || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.clientId,
-      mode: ppConfig.mode || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.mode,
-      isConnected: ppConfig.isConnected ?? DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.isConnected,
+      clientId: ppConfig.clientId || '',
+      mode: ppConfig.mode || 'sandbox',
+      isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
+      email: ppConfig.businessEmail || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.email,
     },
   };
 
@@ -235,6 +237,7 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
 
       const body = await readBody(req);
       const current = readSupportSettingsFromDisk();
+      const { clientSecret: _discardSecret, ...safeIncomingPayPal } = body.paypal || {};
       const updated: PlatformSupportSettings = {
         ...current,
         ...body,
@@ -252,22 +255,23 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         },
         paypal: {
           ...current.paypal,
-          ...(body.paypal || {}),
+          ...safeIncomingPayPal,
         },
         customMethods: Array.isArray(body.customMethods) ? body.customMethods : current.customMethods,
-        lastUpdated: new Date().toISOString(),
-        updatedBy: caller.displayName || 'الإدارة العامة للمنصة',
+        lastUpdated: typeof body.lastUpdated === 'string' && body.lastUpdated ? body.lastUpdated : new Date().toISOString(),
+        updatedBy: caller.displayName || body.updatedBy || 'الإدارة العامة للمنصة',
+      };
+
+      // Always overlay authoritative server PayPal metadata (credentials are exclusively managed by /api/paypal/config)
+      const ppConfig = readPayPalConfig();
+      updated.paypal = {
+        ...updated.paypal,
+        clientId: ppConfig.clientId || '',
+        mode: ppConfig.mode || 'sandbox',
+        isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
       };
 
       writeSupportSettingsToDisk(updated);
-
-      if (body.paypal) {
-        const ppConfig = readPayPalConfig();
-        if (body.paypal.clientId) ppConfig.clientId = body.paypal.clientId;
-        if (body.paypal.mode) ppConfig.mode = body.paypal.mode;
-        if (typeof body.paypal.isConnected === 'boolean') ppConfig.isConnected = body.paypal.isConnected;
-        writePayPalConfig(ppConfig);
-      }
 
       return sendJson(res, 200, { success: true, settings: updated }, req);
     }

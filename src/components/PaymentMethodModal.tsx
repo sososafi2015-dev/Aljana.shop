@@ -38,12 +38,20 @@ import {
   syncPaymentsFromBackend
 } from '../paymentStorage';
 import { getAllTenants, saveAllTenants, syncTenantsFromBackend } from '../tenantStorage';
-import { getPlatformSupportSettings } from '../platformSupportStorage';
+import {
+  getPlatformSupportSettings,
+  syncPlatformSupportSettingsFromBackend,
+} from '../platformSupportStorage';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 import { ensurePermanentImageUrl } from '../api/imageApi';
-import { db } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import {
+  syncAdCampaignRequestToFirestore,
+  syncTenantPaymentToFirestore,
+  syncTenantStatusToFirestore,
+} from '../utils/paymentFirestoreSync';
+import { isPaymentMethodAllowedInCountry } from '../data/countriesData';
+import { createOrUpdateAdCampaignRequest, fetchAdCampaignRequestsFromServer } from '../adCampaignStorage';
 import { 
   openNativeReceiptPicker, 
   validateReceiptFile, 
@@ -65,6 +73,7 @@ interface PaymentMethodModalProps {
   customAmount?: number;
   customCurrency?: SupportedCurrency;
   adCampaignData?: {
+    requestId?: string;
     startDate: string;
     endDate: string;
     monthsCount: number;
@@ -94,9 +103,21 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
   const [paymentSettings, setPaymentSettings] = useState<PlatformPaymentSettings>(() => getPlatformPaymentSettings());
 
   useEffect(() => {
-    syncPlatformPaymentSettingsFromBackend().then((synced) => {
-      if (synced) setPaymentSettings(synced);
-    }).catch(() => {});
+    let active = true;
+    const syncLatest = () => {
+      syncPlatformPaymentSettingsFromBackend(true)
+        .then((synced) => {
+          if (active && synced) setPaymentSettings(synced);
+        })
+        .catch(() => {});
+      syncPlatformSupportSettingsFromBackend(true)
+        .then((synced) => {
+          if (active && synced) setSettings(synced);
+        })
+        .catch(() => {});
+    };
+
+    syncLatest();
 
     const handler = (e: any) => {
       if (e?.detail) {
@@ -107,14 +128,16 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     };
     const paymentSettingsHandler = (e: any) => {
       setPaymentSettings(e?.detail || getPlatformPaymentSettings());
+      setSettings(getPlatformSupportSettings());
     };
     window.addEventListener('platform-support-settings-updated', handler);
     window.addEventListener('platform-payment-settings-updated', paymentSettingsHandler);
     return () => {
+      active = false;
       window.removeEventListener('platform-support-settings-updated', handler);
       window.removeEventListener('platform-payment-settings-updated', paymentSettingsHandler);
     };
-  }, []);
+  }, [isOpen]);
 
   const defaultFeeInfo = getActivationFeeForCountry(tenant.country, paymentSettings);
 
@@ -127,13 +150,18 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(initialMethod);
   const [step, setStep] = useState<'select' | 'details' | 'success'>(initialMethod ? 'details' : 'select');
 
-  // Sync if initialMethod changes while modal is open
+  // Reset state cleanly when modal opens or initialMethod changes
   useEffect(() => {
-    if (initialMethod) {
-      setSelectedMethod(initialMethod);
-      setStep('details');
+    if (isOpen) {
+      setErrorMessage('');
+      setTxnRef('');
+      setNotes('');
+      setIsPayPalConfirmedSuccess(false);
+      setConfirmedPeriodInfo(null);
+      setSelectedMethod(initialMethod || null);
+      setStep(initialMethod ? 'details' : 'select');
     }
-  }, [initialMethod]);
+  }, [isOpen, initialMethod]);
 
   // Form states
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -179,12 +207,6 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       console.warn('Could not save proof to sessionStorage:', e);
     }
   };
-
-  // Credit card inputs (Never saved permanently!)
-  const [cardHolder, setCardHolder] = useState(tenant.ownerName || '');
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCvv, setCardCvv] = useState('');
 
   if (!isOpen) return null;
 
@@ -260,20 +282,161 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     setStep('details');
   };
 
-  const handleFillSandboxCard = () => {
-    setCardHolder(tenant.ownerName || (lang === 'ar' ? 'محمد العلمي' : 'Mohamed Alami'));
-    setCardNumber('4242 •••• •••• 4242');
-    setCardExpiry('12/28');
-    setCardCvv('888');
-  };
-
   // Find active custom method if selectedMethod matches one
   const selectedCustomMethod = settings.customMethods.find(
     (m) => m.id === selectedMethod || `custom_${m.id}` === selectedMethod
   );
 
+  // Unified handler after backend confirms PayPal / Card COMPLETED status
+  const handleOnlineGatewaySuccess = (details: any, fullResult: any, sourceMethod: 'credit_card' | 'paypal') => {
+    const orderRef = details.paypalOrderId || details.orderId || details.transactionId || details.id;
+    const resolvedMethod: PaymentMethod =
+      sourceMethod === 'credit_card' || details.paymentMethod === 'credit_card' || details.paymentMethod === 'card'
+        ? 'credit_card'
+        : 'paypal';
+    const gatewayLabel = resolvedMethod === 'credit_card' ? 'Card via PayPal API' : 'PayPal Automated Gateway';
+    const nowIso = new Date().toISOString();
+
+    const periodStart =
+      fullResult?.periodStart ||
+      details.periodStart ||
+      adCampaignData?.startDate ||
+      nowIso;
+    const periodEnd =
+      fullResult?.periodEnd ||
+      details.periodEnd ||
+      adCampaignData?.endDate ||
+      new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+
+    if (isAdCampaign) {
+      // Ad campaign payment confirms the ad request without modifying tenant subscription dates
+      if (fullResult?.adRequest) {
+        try {
+          createOrUpdateAdCampaignRequest(fullResult.adRequest);
+          syncAdCampaignRequestToFirestore(fullResult.adRequest).catch(() => {});
+        } catch {}
+      }
+      fetchAdCampaignRequestsFromServer().catch(() => {});
+    } else {
+      // Activation or renewal: update local tenant snapshot from server-authoritative tenant object
+      const allTenants = getAllTenants();
+      const tIdx = allTenants.findIndex((t) => t.id === tenant.id);
+      if (tIdx !== -1) {
+        const curTenant = allTenants[tIdx];
+        const serverTenant = fullResult?.tenant;
+        const existingHistory = Array.isArray(curTenant.subscriptionStatusHistory)
+          ? curTenant.subscriptionStatusHistory
+          : [];
+
+        const updatedTenant: AssociationTenant = serverTenant
+          ? { ...curTenant, ...serverTenant }
+          : {
+              ...curTenant,
+              status: 'active',
+              paymentVerified: true,
+              paymentVerifiedAt: nowIso,
+              paymentVerifiedBy: gatewayLabel,
+              subscriptionStartedAt: curTenant.subscriptionStartedAt || periodStart,
+              subscriptionExpiresAt: periodEnd,
+              lastRenewalPaymentId: orderRef,
+              lastRenewalDate: nowIso,
+              activationFeePaid: curTenant.activationFeePaid || effectiveAmount,
+              activationFeeCurrency: curTenant.activationFeeCurrency || effectiveCurrency,
+              activationFeeDate: curTenant.activationFeeDate || nowIso,
+              updatedAt: nowIso,
+              subscriptionStatusHistory: [
+                ...existingHistory,
+                {
+                  status: 'active',
+                  label: isRenewal
+                    ? `تم تجديد الاشتراك عبر ${resolvedMethod === 'credit_card' ? 'البطاقة البنكية' : 'PayPal'}`
+                    : `تم تفعيل المنصة وتأكيد الدفع عبر ${resolvedMethod === 'credit_card' ? 'البطاقة البنكية' : 'PayPal'}`,
+                  timestamp: nowIso,
+                  actor: gatewayLabel,
+                  note: `تم تأكيد سداد مبلغ الاشتراك (${effectiveAmount} ${effectiveCurrency}) بنجاح (مرجع: ${orderRef}).`,
+                },
+              ],
+            };
+
+        allTenants[tIdx] = updatedTenant;
+        saveAllTenants(allTenants);
+        syncTenantStatusToFirestore(updatedTenant).catch(() => {});
+      }
+    }
+
+    const allPayments = getAllTenantPayments();
+    const confirmedPayment: TenantPaymentRecord = {
+      id: details.id || `pay_pp_${Date.now()}`,
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      tenantSlug: tenant.slug,
+      ownerId: tenant.ownerId,
+      ownerName: tenant.ownerName,
+      ownerPhone: tenant.ownerPhone,
+      amount: effectiveAmount,
+      currency: effectiveCurrency,
+      country: tenant.country,
+      paymentMethod: resolvedMethod,
+      status: 'confirmed',
+      paymentVerified: true,
+      paymentVerifiedAt: nowIso,
+      paymentVerifiedBy: gatewayLabel,
+      reviewedAt: nowIso,
+      reviewedBy: gatewayLabel,
+      type: isAdCampaign ? 'ad_campaign' : isRenewal ? 'renewal' : 'activation',
+      periodStart,
+      periodEnd,
+      monthsCount: adCampaignData?.monthsCount,
+      adCampaignTitle: adCampaignData?.campaignTitle,
+      adCampaignRequestId: fullResult?.adRequest?.id || details.adCampaignRequestId,
+      createdAt: nowIso,
+      submittedAt: nowIso,
+      paypalOrderId: details.paypalOrderId || details.orderId || orderRef,
+      transactionId: details.transactionId,
+      transactionReference: orderRef,
+      adminNotes: `${gatewayLabel} Order ID: ${orderRef} (Confirmed & Verified by Server)`,
+      statusHistory: [
+        {
+          status: 'confirmed',
+          label: isAdCampaign
+            ? 'تم تأكيد سداد رسوم الحملة الإعلانية آلياً'
+            : isRenewal
+            ? 'تم تجديد الاشتراك وتأكيد الدفع آلياً'
+            : 'تم تفعيل المنصة وتأكيد الدفع آلياً',
+          timestamp: nowIso,
+          actor: gatewayLabel,
+          note: `تم تأكيد الدفع (${effectiveAmount} ${effectiveCurrency}) بنجاح من بوابة PayPal.`,
+        },
+      ],
+    };
+
+    saveAllTenantPayments([
+      confirmedPayment,
+      ...allPayments.filter((p) => p.transactionReference !== orderRef && p.id !== confirmedPayment.id),
+    ]);
+
+    syncTenantPaymentToFirestore(confirmedPayment).catch(() => {});
+
+    syncTenantsFromBackend(true).catch(() => {});
+    syncPaymentsFromBackend(true).catch(() => {});
+    setErrorMessage('');
+    setConfirmedPeriodInfo({ periodStart, periodEnd, ref: orderRef });
+    setIsPayPalConfirmedSuccess(true);
+    setStep('success');
+    onPaymentSubmitted();
+  };
+
   const handleSubmitPayment = async () => {
     if (!selectedMethod) return;
+
+    // Never allow manual bypass or simulated success for PayPal or PayPal-backed Credit Card
+    if (selectedMethod === 'paypal' || (selectedMethod === 'credit_card' && !settings.creditCard?.paymentUrl)) {
+      setErrorMessage(
+        tr('يرجى الضغط على زر الدفع الإلكتروني (PayPal أو البطاقة البنكية) أعلاه؛ لا تُعتمد العملية إلا بعد تأكيدها من خادم الدفع.', lang)
+      );
+      return;
+    }
+
     setErrorMessage('');
     setIsSubmitting(true);
     setUploadProgress(10);
@@ -285,6 +448,12 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
       if ((isBankOrCash || isCustomRequiringProof) && !proofFile) {
         setErrorMessage(tr('يرجى اختيار صورة وصل الدفع من معرض الهاتف أو الجهاز للمتابعة.', lang));
+        setIsSubmitting(false);
+        return;
+      }
+
+      if (selectedMethod === 'credit_card' && settings.creditCard?.paymentUrl && !txnRef.trim() && !proofFile) {
+        setErrorMessage(tr('يرجى إدخال مرجع المعاملة أو إرفاق إشعار الأداء بعد إتمام الدفع عبر الرابط الخارجي للمراجعة.', lang));
         setIsSubmitting(false);
         return;
       }
@@ -317,34 +486,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
         }
       }
 
-      if (selectedMethod === 'credit_card') {
-        if (!cardHolder.trim() || !cardNumber.trim() || !cardExpiry.trim() || !cardCvv.trim()) {
-          setErrorMessage(tr('يرجى إكمال جميع بيانات البطاقة البنكية للمتابعة.', lang));
-          setIsSubmitting(false);
-          return;
-        }
-        // Small delay to simulate secure 3D-Secure / payment gateway handshake
-        await new Promise((resolve) => setTimeout(resolve, 1400));
-      }
-
-      if (selectedMethod === 'paypal') {
-        await new Promise((resolve) => setTimeout(resolve, 800));
-      }
-
-      // Extract last 4 digits only if credit card - STRICTLY NEVER STORE FULL CARD OR CVV
-      let last4: string | undefined;
-      if (selectedMethod === 'credit_card') {
-        const cleanDigits = cardNumber.replace(/\D/g, '');
-        last4 = cleanDigits.slice(-4) || '4242';
-      }
-
-      const generatedRef = txnRef.trim() || (
-        selectedMethod === 'credit_card' 
-          ? `CC-${Date.now().toString().slice(-6)}` 
-          : selectedMethod === 'paypal' 
-          ? `PP-${Date.now().toString().slice(-6)}` 
-          : `${isAdCampaign ? 'AD' : isRenewal ? 'RNW' : 'DEP'}-${Date.now().toString().slice(-6)}`
-      );
+      const generatedRef = txnRef.trim() || `${isAdCampaign ? 'AD' : isRenewal ? 'RNW' : 'DEP'}-${Date.now().toString().slice(-6)}`;
 
       const result = submitTenantPayment({
         tenantId: tenant.id,
@@ -362,9 +504,9 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
         periodEnd: adCampaignData?.endDate,
         monthsCount: adCampaignData?.monthsCount,
         adCampaignTitle: adCampaignData?.campaignTitle,
+        adCampaignRequestId: adCampaignData?.requestId,
         proofDocumentUrl: permanentProofUrl || proofFile?.url,
         proofFileName: proofFile?.name,
-        cardLast4: last4,
         transactionReference: generatedRef,
         adminNotes: notes.trim() || undefined,
       });
@@ -375,7 +517,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
         return;
       }
 
-      // Confirm backend persistence on server disk & server-side Firestore
+      // Confirm backend persistence on server disk
       const fullPaymentPayload = {
         ...result.payment,
         proofDocumentUrl: permanentProofUrl || result.payment.proofDocumentUrl,
@@ -399,40 +541,30 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
         console.warn('[PaymentMethodModal] Backend submit notice:', srvErr);
       }
 
-      // Persist to Cloud Firestore (`tenant_payments` and `tenants` update) with undefined fields stripped
+      // Persist to Cloud Firestore when authenticated with a verified Google session
       try {
         const nowIso = new Date().toISOString();
-        const sanitizedPayment = JSON.parse(
-          JSON.stringify({
-            ...fullPaymentPayload,
-            status: 'pending',
-            _updatedAt: nowIso,
-          })
-        );
-        await setDoc(doc(db, 'tenant_payments', result.payment.id), sanitizedPayment, { merge: true });
+        await syncTenantPaymentToFirestore({
+          ...fullPaymentPayload,
+          status: 'pending',
+          _updatedAt: nowIso,
+        });
 
         if (!isRenewal && !isAdCampaign && tenant.status !== 'active') {
-          const sanitizedTenantUpdate = JSON.parse(
-            JSON.stringify({
-              id: tenant.id,
-              name: tenant.name,
-              nameFr: tenant.nameFr,
-              nameEn: tenant.nameEn,
-              slug: tenant.slug,
-              country: tenant.country,
-              city: tenant.city,
-              ownerId: tenant.ownerId,
-              ownerName: tenant.ownerName,
-              ownerPhone: tenant.ownerPhone,
-              createdAt: tenant.createdAt || nowIso,
-              isTemplate: Boolean(tenant.isTemplate),
-              status: 'pending_activation',
-              paymentVerified: false,
-              updatedAt: nowIso,
-              _updatedAt: nowIso,
-            })
-          );
-          await setDoc(doc(db, 'tenants', tenant.id), sanitizedTenantUpdate, { merge: true });
+          await syncTenantStatusToFirestore({
+            id: tenant.id,
+            name: tenant.name,
+            slug: tenant.slug,
+            country: tenant.country,
+            city: tenant.city,
+            ownerId: tenant.ownerId,
+            ownerName: tenant.ownerName,
+            ownerPhone: tenant.ownerPhone,
+            isTemplate: Boolean(tenant.isTemplate),
+            status: 'pending_activation',
+            paymentVerified: false,
+            _updatedAt: nowIso,
+          });
         }
       } catch (fsErr) {
         console.warn('[Firestore] Notice persisting payment to Firestore:', fsErr);
@@ -453,19 +585,21 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     }
   };
 
-  const enabledCustomMethods = settings.customMethods.filter((m) => m.enabled);
-  const hasAnyMethodEnabled = settings.bankAccount.enabled || 
-    settings.cashPlus.enabled || 
-    settings.creditCard.enabled || 
-    settings.paypal.enabled || 
-    enabledCustomMethods.length > 0;
+  const allowBank = Boolean(settings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.bankAccount, tenant.country));
+  const allowCashPlus = Boolean(settings.cashPlus?.enabled && isPaymentMethodAllowedInCountry(settings.cashPlus, tenant.country));
+  const allowCreditCard = Boolean(settings.creditCard?.enabled && isPaymentMethodAllowedInCountry(settings.creditCard, tenant.country));
+  const allowPaypal = Boolean(settings.paypal?.enabled && isPaymentMethodAllowedInCountry(settings.paypal, tenant.country));
+  const enabledCustomMethods = (settings.customMethods || []).filter(
+    (m) => m.enabled && isPaymentMethodAllowedInCountry(m, tenant.country)
+  );
+  const hasAnyMethodEnabled = allowBank || allowCashPlus || allowCreditCard || allowPaypal || enabledCustomMethods.length > 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm overflow-y-auto animate-fade-in" dir={dir}>
-      <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden my-6">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-sm overflow-y-auto animate-fade-in" dir={dir}>
+      <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden my-auto max-h-[92vh] flex flex-col">
         
         {/* Modal Header */}
-        <div className="bg-gradient-to-l from-indigo-700 via-indigo-800 to-slate-900 text-white p-6 relative">
+        <div className="bg-gradient-to-l from-indigo-700 via-indigo-800 to-slate-900 text-white p-5 sm:p-6 shrink-0 relative">
           <button
             onClick={onClose}
             className="absolute top-5 end-5 text-white/70 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors cursor-pointer"
@@ -503,7 +637,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 md:p-8 space-y-6">
+        <div className="p-5 sm:p-6 md:p-8 space-y-6 flex-1 overflow-y-auto">
 
           {errorMessage && (
             <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 flex items-start gap-3 text-rose-800 text-sm animate-fade-in">
@@ -542,7 +676,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   
                   {/* 1. Bank Transfer */}
-                  {settings.bankAccount.enabled && (
+                  {allowBank && (
                     <button
                       type="button"
                       onClick={() => handleSelectMethod('bank_transfer')}
@@ -565,7 +699,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   )}
 
                   {/* 2. Cash Plus */}
-                  {settings.cashPlus.enabled && (
+                  {allowCashPlus && (
                     <button
                       type="button"
                       onClick={() => handleSelectMethod('cash_plus')}
@@ -588,7 +722,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   )}
 
                   {/* 3. Credit / Debit Card */}
-                  {settings.creditCard.enabled && (
+                  {allowCreditCard && (
                     <button
                       type="button"
                       onClick={() => handleSelectMethod('credit_card')}
@@ -609,14 +743,14 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         </p>
                       </div>
                       <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-emerald-600 font-bold">
-                        <span>{tr('إدخال بيانات البطاقة', lang)}</span>
+                        <span>{tr('المتابعة للدفع بالبطاقة البنكية', lang)}</span>
                         <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
                       </div>
                     </button>
                   )}
 
                   {/* 4. PayPal (Real Integration) */}
-                  {settings.paypal.enabled && (
+                  {allowPaypal && (
                     <button
                       type="button"
                       onClick={() => handleSelectMethod('paypal')}
@@ -1190,101 +1324,116 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                 </div>
               )}
 
-              {/* METHOD: CREDIT / DEBIT CARD */}
+              {/* METHOD: CREDIT / DEBIT CARD (Unified PayPal Supported Cards or Configured External Gateway) */}
               {selectedMethod === 'credit_card' && (
                 <div className="space-y-4">
-                  <div className="bg-gradient-to-br from-slate-900 to-indigo-950 p-5 rounded-2xl text-white shadow-lg relative overflow-hidden">
-                    <div className="absolute top-0 end-0 w-32 h-32 bg-indigo-500/10 rounded-full blur-2xl" />
-                    
-                    <div className="flex justify-between items-center mb-6">
-                      <div className="flex items-center gap-2">
-                        <Lock className="w-4 h-4 text-emerald-400" />
-                        <span className="text-xs text-indigo-200 font-semibold">{tr('بوابة الدفع الآمنة (3D-Secure)', lang)}</span>
-                      </div>
-                      <span className="text-xs font-mono font-bold bg-white/10 px-2 py-0.5 rounded text-indigo-100">
-                        CMI / VISA / MC
+                  <div className="bg-emerald-50/70 p-5 rounded-2xl border border-emerald-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <h4 className="font-bold text-slate-800 text-sm flex items-center gap-2">
+                        <CreditCard className="w-4 h-4 text-emerald-600" />
+                        {settings.creditCard.gatewayName || tr('الدفع الإلكتروني الآمن بالبطاقة البنكية (Visa / Mastercard)', lang)}
+                      </h4>
+                      <span className="text-[10px] px-2.5 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1">
+                        <Lock className="w-3 h-3" />
+                        <span>{tr('تأكيد رسمي عبر الخادم', lang)}</span>
                       </span>
                     </div>
 
-                    <div className="font-mono text-lg tracking-widest mb-4" dir="ltr">
-                      {cardNumber || '•••• •••• •••• ••••'}
-                    </div>
-
-                    <div className="flex justify-between items-end text-xs">
-                      <div>
-                        <span className="text-[10px] text-indigo-300 block mb-0.5">{tr('اسم صاحب البطاقة', lang)}</span>
-                        <span className="font-bold tracking-wide">{cardHolder || 'CARDHOLDER NAME'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-indigo-300 block mb-0.5">{tr('تاريخ الانتهاء', lang)}</span>
-                        <span className="font-mono font-bold">{cardExpiry || 'MM/YY'}</span>
-                      </div>
-                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {settings.creditCard.instructions || tr('دفع آمن بالبطاقة البنكية المغربية والدولية (Visa / Mastercard). لا تُحتسب العملية مدفوعة إلا بعد تأكيد الخصم بنجاح.', lang)}
+                    </p>
                   </div>
 
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={handleFillSandboxCard}
-                      className="text-xs text-indigo-600 hover:text-indigo-800 font-bold underline cursor-pointer"
-                    >
-                      {tr('⚡ تجربة سريعة (ملء بطاقة اختبار)', lang)}
-                    </button>
-                  </div>
+                  {settings.creditCard?.paymentUrl ? (
+                    <div className="space-y-4">
+                      <div className="p-4 bg-white rounded-2xl border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <span className="font-bold text-slate-900 text-xs block">
+                            {tr('بوابة الدفع الخارجية بالبطاقة البنكية', lang)}
+                          </span>
+                          <span className="text-[11px] text-slate-600 block mt-0.5">
+                            {tr('أكمل الأداء عبر الرابط الآمن أدناه ثم أدخل رقم المرجع أو أرفق إشعار الدفع للمراجعة الإدارية.', lang)}
+                          </span>
+                        </div>
+                        <a
+                          href={settings.creditCard.paymentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors shrink-0 shadow-sm"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                          <span>{tr('فتح بوابة الدفع بالبطاقة', lang)}</span>
+                        </a>
+                      </div>
 
-                  {/* Card Form */}
-                  <div className="space-y-3 text-xs">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">{tr('اسم صاحب البطاقة', lang)}</label>
-                      <input
-                        type="text"
-                        value={cardHolder}
-                        onChange={(e) => setCardHolder(e.target.value)}
-                        placeholder={tr('الاسم كما هو مدون على البطاقة', lang)}
-                        className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">{tr('رقم البطاقة البنكية (16 رقماً)', lang)}</label>
-                      <input
-                        type="text"
-                        value={cardNumber}
-                        onChange={(e) => setCardNumber(e.target.value)}
-                        placeholder="4242 4242 4242 4242"
-                        maxLength={19}
-                        dir="ltr"
-                        className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-sm"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block font-bold text-slate-700 mb-1">{tr('تاريخ الانتهاء', lang)}</label>
+                      <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-2">
+                        <label className="block font-bold text-slate-700">
+                          {tr('رقم المرجع / العملية بعد إتمام الأداء:', lang)}
+                        </label>
                         <input
                           type="text"
-                          value={cardExpiry}
-                          onChange={(e) => setCardExpiry(e.target.value)}
-                          placeholder="MM/YY"
-                          maxLength={5}
+                          value={txnRef}
+                          onChange={(e) => setTxnRef(e.target.value)}
+                          placeholder={tr('أدخل رقم العملية الظاهر في الوصل', lang)}
                           dir="ltr"
-                          className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-sm text-center"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-bold text-slate-700 mb-1">{tr('رمز الأمان (CVV)', lang)}</label>
-                        <input
-                          type="password"
-                          value={cardCvv}
-                          onChange={(e) => setCardCvv(e.target.value)}
-                          placeholder="•••"
-                          maxLength={4}
-                          dir="ltr"
-                          className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-sm text-center"
+                          className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono text-sm bg-white"
                         />
                       </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="bg-white p-5 rounded-2xl border border-emerald-200/90 shadow-sm space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs font-bold text-slate-800">
+                          {tr('الدفع الفوري بالبطاقة البنكية المدعومة (Visa / Mastercard):', lang)}
+                        </span>
+                        <span className="text-[11px] text-emerald-600 font-bold flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{tr('تحقق وتوثيق فوري', lang)}</span>
+                        </span>
+                      </div>
+
+                      <PayPalCheckoutButton
+                        type="card"
+                        amount={effectiveAmount}
+                        currency={effectiveCurrency}
+                        country={tenant.country}
+                        exchangeRate={paymentSettings.exchangeRate}
+                        supporterName={tenant.ownerName || tenant.name}
+                        supporterPhone={tenant.ownerPhone || ''}
+                        supporterMessage={
+                          isAdCampaign
+                            ? `رسوم الحملة الإعلانية: ${adCampaignData?.campaignTitle || tenant.name}`
+                            : `رسوم ${isRenewal ? 'تجديد اشتراك' : 'تفعيل منصة'}: ${tenant.name}`
+                        }
+                        donorName={tenant.ownerName || tenant.name}
+                        donorPhone={tenant.ownerPhone || ''}
+                        donorNote={
+                          isAdCampaign
+                            ? `رسوم الحملة الإعلانية: ${adCampaignData?.campaignTitle || tenant.name}`
+                            : `رسوم ${isRenewal ? 'تجديد اشتراك' : 'تفعيل منصة'}: ${tenant.name}`
+                        }
+                        purpose={isAdCampaign ? 'ad_campaign' : isRenewal ? 'renewal' : 'activation'}
+                        tenantId={tenant.id}
+                        tenantName={tenant.name}
+                        tenantSlug={tenant.slug}
+                        ownerId={tenant.ownerId}
+                        ownerName={tenant.ownerName}
+                        ownerPhone={tenant.ownerPhone}
+                        requestId={isAdCampaign ? adCampaignData?.requestId : undefined}
+                        monthsCount={isAdCampaign ? adCampaignData?.monthsCount : undefined}
+                        adCampaignTitle={isAdCampaign ? adCampaignData?.campaignTitle : undefined}
+                        periodStart={isAdCampaign ? adCampaignData?.startDate : undefined}
+                        periodEnd={isAdCampaign ? adCampaignData?.endDate : undefined}
+                        onSuccess={(details, fullResult) => handleOnlineGatewaySuccess(details, fullResult, 'credit_card')}
+                        onError={(err) => {
+                          setErrorMessage(err || tr('حدث خطأ أثناء معالجة الدفع بالبطاقة البنكية.', lang));
+                        }}
+                        onCancel={() => {
+                          setErrorMessage(tr('تم إلغاء عملية الدفع بالبطاقة قبل تأكيدها. لم يتم تسجيل أي عملية مدفوعة.', lang));
+                        }}
+                      />
+                    </div>
+                  )}
 
                   <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center gap-2 text-xs text-emerald-800">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -1342,8 +1491,11 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     </div>
 
                     <PayPalCheckoutButton
+                      type="both"
                       amount={effectiveAmount}
-                      currency={effectiveCurrency === 'USD' ? 'USD' : 'MAD'}
+                      currency={effectiveCurrency}
+                      country={tenant.country}
+                      exchangeRate={paymentSettings.exchangeRate}
                       supporterName={tenant.ownerName || tenant.name}
                       supporterPhone={tenant.ownerPhone || ''}
                       supporterMessage={
@@ -1361,119 +1513,22 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       purpose={isAdCampaign ? 'ad_campaign' : isRenewal ? 'renewal' : 'activation'}
                       tenantId={tenant.id}
                       tenantName={tenant.name}
-                      onSuccess={(details: any) => {
-                        const orderRef = details.orderId || details.paypalOrderId || details.transactionId || details.id;
-                        const periodStart = details.periodStart || new Date().toISOString();
-                        const periodEnd = details.periodEnd || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
-
-                        const allTenants = getAllTenants();
-                        const tIdx = allTenants.findIndex((t) => t.id === tenant.id);
-                        if (tIdx !== -1) {
-                          const curTenant = allTenants[tIdx];
-                          const existingHistory = Array.isArray(curTenant.subscriptionStatusHistory)
-                            ? curTenant.subscriptionStatusHistory
-                            : [];
-
-                          allTenants[tIdx] = {
-                            ...curTenant,
-                            status: 'active',
-                            paymentVerified: true,
-                            paymentVerifiedAt: new Date().toISOString(),
-                            paymentVerifiedBy: 'PayPal Automated API',
-                            subscriptionStartedAt: curTenant.subscriptionStartedAt || periodStart,
-                            subscriptionExpiresAt: periodEnd,
-                            lastRenewalPaymentId: orderRef,
-                            lastRenewalDate: new Date().toISOString(),
-                            activationFeePaid: curTenant.activationFeePaid || effectiveAmount,
-                            activationFeeDate: curTenant.activationFeeDate || new Date().toISOString(),
-                            updatedAt: new Date().toISOString(),
-                            subscriptionStatusHistory: [
-                              ...existingHistory,
-                              {
-                                status: 'active',
-                                label: isRenewal ? 'تم تجديد الاشتراك عبر PayPal' : 'تم تفعيل المنصة وتأكيد الدفع عبر PayPal',
-                                timestamp: new Date().toISOString(),
-                                actor: 'PayPal API Integration',
-                                note: `تم تأكيد سداد مبلغ الاشتراك (${effectiveAmount} ${effectiveCurrency}) بنجاح عبر PayPal (مرجع: ${orderRef}).`,
-                              },
-                            ],
-                          };
-                          saveAllTenants(allTenants);
-
-                          try {
-                            const tenantDocRef = doc(db, 'tenants', tenant.id);
-                            setDoc(tenantDocRef, allTenants[tIdx], { merge: true }).catch(() => {});
-                          } catch {}
-                        }
-
-                        const allPayments = getAllTenantPayments();
-                        const confirmedPayment: TenantPaymentRecord = {
-                          id: details.id || `pay_pp_${Date.now()}`,
-                          tenantId: tenant.id,
-                          tenantName: tenant.name,
-                          tenantSlug: tenant.slug,
-                          ownerId: tenant.ownerId,
-                          ownerName: tenant.ownerName,
-                          ownerPhone: tenant.ownerPhone,
-                          amount: effectiveAmount,
-                          currency: effectiveCurrency,
-                          country: tenant.country,
-                          paymentMethod: 'paypal',
-                          status: 'confirmed',
-                          paymentVerified: true,
-                          paymentVerifiedAt: new Date().toISOString(),
-                          paymentVerifiedBy: 'PayPal Automated Gateway',
-                          reviewedAt: new Date().toISOString(),
-                          reviewedBy: 'PayPal Automated Gateway',
-                          type: isAdCampaign ? 'ad_campaign' : isRenewal ? 'renewal' : 'activation',
-                          periodStart,
-                          periodEnd,
-                          monthsCount: adCampaignData?.monthsCount,
-                          adCampaignTitle: adCampaignData?.campaignTitle,
-                          createdAt: new Date().toISOString(),
-                          submittedAt: new Date().toISOString(),
-                          transactionReference: orderRef,
-                          adminNotes: `PayPal Order ID: ${orderRef} (Confirmed & Verified by Server)`,
-                          statusHistory: [
-                            {
-                              status: 'confirmed',
-                              label: isRenewal ? 'تم تجديد الاشتراك وتأكيد الدفع عبر PayPal' : 'تم تفعيل المنصة وتأكيد الدفع عبر PayPal',
-                              timestamp: new Date().toISOString(),
-                              actor: 'PayPal API Integration',
-                              note: `تم تأكيد سداد مبلغ الاشتراك (${effectiveAmount} ${effectiveCurrency}) بنجاح عبر PayPal.`,
-                            },
-                          ],
-                        };
-                        saveAllTenantPayments([
-                          confirmedPayment,
-                          ...allPayments.filter((p) => p.transactionReference !== orderRef && p.id !== confirmedPayment.id),
-                        ]);
-
-                        syncTenantsFromBackend(true).catch(() => {});
-                        syncPaymentsFromBackend(true).catch(() => {});
-                        setConfirmedPeriodInfo({ periodStart, periodEnd, ref: orderRef });
-                        setIsPayPalConfirmedSuccess(true);
-                        setStep('success');
-                        onPaymentSubmitted();
-                      }}
+                      tenantSlug={tenant.slug}
+                      ownerId={tenant.ownerId}
+                      ownerName={tenant.ownerName}
+                      ownerPhone={tenant.ownerPhone}
+                      requestId={isAdCampaign ? adCampaignData?.requestId : undefined}
+                      monthsCount={isAdCampaign ? adCampaignData?.monthsCount : undefined}
+                      adCampaignTitle={isAdCampaign ? adCampaignData?.campaignTitle : undefined}
+                      periodStart={isAdCampaign ? adCampaignData?.startDate : undefined}
+                      periodEnd={isAdCampaign ? adCampaignData?.endDate : undefined}
+                      onSuccess={(details, fullResult) => handleOnlineGatewaySuccess(details, fullResult, 'paypal')}
                       onError={(err) => {
                         setErrorMessage(err || tr('حدث خطأ أثناء معالجة الدفع عبر PayPal.', lang));
                       }}
-                    />
-                  </div>
-
-                  {/* Fallback Manual Transaction Ref */}
-                  <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-2">
-                    <label className="block font-bold text-slate-700">
-                      {tr('أو أدخل رقم المعاملة يدوياً في حال قمت بالتحويل المسبق خارج المنصة عبر PayPal:', lang)}
-                    </label>
-                    <input
-                      type="text"
-                      value={txnRef}
-                      onChange={(e) => setTxnRef(e.target.value)}
-                      placeholder={tr('مثال: 9AB12345CD67890', lang)}
-                      dir="ltr"
-                      className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-sm bg-white"
+                      onCancel={() => {
+                        setErrorMessage(tr('تم إلغاء عملية الدفع عبر PayPal قبل تأكيدها. لم يتم تسجيل أي عملية مدفوعة.', lang));
+                      }}
                     />
                   </div>
                 </div>
@@ -1685,8 +1740,8 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                 </div>
               )}
 
-              {/* Submit Button (For non-PayPal instant buttons or manual review) */}
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
+              {/* Submit Button (For manual receipt methods or configured external card link) */}
+              <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setStep('select')}
@@ -1694,9 +1749,9 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                 >
                   {tr('رجوع', lang)}
                 </button>
-                {selectedMethod === 'paypal' && !txnRef.trim() ? (
+                {selectedMethod === 'paypal' || (selectedMethod === 'credit_card' && !settings.creditCard?.paymentUrl) ? (
                   <div className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-6 py-3 rounded-xl bg-sky-50 text-sky-800 font-bold text-xs border border-sky-200 text-center">
-                    <span>{tr('✓ يرجى الضغط على زر PayPal أو البطاقة أعلاه لإتمام الدفع وتفعيل المنصة آلياً', lang)}</span>
+                    <span>{tr('يرجى الضغط على زر PayPal أو البطاقة البنكية أعلاه لإتمام وتأكيد الدفع عبر الخادم الآمن', lang)}</span>
                   </div>
                 ) : (
                   <button
@@ -1739,30 +1794,32 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   <div className="space-y-2 max-w-md mx-auto">
                     <h3 className="text-xl font-black text-slate-900">
                       {isAdCampaign
-                        ? tr('تم تأكيد دفع رسوم الإعلان بنجاح عبر PayPal!', lang)
+                        ? tr('تم تأكيد دفع رسوم الإعلان بنجاح!', lang)
                         : isRenewal
-                        ? tr('تم تجديد اشتراك الجمعية بنجاح عبر PayPal!', lang)
-                        : tr('تم تأكيد الدفع وتفعيل المنصة بنجاح عبر PayPal!', lang)}
+                        ? tr('تم تجديد اشتراك الجمعية بنجاح!', lang)
+                        : tr('تم تأكيد الدفع وتفعيل المنصة بنجاح!', lang)}
                     </h3>
                     <p className="text-sm text-slate-600 leading-relaxed font-medium">
                       {isAdCampaign
-                        ? tr('تم التحقق من نجاح المعاملة من خوادم PayPal وتفعيل الحملة الإعلانية بنجاح.', lang)
+                        ? tr('تم التحقق من نجاح المعاملة رسمياً من خادم الدفع وتسجيل طلب الحملة الإعلانية كمدفوع وبانتظار الاعتماد النهائي من الإدارة العامة.', lang)
                         : tr('تم التحقق من نجاح المعاملة رسمياً من خوادم PayPal، وتحديث حالة الاشتراك إلى «نشط ومفعّل» بشكل دائم.', lang)}
                     </p>
                   </div>
 
                   <div className="p-4 rounded-2xl bg-emerald-50/90 border-2 border-emerald-300 max-w-md mx-auto space-y-2.5 text-start">
-                    <div className="flex items-center justify-between text-xs font-bold text-emerald-950">
-                      <span>{tr('حالة المنظمة والاشتراك:', lang)}</span>
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-emerald-950">
+                      <span>{isAdCampaign ? tr('حالة الطلب الإعلاني:', lang) : tr('حالة المنظمة والاشتراك:', lang)}</span>
                       <span className="px-3 py-1 rounded-full bg-emerald-200 text-emerald-900 font-black border border-emerald-400">
-                        {tr('اشتراك مفعّل ونشط ✓', lang)}
+                        {isAdCampaign ? tr('تم تأكيد الدفع — قيد المراجعة ✓', lang) : tr('اشتراك مفعّل ونشط ✓', lang)}
                       </span>
                     </div>
                     {confirmedPeriodInfo?.periodEnd && (
                       <div className="pt-2 border-t border-emerald-200 flex items-center justify-between text-xs text-emerald-900">
-                        <span>{tr('صلاحية الاشتراك الجديد:', lang)}</span>
+                        <span>{isAdCampaign ? tr('فترة الحملة الإعلانية:', lang) : tr('صلاحية الاشتراك الجديد:', lang)}</span>
                         <span className="font-bold font-mono">
-                          {tr('إلى غاية', lang)} {confirmedPeriodInfo.periodEnd.split('T')[0]}
+                          {isAdCampaign && confirmedPeriodInfo.periodStart
+                            ? `${confirmedPeriodInfo.periodStart.split('T')[0]} → ${confirmedPeriodInfo.periodEnd.split('T')[0]}`
+                            : `${tr('إلى غاية', lang)} ${confirmedPeriodInfo.periodEnd.split('T')[0]}`}
                         </span>
                       </div>
                     )}
@@ -1772,7 +1829,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     </div>
                     {confirmedPeriodInfo?.ref && (
                       <div className="pt-2 border-t border-emerald-200 flex items-center justify-between text-xs text-emerald-800">
-                        <span>{tr('معرّف عملية PayPal:', lang)}</span>
+                        <span>{tr('معرّف العملية الموثق:', lang)}</span>
                         <span className="font-mono text-[11px] font-bold" dir="ltr">
                           {confirmedPeriodInfo.ref}
                         </span>
@@ -1786,7 +1843,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       onClick={onClose}
                       className="px-8 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-colors cursor-pointer"
                     >
-                      {tr('متابعة والدخول إلى المنصة', lang)}
+                      {isAdCampaign ? tr('العودة إلى لوحة الإعلان', lang) : tr('متابعة والدخول إلى المنصة', lang)}
                     </button>
                   </div>
                 </>

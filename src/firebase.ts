@@ -13,10 +13,13 @@ import {
   getDocs, 
   query, 
   where,
+  serverTimestamp,
   Firestore 
 } from 'firebase/firestore';
 import { 
   getAuth, 
+  GoogleAuthProvider,
+  signInWithPopup,
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword, 
   signOut, 
@@ -366,18 +369,295 @@ export interface FirebaseStorageUploadOptions {
   onProgress?: (percent: number, bytesTransferred: number, totalBytes: number) => void;
 }
 
-let directBucketRestricted = false;
+let directBucketRestrictedUntil = 0;
+const DIRECT_BUCKET_RESTRICT_TTL_MS = 60_000;
+
+export function resetDirectBucketRestriction(): void {
+  directBucketRestrictedUntil = 0;
+}
+
+if (typeof window !== 'undefined') {
+  onAuthStateChanged(auth, () => {
+    directBucketRestrictedUntil = 0;
+  });
+}
+
+/**
+ * Returns the active Firebase Auth ID token for the currently signed-in user (if any).
+ * Used to forward verified user identity to backend `/api/*` endpoints via `x-firebase-id-token`
+ * so the server can write directly to Cloud Firestore under the user's real permissions.
+ */
+export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  try {
+    const user = auth.currentUser;
+    if (!user) return null;
+    const token = await user.getIdToken(forceRefresh);
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getFirebaseIdTokenHeader(forceRefresh = false): Promise<Record<string, string>> {
+  const token = await getFirebaseIdToken(forceRefresh);
+  return token ? { 'x-firebase-id-token': token } : {};
+}
+
+/**
+ * Prompts Google Sign-In via Firebase Auth so the Super Admin can authenticate both
+ * the Master Control Panel and direct Firebase Storage / Cloud Firestore writes.
+ */
+export async function signInWithGoogleForSuperAdmin(): Promise<{
+  user: User;
+  idToken: string;
+}> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(auth, provider);
+  if (!cred.user) {
+    throw new Error('تعذر إتمام تسجيل الدخول عبر Google.');
+  }
+  directBucketRestrictedUntil = 0;
+  const idToken = await cred.user.getIdToken(true);
+  return { user: cred.user, idToken };
+}
 
 /**
  * Checks whether direct browser-to-GCS bucket upload can be used.
- * Requires an active Firebase Auth user token (`request.auth != null`) and no bucket restriction.
+ * Requires an active Firebase Auth user token (`request.auth != null`) and no active cooldown.
  */
 export function isDirectBucketUploadAvailable(): boolean {
-  return Boolean(auth.currentUser) && !directBucketRestricted;
+  return Boolean(auth.currentUser) && Date.now() >= directBucketRestrictedUntil;
 }
 
 export function markDirectBucketRestricted(): void {
-  directBucketRestricted = true;
+  directBucketRestrictedUntil = Date.now() + DIRECT_BUCKET_RESTRICT_TTL_MS;
+}
+
+export function normalizeStorageCategoryForRules(rawCategory: string): string {
+  const clean = String(rawCategory || 'images').trim().toLowerCase();
+  if (
+    clean.includes('proof') ||
+    clean.includes('receipt') ||
+    clean.includes('legal') ||
+    clean.includes('document') ||
+    clean.includes('payment')
+  ) {
+    return clean;
+  }
+  if (clean === 'portal_covers' || clean === 'portal_cover' || clean === 'donations_cover' || clean === 'cover' || clean === 'portal_watch_videos_covers' || clean === 'portal_watch_videos_cover') return 'covers';
+  if (clean === 'portal_hero' || clean === 'hero' || clean === 'banner' || clean === 'branding_banner') return 'banners';
+  if (clean === 'platform_logo' || clean === 'portal_logos' || clean === 'portal_logo' || clean === 'logo' || clean === 'branding' || clean === 'branding_logo') return 'logos';
+  if (clean === 'video_thumbnails' || clean === 'video_thumbnail' || clean === 'video_thumb' || clean === 'activity_video_thumb') return 'thumbnails';
+  if (clean.startsWith('activity')) return 'activities';
+  if (clean.startsWith('campaign')) return 'campaigns';
+  if (clean.startsWith('board')) return 'board';
+  if (clean === 'official_stamp' || clean === 'president_signature' || clean.startsWith('card')) return 'cards';
+  if (clean.startsWith('member_avatar') || clean.startsWith('member_') || clean === 'avatar') return 'avatars';
+  return clean || 'images';
+}
+
+const CLIENT_PUBLIC_MEDIA_CATEGORIES = new Set([
+  'logos',
+  'banners',
+  'covers',
+  'activities',
+  'campaigns',
+  'tutorials',
+  'videos',
+  'thumbnails',
+  'video_thumbnails',
+  'cards',
+  'avatars',
+  'board',
+  'images',
+  'branding',
+  'platform_logo',
+  'portal_logos',
+  'portal_covers',
+  'portal_hero',
+  'donations_cover',
+  'portal_watch_videos_covers',
+]);
+
+export function isClientPublicMediaCategory(category?: string, filename?: string): boolean {
+  const lowerFile = String(filename || '').toLowerCase();
+  if (
+    lowerFile.startsWith('activity_proof') ||
+    lowerFile.startsWith('receipt') ||
+    lowerFile.startsWith('proof_') ||
+    lowerFile.startsWith('payment_')
+  ) {
+    return false;
+  }
+  const cleanCat = String(category || 'images').trim().toLowerCase();
+  if (
+    cleanCat.includes('proof') ||
+    cleanCat.includes('receipt') ||
+    cleanCat.includes('document') ||
+    cleanCat.includes('payment')
+  ) {
+    return false;
+  }
+  return CLIENT_PUBLIC_MEDIA_CATEGORIES.has(cleanCat);
+}
+
+export function sanitizeCloudMediaFileId(rawName: string): string {
+  const base = String(rawName || '')
+    .split('/')
+    .pop()
+    ?.split('?')[0]
+    .trim() || '';
+  return base.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 140);
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    parts.push(String.fromCharCode(...sub));
+  }
+  return btoa(parts.join(''));
+}
+
+const CLIENT_CLOUD_CHUNK_RAW_BYTES = 500 * 1024; // 500 KB raw -> ~667 KB base64 (< 950 KB rule limit)
+const CLIENT_MAX_CLOUD_CHUNKS = 200;
+const CLIENT_MAX_CLOUD_FILE_BYTES = CLIENT_CLOUD_CHUNK_RAW_BYTES * CLIENT_MAX_CLOUD_CHUNKS;
+
+/**
+ * Permanently persists any uploaded image/video Blob directly into Cloud Firestore
+ * (`storage_chunks` + `media_files`) using the authenticated browser SDK.
+ * Matches the exact schema and chunk naming read by `restoreFileFromCloudFirestore` on the server
+ * so files survive container restarts, deploys, scale-to-zero, logout/login, and work across all devices.
+ */
+export async function persistBlobToFirestoreChunks(
+  blob: Blob,
+  meta: {
+    fileId: string;
+    originalName?: string;
+    mimeType: string;
+    tenantId?: string;
+    category?: string;
+    url: string;
+    storagePath?: string;
+    recordId?: string;
+    activityId?: string;
+    thumbnailUrl?: string;
+    duration?: number;
+    resolution?: string;
+  }
+): Promise<boolean> {
+  try {
+    const user = auth.currentUser;
+    if (!user) {
+      return false;
+    }
+    if (!blob || blob.size <= 0 || blob.size > CLIENT_MAX_CLOUD_FILE_BYTES) {
+      return false;
+    }
+
+    const fileId = sanitizeCloudMediaFileId(meta.fileId);
+    if (!fileId) return false;
+
+    const tenantId = resolveCurrentTenantId(meta.tenantId);
+    const category = normalizeStorageCategoryForRules(meta.category || 'images').slice(0, 64);
+    const isPublic = isClientPublicMediaCategory(category, fileId);
+    const totalChunks = Math.max(1, Math.ceil(blob.size / CLIENT_CLOUD_CHUNK_RAW_BYTES));
+    if (totalChunks > CLIENT_MAX_CLOUD_CHUNKS) return false;
+
+    const cleanMime = String(meta.mimeType || blob.type || 'application/octet-stream')
+      .split(';')[0]
+      .trim()
+      .slice(0, 128);
+
+    // Persist chunks sequentially in small parallel waves of 3 to avoid saturating browser memory
+    const WAVE_SIZE = 3;
+    for (let waveStart = 0; waveStart < totalChunks; waveStart += WAVE_SIZE) {
+      const waveEnd = Math.min(totalChunks, waveStart + WAVE_SIZE);
+      const promises: Promise<void>[] = [];
+
+      for (let i = waveStart; i < waveEnd; i++) {
+        const start = i * CLIENT_CLOUD_CHUNK_RAW_BYTES;
+        const end = Math.min(start + CLIENT_CLOUD_CHUNK_RAW_BYTES, blob.size);
+        const slice = blob.slice(start, end);
+        const chunkId = `${fileId}_chunk_${i}`.slice(0, 160);
+
+        promises.push(
+          (async () => {
+            const buf = await slice.arrayBuffer();
+            const b64 = arrayBufferToBase64(buf);
+            const chunkRef = doc(db, 'storage_chunks', chunkId);
+            const existingSnap = await getDoc(chunkRef).catch(() => null);
+            const existingCreatedAt = existingSnap?.exists() ? existingSnap.data()?.createdAt : null;
+
+            await setDoc(chunkRef, {
+              id: chunkId,
+              fileId,
+              tenantId,
+              uploadedByUid: user.uid,
+              isPublic,
+              chunkIndex: i,
+              totalChunks,
+              data: b64,
+              createdAt: existingCreatedAt || serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          })()
+        );
+      }
+
+      await Promise.all(promises);
+    }
+
+    const metaRef = doc(db, 'media_files', fileId);
+    const existingMetaSnap = await getDoc(metaRef).catch(() => null);
+    const existingMetaCreatedAt = existingMetaSnap?.exists() ? existingMetaSnap.data()?.createdAt : null;
+
+    const mediaPayload: Record<string, any> = {
+      id: fileId,
+      fileName: fileId.slice(0, 255),
+      originalName: String(meta.originalName || fileId).slice(0, 255),
+      storagePath: String(meta.storagePath || `tenants/${tenantId}/${category}/${fileId}`).slice(0, 512),
+      bucket: firebaseConfig.storageBucket,
+      tenantId,
+      category,
+      contentType: cleanMime,
+      size: blob.size,
+      url: String(meta.url || '').slice(0, 2048),
+      totalChunks,
+      isPublic,
+      storageBackend: 'firestore_chunks',
+      uploadedAt: new Date().toISOString(),
+      uploadedBy: String(user.email || 'authenticated_user').slice(0, 254),
+      uploadedByUid: user.uid,
+      createdAt: existingMetaCreatedAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (meta.recordId && String(meta.recordId).trim()) {
+      mediaPayload.recordId = String(meta.recordId).trim().slice(0, 160);
+    }
+    if (meta.activityId && String(meta.activityId).trim()) {
+      mediaPayload.activityId = String(meta.activityId).trim().slice(0, 160);
+    }
+    if (meta.thumbnailUrl && String(meta.thumbnailUrl).trim()) {
+      mediaPayload.thumbnailUrl = String(meta.thumbnailUrl).trim().slice(0, 2048);
+    }
+    if (typeof meta.duration === 'number' && Number.isFinite(meta.duration) && meta.duration >= 0) {
+      mediaPayload.duration = Math.min(86400, meta.duration);
+    }
+    if (meta.resolution && String(meta.resolution).trim()) {
+      mediaPayload.resolution = String(meta.resolution).trim().slice(0, 64);
+    }
+
+    await setDoc(metaRef, mediaPayload);
+    return true;
+  } catch (err) {
+    console.warn('[Firebase] persistBlobToFirestoreChunks notice:', err);
+    return false;
+  }
 }
 
 /**
@@ -520,22 +800,34 @@ async function uploadViaServerAndFirestoreBridge(params: {
   const isVideo = mimeType.startsWith('video/');
   const endpoint = isVideo ? '/api/videos/upload' : '/api/images/upload';
   const authToken = getEffectiveAuthTokenForTenant(tenantId) || getMasterAuthToken() || '';
+  const firebaseIdToken = await getFirebaseIdToken();
 
   let permanentUrl = '';
+  let serverFileId = '';
+  let serverCloudPersisted = false;
 
   if (typeof XMLHttpRequest !== 'undefined') {
-    permanentUrl = await new Promise<string>((resolve, reject) => {
+    const uploadResult = await new Promise<{
+      url: string;
+      fileId: string;
+      cloudPersisted: boolean;
+    }>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', endpoint, true);
       xhr.timeout = 15 * 60 * 1000;
       if (authToken) {
         xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
       }
+      if (firebaseIdToken) {
+        xhr.setRequestHeader('x-firebase-id-token', firebaseIdToken);
+      }
       xhr.setRequestHeader('Content-Type', mimeType || 'application/octet-stream');
       xhr.setRequestHeader('x-file-name', encodeURIComponent(fileName));
       xhr.setRequestHeader('x-image-filename', encodeURIComponent(fileName));
+      xhr.setRequestHeader('x-video-filename', encodeURIComponent(fileName));
       xhr.setRequestHeader('x-mime-type', mimeType || 'application/octet-stream');
       xhr.setRequestHeader('x-image-mimetype', mimeType || 'application/octet-stream');
+      xhr.setRequestHeader('x-video-mimetype', mimeType || 'application/octet-stream');
       xhr.setRequestHeader('x-tenant-id', encodeURIComponent(tenantId));
       xhr.setRequestHeader('x-storage-category', encodeURIComponent(category));
       xhr.setRequestHeader('x-storage-path', encodeURIComponent(storagePath));
@@ -548,7 +840,7 @@ async function uploadViaServerAndFirestoreBridge(params: {
 
       xhr.upload.onprogress = (event) => {
         if (event.lengthComputable && event.total > 0 && onProgress) {
-          const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
+          const percent = Math.min(96, Math.round((event.loaded / event.total) * 96));
           onProgress(percent, event.loaded, event.total);
         }
       };
@@ -557,10 +849,19 @@ async function uploadViaServerAndFirestoreBridge(params: {
         if (xhr.status >= 200 && xhr.status < 300) {
           try {
             const parsed = JSON.parse(xhr.responseText || '{}');
-            const resolvedUrl = parsed.url || parsed.video?.cdnUrl || '';
+            const resolvedUrl =
+              parsed.url || parsed.permanentUrl || parsed.streamUrl || parsed.video?.cdnUrl || '';
             if (resolvedUrl) {
-              onProgress?.(100, blob.size, blob.size);
-              resolve(resolvedUrl);
+              const resolvedFileId =
+                parsed.fileId ||
+                parsed.filename ||
+                parsed.video?.fileName ||
+                sanitizeCloudMediaFileId(resolvedUrl);
+              resolve({
+                url: resolvedUrl,
+                fileId: resolvedFileId,
+                cloudPersisted: parsed.cloudPersisted === true,
+              });
               return;
             }
           } catch {}
@@ -572,6 +873,9 @@ async function uploadViaServerAndFirestoreBridge(params: {
       xhr.ontimeout = () => reject(new Error('انتهت مهلة رفع الملف.'));
       xhr.send(blob);
     });
+    permanentUrl = uploadResult.url;
+    serverFileId = uploadResult.fileId;
+    serverCloudPersisted = uploadResult.cloudPersisted;
   } else {
     // Node.js / Fetch environment fallback
     const baseUrl =
@@ -583,11 +887,14 @@ async function uploadViaServerAndFirestoreBridge(params: {
       method: 'POST',
       headers: {
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        ...(firebaseIdToken ? { 'x-firebase-id-token': firebaseIdToken } : {}),
         'Content-Type': mimeType || 'application/octet-stream',
         'x-file-name': encodeURIComponent(fileName),
         'x-image-filename': encodeURIComponent(fileName),
+        'x-video-filename': encodeURIComponent(fileName),
         'x-mime-type': mimeType || 'application/octet-stream',
         'x-image-mimetype': mimeType || 'application/octet-stream',
+        'x-video-mimetype': mimeType || 'application/octet-stream',
         'x-tenant-id': encodeURIComponent(tenantId),
         'x-storage-category': encodeURIComponent(category),
         'x-storage-path': encodeURIComponent(storagePath),
@@ -600,40 +907,65 @@ async function uploadViaServerAndFirestoreBridge(params: {
       throw new Error(`فشل رفع الملف (${res.status})`);
     }
     const data = await res.json();
-    permanentUrl = data.url || data.video?.cdnUrl || '';
-    onProgress?.(100, blob.size, blob.size);
+    permanentUrl = data.url || data.permanentUrl || data.streamUrl || data.video?.cdnUrl || '';
+    serverFileId =
+      data.fileId || data.filename || data.video?.fileName || sanitizeCloudMediaFileId(permanentUrl);
+    serverCloudPersisted = data.cloudPersisted === true;
   }
 
   if (!permanentUrl) {
     throw new Error('لم يتم استلام رابط الملف الدائم بعد الرفع.');
   }
 
-  // Also ensure the structured storage path metadata is indexed in Firestore `media_files`
-  try {
-    const cleanDocId = `mf_${storagePath.replace(/[^a-zA-Z0-9_\-]/g, '_')}`;
-    await setDoc(
-      doc(db, 'media_files', cleanDocId),
-      {
+  // Guarantee permanent Cloud Firestore binary backup (`storage_chunks` + `media_files`)
+  // if the server was unable to commit chunks directly during the upload request.
+  const effectiveFileId = sanitizeCloudMediaFileId(serverFileId || permanentUrl);
+  if (!serverCloudPersisted && effectiveFileId && auth.currentUser) {
+    await persistBlobToFirestoreChunks(blob, {
+      fileId: effectiveFileId,
+      originalName: fileName,
+      mimeType,
+      tenantId,
+      category,
+      url: permanentUrl,
+      storagePath,
+      recordId,
+    });
+  } else if (auth.currentUser && !effectiveFileId) {
+    try {
+      const cleanDocId = `mf_${storagePath.replace(/[^a-zA-Z0-9_\-]/g, '_')}`.slice(0, 128);
+      const docRef = doc(db, 'media_files', cleanDocId);
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingCreatedAt = existingSnap?.exists() ? existingSnap.data()?.createdAt : null;
+      const metaPayload: Record<string, any> = {
         id: cleanDocId,
-        fileName,
-        storagePath,
+        fileName: fileName.slice(0, 255),
+        originalName: fileName.slice(0, 255),
+        storagePath: storagePath.slice(0, 512),
         bucket: firebaseConfig.storageBucket,
-        url: permanentUrl,
-        contentType: mimeType,
-        size: blob.size,
         tenantId,
-        category,
-        recordId: recordId || null,
+        category: normalizeStorageCategoryForRules(category).slice(0, 64),
+        contentType: mimeType.slice(0, 128),
+        size: blob.size,
+        url: permanentUrl.slice(0, 2048),
+        isPublic: isClientPublicMediaCategory(category, fileName),
+        storageBackend: 'server_disk',
         uploadedAt: new Date().toISOString(),
-        uploadedBy: userInfo.email,
-        uploadedByUid: userInfo.uid,
-      },
-      { merge: true }
-    );
-  } catch (metaErr) {
-    console.warn('[Firebase] Media file Firestore metadata index notice:', metaErr);
+        uploadedBy: String(auth.currentUser.email || userInfo.email || 'user').slice(0, 254),
+        uploadedByUid: auth.currentUser.uid,
+        createdAt: existingCreatedAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (recordId && recordId.trim()) {
+        metaPayload.recordId = recordId.trim().slice(0, 160);
+      }
+      await setDoc(docRef, metaPayload);
+    } catch (metaErr) {
+      console.warn('[Firebase] Media file Firestore metadata index notice:', metaErr);
+    }
   }
 
+  onProgress?.(100, blob.size, blob.size);
   return permanentUrl;
 }
 
@@ -678,13 +1010,14 @@ export async function uploadToFirebaseStorage(
   }
 
   const isVideo = resolvedMimeType.startsWith('video/');
-  const resolvedCategory =
+  const rawCategory =
     options?.category ||
     (storagePathOrCategory && !storagePathOrCategory.includes('/')
       ? storagePathOrCategory
       : isVideo
       ? 'videos'
       : 'images');
+  const resolvedCategory = normalizeStorageCategoryForRules(rawCategory);
   const maxMB = options?.maxSizeMB || (isVideo ? 2048 : 50);
 
   // Validate role, tenant isolation, MIME type, and size limit
@@ -697,13 +1030,35 @@ export async function uploadToFirebaseStorage(
     userInfo,
   });
 
-  // Determine structured storage path
+  const isFirebaseSuperAdmin =
+    Boolean(auth.currentUser?.emailVerified) &&
+    auth.currentUser?.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+
+  // Determine structured storage path (use /platform/{category}/{fileName} for Super Admin portal assets to match storage.rules)
   let finalStoragePath: string;
-  if (storagePathOrCategory && storagePathOrCategory.startsWith('tenants/')) {
-    finalStoragePath = storagePathOrCategory;
+  if (
+    isFirebaseSuperAdmin &&
+    (tenantId === 'portal' || resolvedCategory === 'logos' || resolvedCategory === 'covers' || resolvedCategory === 'banners')
+  ) {
+    const safeFile = resolvedFileName
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/\.+/g, '.')
+      .slice(0, 120);
+    const ts = Date.now();
+    const rand = Math.random().toString(36).slice(2, 7);
+    finalStoragePath = `platform/${resolvedCategory}/${ts}_${rand}_${safeFile || 'asset.jpg'}`;
+  } else if (storagePathOrCategory && (storagePathOrCategory.startsWith('tenants/') || storagePathOrCategory.startsWith('platform/'))) {
+    // Ensure immutable versioned filename so browser/CDN caches never serve stale replaced assets
+    const segs = storagePathOrCategory.split('/');
+    const baseName = segs.pop() || resolvedFileName || 'asset.jpg';
+    const hasUniquePrefix = /^\d{10,}_[a-z0-9]+_/i.test(baseName);
+    const versionedName = hasUniquePrefix
+      ? baseName
+      : `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${baseName}`;
+    finalStoragePath = [...segs, versionedName].join('/');
   } else if (storagePathOrCategory && storagePathOrCategory.includes('/')) {
     const parts = storagePathOrCategory.split('/');
-    const cat = options?.category || parts[0] || 'images';
+    const cat = normalizeStorageCategoryForRules(options?.category || parts[0] || 'images');
     const fName = parts.slice(1).join('_') || resolvedFileName;
     finalStoragePath = buildStructuredStoragePath({
       fileName: fName,
@@ -725,13 +1080,14 @@ export async function uploadToFirebaseStorage(
   if (isDirectBucketUploadAvailable()) {
     try {
       const fileRef = ref(storage, finalStoragePath);
+      const authUid = auth.currentUser?.uid || userInfo.uid;
       const metadata = {
         contentType: resolvedMimeType,
         customMetadata: {
           tenantId,
           role: userInfo.role,
-          uploadedBy: userInfo.email,
-          uploadedByUid: userInfo.uid,
+          uploadedBy: auth.currentUser?.email || userInfo.email,
+          uploadedByUid: authUid,
           category: resolvedCategory,
           recordId: options?.recordId || '',
         },
@@ -751,7 +1107,7 @@ export async function uploadToFirebaseStorage(
             } catch {}
             reject(new Error('انتهت مهلة الاتصال المبدئي بـ Firebase Storage'));
           }
-        }, 4000);
+        }, 15000);
 
         uploadTask.on(
           'state_changed',
@@ -784,28 +1140,39 @@ export async function uploadToFirebaseStorage(
         );
       });
 
-      try {
-        const cleanDocId = `mf_${finalStoragePath.replace(/[^a-zA-Z0-9_\-]/g, '_')}`;
-        await setDoc(
-          doc(db, 'media_files', cleanDocId),
-          {
+      if (auth.currentUser) {
+        try {
+          const cleanDocId = `mf_${finalStoragePath.replace(/[^a-zA-Z0-9_\-]/g, '_')}`.slice(0, 128);
+          const docRef = doc(db, 'media_files', cleanDocId);
+          const existingSnap = await getDoc(docRef).catch(() => null);
+          const existingCreatedAt = existingSnap?.exists() ? existingSnap.data()?.createdAt : null;
+          const metaPayload: Record<string, any> = {
             id: cleanDocId,
-            fileName: resolvedFileName,
-            storagePath: finalStoragePath,
+            fileName: resolvedFileName.slice(0, 255),
+            originalName: resolvedFileName.slice(0, 255),
+            storagePath: finalStoragePath.slice(0, 512),
             bucket: firebaseConfig.storageBucket,
-            url: downloadUrl,
-            contentType: resolvedMimeType,
-            size: targetBlob.size,
             tenantId,
-            category: resolvedCategory,
-            recordId: options?.recordId || null,
+            category: resolvedCategory.slice(0, 64),
+            contentType: resolvedMimeType.slice(0, 128),
+            size: targetBlob.size,
+            url: downloadUrl.slice(0, 2048),
+            isPublic: isClientPublicMediaCategory(resolvedCategory, resolvedFileName),
+            storageBackend: 'firebase_storage',
             uploadedAt: new Date().toISOString(),
-            uploadedBy: userInfo.email,
-            uploadedByUid: userInfo.uid,
-          },
-          { merge: true }
-        );
-      } catch {}
+            uploadedBy: String(auth.currentUser.email || userInfo.email || 'user').slice(0, 254),
+            uploadedByUid: auth.currentUser.uid,
+            createdAt: existingCreatedAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (options?.recordId && String(options.recordId).trim()) {
+            metaPayload.recordId = String(options.recordId).trim().slice(0, 160);
+          }
+          await setDoc(docRef, metaPayload);
+        } catch (metaErr) {
+          console.warn('[Firebase Storage] media_files index notice:', metaErr);
+        }
+      }
 
       return downloadUrl;
     } catch (err: any) {

@@ -1,11 +1,9 @@
 {
-  "platformName": "SYOMAX منصة للعمل الجمعوي",
-  "platformLogo": "/api/images/img-a0a3de2d1f25a52b.png",
+  "platformName": "SYOMAX منصة العمل الجمعوي",
+  "platformLogo": "/api/images/img-709989248012dbae.png",
   "whatsapp": "00212718861646",
   "associationsWhatsapp": "00212718861646",
-  "masterPinHash": "ff365eb05fc51fb0d3877e3ba1fd345fa7085f6b4ad0d1fc9b9754c57c95d2dd",
-  "masterPinSalt": "platform_master_superadmin_salt_2025",
-  "isPinCustomized": true,
-  "updatedAt": "2026-11-20T10:54:43.823Z",
-  "updatedBy": "Super Admin"
+  "isPinCustomized": false,
+  "updatedAt": "2026-12-02T10:50:04.973Z",
+  "updatedBy": "الأدمين الرئيسي (Super Admin)"
 }

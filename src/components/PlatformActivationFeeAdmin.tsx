@@ -22,12 +22,14 @@ import {
 import {
   getPlatformPaymentSettings,
   savePlatformPaymentSettings,
+  savePlatformPaymentSettingsPermanent,
   syncPlatformPaymentSettingsFromBackend,
   updatePlatformActivationFee,
   updatePlatformActivationNoticeText,
   getActivationFeeForCountry,
   DEFAULT_ACTIVATION_NOTICE_TEXT,
 } from '../paymentStorage';
+import { verifyFirebaseAdminSession } from '../utils/paymentFirestoreSync';
 import { PlatformPaymentSettings, MasterAdminSession } from '../types';
 
 interface PlatformActivationFeeAdminProps {
@@ -125,14 +127,24 @@ export const PlatformActivationFeeAdmin: React.FC<PlatformActivationFeeAdminProp
       const adminName = currentSession?.fullName || 'المدير العام للمنصة';
       const updated = await updatePlatformActivationFee(amountMad, amountUsd, adminName);
 
-      // Also persist exchangeRate and noticeText
+      // Also persist exchangeRate and noticeText without overwriting Bank/Cash Plus
       const finalSettings: PlatformPaymentSettings = {
         ...updated,
         activationNoticeText: noticeText.trim() || DEFAULT_ACTIVATION_NOTICE_TEXT,
         exchangeRate: exchangeRate,
       };
-      savePlatformPaymentSettings(finalSettings);
-      setSettings(finalSettings);
+      const fsCheck = await verifyFirebaseAdminSession();
+      if (fsCheck.authorized) {
+        const permRes = await savePlatformPaymentSettingsPermanent(finalSettings, adminName, { skipSupportSync: true });
+        if (permRes.ok) {
+          setSettings(permRes.settings);
+        } else {
+          throw new Error(permRes.error || 'تعذر تأكيد حفظ الإعدادات في Firebase.');
+        }
+      } else {
+        savePlatformPaymentSettings(finalSettings);
+        setSettings(finalSettings);
+      }
 
       setSaveSuccess(true);
       onShowToast(`تم حفظ وتحديث مبلغ تفعيل المنصة بنجاح (${amountMad} درهم مغربي) مع اعتماد كافة التعديلات في قاعدة البيانات.`, 'success');

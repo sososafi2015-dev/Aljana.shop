@@ -6,17 +6,30 @@ import type {
   SetupServiceExecutionStatus,
 } from './types';
 import { ensurePermanentImageUrl } from './api/imageApi';
-import { doc, getDoc, setDoc, collection, getDocs } from 'firebase/firestore';
-import { db } from './firebase';
+import { collection, getDocs } from 'firebase/firestore';
+import { db, auth } from './firebase';
 import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from './authSessionClient';
+import {
+  extractSettingsEpochMs,
+  fetchFirestoreSetupServiceConfigDoc,
+  normalizeTimestampToIso,
+  syncSetupServiceRequestToFirestore,
+  verifyFirebaseAdminSession,
+  writeSetupServiceConfigToFirestoreAndVerify,
+} from './utils/paymentFirestoreSync';
 
 async function saveDocToFirestore(collectionName: string, docId: string, data: any): Promise<void> {
-  await setDoc(doc(db, collectionName, docId), data, { merge: true });
-}
-
-async function getDocFromFirestore<T = any>(collectionName: string, docId: string): Promise<T | null> {
-  const snap = await getDoc(doc(db, collectionName, docId));
-  return snap.exists() ? (snap.data() as T) : null;
+  if (!auth.currentUser?.emailVerified) return;
+  if (collectionName === 'setup_service_requests') {
+    await syncSetupServiceRequestToFirestore(data);
+    return;
+  }
+  if (collectionName === 'platform_setup_service' && docId === 'config') {
+    await writeSetupServiceConfigToFirestoreAndVerify(
+      data as PlatformSetupServiceConfig,
+      String(data?.updatedBy || auth.currentUser?.displayName || 'الإدارة العامة للمنصة')
+    );
+  }
 }
 
 async function listDocsFromFirestore<T = any>(collectionName: string): Promise<T[]> {
@@ -28,6 +41,8 @@ async function listDocsFromFirestore<T = any>(collectionName: string): Promise<T
 
 const CONFIG_STORAGE_KEY = 'chayef_platform_setup_service_config_v1';
 const REQUESTS_STORAGE_KEY = 'chayef_platform_setup_service_requests_v1';
+export const DEFAULT_SETUP_SERVICE_BASELINE_ISO = '2026-12-10T00:00:00.000Z';
+export const DEFAULT_SETUP_SERVICE_BASELINE_VERSION = 4;
 
 export const DEFAULT_SETUP_SERVICE_ITEMS: PlatformSetupServiceItem[] = [
   {
@@ -73,7 +88,8 @@ export const DEFAULT_SETUP_SERVICE_ITEMS: PlatformSetupServiceItem[] = [
 ];
 
 export const DEFAULT_SETUP_SERVICE_CONFIG: PlatformSetupServiceConfig = {
-  serviceFeeMad: 150,
+  id: 'config',
+  serviceFeeMad: 100,
   currency: 'MAD',
   title: 'سنقوم بإعداد منصة جمعيتك نيابة عنك',
   introText:
@@ -81,20 +97,34 @@ export const DEFAULT_SETUP_SERVICE_CONFIG: PlatformSetupServiceConfig = {
   servicesHeading: 'تشمل خدمتنا:',
   serviceItems: DEFAULT_SETUP_SERVICE_ITEMS,
   goalText: '🤝 هدفنا هو أن نوفّر عليك الوقت والجهد، ونجعل منصة جمعيتك جاهزة للانطلاق.',
-  updatedAt: '2025-01-01T00:00:00.000Z',
+  updatedAt: DEFAULT_SETUP_SERVICE_BASELINE_ISO,
   updatedBy: 'النظام الرئيسي',
-  version: 1,
+  version: DEFAULT_SETUP_SERVICE_BASELINE_VERSION,
 };
 
 let memoryConfigCache: PlatformSetupServiceConfig | null = null;
 let memoryRequestsCache: PlatformSetupServiceRequest[] | null = null;
+let attemptedLegacyCloudUpgrade = false;
+
+export function isLegacyUntouchedDefaultSetupConfig(raw: any): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const fee = Number(raw.serviceFeeMad);
+  if (fee !== 150) return false;
+  const updatedBy = typeof raw.updatedBy === 'string' ? raw.updatedBy.trim() : 'النظام الرئيسي';
+  if (updatedBy && updatedBy !== 'النظام الرئيسي') return false;
+  const ver = Number(raw.version || 1);
+  if (ver > 3) return false;
+  const updatedMs = extractSettingsEpochMs(raw);
+  return updatedMs === 0 || updatedMs < Date.parse('2026-12-01T00:00:00.000Z');
+}
 
 function sanitizeClientSetupConfig(raw: any): PlatformSetupServiceConfig {
   if (!raw || typeof raw !== 'object') {
     return { ...DEFAULT_SETUP_SERVICE_CONFIG };
   }
 
-  const parsedFee = Number(raw.serviceFeeMad);
+  const isLegacyDefault = isLegacyUntouchedDefaultSetupConfig(raw);
+  const parsedFee = isLegacyDefault ? DEFAULT_SETUP_SERVICE_CONFIG.serviceFeeMad : Number(raw.serviceFeeMad);
   const serviceFeeMad =
     Number.isFinite(parsedFee) && parsedFee > 0
       ? Math.round(parsedFee * 100) / 100
@@ -122,7 +152,12 @@ function sanitizeClientSetupConfig(raw: any): PlatformSetupServiceConfig {
     }))
     .filter((item: PlatformSetupServiceItem) => item.title.length > 0);
 
+  const normalizedUpdatedAt = isLegacyDefault
+    ? DEFAULT_SETUP_SERVICE_BASELINE_ISO
+    : normalizeTimestampToIso(raw.updatedAt || raw._updatedAt, DEFAULT_SETUP_SERVICE_CONFIG.updatedAt);
+
   return {
+    id: 'config',
     serviceFeeMad,
     currency: typeof raw.currency === 'string' && raw.currency.trim() ? raw.currency.trim() : 'MAD',
     title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : DEFAULT_SETUP_SERVICE_CONFIG.title,
@@ -139,15 +174,19 @@ function sanitizeClientSetupConfig(raw: any): PlatformSetupServiceConfig {
       typeof raw.goalText === 'string' && raw.goalText.trim()
         ? raw.goalText.trim()
         : DEFAULT_SETUP_SERVICE_CONFIG.goalText,
-    updatedAt:
-      typeof raw.updatedAt === 'string' && raw.updatedAt
-        ? raw.updatedAt
-        : DEFAULT_SETUP_SERVICE_CONFIG.updatedAt,
+    updatedAt: normalizedUpdatedAt,
     updatedBy:
       typeof raw.updatedBy === 'string' && raw.updatedBy
         ? raw.updatedBy
         : DEFAULT_SETUP_SERVICE_CONFIG.updatedBy,
-    version: typeof raw.version === 'number' && raw.version > 0 ? raw.version : 1,
+    ...(typeof raw.updatedByUid === 'string' && raw.updatedByUid
+      ? { updatedByUid: raw.updatedByUid }
+      : {}),
+    version: isLegacyDefault
+      ? DEFAULT_SETUP_SERVICE_BASELINE_VERSION
+      : typeof raw.version === 'number' && raw.version > 0
+      ? raw.version
+      : DEFAULT_SETUP_SERVICE_BASELINE_VERSION,
   };
 }
 
@@ -157,9 +196,34 @@ function broadcastConfigUpdated(config: PlatformSetupServiceConfig) {
   }
 }
 
+function saveConfigCacheAndBroadcast(config: PlatformSetupServiceConfig) {
+  memoryConfigCache = config;
+  try {
+    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+  } catch {}
+  broadcastConfigUpdated(config);
+}
+
 function broadcastRequestsUpdated(requests: PlatformSetupServiceRequest[]) {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('setup-service-requests-updated', { detail: requests }));
+  }
+}
+
+export function applyRealtimeSetupServiceConfig(rawData: Record<string, any>): void {
+  if (!rawData || typeof rawData !== 'object') return;
+  const incoming = sanitizeClientSetupConfig(rawData);
+  const current = getSetupServiceConfigSync();
+
+  const incomingTime = Date.parse(incoming.updatedAt || '') || 0;
+  const currentTime = Date.parse(current.updatedAt || '') || 0;
+
+  if (
+    incomingTime >= currentTime ||
+    incoming.version > current.version ||
+    !memoryConfigCache
+  ) {
+    saveConfigCacheAndBroadcast(incoming);
   }
 }
 
@@ -171,7 +235,13 @@ export function getSetupServiceConfigSync(): PlatformSetupServiceConfig {
     const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      memoryConfigCache = sanitizeClientSetupConfig(parsed);
+      const clean = sanitizeClientSetupConfig(parsed);
+      memoryConfigCache = clean;
+      if (isLegacyUntouchedDefaultSetupConfig(parsed)) {
+        try {
+          localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(clean));
+        } catch {}
+      }
       return memoryConfigCache;
     }
   } catch (e) {
@@ -181,22 +251,20 @@ export function getSetupServiceConfigSync(): PlatformSetupServiceConfig {
 }
 
 export async function fetchSetupServiceConfigFromServer(): Promise<PlatformSetupServiceConfig> {
+  let serverConfig: PlatformSetupServiceConfig | null = null;
+  let firestoreConfig: PlatformSetupServiceConfig | null = null;
+  let rawFirestoreDoc: Record<string, any> | null = null;
+
   try {
-    const res = await fetch('/api/setup-service/config', {
+    const res = await fetch(`/api/setup-service/config?_t=${Date.now()}`, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
       cache: 'no-store',
     });
     if (res.ok) {
       const data = await res.json();
       if (data && data.config) {
-        const clean = sanitizeClientSetupConfig(data.config);
-        memoryConfigCache = clean;
-        try {
-          localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(clean));
-        } catch {}
-        broadcastConfigUpdated(clean);
-        return clean;
+        serverConfig = sanitizeClientSetupConfig(data.config);
       }
     }
   } catch (err) {
@@ -204,18 +272,50 @@ export async function fetchSetupServiceConfigFromServer(): Promise<PlatformSetup
   }
 
   try {
-    const cloudDoc = await getDocFromFirestore<PlatformSetupServiceConfig>('platform_setup_service', 'config');
-    if (cloudDoc && typeof cloudDoc.serviceFeeMad === 'number' && cloudDoc.serviceFeeMad > 0) {
-      const clean = sanitizeClientSetupConfig(cloudDoc);
-      memoryConfigCache = clean;
-      try {
-        localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(clean));
-      } catch {}
-      broadcastConfigUpdated(clean);
-      return clean;
+    rawFirestoreDoc = await fetchFirestoreSetupServiceConfigDoc(true);
+    if (rawFirestoreDoc && typeof rawFirestoreDoc.serviceFeeMad === 'number' && rawFirestoreDoc.serviceFeeMad > 0) {
+      firestoreConfig = sanitizeClientSetupConfig(rawFirestoreDoc);
     }
   } catch (err) {
     console.warn('Failed to fetch setup service config from Firestore:', err);
+  }
+
+  let authoritative: PlatformSetupServiceConfig | null = null;
+  if (serverConfig && firestoreConfig) {
+    const serverTime = Date.parse(serverConfig.updatedAt || '') || 0;
+    const fsTime = Date.parse(firestoreConfig.updatedAt || '') || 0;
+    if (
+      fsTime > serverTime ||
+      (fsTime === serverTime && firestoreConfig.version > serverConfig.version)
+    ) {
+      authoritative = firestoreConfig;
+    } else {
+      authoritative = serverConfig;
+    }
+  } else {
+    authoritative = firestoreConfig || serverConfig;
+  }
+
+  // If a verified Firebase Admin is signed in and Firestore still holds the legacy 150 MAD doc,
+  // upgrade Firestore in the background so future loads/deploys read 100 MAD directly from Firestore.
+  if (
+    !attemptedLegacyCloudUpgrade &&
+    rawFirestoreDoc &&
+    isLegacyUntouchedDefaultSetupConfig(rawFirestoreDoc)
+  ) {
+    attemptedLegacyCloudUpgrade = true;
+    verifyFirebaseAdminSession()
+      .then(async (adminCheck) => {
+        if (!adminCheck.authorized) return;
+        const target = authoritative || DEFAULT_SETUP_SERVICE_CONFIG;
+        await writeSetupServiceConfigToFirestoreAndVerify(target, target.updatedBy || 'النظام الرئيسي');
+      })
+      .catch(() => {});
+  }
+
+  if (authoritative) {
+    saveConfigCacheAndBroadcast(authoritative);
+    return authoritative;
   }
 
   return getSetupServiceConfigSync();
@@ -224,12 +324,19 @@ export async function fetchSetupServiceConfigFromServer(): Promise<PlatformSetup
 export async function saveSetupServiceConfigPermanent(
   configInput: Partial<PlatformSetupServiceConfig>,
   updatedBy = 'الإدارة العامة للمنصة'
-): Promise<{ ok: boolean; config: PlatformSetupServiceConfig; error?: string }> {
+): Promise<{
+  ok: boolean;
+  config: PlatformSetupServiceConfig;
+  savedToFirestore?: boolean;
+  requiresFirebaseAuth?: boolean;
+  error?: string;
+}> {
   const feeNum = Number(configInput.serviceFeeMad);
   if (!Number.isFinite(feeNum) || feeNum <= 0) {
     return {
       ok: false,
       config: getSetupServiceConfigSync(),
+      savedToFirestore: false,
       error: 'يرجى إدخال مبلغ صحيح وأكبر من صفر لرسوم الخدمة (لا يُسمح بالقيم غير الصالحة أو الصفرية أو السالبة).',
     };
   }
@@ -238,10 +345,14 @@ export async function saveSetupServiceConfigPermanent(
   const payload: PlatformSetupServiceConfig = sanitizeClientSetupConfig({
     ...current,
     ...configInput,
+    id: 'config',
     serviceFeeMad: Math.round(feeNum * 100) / 100,
     updatedAt: new Date().toISOString(),
     updatedBy,
-    version: (current.version || 1) + 1,
+    version: Math.max(
+      DEFAULT_SETUP_SERVICE_BASELINE_VERSION + 1,
+      (current.version || DEFAULT_SETUP_SERVICE_BASELINE_VERSION) + 1
+    ),
   });
 
   try {
@@ -260,39 +371,51 @@ export async function saveSetupServiceConfigPermanent(
       return {
         ok: false,
         config: current,
+        savedToFirestore: false,
         error: data?.error || 'تعذر حفظ التعديلات في قاعدة البيانات.',
       };
     }
 
-    // Also persist to Cloud Firestore from client SDK for redundancy
+    const serverSavedConfig = sanitizeClientSetupConfig(data.config || payload);
+
+    // Persist permanently to Cloud Firestore and verify read-back when Firebase Admin session is active
+    let savedToFirestore = false;
+    let requiresFirebaseAuth = false;
     try {
-      await saveDocToFirestore('platform_setup_service', 'config', data.config || payload);
+      const fsResult = await writeSetupServiceConfigToFirestoreAndVerify(
+        serverSavedConfig,
+        updatedBy
+      );
+      savedToFirestore = fsResult.ok;
+      requiresFirebaseAuth = Boolean(fsResult.requiresFirebaseAuth);
+      if (!fsResult.ok && !fsResult.requiresFirebaseAuth) {
+        console.warn('Client Firestore sync warning for setup service config:', fsResult.error);
+      }
     } catch (cloudErr) {
       console.warn('Client Firestore sync warning for setup service config:', cloudErr);
     }
 
-    // Read-after-write verification: re-fetch from server database to guarantee persistence
+    // Read-after-write verification from server + Firestore
     const verified = await fetchSetupServiceConfigFromServer();
     if (Number(verified.serviceFeeMad) !== Number(payload.serviceFeeMad)) {
       return {
         ok: false,
         config: verified,
+        savedToFirestore,
+        requiresFirebaseAuth,
         error: 'فشل التحقق من مطابقة البيانات المحفوظة في قاعدة البيانات.',
       };
     }
 
-    memoryConfigCache = verified;
-    try {
-      localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(verified));
-    } catch {}
-    broadcastConfigUpdated(verified);
+    saveConfigCacheAndBroadcast(verified);
 
-    return { ok: true, config: verified };
+    return { ok: true, config: verified, savedToFirestore, requiresFirebaseAuth };
   } catch (err: any) {
     console.error('Error saving setup service config:', err);
     return {
       ok: false,
       config: current,
+      savedToFirestore: false,
       error: err?.message || 'حدث خطأ أثناء الاتصال بقاعدة البيانات لحفظ التعديلات.',
     };
   }
@@ -496,3 +619,16 @@ export async function updateSetupServiceRequestStatus(input: {
     };
   }
 }
+
+export function upsertConfirmedSetupServiceRequestLocal(savedReq: PlatformSetupServiceRequest): void {
+  if (!savedReq?.id) return;
+  const currentList = getSetupServiceRequestsSync();
+  const updatedList = [savedReq, ...currentList.filter((r) => r.id !== savedReq.id)];
+  memoryRequestsCache = updatedList;
+  try {
+    localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(updatedList));
+  } catch {}
+  broadcastRequestsUpdated(updatedList);
+  saveDocToFirestore('setup_service_requests', savedReq.id, savedReq).catch(() => {});
+}
+

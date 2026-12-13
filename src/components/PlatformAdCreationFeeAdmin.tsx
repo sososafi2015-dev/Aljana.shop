@@ -22,10 +22,12 @@ import {
 import {
   getPlatformPaymentSettings,
   savePlatformPaymentSettings,
+  savePlatformPaymentSettingsPermanent,
   syncPlatformPaymentSettingsFromBackend,
   updateAdCreationFee,
   getAdCreationFeeForCountry,
 } from '../paymentStorage';
+import { verifyFirebaseAdminSession } from '../utils/paymentFirestoreSync';
 import { PlatformPaymentSettings, MasterAdminSession } from '../types';
 
 interface PlatformAdCreationFeeAdminProps {
@@ -119,8 +121,18 @@ export const PlatformAdCreationFeeAdmin: React.FC<PlatformAdCreationFeeAdminProp
         ...updated,
         exchangeRate: exchangeRate,
       };
-      savePlatformPaymentSettings(finalSettings);
-      setSettings(finalSettings);
+      const fsCheck = await verifyFirebaseAdminSession();
+      if (fsCheck.authorized) {
+        const permRes = await savePlatformPaymentSettingsPermanent(finalSettings, adminName, { skipSupportSync: true });
+        if (permRes.ok) {
+          setSettings(permRes.settings);
+        } else {
+          throw new Error(permRes.error || 'تعذر تأكيد حفظ الإعدادات في Firebase.');
+        }
+      } else {
+        savePlatformPaymentSettings(finalSettings);
+        setSettings(finalSettings);
+      }
 
       setSaveSuccess(true);
       onShowToast(`تم حفظ وتحديث مبلغ إنشاء إعلان وترويج الجمعية بنجاح (${amountMad} درهم مغربي). تم اعتماده وتطبيقه تلقائيًا لجميع الجمعيات.`, 'success');

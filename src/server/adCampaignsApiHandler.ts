@@ -17,23 +17,37 @@ import {
   requireTenantAdmin,
   validateSafeUploadedBuffer,
 } from './securityMiddleware';
+import { readTenantsFromDisk } from './tenantsApiHandler';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'ad_campaigns_database.json');
 const REQUESTS_DB_FILE = path.join(DATA_DIR, 'ad_campaign_requests_database.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'platform_payment_settings.json');
+const AD_PROMO_CONFIG_FILE = path.join(DATA_DIR, 'platform_ad_promotion_config.json');
 
 function readAuthoritativeAdRate(): { adCreationFeeMad: number; adCreationFeeUsd: number } {
+  let adCreationFeeMad = 199;
+  let adCreationFeeUsd = 20;
+  let baseTs = 0;
   try {
     if (fs.existsSync(SETTINGS_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
-      return {
-        adCreationFeeMad: Number(parsed?.adCreationFeeMad) > 0 ? Number(parsed.adCreationFeeMad) : 199,
-        adCreationFeeUsd: Number(parsed?.adCreationFeeUsd) > 0 ? Number(parsed.adCreationFeeUsd) : 20,
-      };
+      if (Number(parsed?.adCreationFeeMad) > 0) adCreationFeeMad = Number(parsed.adCreationFeeMad);
+      if (Number(parsed?.adCreationFeeUsd) > 0) adCreationFeeUsd = Number(parsed.adCreationFeeUsd);
+      baseTs = parsed?.lastUpdated ? Date.parse(parsed.lastUpdated) || 0 : 0;
     }
   } catch {}
-  return { adCreationFeeMad: 199, adCreationFeeUsd: 20 };
+  try {
+    if (fs.existsSync(AD_PROMO_CONFIG_FILE)) {
+      const promo = JSON.parse(fs.readFileSync(AD_PROMO_CONFIG_FILE, 'utf-8'));
+      const promoTs = promo?.updatedAt ? Date.parse(promo.updatedAt) || 0 : 0;
+      if (promoTs >= baseTs) {
+        if (Number(promo?.adCreationFeeMad) > 0) adCreationFeeMad = Number(promo.adCreationFeeMad);
+        if (Number(promo?.adCreationFeeUsd) > 0) adCreationFeeUsd = Number(promo.adCreationFeeUsd);
+      }
+    }
+  } catch {}
+  return { adCreationFeeMad, adCreationFeeUsd };
 }
 
 function validateAdProofDataUrl(val: any): { ok: true } | { ok: false; error: string } {
@@ -447,6 +461,26 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           updatedBy: caller.displayName || 'الإدارة العامة للمنصة',
         };
         fs.writeFileSync(SETTINGS_FILE, JSON.stringify(updated, null, 2), 'utf-8');
+
+        // Keep platform_ad_promotion_config.json price synchronized when updated via ad-campaigns/settings
+        try {
+          const promoCfgFile = path.join(DATA_DIR, 'platform_ad_promotion_config.json');
+          if (fs.existsSync(promoCfgFile) && Number(updated.adCreationFeeMad) > 0) {
+            const promoRaw = JSON.parse(fs.readFileSync(promoCfgFile, 'utf-8'));
+            promoRaw.adCreationFeeMad = Number(updated.adCreationFeeMad);
+            if (Number(updated.adCreationFeeUsd) > 0) {
+              promoRaw.adCreationFeeUsd = Number(updated.adCreationFeeUsd);
+            }
+            if (Number(updated.exchangeRate) > 0) {
+              promoRaw.exchangeRate = Number(updated.exchangeRate);
+            }
+            promoRaw.updatedAt = updated.lastUpdated;
+            promoRaw.updatedBy = updated.updatedBy;
+            promoRaw.version = (Number(promoRaw.version) || 1) + 1;
+            fs.writeFileSync(promoCfgFile, JSON.stringify(promoRaw, null, 2), 'utf-8');
+          }
+        } catch {}
+
         return sendJson(res, 200, { success: true, settings: updated, message: 'تم حفظ مبلغ وإعدادات إنشاء الإعلان بنجاح.' }, req);
       } catch (err) {
         console.error('[adCampaignsApiHandler] Error saving settings:', err);
@@ -934,4 +968,149 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
   }
 
   return false;
+}
+
+export function upsertConfirmedAdCampaignRequestFromPayPal(input: {
+  requestId?: string;
+  tenantId: string;
+  tenantName?: string;
+  tenantSlug?: string;
+  tenantCity?: string;
+  tenantCountry?: string;
+  ownerId?: string;
+  ownerName?: string;
+  ownerPhone?: string;
+  campaignTitle?: string;
+  campaignDescription?: string;
+  monthsCount: number;
+  startDate?: string;
+  endDate?: string;
+  amount: number;
+  currency: string;
+  monthlyRate: number;
+  paymentId: string;
+  paymentMethod: 'credit_card' | 'paypal';
+  paymentReference: string;
+  paymentAmount: number;
+  paymentCurrency: string;
+  transactionId?: string;
+  reviewedBy?: string;
+}): AdCampaignRequest {
+  if (!inMemoryRequests) {
+    inMemoryRequests = readRequestsFromDisk();
+  }
+
+  const tenants = readTenantsFromDisk();
+  const matchedTenant = tenants.find((t: any) => t && t.id === input.tenantId);
+
+  const nowIso = new Date().toISOString();
+  const months = Math.max(1, Math.min(12, Math.floor(Number(input.monthsCount) || 1)));
+  const cleanStart =
+    input.startDate && String(input.startDate).trim()
+      ? String(input.startDate).trim()
+      : nowIso.split('T')[0];
+
+  let cleanEnd = input.endDate && String(input.endDate).trim() ? String(input.endDate).trim() : '';
+  if (!cleanEnd) {
+    const d = new Date(cleanStart);
+    if (!Number.isNaN(d.getTime())) {
+      d.setMonth(d.getMonth() + months);
+      cleanEnd = d.toISOString().split('T')[0];
+    } else {
+      cleanEnd = new Date(Date.now() + months * 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    }
+  }
+
+  const cleanRequestId = input.requestId ? String(input.requestId).trim() : '';
+  const existingIdx = cleanRequestId
+    ? inMemoryRequests.findIndex(
+        (r) => r.id === cleanRequestId && r.tenantId === input.tenantId && r.status !== 'approved'
+      )
+    : -1;
+
+  let savedRequest: AdCampaignRequest;
+
+  if (existingIdx >= 0) {
+    const existing = inMemoryRequests[existingIdx];
+    savedRequest = {
+      ...existing,
+      tenantName: matchedTenant?.name || input.tenantName || existing.tenantName,
+      tenantSlug: matchedTenant?.slug || input.tenantSlug || existing.tenantSlug,
+      tenantLogoUrl: matchedTenant?.logoUrl || existing.tenantLogoUrl,
+      tenantCity: matchedTenant?.city || input.tenantCity || existing.tenantCity,
+      tenantCountry: matchedTenant?.country || input.tenantCountry || existing.tenantCountry,
+      ownerId: matchedTenant?.ownerId || input.ownerId || existing.ownerId,
+      ownerName: matchedTenant?.ownerName || input.ownerName || existing.ownerName,
+      ownerPhone: matchedTenant?.ownerPhone || input.ownerPhone || existing.ownerPhone,
+      campaignTitle: input.campaignTitle || existing.campaignTitle,
+      campaignDescription: input.campaignDescription ?? existing.campaignDescription,
+      monthsCount: months,
+      startDate: cleanStart,
+      endDate: cleanEnd,
+      amount: input.amount,
+      currency: input.currency || existing.currency || 'MAD',
+      monthlyRate: input.monthlyRate || existing.monthlyRate,
+      status: 'paid_pending_review',
+      paymentStatus: 'confirmed',
+      paymentId: input.paymentId,
+      paymentMethod: input.paymentMethod,
+      paymentReference: input.paymentReference,
+      paypalOrderId: input.paymentReference,
+      transactionId: input.transactionId,
+      paymentSubmittedAt: nowIso,
+      paymentAmount: input.paymentAmount,
+      paymentCurrency: (input.paymentCurrency || 'USD') as any,
+      adminNotes: input.transactionId
+        ? `تم التحقق وتأكيد الدفع عبر PayPal (Transaction: ${input.transactionId})`
+        : existing.adminNotes,
+      reviewedAt: nowIso,
+      reviewedBy: input.reviewedBy || existing.reviewedBy || 'PayPal API Verified',
+      updatedAt: nowIso,
+    };
+    inMemoryRequests[existingIdx] = savedRequest;
+  } else {
+    savedRequest = {
+      id: `ad_req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      tenantId: input.tenantId,
+      tenantName: matchedTenant?.name || input.tenantName || 'جمعية',
+      tenantSlug: matchedTenant?.slug || input.tenantSlug,
+      tenantLogoUrl: matchedTenant?.logoUrl,
+      tenantCity: matchedTenant?.city || input.tenantCity,
+      tenantCountry: matchedTenant?.country || input.tenantCountry,
+      ownerId: matchedTenant?.ownerId || input.ownerId,
+      ownerName: matchedTenant?.ownerName || input.ownerName,
+      ownerPhone: matchedTenant?.ownerPhone || input.ownerPhone,
+      campaignTitle:
+        input.campaignTitle || `حملة ترويجية لـ ${matchedTenant?.name || input.tenantName || 'الجمعية'}`,
+      campaignDescription: input.campaignDescription || '',
+      monthsCount: months,
+      startDate: cleanStart,
+      endDate: cleanEnd,
+      requestedPriorityOrder: 1,
+      amount: input.amount,
+      currency: input.currency || 'MAD',
+      monthlyRate: input.monthlyRate,
+      status: 'paid_pending_review',
+      paymentStatus: 'confirmed',
+      paymentId: input.paymentId,
+      paymentMethod: input.paymentMethod,
+      paymentReference: input.paymentReference,
+      paypalOrderId: input.paymentReference,
+      transactionId: input.transactionId,
+      paymentSubmittedAt: nowIso,
+      paymentAmount: input.paymentAmount,
+      paymentCurrency: (input.paymentCurrency || 'USD') as any,
+      adminNotes: input.transactionId
+        ? `تم التحقق وتأكيد الدفع عبر PayPal (Transaction: ${input.transactionId})`
+        : undefined,
+      reviewedAt: nowIso,
+      reviewedBy: input.reviewedBy || 'PayPal API Verified',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    inMemoryRequests.unshift(savedRequest);
+  }
+
+  writeRequestsToDisk(inMemoryRequests);
+  return savedRequest;
 }

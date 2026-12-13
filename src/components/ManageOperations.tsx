@@ -480,18 +480,18 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
         <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3">
           {/* Search bar */}
           <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute right-3.5 top-3 text-slate-400" />
+            <Search className="w-4 h-4 absolute start-3.5 top-3 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ابحث برقم العملية، البيان، الوصف، اسم المنخرط، أو المسؤول..."
-              className="w-full pl-3 pr-10 py-2.5 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-hidden transition-all"
+              placeholder={tr('ابحث برقم العملية، البيان، الوصف، اسم المنخرط، أو المسؤول...', lang)}
+              className="w-full pe-3 ps-10 py-2.5 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-hidden transition-all"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery('')}
-                className="absolute left-3 top-3 text-slate-400 hover:text-slate-600"
+                className="absolute end-3 top-3 text-slate-400 hover:text-slate-600"
               >
                 ×
               </button>
@@ -508,7 +508,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              الكل ({operations.length})
+              {tr('الكل', lang)} ({operations.length})
             </button>
             <button
               onClick={() => setTypeFilter('income')}
@@ -519,7 +519,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
               }`}
             >
               <TrendingUp className="w-3.5 h-3.5" />
-              <span>مداخيل ({operations.filter((o) => o.type === 'income').length})</span>
+              <span>{tr('مداخيل', lang)} ({operations.filter((o) => o.type === 'income').length})</span>
             </button>
             <button
               onClick={() => setTypeFilter('expense')}
@@ -530,7 +530,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
               }`}
             >
               <TrendingDown className="w-3.5 h-3.5" />
-              <span>مصاريف ({operations.filter((o) => o.type === 'expense').length})</span>
+              <span>{tr('مصاريف', lang)} ({operations.filter((o) => o.type === 'expense').length})</span>
             </button>
           </div>
         </div>
@@ -540,28 +540,28 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
           {/* Category Filter */}
           <div>
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              التصنيف:
+              {tr('التصنيف:', lang)}
             </label>
             <select
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
               className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
             >
-              <option value="all">جميع التصنيفات</option>
-              <optgroup label="المداخيل">
-                <option value="membership_fee">واجبات الانخراط</option>
-                <option value="donation">تبرعات ومحسنون</option>
-                <option value="sponsor">رعاية مشاريع</option>
+              <option value="all">{tr('جميع التصنيفات', lang)}</option>
+              <optgroup label={tr('المداخيل', lang)}>
+                <option value="membership_fee">{tr('واجبات الانخراط', lang)}</option>
+                <option value="donation">{tr('تبرعات ومحسنون', lang)}</option>
+                <option value="sponsor">{tr('رعاية مشاريع', lang)}</option>
               </optgroup>
-              <optgroup label="المصاريف الخيرية">
-                <option value="tree_planting">تشجير ومساحات خضراء</option>
-                <option value="social_aid">مساعدات اجتماعية</option>
-                <option value="equipment">معدات وتجهيزات</option>
-                <option value="education">دعم تعليمي ومدرسي</option>
-                <option value="health_caravan">قوافل صحية</option>
-                <option value="maintenance">صيانة وبنية تحتية</option>
-                <option value="ramadan_aid">قفة رمضان</option>
-                <option value="other">مصاريف أخرى</option>
+              <optgroup label={tr('المصاريف الخيرية', lang)}>
+                <option value="tree_planting">{tr('تشجير ومساحات خضراء', lang)}</option>
+                <option value="social_aid">{tr('مساعدات اجتماعية', lang)}</option>
+                <option value="equipment">{tr('معدات وتجهيزات', lang)}</option>
+                <option value="education">{tr('دعم تعليمي ومدرسي', lang)}</option>
+                <option value="health_caravan">{tr('قوافل صحية', lang)}</option>
+                <option value="maintenance">{tr('صيانة وبنية تحتية', lang)}</option>
+                <option value="ramadan_aid">{tr('قفة رمضان', lang)}</option>
+                <option value="other">{tr('مصاريف أخرى', lang)}</option>
               </optgroup>
             </select>
           </div>
@@ -569,26 +569,26 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
           {/* Payment Method Filter */}
           <div>
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              طريقة الدفع:
+              {tr('طريقة الدفع:', lang)}
             </label>
             <select
               value={paymentMethodFilter}
               onChange={(e) => setPaymentMethodFilter(e.target.value)}
               className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
             >
-              <option value="all">جميع طرق الدفع</option>
-              <option value="cash">نقداً</option>
-              <option value="bank_transfer">تحويل بنكي</option>
-              <option value="check">شيك بنكي</option>
-              <option value="online">دفع إلكتروني</option>
-              <option value="other">طريقة أخرى</option>
+              <option value="all">{tr('جميع طرق الدفع', lang)}</option>
+              <option value="cash">{tr('نقداً', lang)}</option>
+              <option value="bank_transfer">{tr('تحويل بنكي', lang)}</option>
+              <option value="check">{tr('شيك بنكي', lang)}</option>
+              <option value="online">{tr('دفع إلكتروني', lang)}</option>
+              <option value="other">{tr('طريقة أخرى', lang)}</option>
             </select>
           </div>
 
           {/* Date Range */}
           <div>
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              نطاق التاريخ (من - إلى):
+              {tr('نطاق التاريخ (من - إلى):', lang)}
             </label>
             <div className="grid grid-cols-2 gap-1.5">
               <input
@@ -596,14 +596,14 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                 value={dateFrom}
                 onChange={(e) => setDateFrom(e.target.value)}
                 className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
-                placeholder="من"
+                placeholder={tr('من', lang)}
               />
               <input
                 type="date"
                 value={dateTo}
                 onChange={(e) => setDateTo(e.target.value)}
                 className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
-                placeholder="إلى"
+                placeholder={tr('إلى', lang)}
               />
             </div>
           </div>
@@ -611,21 +611,21 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
           {/* Amount Range */}
           <div>
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              المبلغ (الحد الأدنى - الأقصى):
+              {tr('المبلغ (الحد الأدنى - الأقصى):', lang)}
             </label>
             <div className="grid grid-cols-2 gap-1.5">
               <input
                 type="number"
                 value={minAmount}
                 onChange={(e) => setMinAmount(e.target.value)}
-                placeholder={`أدنى ${currLabel}`}
+                placeholder={`${tr('أدنى', lang)} ${currLabel}`}
                 className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
               />
               <input
                 type="number"
                 value={maxAmount}
                 onChange={(e) => setMaxAmount(e.target.value)}
-                placeholder={`أقصى ${currLabel}`}
+                placeholder={`${tr('أقصى', lang)} ${currLabel}`}
                 className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
               />
             </div>
@@ -637,21 +637,21 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
           <div className="p-3 bg-emerald-50/70 border border-emerald-100 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-3 text-emerald-900">
               <span className="font-bold">
-                نتائج التصفية: {filteredOperations.length} من أصل {operations.length} عملية
+                {tr('نتائج التصفية:', lang)} {filteredOperations.length} / {operations.length}
               </span>
               <span className="text-slate-400">|</span>
               <span>
-                المداخيل المفلترة:{' '}
+                {tr('المداخيل المفلترة:', lang)}{' '}
                 <SmartAmount amount={filteredStats.incomes} baseCurrencyCode={assocCurrency.code} sign="+" layout="inline" primaryClassName="font-bold" />
               </span>
               <span className="text-slate-400">|</span>
               <span>
-                المصاريف المفلترة:{' '}
+                {tr('المصاريف المفلترة:', lang)}{' '}
                 <SmartAmount amount={filteredStats.expenses} baseCurrencyCode={assocCurrency.code} sign="-" layout="inline" primaryClassName="font-bold" />
               </span>
               <span className="text-slate-400">|</span>
               <span>
-                الصافي المفلتر:{' '}
+                {tr('الصافي المفلتر:', lang)}{' '}
                 <SmartAmount
                   amount={filteredStats.balance}
                   baseCurrencyCode={assocCurrency.code}
@@ -666,7 +666,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
               className="flex items-center gap-1 text-xs font-bold text-emerald-800 hover:text-emerald-950 bg-white px-2.5 py-1 rounded-lg border border-emerald-200 shadow-2xs"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>إعادة ضبط الفلاتر</span>
+              <span>{tr('إعادة ضبط الفلاتر', lang)}</span>
             </button>
           </div>
         )}
@@ -677,18 +677,18 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
         {filteredOperations.length === 0 ? (
           <div className="text-center py-16 px-4">
             <FileText className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-            <h3 className="text-base font-bold text-slate-800">لا توجد عمليات مالية مطابقة للبحث والتصفية</h3>
+            <h3 className="text-base font-bold text-slate-800">{tr('لا توجد عمليات مالية مطابقة للبحث والتصفية', lang)}</h3>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
               {isFiltered
-                ? 'جرب تعديل خيارات التصفية أو مسح كلمات البحث لعرض مزيد من العمليات المالية.'
-                : 'لم يتم تسجيل أي عملية مالية حتى الآن. انقر على «تسجيل عملية جديدة» للبدء.'}
+                ? tr('جرب تعديل خيارات التصفية أو مسح كلمات البحث لعرض مزيد من العمليات المالية.', lang)
+                : tr('لم يتم تسجيل أي عملية مالية حتى الآن. انقر على «تسجيل عملية جديدة» للبدء.', lang)}
             </p>
             {isFiltered && (
               <button
                 onClick={handleResetFilters}
                 className="mt-4 px-4 py-2 bg-emerald-50 text-emerald-700 rounded-xl text-xs font-bold hover:bg-emerald-100 transition-colors"
               >
-                إلغاء جميع الفلاتر
+                {tr('إلغاء جميع الفلاتر', lang)}
               </button>
             )}
           </div>
@@ -696,19 +696,19 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
           <>
             {/* Desktop Table */}
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-right border-collapse text-xs">
+              <table className={`w-full ${isRtl ? 'text-right' : 'text-left'} border-collapse text-xs`}>
                 <thead>
                   <tr className="bg-slate-50 text-slate-500 font-bold border-b border-slate-200 text-[11px]">
-                    <th className="py-3 px-4 whitespace-nowrap">رقم العملية</th>
-                    <th className="py-3 px-4 whitespace-nowrap">النوع</th>
-                    <th className="py-3 px-4 whitespace-nowrap">المبلغ</th>
-                    <th className="py-3 px-4 whitespace-nowrap">التاريخ</th>
-                    <th className="py-3 px-4 whitespace-nowrap">التصنيف</th>
-                    <th className="py-3 px-4">البيان والوصف</th>
-                    <th className="py-3 px-4 whitespace-nowrap">طريقة الدفع</th>
-                    <th className="py-3 px-4 whitespace-nowrap">الرصيد بعدها</th>
-                    <th className="py-3 px-4 whitespace-nowrap">المسؤول / الوصل</th>
-                    <th className="py-3 px-4 text-center whitespace-nowrap">الإجراءات</th>
+                    <th className="py-3 px-4 whitespace-nowrap">{tr('رقم العملية', lang)}</th>
+                    <th className="py-3 px-4 whitespace-nowrap">{tr('النوع', lang)}</th>
+                    <th className="py-3 px-4 whitespace-nowrap">{tr('المبلغ', lang)}</th>
+                    <th className="py-3 px-4 whitespace-nowrap">{tr('التاريخ', lang)}</th>
+                    <th className="py-3 px-4 whitespace-nowrap">{tr('التصنيف', lang)}</th>
+                    <th className="py-3 px-4">{tr('البيان والوصف', lang)}</th>
+                    <th className="py-3 px-4 whitespace-nowrap">{tr('طريقة الدفع', lang)}</th>
+                    <th className="py-3 px-4 whitespace-nowrap">{tr('الرصيد بعدها', lang)}</th>
+                    <th className="py-3 px-4 whitespace-nowrap">{tr('المسؤول / الوصل', lang)}</th>
+                    <th className="py-3 px-4 text-center whitespace-nowrap">{tr('الإجراءات', lang)}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
@@ -730,7 +730,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                             </span>
                             <button
                               onClick={() => handleCopyCode(op.code)}
-                              title="نسخ رقم العملية"
+                              title={tr('نسخ رقم العملية', lang)}
                               className="text-slate-400 hover:text-slate-700 transition-colors"
                             >
                               {copiedCode === op.code ? (
@@ -755,12 +755,12 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                               {isIncome ? (
                                 <>
                                   <TrendingUp className="w-3 h-3" />
-                                  <span>مدخول (+)</span>
+                                  <span>{tr('مدخول (+)', lang)}</span>
                                 </>
                               ) : (
                                 <>
                                   <TrendingDown className="w-3 h-3" />
-                                  <span>مصروف (-)</span>
+                                  <span>{tr('مصروف (-)', lang)}</span>
                                 </>
                               )}
                             </span>
@@ -774,7 +774,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                                       : 'bg-rose-50 text-rose-800 border-rose-200'
                                   }`}
                                 >
-                                  {pState === 'pending' ? '⏳ بانتظار الدفع/المراجعة' : pState === 'rejected' ? '❌ ملغاة' : '🔴 لم يتم الدفع'}
+                                  {pState === 'pending' ? `⏳ ${tr('بانتظار الدفع/المراجعة', lang)}` : pState === 'rejected' ? `❌ ${tr('ملغاة', lang)}` : `🔴 ${tr('لم يتم الدفع', lang)}`}
                                 </span>
                               );
                             })()}
@@ -806,7 +806,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                                 />
                                 {(isPendingIncome || isUnpaidOrRejected) && (
                                   <span className="text-[9px] font-bold text-slate-500 block mt-0.5">
-                                    (غير محتسب في الرصيد)
+                                    ({tr('غير محتسب في الرصيد', lang)})
                                   </span>
                                 )}
                               </div>
@@ -839,9 +839,9 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                               {op.description.length > 55 && (
                                 <button
                                   onClick={() => setExpandedDescId(isDescExpanded ? null : op.id)}
-                                  className="text-emerald-700 font-bold hover:underline mr-1 text-[10px]"
+                                  className="text-emerald-700 font-bold hover:underline ms-1 text-[10px]"
                                 >
-                                  {isDescExpanded ? 'إخفاء' : 'المزيد'}
+                                  {isDescExpanded ? tr('إخفاء', lang) : tr('المزيد', lang)}
                                 </button>
                               )}
                             </div>
@@ -850,7 +850,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                             <div className="mt-1">
                               <span className="inline-flex items-center gap-1 text-[10px] text-amber-700 font-semibold bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
                                 <History className="w-3 h-3" />
-                                <span>تم تعديلها {op.revisions?.length} مرة</span>
+                                <span>{tr('تم تعديلها', lang)} ({op.revisions?.length})</span>
                               </span>
                             </div>
                           )}
@@ -881,14 +881,14 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
 
                         {/* 9. Added By / Proof */}
                         <td className="py-3 px-4 whitespace-nowrap text-[11px]">
-                          <div className="text-slate-700 font-medium">{op.addedBy || 'إدارة الجمعية'}</div>
+                          <div className="text-slate-700 font-medium">{op.addedBy || tr('إدارة الجمعية', lang)}</div>
                           {op.proofUrls && op.proofUrls.length > 0 && (
                             <button
                               onClick={() => setPreviewProofUrl(op.proofUrls![0])}
                               className="text-emerald-700 font-bold hover:underline flex items-center gap-1 mt-0.5"
                             >
                               <Eye className="w-3 h-3" />
-                              <span>معاينة الوصل</span>
+                              <span>{tr('معاينة الوصل', lang)}</span>
                             </button>
                           )}
                         </td>
@@ -904,7 +904,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                                 }
                               }}
                               disabled={!canEdit}
-                              title={canEdit ? 'تعديل بيانات العملية في نفس السجل الأصلي' : 'صلاحية العرض فقط - التعديل غير مصرح به'}
+                              title={canEdit ? tr('تعديل بيانات العملية في نفس السجل الأصلي', lang) : tr('صلاحية العرض فقط - التعديل غير مصرح به', lang)}
                               className={`p-1.5 rounded-lg transition-all flex items-center gap-1 text-xs font-bold ${
                                 canEdit
                                   ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 hover:scale-105 active:scale-95'
@@ -914,12 +914,12 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                               {canEdit ? (
                                 <>
                                   <Edit3 className="w-3.5 h-3.5" />
-                                  <span>تعديل</span>
+                                  <span>{tr('تعديل', lang)}</span>
                                 </>
                               ) : (
                                 <>
                                   <Lock className="w-3.5 h-3.5 text-slate-400" />
-                                  <span className="text-[10px]">مغلق</span>
+                                  <span className="text-[10px]">{tr('مغلق', lang)}</span>
                                 </>
                               )}
                             </button>
@@ -928,7 +928,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                             {hasRevisions && (
                               <button
                                 onClick={() => setRevisingOperation(op)}
-                                title="عرض سجل مراجعات وتعديلات هذه العملية"
+                                title={tr('عرض سجل مراجعات وتعديلات هذه العملية', lang)}
                                 className="p-1.5 rounded-lg text-amber-700 bg-amber-50 hover:bg-amber-100 transition-colors"
                               >
                                 <History className="w-3.5 h-3.5" />
@@ -939,7 +939,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                             {canDelete && (
                               <button
                                 onClick={() => onDeleteOperation(op.id)}
-                                title="حذف العملية المالية"
+                                title={tr('حذف العملية المالية', lang)}
                                 className="p-1.5 rounded-lg text-rose-600 bg-rose-50 hover:bg-rose-100 transition-colors"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -974,7 +974,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                               isIncome ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
                             }`}
                           >
-                            {isIncome ? 'مدخول (+)' : 'مصروف (-)'}
+                            {isIncome ? tr('مدخول (+)', lang) : tr('مصروف (-)', lang)}
                           </span>
                           {isIncome && !isPaidIncomeOperation(op) && (() => {
                             const pState = resolveActualPaymentState(op);
@@ -986,7 +986,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                                     : 'bg-rose-50 text-rose-800 border-rose-200'
                                 }`}
                               >
-                                {pState === 'pending' ? '⏳ بانتظار الدفع/المراجعة' : pState === 'rejected' ? '❌ ملغاة' : '🔴 لم يتم الدفع'}
+                                {pState === 'pending' ? `⏳ ${tr('بانتظار الدفع/المراجعة', lang)}` : pState === 'rejected' ? `❌ ${tr('ملغاة', lang)}` : `🔴 ${tr('لم يتم الدفع', lang)}`}
                               </span>
                             );
                           })()}
@@ -994,7 +994,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                         <h4 className="font-bold text-slate-900 text-sm mt-1.5">{op.title}</h4>
                       </div>
 
-                      <div className="text-left font-mono shrink-0">
+                      <div className="text-end font-mono shrink-0">
                         {(() => {
                           const isPaidIncome = !isIncome || isPaidIncomeOperation(op);
                           const pState = isIncome && !isPaidIncome ? resolveActualPaymentState(op) : null;
@@ -1017,7 +1017,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                                 secondaryClassName="text-[10px] text-slate-500 font-semibold block"
                               />
                               {(isPendingIncome || isUnpaidOrRejected) && (
-                                <div className="text-[9px] font-bold text-slate-500">(غير محتسب)</div>
+                                <div className="text-[9px] font-bold text-slate-500">({tr('غير محتسب', lang)})</div>
                               )}
                             </>
                           );
@@ -1037,7 +1037,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                       </span>
                       {op.balanceAfter !== undefined && (
                         <span className="px-2 py-0.5 bg-emerald-50 text-emerald-800 rounded font-mono font-bold inline-flex items-center gap-1">
-                          <span>الرصيد:</span>
+                          <span>{tr('الرصيد:', lang)}</span>
                           <SmartAmount
                             amount={Number(op.balanceAfter)}
                             baseCurrencyCode={assocCurrency.code}
@@ -1060,13 +1060,13 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                       <div className="flex items-center justify-between text-[11px] bg-amber-50 p-2 rounded-lg border border-amber-200/60 text-amber-900">
                         <span className="flex items-center gap-1 font-semibold">
                           <History className="w-3 h-3 text-amber-700" />
-                          <span>تم تعديل هذه العملية ({op.revisions?.length} مرات)</span>
+                          <span>{tr('تم تعديلها', lang)} ({op.revisions?.length})</span>
                         </span>
                         <button
                           onClick={() => setRevisingOperation(op)}
                           className="text-amber-800 font-bold underline text-[10px]"
                         >
-                          معاينة الفروقات
+                          {tr('معاينة الفروقات', lang)}
                         </button>
                       </div>
                     )}
@@ -1080,7 +1080,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                             className="text-emerald-700 font-bold text-xs hover:underline flex items-center gap-1"
                           >
                             <Eye className="w-3.5 h-3.5" />
-                            <span>معاينة الوصل</span>
+                            <span>{tr('معاينة الوصل', lang)}</span>
                           </button>
                         )}
                       </div>
@@ -1101,12 +1101,12 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                           {canEdit ? (
                             <>
                               <Edit3 className="w-3.5 h-3.5" />
-                              <span>تعديل</span>
+                              <span>{tr('تعديل', lang)}</span>
                             </>
                           ) : (
                             <>
                               <Lock className="w-3.5 h-3.5" />
-                              <span>عرض فقط</span>
+                              <span>{tr('عرض فقط', lang)}</span>
                             </>
                           )}
                         </button>
@@ -1163,10 +1163,10 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
           <div
             className="relative max-w-2xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl p-4 space-y-3"
             onClick={(e) => e.stopPropagation()}
-            dir="rtl"
+            dir={isRtl ? 'rtl' : 'ltr'}
           >
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h4 className="font-bold text-slate-900 text-sm">معاينة الوصل / الفاتورة الثبوتية</h4>
+              <h4 className="font-bold text-slate-900 text-sm">{tr('معاينة الوصل / الفاتورة الثبوتية', lang)}</h4>
               <button
                 onClick={() => setPreviewProofUrl(null)}
                 className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
@@ -1178,13 +1178,13 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
               {previewProofUrl.startsWith('data:application/pdf') || previewProofUrl.toLowerCase().includes('.pdf') ? (
                 <iframe
                   src={previewProofUrl}
-                  title="وثيقة الإثبات الرسمية"
+                  title={tr('وثيقة الإثبات الرسمية', lang)}
                   className="w-full h-[65vh] rounded-lg border-0 bg-white"
                 />
               ) : (
                 <img
                   src={previewProofUrl}
-                  alt="وصل أو فاتورة العملية"
+                  alt={tr('وصل أو فاتورة العملية', lang)}
                   className="max-h-[65vh] w-auto object-contain rounded-lg shadow-xs"
                 />
               )}
@@ -1198,13 +1198,13 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                 className="text-emerald-700 font-bold hover:underline flex items-center gap-1"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>فتح الوثيقة بالحجم الكامل في نافذة جديدة</span>
+                <span>{tr('فتح الوثيقة بالحجم الكامل في نافذة جديدة', lang)}</span>
               </a>
               <button
                 onClick={() => setPreviewProofUrl(null)}
                 className="px-3 py-1 bg-slate-900 text-white rounded-lg font-bold text-xs hover:bg-slate-800 transition-colors"
               >
-                إغلاق
+                {tr('إغلاق', lang)}
               </button>
             </div>
           </div>

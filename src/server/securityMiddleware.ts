@@ -9,6 +9,8 @@ import {
   type AuthSessionPayload,
   type AuthTokenRole,
 } from './authCrypto';
+import { readVaultFileWithFallback } from './persistentSecretsVault';
+import { getActiveFirebaseAuthContext } from './firebaseServerStorage';
 import type {
   AdminSectionKey,
   PlatformPermissionKey,
@@ -27,6 +29,16 @@ function safeReadJson<T>(filePath: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function safeReadJsonList<T = any>(filePath: string, fallbackKey: string): T[] {
+  const parsed = safeReadJson<any>(filePath, null);
+  if (!parsed) return [];
+  if (Array.isArray(parsed)) return parsed as T[];
+  if (typeof parsed === 'object' && Array.isArray(parsed[fallbackKey])) {
+    return parsed[fallbackKey] as T[];
+  }
+  return [];
 }
 
 // ============================================================================
@@ -110,15 +122,15 @@ const APP_CSP_DIRECTIVES = [
   "default-src 'self'",
   "base-uri 'self'",
   "object-src 'none'",
-  "form-action 'self' https://www.paypal.com https://www.sandbox.paypal.com",
+  "form-action 'self' https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com",
   "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.ai.studio https://syomax.com https://www.syomax.com",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.paypal.com https://www.sandbox.paypal.com https://www.gstatic.com https://apis.google.com",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://www.google-analytics.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://www.gstatic.com https://apis.google.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://*.paypal.com https://*.paypalobjects.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: https:",
-  "connect-src 'self' https://*.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com https://*.cloudfunctions.net wss://*.firebaseio.com https://api-m.paypal.com https://api-m.sandbox.paypal.com https://www.paypal.com https://www.sandbox.paypal.com https://dns.google https://cloudflare-dns.com https://ipapi.co https://api.exchangerate-api.com https://open.er-api.com",
-  "frame-src 'self' https://www.paypal.com https://www.sandbox.paypal.com https://www.youtube.com https://player.vimeo.com https://*.firebaseapp.com",
+  "connect-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://www.google.com https://*.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com https://*.cloudfunctions.net wss://*.firebaseio.com https://api-m.paypal.com https://api-m.sandbox.paypal.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://dns.google https://cloudflare-dns.com https://ipapi.co https://api.exchangerate-api.com https://open.er-api.com",
+  "frame-src 'self' https://www.googletagmanager.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://www.youtube.com https://player.vimeo.com https://*.firebaseapp.com",
 ].join('; ');
 
 export function applyCorsAndSecurityHeaders(
@@ -139,7 +151,7 @@ export function applyCorsAndSecurityHeaders(
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, x-tenant-id, x-file-name, x-image-filename, x-mime-type, x-image-mimetype, x-storage-category, x-storage-path, x-record-id, x-activity-id, x-uploaded-by, x-uploaded-by-uid, x-video-id, x-chunk-index, x-total-chunks, x-duration, x-width, x-height, x-resolution, x-thumbnail-saved'
+    'Content-Type, Authorization, x-firebase-id-token, x-tenant-id, x-file-name, x-image-filename, x-video-filename, x-mime-type, x-image-mimetype, x-video-mimetype, x-storage-category, x-storage-path, x-record-id, x-activity-id, x-uploaded-by, x-uploaded-by-uid, x-video-id, x-chunk-index, x-total-chunks, x-duration, x-width, x-height, x-resolution, x-thumbnail-saved'
   );
 
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -201,7 +213,63 @@ function getCredentialsRevokedBeforeMs(record: any): number {
   return Number.isFinite(ts) ? ts : 0;
 }
 
-export function resolveVerifiedCaller(req: IncomingMessage): VerifiedCaller | null {
+function resolveVerifiedFirebaseCaller(): VerifiedCaller | null {
+  const fbCtx = getActiveFirebaseAuthContext();
+  if (!fbCtx || fbCtx.verified !== true || fbCtx.emailVerified !== true || !fbCtx.uid || !fbCtx.verifiedAdminRole) {
+    return null;
+  }
+
+  const now = Date.now();
+  if (fbCtx.verifiedAdminRole === 'master_super_admin') {
+    return {
+      tokenPayload: {
+        role: 'master_super_admin',
+        tenantId: '*',
+        subjectId: fbCtx.uid,
+        iat: now,
+        exp: now + 3600_000,
+        loginOrigin: 'firebase_verified',
+      },
+      role: 'master_super_admin',
+      tenantId: '*',
+      subjectId: fbCtx.uid,
+      displayName: fbCtx.name || fbCtx.email || 'الإدارة العامة للمنصة',
+    };
+  }
+
+  if (
+    fbCtx.verifiedAdminRole === 'admin' &&
+    fbCtx.verifiedTenantId &&
+    fbCtx.verifiedTenantId !== '*' &&
+    fbCtx.verifiedTenantId !== 'portal'
+  ) {
+    const deletedIds = safeReadJsonList<string>(
+      path.join(DATA_DIR, 'deleted_tenants_database.json'),
+      'deletedIds'
+    );
+    if (deletedIds.includes(fbCtx.verifiedTenantId)) {
+      return null;
+    }
+    return {
+      tokenPayload: {
+        role: 'admin',
+        tenantId: fbCtx.verifiedTenantId,
+        subjectId: fbCtx.uid,
+        iat: now,
+        exp: now + 3600_000,
+        loginOrigin: 'firebase_verified',
+      },
+      role: 'admin',
+      tenantId: fbCtx.verifiedTenantId,
+      subjectId: fbCtx.uid,
+      displayName: fbCtx.name || fbCtx.email || 'مدير الجمعية',
+    };
+  }
+
+  return null;
+}
+
+function resolveVerifiedBearerCaller(req: IncomingMessage): VerifiedCaller | null {
   const token = extractBearerTokenFromHeaders(req.headers as Record<string, any>);
   if (!token) return null;
 
@@ -213,7 +281,15 @@ export function resolveVerifiedCaller(req: IncomingMessage): VerifiedCaller | nu
   const subjectId = String(payload.subjectId || '').trim();
 
   if (role === 'master_super_admin') {
-    const identityDb = safeReadJson<any>(path.join(DATA_DIR, 'platform_identity_database.json'), {});
+    let identityDb = safeReadJson<any>(path.join(DATA_DIR, 'platform_identity_database.json'), {});
+    if (!identityDb || (!identityDb.masterPinHash && !identityDb.credentialsUpdatedAt)) {
+      try {
+        const vaultRaw = readVaultFileWithFallback('platform_identity_database.json');
+        if (vaultRaw) {
+          identityDb = JSON.parse(vaultRaw);
+        }
+      } catch {}
+    }
     const revokedBefore = getCredentialsRevokedBeforeMs(identityDb);
     if (revokedBefore > payload.iat + 1000) return null;
     return {
@@ -246,14 +322,14 @@ export function resolveVerifiedCaller(req: IncomingMessage): VerifiedCaller | nu
 
   if (role === 'admin') {
     if (!tenantId || tenantId === '*' || tenantId === 'portal') return null;
-    const deletedDb = safeReadJson<{ deletedIds?: string[] }>(
+    const deletedIds = safeReadJsonList<string>(
       path.join(DATA_DIR, 'deleted_tenants_database.json'),
-      {}
+      'deletedIds'
     );
-    if ((deletedDb.deletedIds || []).includes(tenantId)) return null;
+    if (deletedIds.includes(tenantId)) return null;
 
-    const ownersDb = safeReadJson<{ owners?: any[] }>(path.join(DATA_DIR, 'owners_database.json'), {});
-    const owner = (ownersDb.owners || []).find(
+    const owners = safeReadJsonList<any>(path.join(DATA_DIR, 'owners_database.json'), 'owners');
+    const owner = owners.find(
       (o) => o && (o.id === subjectId || o.tenantId === tenantId)
     );
     if (owner) {
@@ -261,11 +337,11 @@ export function resolveVerifiedCaller(req: IncomingMessage): VerifiedCaller | nu
       if (revokedBefore > payload.iat + 1000) return null;
     }
 
-    const tenantsDb = safeReadJson<{ tenants?: any[] }>(
+    const tenants = safeReadJsonList<any>(
       path.join(DATA_DIR, 'tenants_database.json'),
-      {}
+      'tenants'
     );
-    const tenant = (tenantsDb.tenants || []).find((t) => t && t.id === tenantId);
+    const tenant = tenants.find((t) => t && t.id === tenantId);
     if (tenant) {
       const revokedBefore = getCredentialsRevokedBeforeMs(tenant);
       if (revokedBefore > payload.iat + 1000) return null;
@@ -326,6 +402,10 @@ export function resolveVerifiedCaller(req: IncomingMessage): VerifiedCaller | nu
   }
 
   return null;
+}
+
+export function resolveVerifiedCaller(req: IncomingMessage): VerifiedCaller | null {
+  return resolveVerifiedBearerCaller(req) || resolveVerifiedFirebaseCaller();
 }
 
 export function requireMasterSuperAdmin(req: IncomingMessage, res: ServerResponse): VerifiedCaller | null {
@@ -419,9 +499,11 @@ export function requireTenantAdmin(
 ): VerifiedCaller | null {
   const caller = resolveVerifiedCaller(req);
   if (!caller) {
+    const errMsg = 'غير مصرح بالوصول: يلزم تسجيل الدخول كمسؤول للجمعية لإتمام عملية الدفع.';
     sendSecureJson(req, res, 401, {
       success: false,
-      error: 'غير مصرح بالوصول: يلزم تسجيل الدخول كمسؤول.',
+      error: errMsg,
+      message: errMsg,
       statusCode: 401,
     });
     return null;
@@ -436,9 +518,11 @@ export function requireTenantAdmin(
     if (caller.platformPermissions?.[perm] || caller.platformPermissions?.associations_manage) {
       return caller;
     }
+    const permErr = 'ممنوع: لا تملك صلاحية إدارة الجمعيات.';
     sendSecureJson(req, res, 403, {
       success: false,
-      error: 'ممنوع: لا تملك صلاحية إدارة الجمعيات.',
+      error: permErr,
+      message: permErr,
       statusCode: 403,
     });
     return null;
@@ -449,9 +533,11 @@ export function requireTenantAdmin(
     if (caller.role === 'sub_admin' && options?.section) {
       const action = options.action || 'canEdit';
       if (!hasTenantSectionPermission(caller, options.section, action)) {
+        const secErr = 'ممنوع: لا تملك صلاحية تنفيذ هذا الإجراء في هذا القسم.';
         sendSecureJson(req, res, 403, {
           success: false,
-          error: 'ممنوع: لا تملك صلاحية تنفيذ هذا الإجراء في هذا القسم.',
+          error: secErr,
+          message: secErr,
           statusCode: 403,
         });
         return null;
@@ -460,9 +546,11 @@ export function requireTenantAdmin(
     return caller;
   }
 
+  const tenantMismatchErr = 'ممنوع: غير مصرح لك بالوصول إلى بيانات جمعية أخرى.';
   sendSecureJson(req, res, 403, {
     success: false,
-    error: 'ممنوع: غير مصرح لك بالوصول إلى بيانات جمعية أخرى.',
+    error: tenantMismatchErr,
+    message: tenantMismatchErr,
     statusCode: 403,
   });
   return null;

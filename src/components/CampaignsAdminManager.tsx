@@ -46,6 +46,7 @@ import type {
   CurrentAdminSession,
   AssociationSettings,
   CampaignStatus,
+  Language,
 } from '../types';
 import {
   apiCreateCampaign,
@@ -65,8 +66,10 @@ import {
   getActiveTenantIdFromStorage,
 } from '../storage';
 import { SmartAmount } from './SmartAmount';
-import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
+import { resolveAssociationCurrency, getCurrencyLabel, getCurrencyFullName } from '../utils/currencyEngine';
 import { isPaidCompletedContribution, resolveActualPaymentState } from '../utils/paymentStatus';
+import { useLanguage } from '../context/LanguageContext';
+import { tr } from '../i18n/tr';
 
 interface CampaignsAdminManagerProps {
   campaigns: DonationCampaign[];
@@ -74,6 +77,7 @@ interface CampaignsAdminManagerProps {
   contributionTypes: ContributionTypeConfig[];
   currentSession: CurrentAdminSession | null;
   settings: AssociationSettings;
+  lang?: Language;
   canAdd?: boolean;
   canEdit?: boolean;
   canDelete?: boolean;
@@ -89,6 +93,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
   contributionTypes,
   currentSession,
   settings,
+  lang: propLang,
   canAdd,
   canEdit,
   canDelete,
@@ -97,13 +102,16 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
   onContributionTypesUpdated,
   addToast,
 }) => {
+  const { lang: ctxLang } = useLanguage();
+  const lang: Language = propLang || ctxLang || 'ar';
+  const isRtl = lang === 'ar';
   // Authoritative permissions check
   const isSuperAdmin = currentSession?.type === 'super_admin' || currentSession?.role === 'main_admin' || currentSession?.isMasterPlatformAdmin === true;
   const effectiveCanAdd = canAdd !== undefined ? canAdd : (isSuperAdmin || currentSession?.subAdmin?.permissions?.campaigns?.canAdd !== false);
   const effectiveCanEdit = canEdit !== undefined ? canEdit : (isSuperAdmin || currentSession?.subAdmin?.permissions?.campaigns?.canEdit !== false);
   const effectiveCanDelete = canDelete !== undefined ? canDelete : (isSuperAdmin || currentSession?.subAdmin?.permissions?.campaigns?.canDelete !== false);
   const assocCurrency = resolveAssociationCurrency(settings);
-  const currLabel = getCurrencyLabel(assocCurrency, 'ar');
+  const currLabel = getCurrencyLabel(assocCurrency, lang);
 
   // Tabs: 'campaigns' | 'contributions' (Contribution Types are exclusively managed by Super Admin)
   const [activeTab, setActiveTab] = useState<'campaigns' | 'contributions'>('campaigns');
@@ -206,11 +214,11 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      addToast('error', 'يرجى اختيار ملف صورة صالح (JPG, PNG, WebP).');
+      addToast('error', tr('يرجى اختيار ملف صورة صالح (JPG, PNG, WebP).', lang));
       return;
     }
     if (file.size > 20 * 1024 * 1024) {
-      addToast('error', 'حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميغابايت.');
+      addToast('error', tr('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميغابايت.', lang));
       return;
     }
     try {
@@ -224,9 +232,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         onProgress: (pct) => setImageUploadProgress(pct),
       });
       setFormData((prev) => ({ ...prev, coverImage: permanentUrl }));
-      addToast('success', 'تم رفع وحفظ صورة غلاف الحملة في التخزين الدائم بنجاح (100%).');
+      addToast('success', tr('تم رفع وحفظ صورة غلاف الحملة في التخزين الدائم بنجاح (100%).', lang));
     } catch (err: any) {
-      addToast('error', err?.message || 'فشل رفع صورة الغلاف.');
+      addToast('error', err?.message || tr('فشل رفع صورة الغلاف.', lang));
     } finally {
       setImageUploadProgress(null);
       if (e.target) e.target.value = '';
@@ -238,11 +246,11 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('video/')) {
-      addToast('error', 'يرجى اختيار ملف فيديو صالح (MP4, WebM, MOV).');
+      addToast('error', tr('يرجى اختيار ملف فيديو صالح (MP4, WebM, MOV).', lang));
       return;
     }
     if (file.size > 200 * 1024 * 1024) {
-      addToast('error', 'حجم الفيديو كبير جداً، يرجى اختيار فيديو أقل من 200 ميغابايت.');
+      addToast('error', tr('حجم الفيديو كبير جداً، يرجى اختيار فيديو أقل من 200 ميغابايت.', lang));
       return;
     }
     try {
@@ -258,9 +266,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
       });
       setVideoExplicitlyCleared(false);
       setFormData((prev) => ({ ...prev, videoUrl: permanentVideoUrl }));
-      addToast('success', 'تم رفع وحفظ فيديو الحملة في التخزين الدائم بنجاح (100%).');
+      addToast('success', tr('تم رفع وحفظ فيديو الحملة في التخزين الدائم بنجاح (100%).', lang));
     } catch (err: any) {
-      addToast('error', err?.message || 'فشل رفع ملف الفيديو.');
+      addToast('error', err?.message || tr('فشل رفع ملف الفيديو.', lang));
     } finally {
       setVideoUploadProgress(null);
       if (e.target) e.target.value = '';
@@ -271,22 +279,22 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
     e.preventDefault();
 
     if (imageUploadProgress !== null || videoUploadProgress !== null) {
-      addToast('info', 'يرجى الانتظار حتى اكتمال رفع الملفات المرفقة قبل حفظ الحملة.');
+      addToast('info', tr('يرجى الانتظار حتى اكتمال رفع الملفات المرفقة قبل حفظ الحملة.', lang));
       return;
     }
     if (isSavingCampaign) return;
 
     if (!formData.title.trim()) {
-      addToast('error', 'يرجى إدخال عنوان الحملة.');
+      addToast('error', tr('يرجى إدخال عنوان الحملة.', lang));
       return;
     }
     if (!formData.targetProject.trim()) {
-      addToast('error', 'يرجى تحديد المشروع المستهدف من التبرعات.');
+      addToast('error', tr('يرجى تحديد المشروع المستهدف من التبرعات.', lang));
       return;
     }
     const numTarget = Number(formData.targetAmount);
     if (numTarget <= 0) {
-      addToast('error', 'ميزانية المشروع يجب أن تكون أكبر من صفر.');
+      addToast('error', tr('ميزانية المشروع يجب أن تكون أكبر من صفر.', lang));
       return;
     }
 
@@ -298,7 +306,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         addToast(
           'error',
           vidValidation.error ||
-            'يرجى إدخال رابط فيديو صالح للحملة (يدعم YouTube، YouTube Shorts، Vimeo، أو رابط MP4 مباشر).'
+            tr('يرجى إدخال رابط فيديو صالح للحملة (يدعم YouTube، YouTube Shorts، Vimeo، أو رابط MP4 مباشر).', lang)
         );
         return;
       }
@@ -361,10 +369,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
           };
           const updated = campaigns.map((c) => (c.id === editingCampaign.id ? savedCamp : c));
           onCampaignsUpdated(updated);
-          addToast('success', 'تم تعديل وتحديث بيانات حملة التبرع وحفظها في قاعدة البيانات بنجاح.');
+          addToast('success', tr('تم تعديل وتحديث بيانات حملة التبرع وحفظها في قاعدة البيانات بنجاح.', lang));
           setIsFormOpen(false);
         } else {
-          addToast('error', res.error || 'فشل تحديث الحملة في قاعدة البيانات.');
+          addToast('error', res.error || tr('فشل تحديث الحملة في قاعدة البيانات.', lang));
         }
       } else {
         const res = await apiCreateCampaign(payload, currentSession, targetTenantId);
@@ -377,14 +385,14 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
           };
           const updated = [savedCamp, ...campaigns.filter((c) => c.id !== savedCamp.id)];
           onCampaignsUpdated(updated);
-          addToast('success', 'تم إنشاء وتفعيل حملة التبرع الجديدة وحفظها في قاعدة البيانات بنجاح.');
+          addToast('success', tr('تم إنشاء وتفعيل حملة التبرع الجديدة وحفظها في قاعدة البيانات بنجاح.', lang));
           setIsFormOpen(false);
         } else {
-          addToast('error', res.error || 'فشل إنشاء الحملة في قاعدة البيانات.');
+          addToast('error', res.error || tr('فشل إنشاء الحملة في قاعدة البيانات.', lang));
         }
       }
     } catch (err: any) {
-      addToast('error', err?.message || 'حدث خطأ أثناء حفظ بيانات الحملة.');
+      addToast('error', err?.message || tr('حدث خطأ أثناء حفظ بيانات الحملة.', lang));
     } finally {
       setIsSavingCampaign(false);
     }
@@ -400,8 +408,8 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
       addToast(
         'info',
         nextStatus === 'active'
-          ? `تم تفعيل استقبال التبرعات لحملة "${camp.title}".`
-          : `تم إيقاف حملة "${camp.title}" مؤقتاً.`
+          ? `${tr('تم تفعيل استقبال التبرعات للحملة:', lang)} "${camp.title}"`
+          : `${tr('تم إيقاف الحملة مؤقتاً:', lang)} "${camp.title}"`
       );
     }
   };
@@ -420,14 +428,14 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         addToast(
           'success',
           nextVisibility
-            ? `● تم تفعيل ظهور حملة «${camp.title}» على واجهة المتجر بنجاح.`
-            : `● تم إخفاء حملة «${camp.title}» من واجهة المتجر. (جميع التبرعات والبيانات محفوظة بالكامل).`
+            ? `● ${tr('تم تفعيل ظهور الحملة على واجهة المتجر بنجاح:', lang)} «${camp.title}»`
+            : `● ${tr('تم إخفاء الحملة من واجهة المتجر (جميع البيانات محفوظة):', lang)} «${camp.title}»`
         );
       } else {
-        addToast('error', res.error || 'فشل تغيير حالة ظهور الحملة.');
+        addToast('error', res.error || tr('فشل تغيير حالة ظهور الحملة.', lang));
       }
     } catch (err: any) {
-      addToast('error', 'حدث خطأ أثناء تغيير حالة ظهور الحملة.');
+      addToast('error', tr('حدث خطأ أثناء تغيير حالة ظهور الحملة.', lang));
     } finally {
       setIsTogglingVisibility((prev) => ({ ...prev, [camp.id]: false }));
     }
@@ -435,7 +443,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
   const handleDeleteCampaign = (camp: DonationCampaign) => {
     if (!effectiveCanDelete) {
-      addToast('error', 'ليس لديك صلاحية أمنية لحذف حملات التبرع والمشاريع.');
+      addToast('error', tr('ليس لديك صلاحية أمنية لحذف حملات التبرع والمشاريع.', lang));
       return;
     }
     setCampaignToDelete(camp);
@@ -444,7 +452,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
   const handleConfirmDeleteCampaign = async () => {
     if (!campaignToDelete) return;
     if (!effectiveCanDelete) {
-      addToast('error', 'ليس لديك صلاحية أمنية لحذف حملات التبرع والمشاريع.');
+      addToast('error', tr('ليس لديك صلاحية أمنية لحذف حملات التبرع والمشاريع.', lang));
       return;
     }
 
@@ -457,13 +465,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         const remainingContribs = contributions.filter((c) => c.campaignId !== campaignToDelete.id);
         onCampaignsUpdated(remainingCampaigns);
         onContributionsUpdated(remainingContribs);
-        addToast('success', `تم حذف حملة «${campaignToDelete.title}» وجميع سجلات مساهماتها نهائياً بنجاح.`);
+        addToast('success', `${tr('تم حذف الحملة وجميع سجلات مساهماتها نهائياً بنجاح:', lang)} «${campaignToDelete.title}»`);
         setCampaignToDelete(null);
       } else {
-        addToast('error', res.error || 'تعذر حذف الحملة من قاعدة البيانات.');
+        addToast('error', res.error || tr('تعذر حذف الحملة من قاعدة البيانات.', lang));
       }
     } catch (err: any) {
-      addToast('error', 'حدث خطأ غير متوقع أثناء حذف الحملة.');
+      addToast('error', tr('حدث خطأ غير متوقع أثناء حذف الحملة.', lang));
     } finally {
       setIsDeletingCampaign(false);
     }
@@ -471,7 +479,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
   const handleDeleteContribution = (contrib: CampaignContribution) => {
     if (!effectiveCanDelete) {
-      addToast('error', 'ليس لديك صلاحية أمنية لحذف مساهمات التبرع.');
+      addToast('error', tr('ليس لديك صلاحية أمنية لحذف مساهمات التبرع.', lang));
       return;
     }
     setContribToDelete(contrib);
@@ -507,13 +515,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         }
 
         window.dispatchEvent(new CustomEvent('transparency_records_updated'));
-        addToast('success', `تم تحويل حالة مساهمة «${contribToDelete.donorName}» إلى «لم يتم الدفع» وتحديث سجل الشفافية بنجاح.`);
+        addToast('success', `${tr('تم تحويل حالة المساهمة إلى «لم يتم الدفع» وتحديث سجل الشفافية بنجاح:', lang)} «${contribToDelete.donorName}»`);
         setContribToDelete(null);
       } else {
-        addToast('error', res.error || 'تعذر تحديث حالة المساهمة.');
+        addToast('error', res.error || tr('تعذر تحديث حالة المساهمة.', lang));
       }
     } catch (err: any) {
-      addToast('error', 'حدث خطأ غير متوقع أثناء تحديث المساهمة.');
+      addToast('error', tr('حدث خطأ غير متوقع أثناء تحديث المساهمة.', lang));
     } finally {
       setIsDeletingContribution(false);
     }
@@ -535,23 +543,23 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
   const handleSaveManualContribution = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualCampaignId) {
-      addToast('error', 'يرجى اختيار الحملة المستهدفة.');
+      addToast('error', tr('يرجى اختيار الحملة المستهدفة.', lang));
       return;
     }
     const numAmt = Number(manualAmount);
     if (numAmt <= 0) {
-      addToast('error', `المبلغ يجب أن يكون أكبر من صفر (0 ${currLabel}).`);
+      addToast('error', `${tr('المبلغ يجب أن يكون أكبر من صفر', lang)} (0 ${currLabel}).`);
       return;
     }
 
     const res = await apiSubmitDonationContribution({
       campaignId: manualCampaignId,
-      donorName: manualDonorName.trim() || 'فاعل خير',
+      donorName: manualDonorName.trim() || tr('فاعل خير', lang),
       donorPhone: manualDonorPhone.trim(),
       isAnonymous: !manualDonorName.trim(),
       contributionTypeId: manualTypeId,
       amount: numAmt,
-      notes: manualNotes.trim() ? `(إدخال يدوي من الإدارة) ${manualNotes.trim()}` : '(إدخال يدوي من الإدارة)',
+      notes: manualNotes.trim() ? `(${tr('إدخال يدوي من الإدارة', lang)}) ${manualNotes.trim()}` : `(${tr('إدخال يدوي من الإدارة', lang)})`,
       paymentMethod: manualPaymentMethod,
       source: 'admin_manual',
     });
@@ -644,37 +652,49 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
       addToast(
         'success',
         isPaidCompletedContribution(res.contribution)
-          ? 'تم تسجيل المساهمة المدفوعة يدوياً وتحديث الرصيد ونسبة الإنجاز بنجاح.'
-          : 'تم تسجيل المساهمة يدوياً بحالة «قيد المراجعة» (ولن تُحتسب في الرصيد إلا بعد تأكيد الدفع).'
+          ? tr('تم تسجيل المساهمة المدفوعة يدوياً وتحديث الرصيد ونسبة الإنجاز بنجاح.', lang)
+          : tr('تم تسجيل المساهمة يدوياً بحالة «قيد المراجعة» (ولن تُحتسب في الرصيد إلا بعد تأكيد الدفع).', lang)
       );
       setIsManualContributionOpen(false);
     } else {
-      addToast('error', res.error || 'فشل تسجيل المساهمة.');
+      addToast('error', res.error || tr('فشل تسجيل المساهمة.', lang));
     }
   };
 
   // Export Contributions CSV
   const handleExportCSV = () => {
-    const headers = ['رقم الوصل', 'الحملة', 'المتبرع', 'الهاتف', 'نوع المساهمة', `المبلغ (${currLabel})`, 'الحالة', 'طريقة الدفع', 'التاريخ', 'الوقت', 'ملاحظات'];
+    const headers = [
+      tr('رقم الوصل', lang),
+      tr('الحملة', lang),
+      tr('المتبرع', lang),
+      tr('الهاتف', lang),
+      tr('نوع المساهمة', lang),
+      `${tr('المبلغ', lang)} (${currLabel})`,
+      tr('الحالة', lang),
+      tr('طريقة الدفع', lang),
+      tr('التاريخ', lang),
+      tr('الوقت', lang),
+      tr('ملاحظات', lang),
+    ];
     const rows = contributions.map((c) => {
       const st = resolveActualPaymentState(c as any);
       const stLabel =
         st === 'completed'
-          ? 'مكتملة ومدفوعة'
+          ? tr('مكتملة ومدفوعة', lang)
           : st === 'unpaid'
-          ? 'لم يتم الدفع'
+          ? tr('لم يتم الدفع', lang)
           : st === 'rejected'
-          ? 'ملغاة'
-          : 'قيد المراجعة';
+          ? tr('ملغاة', lang)
+          : tr('قيد المراجعة', lang);
       return [
         `"${c.id}"`,
         `"${c.campaignTitle.replace(/"/g, '""')}"`,
         `"${c.donorName.replace(/"/g, '""')}"`,
         `"${c.donorPhone || ''}"`,
-        `"${c.contributionTypeName}"`,
+        `"${tr(c.contributionTypeName, lang)}"`,
         `"${st === 'unpaid' || st === 'rejected' ? `-${Math.abs(Number(c.amount) || 0)}` : `+${Math.abs(Number(c.amount) || 0)}`}"`,
         `"${stLabel}"`,
-        `"${c.paymentMethod === 'bank_transfer' ? 'تحويل بنكي' : c.paymentMethod === 'cash' ? 'نقداً' : 'شيك'}"`,
+        `"${c.paymentMethod === 'bank_transfer' ? tr('تحويل بنكي', lang) : c.paymentMethod === 'cash' ? tr('نقداً', lang) : tr('شيك', lang)}"`,
         `"${c.date}"`,
         `"${c.time || ''}"`,
         `"${(c.notes || '').replace(/"/g, '""')}"`,
@@ -686,12 +706,12 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `سجل_مساهمات_حملات_التبرع_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `syomax_campaign_contributions_${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    addToast('info', 'تم تصدير سجل المساهمات كملف CSV بنجاح.');
+    addToast('info', tr('تم تصدير سجل المساهمات كملف CSV بنجاح.', lang));
   };
 
   // Filtered lists
@@ -740,20 +760,20 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
   const overallProgress = totalTargetAll > 0 ? Math.round((totalCollectedAll / totalTargetAll) * 1000) / 10 : 0;
 
   return (
-    <div className="space-y-6" dir="rtl">
+    <div className="space-y-6" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Header Banner */}
       <div className="bg-gradient-to-l from-emerald-800 via-emerald-700 to-teal-800 rounded-3xl p-6 sm:p-8 text-white shadow-xl relative overflow-hidden">
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-900/60 border border-emerald-500/30 text-emerald-200 text-xs font-semibold mb-2">
               <HeartHandshake className="w-4 h-4 text-amber-300" />
-              <span>إدارة حملات التبرع والمشاريع المستهدفة</span>
+              <span>{tr('إدارة حملات التبرع والمشاريع المستهدفة', lang)}</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-              حملات التبرع والمشاريع الخيرية
+              {tr('حملات التبرع والمشاريع الخيرية', lang)}
             </h1>
             <p className="text-emerald-100/90 text-sm max-w-2xl mt-1">
-              لوحة متكاملة لإنشاء حملات التبرع لتمويل مشاريع الجمعية، ومتابعة سجلات المساهمات ونسب التحصيل الحية مع التوثيق المالي.
+              {tr('لوحة متكاملة لإنشاء حملات التبرع لتمويل مشاريع الجمعية، ومتابعة سجلات المساهمات ونسب التحصيل الحية مع التوثيق المالي.', lang)}
             </p>
           </div>
 
@@ -764,7 +784,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               className="px-5 py-2.5 rounded-xl bg-white text-emerald-800 hover:bg-emerald-50 font-bold text-sm shadow-md transition-all flex items-center gap-2 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>إضافة حملة تبرع جديدة</span>
+              <span>{tr('إضافة حملة تبرع جديدة', lang)}</span>
             </button>
             <button
               type="button"
@@ -772,7 +792,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               className="px-4 py-2.5 rounded-xl bg-emerald-900/80 hover:bg-emerald-950 text-emerald-100 border border-emerald-500/40 font-semibold text-sm transition-all flex items-center gap-2 cursor-pointer"
             >
               <Coins className="w-4 h-4 text-amber-300" />
-              <span>تسجيل مساهمة يدوية</span>
+              <span>{tr('تسجيل مساهمة يدوية', lang)}</span>
             </button>
           </div>
         </div>
@@ -780,13 +800,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         {/* Global Statistics Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-6 border-t border-emerald-600/40 relative z-10">
           <div className="bg-emerald-900/40 backdrop-blur-sm rounded-2xl p-3 border border-emerald-500/30">
-            <span className="text-xs text-emerald-200 block">إجمالي الحملات</span>
+            <span className="text-xs text-emerald-200 block">{tr('إجمالي الحملات', lang)}</span>
             <span className="text-lg sm:text-2xl font-bold text-white mt-1 block">
-              {campaigns.length} حملة
+              {campaigns.length} {tr('حملة', lang)}
             </span>
           </div>
           <div className="bg-emerald-900/40 backdrop-blur-sm rounded-2xl p-3 border border-emerald-500/30">
-            <span className="text-xs text-emerald-200 block">الأهداف المالية المستهدفة</span>
+            <span className="text-xs text-emerald-200 block">{tr('الأهداف المالية المستهدفة', lang)}</span>
             <div className="mt-1">
               <SmartAmount
                 amount={totalTargetAll}
@@ -798,7 +818,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             </div>
           </div>
           <div className="bg-emerald-900/40 backdrop-blur-sm rounded-2xl p-3 border border-emerald-500/30">
-            <span className="text-xs text-emerald-200 block">إجمالي التبرعات المحصلة فعلياً</span>
+            <span className="text-xs text-emerald-200 block">{tr('إجمالي التبرعات المحصلة فعلياً', lang)}</span>
             <div className="mt-1">
               <SmartAmount
                 amount={totalCollectedAll}
@@ -810,9 +830,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             </div>
           </div>
           <div className="bg-emerald-900/40 backdrop-blur-sm rounded-2xl p-3 border border-emerald-500/30">
-            <span className="text-xs text-emerald-200 block">المساهمات المعتمدة والمكتملة</span>
+            <span className="text-xs text-emerald-200 block">{tr('المساهمات المعتمدة والمكتملة', lang)}</span>
             <span className="text-lg sm:text-2xl font-bold text-emerald-100 mt-1 block">
-              {completedContributionsList.length} / {contributions.length} مساهمة
+              {completedContributionsList.length} / {contributions.length} {tr('مساهمة', lang)}
             </span>
           </div>
         </div>
@@ -831,7 +851,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             }`}
           >
             <Target className="w-4 h-4" />
-            <span>الحملات ({campaigns.length})</span>
+            <span>{tr('الحملات', lang)} ({campaigns.length})</span>
           </button>
           <button
             type="button"
@@ -843,7 +863,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             }`}
           >
             <Receipt className="w-4 h-4" />
-            <span>سجل التبرعات والمساهمات ({contributions.length})</span>
+            <span>{tr('سجل التبرعات والمساهمات', lang)} ({contributions.length})</span>
           </button>
         </div>
 
@@ -854,7 +874,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             className="px-3.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 hover:border-emerald-500 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-            <span>تصدير كملف Excel / CSV</span>
+            <span>{tr('تصدير كملف Excel / CSV', lang)}</span>
           </button>
         )}
       </div>
@@ -865,41 +885,41 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
           {/* Filter Bar */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
             <div className="relative w-full sm:w-72">
-              <Search className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <Search className="w-4 h-4 absolute start-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث عن حملة أو مشروع..."
-                className="w-full pr-9 pl-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                placeholder={tr('ابحث عن حملة أو مشروع...', lang)}
+                className="w-full ps-9 pe-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
               />
             </div>
 
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
               <div className="flex items-center gap-1.5">
-                <span className="text-xs text-slate-500 dark:text-slate-400">الظهور بالمتجر:</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">{tr('الظهور بالمتجر:', lang)}</span>
                 <select
                   value={visibilityFilter}
                   onChange={(e) => setVisibilityFilter(e.target.value as any)}
                   className="text-xs py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 outline-none cursor-pointer font-medium"
                 >
-                  <option value="all">الكل ({campaigns.length})</option>
-                  <option value="visible">ظاهرة بالمتجر ({campaigns.filter((c) => c.isVisibleOnStore !== false).length})</option>
-                  <option value="hidden">مخفية عن المتجر ({campaigns.filter((c) => c.isVisibleOnStore === false).length})</option>
+                  <option value="all">{tr('الكل', lang)} ({campaigns.length})</option>
+                  <option value="visible">{tr('ظاهرة بالمتجر', lang)} ({campaigns.filter((c) => c.isVisibleOnStore !== false).length})</option>
+                  <option value="hidden">{tr('مخفية عن المتجر', lang)} ({campaigns.filter((c) => c.isVisibleOnStore === false).length})</option>
                 </select>
               </div>
 
               <div className="flex items-center gap-1.5">
-                <span className="text-xs text-slate-500 dark:text-slate-400">تصفية الحالة:</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">{tr('تصفية الحالة:', lang)}</span>
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as any)}
                   className="text-xs py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 outline-none cursor-pointer font-medium"
                 >
-                  <option value="all">جميع الحالات</option>
-                  <option value="active">نشطة فقط</option>
-                  <option value="paused">متوقفة مؤقتاً</option>
-                  <option value="completed">مكتملة</option>
+                  <option value="all">{tr('جميع الحالات', lang)}</option>
+                  <option value="active">{tr('نشطة فقط', lang)}</option>
+                  <option value="paused">{tr('متوقفة مؤقتاً', lang)}</option>
+                  <option value="completed">{tr('مكتملة', lang)}</option>
                 </select>
               </div>
             </div>
@@ -909,14 +929,14 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
           {filteredCampaigns.length === 0 ? (
             <div className="text-center py-12 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6">
               <HeartHandshake className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
-              <h3 className="text-lg font-bold text-slate-700 dark:text-slate-300">لا توجد حملات تبرع مطابقة</h3>
-              <p className="text-xs text-slate-500 mt-1">ابدأ بإنشاء أول حملة تبرع لمشاريع الجمعية الآن.</p>
+              <h3 className="text-lg font-bold text-slate-700 dark:text-slate-300">{tr('لا توجد حملات تبرع مطابقة', lang)}</h3>
+              <p className="text-xs text-slate-500 mt-1">{tr('ابدأ بإنشاء أول حملة تبرع لمشاريع الجمعية الآن.', lang)}</p>
               <button
                 type="button"
                 onClick={openCreateModal}
                 className="mt-4 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md cursor-pointer"
               >
-                + إنشاء حملة تبرع جديدة
+                + {tr('إنشاء حملة تبرع جديدة', lang)}
               </button>
             </div>
           ) : (
@@ -958,17 +978,17 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                                 ? 'bg-emerald-950/85 text-emerald-200 border border-emerald-400/40 hover:bg-emerald-900'
                                 : 'bg-slate-900/85 text-amber-300 border border-amber-400/40 hover:bg-slate-800'
                             }`}
-                            title="انقر لتغيير ظهور الحملة على واجهة المتجر"
+                            title={tr('انقر لتغيير ظهور الحملة على واجهة المتجر', lang)}
                           >
                             {camp.isVisibleOnStore !== false ? (
                               <>
                                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                                <span>ظاهرة على المتجر</span>
+                                <span>{tr('ظاهرة على المتجر', lang)}</span>
                               </>
                             ) : (
                               <>
                                 <span className="w-2 h-2 rounded-full bg-amber-400" />
-                                <span>مخفية عن المتجر</span>
+                                <span>{tr('مخفية عن المتجر', lang)}</span>
                               </>
                             )}
                           </button>
@@ -981,10 +1001,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                               type="button"
                               onClick={() => setPreviewVideoCampaign(camp)}
                               className="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-600/90 hover:bg-rose-700 text-white backdrop-blur-md shadow-md flex items-center gap-1 transition-all cursor-pointer"
-                              title="مشاهدة ومعاينة الفيديو التعريفي للحملة"
+                              title={tr('مشاهدة ومعاينة الفيديو التعريفي للحملة', lang)}
                             >
                               <Play className="w-3 h-3 fill-current" />
-                              <span>فيديو تعريفي</span>
+                              <span>{tr('فيديو تعريفي', lang)}</span>
                             </button>
                           </div>
                         )}
@@ -1007,10 +1027,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                             {camp.status === 'completed' && <CheckCircle2 className="w-3.5 h-3.5" />}
                             <span>
                               {camp.status === 'active'
-                                ? 'نشطة'
+                                ? tr('نشطة', lang)
                                 : camp.status === 'paused'
-                                ? 'متوقفة مؤقتاً'
-                                : 'مكتملة'}
+                                ? tr('متوقفة مؤقتاً', lang)
+                                : tr('مكتملة', lang)}
                             </span>
                           </button>
                         </div>
@@ -1018,7 +1038,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                         {/* Target Project tag */}
                         <div className="absolute bottom-3 right-3 left-3">
                           <span className="text-xs font-medium px-2.5 py-1 rounded-lg bg-black/60 text-emerald-200 border border-emerald-500/30 truncate block">
-                            المشروع المستهدف: {camp.targetProject}
+                            {tr('المشروع المستهدف:', lang)} {camp.targetProject}
                           </span>
                         </div>
                       </div>
@@ -1035,7 +1055,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                         {/* Metrics Bar */}
                         <div className="mt-4 p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-100 dark:border-slate-800">
                           <div className="flex justify-between items-start text-xs mb-1 gap-2">
-                            <span className="text-slate-500">تم جمع:</span>
+                            <span className="text-slate-500">{tr('تم جمع:', lang)}</span>
                             <SmartAmount
                               amount={collected}
                               baseCurrencyCode={assocCurrency.code}
@@ -1044,7 +1064,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                             />
                           </div>
                           <div className="flex justify-between items-start text-xs mb-2 gap-2">
-                            <span className="text-slate-500">الهدف المالي:</span>
+                            <span className="text-slate-500">{tr('الهدف المالي:', lang)}</span>
                             <SmartAmount
                               amount={target}
                               baseCurrencyCode={assocCurrency.code}
@@ -1061,13 +1081,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                             />
                           </div>
                           <div className="flex justify-between text-[11px] text-slate-400 mt-1">
-                            <span>نسبة الإنجاز: {progressPct}%</span>
+                            <span>{tr('نسبة الإنجاز:', lang)} {progressPct}%</span>
                             <span>
                               {collected >= target ? (
-                                'اكتمل الهدف 🎉'
+                                `${tr('اكتمل الهدف', lang)} 🎉`
                               ) : (
                                 <>
-                                  المتبقي:{' '}
+                                  {tr('المتبقي:', lang)}{' '}
                                   <SmartAmount
                                     amount={Math.max(0, target - collected)}
                                     baseCurrencyCode={assocCurrency.code}
@@ -1097,10 +1117,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                                 <div className="flex flex-col min-w-0">
                                   <span className="text-xs font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-1 truncate">
                                     <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                    <span>● ظاهرة على المتجر</span>
+                                    <span>● {tr('ظاهرة على المتجر', lang)}</span>
                                   </span>
                                   <span className="text-[10.5px] text-emerald-700/80 dark:text-emerald-400/80 truncate">
-                                    متاحة لزوار المتجر للتبرع المباشر
+                                    {tr('متاحة لزوار المتجر للتبرع المباشر', lang)}
                                   </span>
                                 </div>
                               </>
@@ -1110,10 +1130,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                                 <div className="flex flex-col min-w-0">
                                   <span className="text-xs font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1 truncate">
                                     <EyeOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                                    <span>● مخفية عن المتجر</span>
+                                    <span>● {tr('مخفية عن المتجر', lang)}</span>
                                   </span>
                                   <span className="text-[10.5px] text-amber-700/80 dark:text-amber-400/80 truncate">
-                                    محفوظة دون حذف وتبرعاتها مسجلة
+                                    {tr('محفوظة دون حذف وتبرعاتها مسجلة', lang)}
                                   </span>
                                 </div>
                               </>
@@ -1131,21 +1151,21 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                             }`}
                             title={
                               camp.isVisibleOnStore !== false
-                                ? 'انقر لإخفاء الحملة من واجهة المتجر'
-                                : 'انقر لإظهار الحملة على واجهة المتجر'
+                                ? tr('انقر لإخفاء الحملة من واجهة المتجر', lang)
+                                : tr('انقر لإظهار الحملة على واجهة المتجر', lang)
                             }
                           >
                             {isTogglingVisibility[camp.id] ? (
-                              <span className="text-[11px]">جاري التحديث...</span>
+                              <span className="text-[11px]">{tr('جاري التحديث...', lang)}</span>
                             ) : camp.isVisibleOnStore !== false ? (
                               <>
                                 <ToggleRight className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                                <span>إخفاء</span>
+                                <span>{tr('إخفاء', lang)}</span>
                               </>
                             ) : (
                               <>
                                 <ToggleLeft className="w-4 h-4 text-emerald-200" />
-                                <span>تفعيل الظهور</span>
+                                <span>{tr('تفعيل الظهور', lang)}</span>
                               </>
                             )}
                           </button>
@@ -1153,8 +1173,8 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
                         {/* Dates info */}
                         <div className="flex items-center justify-between text-[11px] text-slate-400 mt-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-                          <span>بدأت: {camp.startDate}</span>
-                          <span>{camp.endDate ? `تنتهي: ${camp.endDate}` : 'مستمرة دون تحديد'}</span>
+                          <span>{tr('بدأت:', lang)} {camp.startDate}</span>
+                          <span>{camp.endDate ? `${tr('تنتهي:', lang)} ${camp.endDate}` : tr('مستمرة دون تحديد', lang)}</span>
                         </div>
                       </div>
                     </div>
@@ -1166,7 +1186,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           type="button"
                           onClick={() => openEditModal(camp)}
                           className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                          title="تعديل الحملة"
+                          title={tr('تعديل الحملة', lang)}
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
@@ -1175,7 +1195,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                             type="button"
                             onClick={() => setPreviewVideoCampaign(camp)}
                             className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/60 transition-colors cursor-pointer"
-                            title="مشاهدة الفيديو التعريفي للحملة"
+                            title={tr('مشاهدة الفيديو التعريفي للحملة', lang)}
                           >
                             <Video className="w-4 h-4" />
                           </button>
@@ -1184,7 +1204,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           type="button"
                           onClick={() => handleDeleteCampaign(camp)}
                           className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/60 transition-colors cursor-pointer"
-                          title="حذف الحملة"
+                          title={tr('حذف الحملة', lang)}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1197,7 +1217,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer border border-emerald-200 dark:border-emerald-800"
                         >
                           <Coins className="w-3.5 h-3.5 text-amber-500" />
-                          <span>إضافة مساهمة</span>
+                          <span>{tr('إضافة مساهمة', lang)}</span>
                         </button>
                         <button
                           type="button"
@@ -1207,7 +1227,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           }}
                           className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 text-xs font-bold transition-colors cursor-pointer"
                         >
-                          <span>سجل التبرعات</span>
+                          <span>{tr('سجل التبرعات', lang)}</span>
                         </button>
                       </div>
                     </div>
@@ -1225,25 +1245,25 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
           {/* Filter Bar */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
             <div className="relative w-full sm:w-72">
-              <Search className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <Search className="w-4 h-4 absolute start-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث بالاسم أو رقم الوصل أو الملاحظات..."
-                className="w-full pr-9 pl-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                placeholder={tr('ابحث بالاسم أو رقم الوصل أو الملاحظات...', lang)}
+                className="w-full ps-9 pe-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
               />
             </div>
 
             <div className="flex items-center gap-3 w-full sm:w-auto justify-end flex-wrap">
               <div className="flex items-center gap-1.5">
-                <span className="text-xs text-slate-500">الحملة:</span>
+                <span className="text-xs text-slate-500">{tr('الحملة:', lang)}</span>
                 <select
                   value={selectedCampaignFilter}
                   onChange={(e) => setSelectedCampaignFilter(e.target.value)}
                   className="text-xs py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 outline-none cursor-pointer"
                 >
-                  <option value="all">جميع الحملات</option>
+                  <option value="all">{tr('جميع الحملات', lang)}</option>
                   {campaigns.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.title}
@@ -1258,7 +1278,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>تسجيل مساهمة جديدة</span>
+                <span>{tr('تسجيل مساهمة جديدة', lang)}</span>
               </button>
             </div>
           </div>
@@ -1266,26 +1286,26 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
           {/* Table */}
           <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
             <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs sm:text-sm">
+              <table className="w-full text-start text-xs sm:text-sm">
                 <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold">
                   <tr>
-                    <th className="p-3.5">المتبرع</th>
-                    <th className="p-3.5">الحملة المستهدفة</th>
-                    <th className="p-3.5">نوع المساهمة</th>
-                    <th className="p-3.5">المبلغ</th>
-                    <th className="p-3.5">طريقة الدفع</th>
-                    <th className="p-3.5">إثبات الدفع</th>
-                    <th className="p-3.5">التاريخ والوقت</th>
-                    <th className="p-3.5">الحالة</th>
-                    <th className="p-3.5">ملاحظات</th>
-                    <th className="p-3.5 text-center">إجراءات</th>
+                    <th className="p-3.5">{tr('المتبرع', lang)}</th>
+                    <th className="p-3.5">{tr('الحملة المستهدفة', lang)}</th>
+                    <th className="p-3.5">{tr('نوع المساهمة', lang)}</th>
+                    <th className="p-3.5">{tr('المبلغ', lang)}</th>
+                    <th className="p-3.5">{tr('طريقة الدفع', lang)}</th>
+                    <th className="p-3.5">{tr('إثبات الدفع', lang)}</th>
+                    <th className="p-3.5">{tr('التاريخ والوقت', lang)}</th>
+                    <th className="p-3.5">{tr('الحالة', lang)}</th>
+                    <th className="p-3.5">{tr('ملاحظات', lang)}</th>
+                    <th className="p-3.5 text-center">{tr('إجراءات', lang)}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                   {filteredContributions.length === 0 ? (
                     <tr>
                       <td colSpan={10} className="p-8 text-center text-slate-400">
-                        لا توجد مساهمات مسجلة مطابقة للبحث
+                        {tr('لا توجد مساهمات مسجلة مطابقة للبحث', lang)}
                       </td>
                     </tr>
                   ) : (
@@ -1297,7 +1317,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                             <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                               {c.isAnonymous ? (
                                 <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-xs">
-                                  فاعل خير (مجهول)
+                                  {tr('فاعل خير (مجهول)', lang)}
                                 </span>
                               ) : (
                                 <span>{c.donorName}</span>
@@ -1316,7 +1336,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           </td>
                           <td className="p-3.5">
                             <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold">
-                              {c.contributionTypeName}
+                              {tr(c.contributionTypeName, lang)}
                             </span>
                           </td>
                           <td className="p-3.5">
@@ -1340,15 +1360,15 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                                 />
                               );
                             })() : (
-                              <span className="text-slate-400 text-xs">مساهمة عينية / تطوعية</span>
+                              <span className="text-slate-400 text-xs">{tr('مساهمة عينية / تطوعية', lang)}</span>
                             )}
                           </td>
                           <td className="p-3.5 text-xs">
                             {c.paymentMethod === 'bank_transfer'
-                              ? 'تحويل بنكي'
+                              ? tr('تحويل بنكي', lang)
                               : c.paymentMethod === 'cash'
-                              ? 'نقداً'
-                              : 'شيك بنكي'}
+                              ? tr('نقداً', lang)
+                              : tr('شيك بنكي', lang)}
                           </td>
                           <td className="p-3.5 text-xs whitespace-nowrap">
                             {proofUrl ? (
@@ -1356,13 +1376,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                                 type="button"
                                 onClick={() => setPreviewProofContribution(c)}
                                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-xs transition cursor-pointer"
-                                title="مراجعة ومعاينة صورة إثبات التحويل البنكي"
+                                title={tr('مراجعة ومعاينة صورة إثبات التحويل البنكي', lang)}
                               >
                                 <ImageIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                <span>عرض إثبات الدفع</span>
+                                <span>{tr('عرض إثبات الدفع', lang)}</span>
                               </button>
                             ) : (
-                              <span className="text-slate-400 text-[11px]">غير مرفق</span>
+                              <span className="text-slate-400 text-[11px]">{tr('غير مرفق', lang)}</span>
                             )}
                           </td>
                           <td className="p-3.5 text-xs text-slate-500 font-mono">
@@ -1383,12 +1403,12 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                                   }`}
                                 >
                                   {rowState === 'pending'
-                                    ? '⏳ قيد المراجعة'
+                                    ? `⏳ ${tr('قيد المراجعة', lang)}`
                                     : rowState === 'unpaid'
-                                    ? '🔴 لم يتم الدفع'
+                                    ? `🔴 ${tr('لم يتم الدفع', lang)}`
                                     : rowState === 'rejected'
-                                    ? '❌ ملغاة'
-                                    : '🟢 مكتملة'}
+                                    ? `❌ ${tr('ملغاة', lang)}`
+                                    : `🟢 ${tr('مكتملة', lang)}`}
                                 </span>
                               );
                             })()}
@@ -1403,7 +1423,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                                   type="button"
                                   onClick={() => setPreviewProofContribution(c)}
                                   className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors cursor-pointer"
-                                  title="معاينة صورة إثبات الدفع"
+                                  title={tr('معاينة صورة إثبات الدفع', lang)}
                                 >
                                   <Eye className="w-4 h-4" />
                                 </button>
@@ -1412,7 +1432,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                                 type="button"
                                 onClick={() => handleDeleteContribution(c)}
                                 className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                                title="حذف المساهمة وإعادة الخصم"
+                                title={tr('حذف المساهمة وإعادة الخصم', lang)}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -1438,7 +1458,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               <div className="flex items-center gap-2">
                 <HeartHandshake className="w-6 h-6 text-amber-300" />
                 <h3 className="text-lg font-bold">
-                  {editingCampaign ? 'تعديل بيانات حملة التبرع' : 'إضافة حملة تبرع جديدة'}
+                  {editingCampaign ? tr('تعديل بيانات حملة التبرع', lang) : tr('إضافة حملة تبرع جديدة', lang)}
                 </h3>
               </div>
               <button
@@ -1455,14 +1475,14 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               {/* Title */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  عنوان الحملة *
+                  {tr('عنوان الحملة', lang)} *
                 </label>
                 <input
                   type="text"
                   required
                   value={formData.title}
                   onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                  placeholder="مثال: حملة كفالة اليتيم - رمضان 1446هـ"
+                  placeholder={tr('مثال: حملة كفالة اليتيم', lang)}
                   className="w-full p-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
@@ -1470,14 +1490,14 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               {/* Target Project */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  المشروع المستهدف من التبرعات *
+                  {tr('المشروع المستهدف من التبرعات', lang)} *
                 </label>
                 <input
                   type="text"
                   required
                   value={formData.targetProject}
                   onChange={(e) => setFormData({ ...formData, targetProject: e.target.value })}
-                  placeholder="مثال: تجهيز مكتبة أطفال القرية / كفالة 50 أسرة معوزة"
+                  placeholder={tr('مثال: تجهيز مكتبة أطفال / كفالة 50 أسرة معوزة', lang)}
                   className="w-full p-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
@@ -1486,7 +1506,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    ميزانية المشروع / الهدف المالي ({assocCurrency.nameAr} - {currLabel}) *
+                    {tr('ميزانية المشروع / الهدف المالي', lang)} ({getCurrencyFullName(assocCurrency, lang)} - {currLabel}) *
                   </label>
                   <input
                     type="number"
@@ -1501,16 +1521,16 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 {/* Status */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    حالة الحملة
+                    {tr('حالة الحملة', lang)}
                   </label>
                   <select
                     value={formData.status}
                     onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
                     className="w-full p-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none cursor-pointer"
                   >
-                    <option value="active">نشطة (تستقبل التبرعات الآن)</option>
-                    <option value="paused">متوقفة مؤقتاً</option>
-                    <option value="completed">مكتملة</option>
+                    <option value="active">{tr('نشطة (تستقبل التبرعات الآن)', lang)}</option>
+                    <option value="paused">{tr('متوقفة مؤقتاً', lang)}</option>
+                    <option value="completed">{tr('مكتملة', lang)}</option>
                   </select>
                 </div>
               </div>
@@ -1518,7 +1538,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               {/* Cover Image */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  صورة الحملة الرئيسية (رابط مباشر أو رفع من الجهاز)
+                  {tr('صورة الحملة الرئيسية (رابط مباشر أو رفع من الجهاز)', lang)}
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1530,7 +1550,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   />
                   <label className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 border border-slate-300 dark:border-slate-600 text-xs font-semibold cursor-pointer flex items-center gap-1 text-slate-700 dark:text-slate-300">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>{imageUploadProgress !== null ? `جارٍ الرفع (${imageUploadProgress}%)` : 'رفع صورة'}</span>
+                    <span>{imageUploadProgress !== null ? `${tr('جارٍ الرفع', lang)} (${imageUploadProgress}%)` : tr('رفع صورة', lang)}</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -1554,7 +1574,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   <div className="mt-2 h-28 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700">
                     <img
                       src={formData.coverImage}
-                      alt="معاينة"
+                      alt={tr('معاينة', lang)}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
@@ -1567,9 +1587,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 <div className="flex items-center justify-between">
                   <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
                     <Video className="w-4 h-4 text-rose-500" />
-                    <span>فيديو تعريفي للحملة (رابط أو رفع فيديو من الجهاز)</span>
+                    <span>{tr('فيديو تعريفي للحملة (رابط أو رفع فيديو من الجهاز)', lang)}</span>
                     <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
-                      (اختياري)
+                      ({tr('اختياري', lang)})
                     </span>
                   </label>
                   {formData.videoUrl && formData.videoUrl.trim() && (
@@ -1580,21 +1600,21 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                         setFormData({ ...formData, videoUrl: '' });
                       }}
                       className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:text-rose-700 flex items-center gap-1 cursor-pointer transition-colors"
-                      title="حذف الفيديو"
+                      title={tr('حذف الفيديو', lang)}
                     >
                       <Trash2 className="w-3 h-3" />
-                      <span>حذف الفيديو</span>
+                      <span>{tr('حذف الفيديو', lang)}</span>
                     </button>
                   )}
                 </div>
 
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  أدخل رابط فيديو ترويجي من <strong>YouTube</strong> أو <strong>Vimeo</strong> أو قم برفع ملف فيديو مباشر <strong>(MP4 / WebM)</strong> لحفظه بشكل دائم مع الحملة.
+                  {tr('أدخل رابط فيديو ترويجي من YouTube أو Vimeo أو قم برفع ملف فيديو مباشر (MP4 / WebM) لحفظه بشكل دائم مع الحملة.', lang)}
                 </p>
 
                 <div className="flex gap-2">
                   <div className="relative flex-1">
-                    <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-400 z-20">
+                    <div className="absolute inset-y-0 start-0 ps-3 flex items-center pointer-events-none text-slate-400 z-20">
                       <Film className="w-4 h-4" />
                     </div>
                     <VideoUrlInput
@@ -1603,8 +1623,8 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                         if (val.trim()) setVideoExplicitlyCleared(false);
                         setFormData({ ...formData, videoUrl: val });
                       }}
-                      placeholder="https://www.youtube.com/watch?v=... أو https://vimeo.com/... أو رابط فيديو مباشر"
-                      className="w-full pr-9 pl-9 py-2.5 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-rose-500 focus:border-rose-500 outline-none transition-all placeholder:font-sans placeholder:text-slate-400"
+                      placeholder="https://www.youtube.com/watch?v=... / https://vimeo.com/..."
+                      className="w-full ps-9 pe-9 py-2.5 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-rose-500 focus:border-rose-500 outline-none transition-all placeholder:font-sans placeholder:text-slate-400"
                     />
                     {formData.videoUrl && (
                       <button
@@ -1613,8 +1633,8 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           setVideoExplicitlyCleared(true);
                           setFormData({ ...formData, videoUrl: '' });
                         }}
-                        className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 hover:text-rose-500 transition-colors cursor-pointer z-20"
-                        title="مسح الحقل"
+                        className="absolute inset-y-0 end-0 pe-3 flex items-center text-slate-400 hover:text-rose-500 transition-colors cursor-pointer z-20"
+                        title={tr('مسح الحقل', lang)}
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -1623,7 +1643,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
                   <label className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 border border-slate-300 dark:border-slate-600 text-xs font-semibold cursor-pointer flex items-center gap-1.5 text-slate-700 dark:text-slate-300 shrink-0">
                     <Upload className="w-3.5 h-3.5 text-rose-500" />
-                    <span>{videoUploadProgress !== null ? `جارٍ الرفع (${videoUploadProgress}%)` : 'رفع فيديو'}</span>
+                    <span>{videoUploadProgress !== null ? `${tr('جارٍ الرفع', lang)} (${videoUploadProgress}%)` : tr('رفع فيديو', lang)}</span>
                     <input
                       type="file"
                       accept="video/mp4,video/webm,video/quicktime,video/*"
@@ -1653,22 +1673,22 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                             ? 'YouTube'
                             : videoInfo.platform === 'vimeo'
                             ? 'Vimeo'
-                            : 'فيديو مباشر MP4';
+                            : tr('فيديو مباشر MP4', lang);
                         return (
                           <div className="space-y-2">
                             <div className="flex items-center justify-between text-xs">
                               <span className="flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-400">
                                 <CheckCircle2 className="w-4 h-4" />
-                                <span>معاينة الفيديو المباشرة قبل الحفظ:</span>
+                                <span>{tr('معاينة الفيديو المباشرة قبل الحفظ:', lang)}</span>
                               </span>
                               <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-300">
-                                منصة الفيديو: {platformLabel}
+                                {tr('منصة الفيديو:', lang)} {platformLabel}
                               </span>
                             </div>
                             <div className="rounded-2xl overflow-hidden border border-slate-300 dark:border-slate-700 shadow-sm bg-black">
                               <VideoPlayer
                                 url={formData.videoUrl.trim()}
-                                title={formData.title || 'معاينة فيديو الحملة'}
+                                title={formData.title || tr('معاينة فيديو الحملة', lang)}
                                 aspectRatio="video"
                                 showPlatformBadge={true}
                                 lazy={false}
@@ -1681,9 +1701,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs flex items-start gap-2">
                             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                             <div>
-                              <p className="font-bold">الرابط المدخل غير مكتمل أو غير مدعوم حالياً</p>
+                              <p className="font-bold">{tr('الرابط المدخل غير مكتمل أو غير مدعوم حالياً', lang)}</p>
                               <p className="text-[11px] mt-0.5 text-amber-700 dark:text-amber-400">
-                                تأكد من نسخ الرابط كاملاً من شريط المتصفح (مثال: YouTube watch/shorts، Vimeo، أو رابط MP4 مباشر).
+                                {tr('تأكد من نسخ الرابط كاملاً من شريط المتصفح (مثال: YouTube watch/shorts، Vimeo، أو رابط MP4 مباشر).', lang)}
                               </p>
                             </div>
                           </div>
@@ -1697,13 +1717,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               {/* Description */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  وصف الحملة وتفاصيل المشروع
+                  {tr('وصف الحملة وتفاصيل المشروع', lang)}
                 </label>
                 <textarea
                   rows={3}
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  placeholder="اكتب نبذة توضيحية عن أهداف الحملة والفئة المستفيدة وأوجه الصرف..."
+                  placeholder={tr('اكتب نبذة توضيحية عن أهداف الحملة والفئة المستفيدة وأوجه الصرف...', lang)}
                   className="w-full p-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
@@ -1712,7 +1732,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    تاريخ بدء الحملة
+                    {tr('تاريخ بدء الحملة', lang)}
                   </label>
                   <input
                     type="date"
@@ -1723,7 +1743,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    تاريخ انتهاء الحملة (اختياري)
+                    {tr('تاريخ انتهاء الحملة (اختياري)', lang)}
                   </label>
                   <input
                     type="date"
@@ -1740,7 +1760,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                        ظهور الحملة على واجهة المتجر
+                        {tr('ظهور الحملة على واجهة المتجر', lang)}
                       </span>
                       <span
                         className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1 ${
@@ -1752,20 +1772,20 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                         {formData.isVisibleOnStore ? (
                           <>
                             <Eye className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                            <span>مفعّلة (ON)</span>
+                            <span>{tr('مفعّلة (ON)', lang)}</span>
                           </>
                         ) : (
                           <>
                             <EyeOff className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                            <span>معطّلة (OFF)</span>
+                            <span>{tr('معطّلة (OFF)', lang)}</span>
                           </>
                         )}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
                       {formData.isVisibleOnStore
-                        ? 'الحملة ظاهرة حالياً على واجهة المتجر للزوار، ومتاحة للتبرع المباشر.'
-                        : 'الحملة مخفية عن واجهة المتجر. (مهم: تعطيل الظهور لا يحذف الحملة أو أي من التبرعات والمساهمات المسجلة).'}
+                        ? tr('الحملة ظاهرة حالياً على واجهة المتجر للزوار، ومتاحة للتبرع المباشر.', lang)
+                        : tr('الحملة مخفية عن واجهة المتجر. (مهم: تعطيل الظهور لا يحذف الحملة أو أي من التبرعات والمساهمات المسجلة).', lang)}
                     </p>
                   </div>
 
@@ -1781,7 +1801,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                       }`}
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>مفعّلة (ON)</span>
+                      <span>{tr('مفعّلة (ON)', lang)}</span>
                     </button>
                     <button
                       type="button"
@@ -1793,7 +1813,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                       }`}
                     >
                       <EyeOff className="w-3.5 h-3.5" />
-                      <span>معطّلة (OFF)</span>
+                      <span>{tr('معطّلة (OFF)', lang)}</span>
                     </button>
                   </div>
                 </div>
@@ -1808,10 +1828,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                     onChange={(e) => setFormData({ ...formData, allowOverfunding: e.target.checked })}
                     className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
                   />
-                  <span>السماح بمواصلة التبرع حتى بعد اكتمال الهدف المالي (100%)</span>
+                  <span>{tr('السماح بمواصلة التبرع حتى بعد اكتمال الهدف المالي (100%)', lang)}</span>
                 </label>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mr-6 mt-0.5">
-                  إذا تم إلغاء التحديد، سيتم إغلاق الحملة تلقائياً عند تحصيل 100% من الهدف.
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 ms-6 mt-0.5">
+                  {tr('إذا تم إلغاء التحديد، سيتم إغلاق الحملة تلقائياً عند تحصيل 100% من الهدف.', lang)}
                 </p>
               </div>
 
@@ -1823,7 +1843,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   disabled={isSavingCampaign || imageUploadProgress !== null || videoUploadProgress !== null}
                   className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
                 >
-                  إلغاء
+                  {tr('إلغاء', lang)}
                 </button>
                 <button
                   type="submit"
@@ -1831,12 +1851,12 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md cursor-pointer disabled:opacity-60"
                 >
                   {imageUploadProgress !== null || videoUploadProgress !== null
-                    ? 'جارٍ رفع الملفات...'
+                    ? tr('جارٍ رفع الملفات...', lang)
                     : isSavingCampaign
-                    ? 'جارٍ حفظ الحملة وتأكيد قاعدة البيانات...'
+                    ? tr('جارٍ حفظ الحملة وتأكيد قاعدة البيانات...', lang)
                     : editingCampaign
-                    ? 'حفظ التعديلات'
-                    : 'إنشاء وتفعيل الحملة'}
+                    ? tr('حفظ التعديلات', lang)
+                    : tr('إنشاء وتفعيل الحملة', lang)}
                 </button>
               </div>
             </form>
@@ -1851,7 +1871,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             <div className="bg-gradient-to-l from-emerald-800 to-teal-800 text-white p-5 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Coins className="w-5 h-5 text-amber-300" />
-                <h3 className="text-base font-bold">تسجيل مساهمة يدوية من الإدارة</h3>
+                <h3 className="text-base font-bold">{tr('تسجيل مساهمة يدوية من الإدارة', lang)}</h3>
               </div>
               <button
                 type="button"
@@ -1865,7 +1885,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             <form onSubmit={handleSaveManualContribution} className="p-5 space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  الحملة المستهدفة *
+                  {tr('الحملة المستهدفة', lang)} *
                 </label>
                 <select
                   required
@@ -1884,19 +1904,19 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    اسم المتبرع (أو اتركه فارغاً لفاعل خير)
+                    {tr('اسم المتبرع (أو اتركه فارغاً لفاعل خير)', lang)}
                   </label>
                   <input
                     type="text"
                     value={manualDonorName}
                     onChange={(e) => setManualDonorName(e.target.value)}
-                    placeholder="فاعل خير"
+                    placeholder={tr('فاعل خير', lang)}
                     className="w-full p-2 text-xs rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    رقم الهاتف (اختياري)
+                    {tr('رقم الهاتف (اختياري)', lang)}
                   </label>
                   <input
                     type="tel"
@@ -1911,7 +1931,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    المبلغ ({currLabel}) *
+                    {tr('المبلغ', lang)} ({currLabel}) *
                   </label>
                   <input
                     type="number"
@@ -1929,23 +1949,23 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    طريقة الدفع
+                    {tr('طريقة الدفع', lang)}
                   </label>
                   <select
                     value={manualPaymentMethod}
                     onChange={(e) => setManualPaymentMethod(e.target.value as any)}
                     className="w-full p-2 text-xs rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none cursor-pointer"
                   >
-                    <option value="cash">نقداً بمقر الجمعية</option>
-                    <option value="bank_transfer">تحويل بنكي</option>
-                    <option value="check">شيك بنكي</option>
+                    <option value="cash">{tr('نقداً بمقر الجمعية', lang)}</option>
+                    <option value="bank_transfer">{tr('تحويل بنكي', lang)}</option>
+                    <option value="check">{tr('شيك بنكي', lang)}</option>
                   </select>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  نوع المساهمة
+                  {tr('نوع المساهمة', lang)}
                 </label>
                 <select
                   value={manualTypeId}
@@ -1954,7 +1974,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 >
                   {contributionTypes.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.nameAr}
+                      {lang === 'fr' && t.nameFr ? t.nameFr : lang !== 'ar' && t.nameEn ? t.nameEn : tr(t.nameAr, lang)}
                     </option>
                   ))}
                 </select>
@@ -1962,13 +1982,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  ملاحظات أو توثيق إضافي
+                  {tr('ملاحظات أو توثيق إضافي', lang)}
                 </label>
                 <textarea
                   rows={2}
                   value={manualNotes}
                   onChange={(e) => setManualNotes(e.target.value)}
-                  placeholder="ملاحظات حول مصدر المساهمة أو رقم الشيك أو الوصل..."
+                  placeholder={tr('ملاحظات حول مصدر المساهمة أو رقم الشيك أو الوصل...', lang)}
                   className="w-full p-2 text-xs rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none"
                 />
               </div>
@@ -1979,13 +1999,13 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   onClick={() => setIsManualContributionOpen(false)}
                   className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
                 >
-                  إلغاء
+                  {tr('إلغاء', lang)}
                 </button>
                 <button
                   type="submit"
                   className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md cursor-pointer"
                 >
-                  تأكيد وحفظ المساهمة
+                  {tr('تأكيد وحفظ المساهمة', lang)}
                 </button>
               </div>
             </form>
@@ -2000,7 +2020,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         <div
           id="modal-delete-campaign-confirm"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn"
-          dir="rtl"
+          dir={isRtl ? 'rtl' : 'ltr'}
         >
           <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-5 animate-scaleUp">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -2010,10 +2030,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-black text-slate-900 dark:text-white">
-                    هل أنت متأكد من حذف هذا النشاط / الحملة؟
+                    {tr('هل أنت متأكد من حذف هذا النشاط / الحملة؟', lang)}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    حذف نهائي ودائم من قاعدة بيانات الجمعية
+                    {tr('حذف نهائي ودائم من قاعدة بيانات الجمعية', lang)}
                   </p>
                 </div>
               </div>
@@ -2031,28 +2051,28 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
             {/* Campaign Summary */}
             <div className="p-4 rounded-2xl bg-rose-50/50 dark:bg-rose-950/20 border border-rose-100 dark:border-rose-900/40 space-y-2">
-              <span className="text-xs font-bold text-rose-800 dark:text-rose-300">اسم الحملة المستهدفة:</span>
+              <span className="text-xs font-bold text-rose-800 dark:text-rose-300">{tr('اسم الحملة المستهدفة:', lang)}</span>
               <p className="text-sm font-black text-slate-900 dark:text-white">
                 «{campaignToDelete.title}»
               </p>
               <div className="flex items-center gap-4 text-xs text-slate-600 dark:text-slate-400 pt-1 border-t border-rose-200/50 dark:border-rose-900/40">
                 <div>
-                  المبلغ المحصل: <span className="font-bold text-emerald-600 dark:text-emerald-400">{(campaignToDelete.collectedAmount || 0).toLocaleString()} {currLabel}</span>
+                  {tr('المبلغ المحصل:', lang)} <span className="font-bold text-emerald-600 dark:text-emerald-400">{(campaignToDelete.collectedAmount || 0).toLocaleString()} {currLabel}</span>
                 </div>
                 <div>
-                  الهدف: <span className="font-bold text-slate-700 dark:text-slate-300">{campaignToDelete.targetAmount?.toLocaleString()} {currLabel}</span>
+                  {tr('الهدف:', lang)} <span className="font-bold text-slate-700 dark:text-slate-300">{campaignToDelete.targetAmount?.toLocaleString()} {currLabel}</span>
                 </div>
               </div>
             </div>
 
             {/* Danger Warning Note */}
-            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 space-y-1.5 text-right">
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 space-y-1.5 text-start">
               <div className="flex items-center gap-2 text-xs font-bold text-amber-900 dark:text-amber-300">
                 <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                <span>تحذير أمني وقانوني لا رجعة فيه</span>
+                <span>{tr('تحذير أمني وقانوني لا رجعة فيه', lang)}</span>
               </div>
               <p className="text-xs text-amber-800 dark:text-amber-300/90 leading-relaxed">
-                سيتم حذف هذه الحملة وجميع سجلات التبرعات والمساهمات المرتبطة بها نهائياً من قاعدة البيانات، ولن تظهر بعد الآن في واجهة المتجر أو لوحة التحكم.
+                {tr('سيتم حذف هذه الحملة وجميع سجلات التبرعات والمساهمات المرتبطة بها نهائياً من قاعدة البيانات، ولن تظهر بعد الآن في واجهة المتجر أو لوحة التحكم.', lang)}
               </p>
             </div>
 
@@ -2067,7 +2087,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 disabled={isDeletingCampaign}
                 className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
               >
-                إلغاء التراجع
+                {tr('إلغاء التراجع', lang)}
               </button>
 
               <button
@@ -2080,12 +2100,12 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 {isDeletingCampaign ? (
                   <>
                     <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    <span>جاري الحذف...</span>
+                    <span>{tr('جاري الحذف...', lang)}</span>
                   </>
                 ) : (
                   <>
                     <Trash2 className="w-4 h-4" />
-                    <span>نعم، حذف نهائي</span>
+                    <span>{tr('نعم، حذف نهائي', lang)}</span>
                   </>
                 )}
               </button>
@@ -2101,7 +2121,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
         <div
           id="modal-delete-contrib-confirm"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn"
-          dir="rtl"
+          dir={isRtl ? 'rtl' : 'ltr'}
         >
           <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-5 animate-scaleUp">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -2111,10 +2131,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-black text-slate-900 dark:text-white">
-                    تأكيد حذف مساهمة التبرع
+                    {tr('تأكيد حذف مساهمة التبرع', lang)}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    خصم فوري من إجمالي الحملة
+                    {tr('خصم فوري من إجمالي الحملة', lang)}
                   </p>
                 </div>
               </div>
@@ -2132,17 +2152,17 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
             <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
               <div className="flex justify-between items-center text-sm font-bold">
-                <span className="text-slate-600 dark:text-slate-400">المتبرع:</span>
+                <span className="text-slate-600 dark:text-slate-400">{tr('المتبرع:', lang)}</span>
                 <span className="text-slate-900 dark:text-white">{contribToDelete.donorName}</span>
               </div>
               <div className="flex justify-between items-center text-sm font-bold">
-                <span className="text-slate-600 dark:text-slate-400">المبلغ:</span>
+                <span className="text-slate-600 dark:text-slate-400">{tr('المبلغ:', lang)}</span>
                 <span className="text-rose-600 dark:text-rose-400 font-black">{contribToDelete.amount.toLocaleString()} {currLabel}</span>
               </div>
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              سيتم حذف سجل هذه المساهمة نهائياً وإعادة احتساب المبالغ المحصلة في الحملة تلقائياً.
+              {tr('سيتم حذف سجل هذه المساهمة نهائياً وإعادة احتساب المبالغ المحصلة في الحملة تلقائياً.', lang)}
             </p>
 
             <div className="grid grid-cols-2 gap-3 pt-2">
@@ -2155,7 +2175,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 disabled={isDeletingContribution}
                 className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
               >
-                إلغاء
+                {tr('إلغاء', lang)}
               </button>
 
               <button
@@ -2168,12 +2188,12 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 {isDeletingContribution ? (
                   <>
                     <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    <span>جاري الحذف...</span>
+                    <span>{tr('جاري الحذف...', lang)}</span>
                   </>
                 ) : (
                   <>
                     <Trash2 className="w-4 h-4" />
-                    <span>تأكيد الحذف</span>
+                    <span>{tr('تأكيد الحذف', lang)}</span>
                   </>
                 )}
               </button>
@@ -2184,7 +2204,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
 
       {/* ===================== MODAL: CAMPAIGN VIDEO PREVIEW ===================== */}
       {previewVideoCampaign && previewVideoCampaign.videoUrl && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fadeIn" dir="rtl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fadeIn" dir={isRtl ? 'rtl' : 'ltr'}>
           <div className="relative w-full max-w-3xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-auto flex flex-col max-h-[90vh]">
             {/* Modal Header */}
             <div className="bg-gradient-to-r from-slate-900 to-slate-800 text-white p-4 sm:p-5 flex items-center justify-between border-b border-slate-700">
@@ -2195,9 +2215,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                      معاينة الفيديو التعريفي
+                      {tr('معاينة الفيديو التعريفي', lang)}
                     </span>
-                    <span className="text-xs text-slate-400">حملات التبرع</span>
+                    <span className="text-xs text-slate-400">{tr('حملات التبرع', lang)}</span>
                   </div>
                   <h3 className="text-base sm:text-lg font-bold text-white line-clamp-1 mt-0.5">
                     {previewVideoCampaign.title}
@@ -2208,7 +2228,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 type="button"
                 onClick={() => setPreviewVideoCampaign(null)}
                 className="p-2 rounded-full hover:bg-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                aria-label="إغلاق"
+                aria-label={tr('إغلاق', lang)}
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2230,7 +2250,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             {/* Modal Footer */}
             <div className="p-4 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                <span>المشروع المستهدف:</span>
+                <span>{tr('المشروع المستهدف:', lang)}</span>
                 <strong className="text-slate-900 dark:text-white">{previewVideoCampaign.targetProject}</strong>
               </div>
               <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
@@ -2244,14 +2264,14 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 font-bold transition-colors cursor-pointer flex items-center gap-1.5"
                 >
                   <Edit2 className="w-3.5 h-3.5" />
-                  <span>تعديل رابط الفيديو أو بيانات الحملة</span>
+                  <span>{tr('تعديل رابط الفيديو أو بيانات الحملة', lang)}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setPreviewVideoCampaign(null)}
                   className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-colors cursor-pointer"
                 >
-                  إغلاق
+                  {tr('إغلاق', lang)}
                 </button>
               </div>
             </div>
@@ -2263,7 +2283,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
       {previewProofContribution && (previewProofContribution.proofImageUrl || previewProofContribution.receiptUrl) && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fadeIn"
-          dir="rtl"
+          dir={isRtl ? 'rtl' : 'ltr'}
           onClick={() => setPreviewProofContribution(null)}
         >
           <div
@@ -2278,10 +2298,10 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                 </div>
                 <div>
                   <h3 className="text-sm sm:text-base font-bold text-white">
-                    مراجعة إثبات الدفع (التحويل البنكي)
+                    {tr('مراجعة إثبات الدفع (التحويل البنكي)', lang)}
                   </h3>
                   <p className="text-xs text-emerald-100 mt-0.5">
-                    المتبرع: {previewProofContribution.isAnonymous ? 'فاعل خير' : previewProofContribution.donorName} — المبلغ:{' '}
+                    {tr('المتبرع:', lang)} {previewProofContribution.isAnonymous ? tr('فاعل خير', lang) : previewProofContribution.donorName} — {tr('المبلغ:', lang)}{' '}
                     <SmartAmount
                       amount={previewProofContribution.amount}
                       baseCurrencyCode={assocCurrency.code}
@@ -2305,7 +2325,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             <div className="p-4 sm:p-6 bg-slate-950 overflow-y-auto flex-1 flex flex-col items-center justify-center">
               <img
                 src={previewProofContribution.proofImageUrl || previewProofContribution.receiptUrl}
-                alt="إثبات التحويل البنكي"
+                alt={tr('إثبات التحويل البنكي', lang)}
                 className="max-h-[60vh] w-auto object-contain rounded-2xl border border-slate-800 shadow-lg mx-auto"
               />
             </div>
@@ -2314,11 +2334,11 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
             <div className="p-4 bg-slate-50 dark:bg-slate-800/90 border-t border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
               <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
                 <span>
-                  الحملة: <strong className="text-slate-900 dark:text-white">{previewProofContribution.campaignTitle}</strong>
+                  {tr('الحملة:', lang)} <strong className="text-slate-900 dark:text-white">{previewProofContribution.campaignTitle}</strong>
                 </span>
                 <span>•</span>
                 <span>
-                  التاريخ: <strong className="font-mono text-slate-900 dark:text-white">{previewProofContribution.date}</strong>
+                  {tr('التاريخ:', lang)} <strong className="font-mono text-slate-900 dark:text-white">{previewProofContribution.date}</strong>
                 </span>
               </div>
               <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
@@ -2330,14 +2350,14 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 font-bold transition-colors flex items-center gap-1.5"
                 >
                   <FileDown className="w-4 h-4" />
-                  <span>تحميل الصورة</span>
+                  <span>{tr('تحميل الصورة', lang)}</span>
                 </a>
                 <button
                   type="button"
                   onClick={() => setPreviewProofContribution(null)}
                   className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-colors cursor-pointer"
                 >
-                  إغلاق
+                  {tr('إغلاق', lang)}
                 </button>
               </div>
             </div>

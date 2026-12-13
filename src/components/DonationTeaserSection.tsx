@@ -154,7 +154,7 @@ export const DonationTeaserSection: React.FC<DonationTeaserSectionProps> = ({
                   </div>
                   <div className="text-sm sm:text-base font-black text-amber-800 mt-0.5">
                     <SmartAmount
-                      amount={50}
+                      amount={100}
                       baseCurrencyCode="MAD"
                       lang={lang}
                       displayMode="visitor"

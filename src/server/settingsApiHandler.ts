@@ -26,6 +26,7 @@ import {
 } from './authCrypto';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
 import { getCurrencyForCountry, resolveAssociationCurrency } from '../utils/currencyEngine';
+import { getDefaultLanguageForCountry, isSupportedLanguage } from '../utils/languageEngine';
 import {
   sendSecureJson,
   resolveVerifiedCaller,
@@ -176,6 +177,9 @@ function buildDefaultTenantSettings(tenantId: string, tenantRecord?: any): Assoc
   if (tenantId === 'tenant_nour') {
     return {
       ...initialSettings,
+      defaultLanguage: 'ar',
+      isAutoLanguage: true,
+      isAutoCurrency: true,
       adminUsername: resolvedOwnerUsername || initialSettings.adminUsername || 'nour2024',
     };
   }
@@ -194,6 +198,9 @@ function buildDefaultTenantSettings(tenantId: string, tenantRecord?: any): Assoc
   const city = tenantRecord?.city || 'المغرب';
   const countryName = tenantRecord?.country || 'المغرب';
   const autoCurrency = getCurrencyForCountry(countryName);
+  const autoLanguage = isSupportedLanguage(tenantRecord?.defaultLanguage)
+    ? tenantRecord.defaultLanguage
+    : getDefaultLanguageForCountry(countryName);
 
   return {
     ...initialSettings,
@@ -206,6 +213,9 @@ function buildDefaultTenantSettings(tenantId: string, tenantRecord?: any): Assoc
     currencyFr: autoCurrency.shortFr,
     currencyEn: autoCurrency.code,
     currencyCode: autoCurrency.code,
+    defaultLanguage: autoLanguage,
+    isAutoLanguage: tenantRecord?.isAutoLanguage ?? true,
+    isAutoCurrency: tenantRecord?.isAutoCurrency ?? true,
     tagline:
       tenantRecord?.tagline ||
       `الشفافية والتكافل والتنمية المجتمعية المستدامة - ${city}`,
@@ -263,13 +273,41 @@ function ensureBankDefaults(
     (tenantRecord?.bankName && String(tenantRecord.bankName).trim()) ||
     initialSettings.bankName;
   const effectiveCountry = settings?.country || tenantRecord?.country || fallbackSource?.country || 'المغرب';
-  const resolvedCurr = resolveAssociationCurrency(
-    {
-      ...settings,
-      country: effectiveCountry,
-    },
-    tenantRecord || effectiveCountry
-  );
+  const countryAutoCurr = getCurrencyForCountry(effectiveCountry);
+  const countryAutoLang = getDefaultLanguageForCountry(effectiveCountry);
+  const rawIsAutoCurr = settings?.isAutoCurrency ?? tenantRecord?.isAutoCurrency ?? fallbackSource?.isAutoCurrency;
+  const resolvedCurr =
+    rawIsAutoCurr === true
+      ? countryAutoCurr
+      : resolveAssociationCurrency(
+          {
+            ...settings,
+            country: effectiveCountry,
+          },
+          tenantRecord || effectiveCountry
+        );
+  const isAutoCurrency =
+    rawIsAutoCurr !== undefined ? rawIsAutoCurr : resolvedCurr.code === countryAutoCurr.code;
+
+  const rawIsAutoLang = settings?.isAutoLanguage ?? tenantRecord?.isAutoLanguage ?? fallbackSource?.isAutoLanguage;
+  const candidateLang = isSupportedLanguage(settings?.defaultLanguage)
+    ? settings.defaultLanguage
+    : isSupportedLanguage(tenantRecord?.defaultLanguage)
+      ? tenantRecord.defaultLanguage
+      : isSupportedLanguage(fallbackSource?.defaultLanguage)
+        ? fallbackSource.defaultLanguage
+        : undefined;
+  let resolvedDefaultLanguage = countryAutoLang;
+  if (rawIsAutoLang === false && candidateLang) {
+    resolvedDefaultLanguage = candidateLang;
+  } else if (rawIsAutoLang === true) {
+    resolvedDefaultLanguage = countryAutoLang;
+  } else if (candidateLang && !(candidateLang === 'ar' && countryAutoLang !== 'ar')) {
+    resolvedDefaultLanguage = candidateLang;
+  }
+  const isAutoLanguage =
+    rawIsAutoLang !== undefined ? rawIsAutoLang : resolvedDefaultLanguage === countryAutoLang;
+
   return {
     ...settings,
     country: effectiveCountry,
@@ -278,6 +316,9 @@ function ensureBankDefaults(
     currencyFr: resolvedCurr.shortFr,
     currencyEn: resolvedCurr.code,
     currencyCode: resolvedCurr.code,
+    defaultLanguage: resolvedDefaultLanguage,
+    isAutoLanguage,
+    isAutoCurrency,
     ribBank,
     bankName,
     associationDomains: normalizeAssociationDomains(
@@ -403,6 +444,11 @@ export function saveSettingsDatabase(
             ...(s.logoUrl ? { logoUrl: s.logoUrl } : {}),
             ...(s.bannerImageUrl ? { bannerImageUrl: s.bannerImageUrl } : {}),
             ...(s.tagline ? { tagline: s.tagline } : {}),
+            ...(s.country ? { country: s.country } : {}),
+            ...(s.currencyCode ? { currency: s.currencyCode } : {}),
+            ...(s.defaultLanguage ? { defaultLanguage: s.defaultLanguage } : {}),
+            ...(s.isAutoLanguage !== undefined ? { isAutoLanguage: s.isAutoLanguage } : {}),
+            ...(s.isAutoCurrency !== undefined ? { isAutoCurrency: s.isAutoCurrency } : {}),
             ...(s.whatsapp ? { whatsapp: s.whatsapp } : {}),
             ...(s.phone ? { phone: s.phone } : {}),
             ...(s.ribBank ? { rib: s.ribBank, ribBank: s.ribBank } : {}),
@@ -752,6 +798,11 @@ export async function handleSettingsApi(
         ...(s.logoUrl ? { logoUrl: s.logoUrl } : {}),
         ...(s.bannerImageUrl ? { bannerImageUrl: s.bannerImageUrl } : {}),
         ...(s.tagline ? { tagline: s.tagline } : {}),
+        ...(s.country ? { country: s.country } : {}),
+        ...(s.currencyCode ? { currency: s.currencyCode } : {}),
+        ...(s.defaultLanguage ? { defaultLanguage: s.defaultLanguage } : {}),
+        ...(s.isAutoLanguage !== undefined ? { isAutoLanguage: s.isAutoLanguage } : {}),
+        ...(s.isAutoCurrency !== undefined ? { isAutoCurrency: s.isAutoCurrency } : {}),
         ...(s.whatsapp ? { whatsapp: s.whatsapp } : {}),
         ...(s.phone ? { phone: s.phone } : {}),
         ...(s.ribBank ? { rib: s.ribBank, ribBank: s.ribBank } : {}),

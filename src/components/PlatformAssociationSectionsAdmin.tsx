@@ -67,6 +67,8 @@ import { PlatformTutorialsSection } from './PlatformTutorialsSection';
 import { PlatformSetupServiceSection } from './PlatformSetupServiceSection';
 import { ManageRegistrationFields } from './ManageRegistrationFields';
 import { ManageDonationsBenefit } from './ManageDonationsBenefit';
+import { PlatformAdPromotionEditor } from './PlatformAdPromotionEditor';
+import { useAdPromotionConfig } from '../adPromotionConfigStorage';
 
 interface PlatformAssociationSectionsAdminProps {
   onShowToast: (message: string, type: 'success' | 'error' | 'info') => void;
@@ -187,11 +189,12 @@ export const PlatformAssociationSectionsAdmin: React.FC<PlatformAssociationSecti
   onShowToast,
   adminName = 'الإدارة العامة للمنصة',
   onBackToAssociations,
-  isSuperAdmin = true,
+  isSuperAdmin = false,
   currentAdminSession,
 }) => {
   // Load initial settings
   const initialConfig = useMemo(() => getAssociationSectionsConfig(), []);
+  const { config: adPromotionConfig } = useAdPromotionConfig();
   const [config, setConfig] = useState<AssociationSectionsConfig>(initialConfig);
   const [visibilityMap, setVisibilityMap] = useState<AssociationSectionsVisibilityMap>(
     initialConfig.sectionsVisibility
@@ -200,7 +203,12 @@ export const PlatformAssociationSectionsAdmin: React.FC<PlatformAssociationSecti
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
   const [activeSubSectionView, setActiveSubSectionView] = useState<
-    'platformTutorials' | 'platformSetupService' | 'registrationFields' | 'donationsBenefit' | null
+    | 'platformTutorials'
+    | 'platformSetupService'
+    | 'registrationFields'
+    | 'donationsBenefit'
+    | 'createAdSettings'
+    | null
   >(null);
   const [globalRegistrationFields, setGlobalRegistrationFields] = useState<MemberRegistrationField[]>(() =>
     getGlobalRegistrationFields()
@@ -649,6 +657,18 @@ export const PlatformAssociationSectionsAdmin: React.FC<PlatformAssociationSecti
           onSaveAllGlobal={saveGlobalRegistrationFieldsForAllTenants}
         />
       </div>
+    );
+  }
+
+  if (activeSubSectionView === 'createAdSettings') {
+    return (
+      <PlatformAdPromotionEditor
+        onShowToast={onShowToast}
+        onBack={() => setActiveSubSectionView(null)}
+        isSuperAdmin={isSuperAdmin}
+        currentAdminSession={currentAdminSession}
+        adminName={adminName}
+      />
     );
   }
 
@@ -1167,6 +1187,28 @@ export const PlatformAssociationSectionsAdmin: React.FC<PlatformAssociationSecti
                     >
                       <Edit3 className="w-4 h-4" />
                       <span>تعديل القسم</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Direct Action for Create Ad & Association Promotion Settings (Super Admin Only) */}
+                {section.key === 'createAd' && isSuperAdmin && (
+                  <div className="mt-4 pt-3 border-t border-amber-200 bg-amber-50/80 -mx-5 -mb-5 p-4 rounded-b-2xl flex flex-col sm:flex-row items-center justify-between gap-3 border-b-2 border-b-amber-500/30">
+                    <div className="flex items-center gap-2 text-xs text-amber-950 font-bold">
+                      <Megaphone className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>
+                        السعر المعتمد: {adPromotionConfig.adCreationFeeMad} درهم/شهر — تعديل السعر والعناوين والنصوص والأزرار
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      id="edit-create-ad-section-btn"
+                      onClick={() => setActiveSubSectionView('createAdSettings')}
+                      className="w-full sm:w-auto px-5 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-indigo-600 hover:from-amber-700 hover:to-indigo-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-sm hover:shadow-md transition-all cursor-pointer"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                      <span>تعديل</span>
                     </button>
                   </div>
                 )}

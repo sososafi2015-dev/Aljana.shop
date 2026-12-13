@@ -53,7 +53,7 @@ interface CampaignDonationModalProps {
   addToast?: (type: 'success' | 'error' | 'info', message: string) => void;
 }
 
-const MIN_DONATION_AMOUNT = 50;
+const MIN_DONATION_AMOUNT = 100;
 const DEFAULT_DONATION_AMOUNT = 500;
 
 function normalizeNumericInput(raw: string): string {
@@ -73,8 +73,8 @@ function validateDonationAmountValue(
     : getCurrencyFullName(currencyDef, lang);
   const minText =
     !currencyDef || currencyDef.code === 'MAD'
-      ? tr('الحد الأدنى للتبرع هو 50 درهمًا.', lang)
-      : `${tr('الحد الأدنى للتبرع هو 50', lang)} ${currName}.`;
+      ? tr('الحد الأدنى لمبلغ التبرع هو 100 درهم', lang)
+      : `${tr('الحد الأدنى لمبلغ التبرع هو 100', lang)} ${currName}`;
   const normalized = normalizeNumericInput(val).trim();
   if (!normalized) {
     return {
@@ -141,8 +141,8 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
   const visitorCurrencyName = getCurrencyFullName(visitorCurrency, lang);
   const minDonationErrorText =
     assocCurrency.code === 'MAD'
-      ? tr('الحد الأدنى للتبرع هو 50 درهمًا.', lang)
-      : `${tr('الحد الأدنى للتبرع هو 50', lang)} ${assocCurrencyName}.`;
+      ? tr('الحد الأدنى لمبلغ التبرع هو 100 درهم', lang)
+      : `${tr('الحد الأدنى لمبلغ التبرع هو 100', lang)} ${assocCurrencyName}`;
 
   // Active enabled contribution types sorted by admin order
   const activeTypes = (contributionTypes || [])
@@ -162,7 +162,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
     activeTypes[0] ||
     fallbackType;
 
-  // Presets resolution (strictly >= 50 MAD)
+  // Presets resolution (strictly >= 100 MAD)
   const rawPresets: number[] =
     presetAmounts && presetAmounts.length > 0
       ? presetAmounts
@@ -912,7 +912,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                           <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
                             {tr('الحد الأدنى:', lang)}{' '}
                             <SmartAmount
-                              amount={50}
+                              amount={MIN_DONATION_AMOUNT}
                               baseCurrencyCode={assocCurrency.code}
                               lang={lang}
                               displayMode="visitor"
@@ -930,7 +930,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                             value={customAmountInput}
                             onChange={(e) => handleCustomInputChange(e.target.value)}
                             onBlur={handleCustomInputBlur}
-                            placeholder={tr('50 أو أكثر (مثال: 150، 500، 1000)', lang)}
+                            placeholder={tr('100 أو أكثر (مثال: 150، 500، 1000)', lang)}
                             aria-invalid={Boolean(customAmountError)}
                             className={`w-full text-lg sm:text-xl font-bold p-3 pe-24 rounded-xl border bg-white dark:bg-slate-900 text-slate-900 dark:text-white outline-none transition-all text-start ${
                               customAmountError
@@ -964,7 +964,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                         ) : (
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                             <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                            <span>{minDonationErrorText} {tr('يرجى إدخال مبلغ لا يقل عن 50', lang)} {assocCurrencyShort}.</span>
+                            <span>{minDonationErrorText}. {tr('يرجى إدخال مبلغ لا يقل عن 100', lang)} {assocCurrencyShort}.</span>
                           </p>
                         )}
                       </div>
@@ -1005,7 +1005,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                           equivalentClassName="text-xs font-bold opacity-85"
                         />
                       ) : (
-                        `${tr('الحد الأدنى 50', lang)} ${assocCurrencyShort}`
+                        `${tr('الحد الأدنى 100', lang)} ${assocCurrencyShort}`
                       )}
                     </div>
                   </div>

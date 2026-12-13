@@ -41,7 +41,8 @@ import {
   resolveContainedPath,
 } from './securityMiddleware';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
-import { getCurrencyForCountry, resolveAssociationCurrency } from '../utils/currencyEngine';
+import { getCurrencyByCode, getCurrencyForCountry, resolveAssociationCurrency } from '../utils/currencyEngine';
+import { getDefaultLanguageForCountry, isSupportedLanguage } from '../utils/languageEngine';
 import { calculateUnifiedAssociationFinancials } from '../utils/transparencyUtils';
 
 let tenantsCloudReconcileLastTs = 0;
@@ -1063,6 +1064,49 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       });
     }
 
+    // 00. GET /api/tenants/verify-session -> Authoritative server check of active tenant/master admin session
+    if (method === 'GET' && pathname === '/api/tenants/verify-session') {
+      const caller = resolveVerifiedCaller(req);
+      if (!caller || caller.role === 'member') {
+        return sendJson(res, 401, {
+          success: false,
+          valid: false,
+          error: 'انتهت صلاحية الجلسة الإدارية أو لم يتم تسجيل الدخول.',
+        });
+      }
+      const parsedVerifyUrl = new URL(req.url || '/', 'http://localhost');
+      const requestedTenant = String(parsedVerifyUrl.searchParams.get('tenantId') || '').trim();
+      const isMasterOrPlatform = caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin';
+      if (!isMasterOrPlatform && requestedTenant && requestedTenant !== 'portal' && caller.tenantId !== requestedTenant) {
+        return sendJson(res, 403, {
+          success: false,
+          valid: false,
+          error: 'الجلسة الحالية مرتبطة بجمعية أخرى مستقلة.',
+        });
+      }
+
+      let refreshedToken: string | undefined;
+      if (caller.tokenPayload.loginOrigin === 'firebase_verified') {
+        refreshedToken = signAuthSessionToken({
+          role: caller.role,
+          tenantId: caller.tenantId,
+          subjectId: caller.subjectId,
+          loginOrigin: 'firebase_verified',
+        });
+      }
+
+      return sendJson(res, 200, {
+        success: true,
+        valid: true,
+        role: caller.role,
+        tenantId: caller.tenantId,
+        subjectId: caller.subjectId,
+        displayName: caller.displayName,
+        isMaster: caller.role === 'master_super_admin',
+        ...(refreshedToken ? { authToken: refreshedToken } : {}),
+      });
+    }
+
     // 0. POST /api/tenants/login -> Authoritative Cloud-backed login endpoint for multi-tenant platform
     if (method === 'POST' && pathname === '/api/tenants/login') {
       if (!enforceRateLimit(req, res, 'tenants_login', 20, 15 * 60_000)) return true;
@@ -1894,16 +1938,37 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       const tenants = filteredTenants.map((t) => {
         const sanitized = sanitizeTenantForCaller(t, caller);
         let rawDomains = sanitized.associationDomains;
-        if (!Array.isArray(rawDomains) || rawDomains.length === 0) {
-          try {
-            const settingsDb = loadSettingsDatabase(sanitized.id);
+        let tenantSettingsSnapshot: any = null;
+        try {
+          const settingsDb = loadSettingsDatabase(sanitized.id);
+          tenantSettingsSnapshot = settingsDb?.settings || null;
+          if (!Array.isArray(rawDomains) || rawDomains.length === 0) {
             rawDomains = settingsDb?.settings?.associationDomains;
-          } catch {}
-        }
+          }
+        } catch {}
+        const resolvedCurr = resolveAssociationCurrency(tenantSettingsSnapshot, sanitized).code;
+        const countryAutoLang = getDefaultLanguageForCountry(sanitized.country || 'المغرب');
+        const rawIsAutoLang = tenantSettingsSnapshot?.isAutoLanguage ?? sanitized.isAutoLanguage;
+        const candidateLang = isSupportedLanguage(tenantSettingsSnapshot?.defaultLanguage)
+          ? tenantSettingsSnapshot.defaultLanguage
+          : isSupportedLanguage(sanitized.defaultLanguage)
+            ? sanitized.defaultLanguage
+            : countryAutoLang;
+        const resolvedLang =
+          rawIsAutoLang === false
+            ? candidateLang
+            : rawIsAutoLang === true
+              ? countryAutoLang
+              : candidateLang === 'ar' && countryAutoLang !== 'ar'
+                ? countryAutoLang
+                : candidateLang;
         return {
           ...sanitized,
           stats: computeLiveTenantStatsForServer(sanitized),
-          currency: resolveAssociationCurrency(undefined, sanitized).code,
+          currency: resolvedCurr,
+          defaultLanguage: resolvedLang,
+          isAutoLanguage: rawIsAutoLang ?? (resolvedLang === countryAutoLang),
+          isAutoCurrency: tenantSettingsSnapshot?.isAutoCurrency ?? sanitized.isAutoCurrency ?? (resolvedCurr === getCurrencyForCountry(sanitized.country || 'المغرب').code),
           associationDomains: normalizeAssociationDomains(rawDomains),
         };
       });
@@ -1943,13 +2008,27 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       }
 
       const isMaster = isPlatformAdmin && (!!body.isTemplate || requestedId === 'tenant_nour');
+      const isSafeClientTenantId =
+        Boolean(requestedId) &&
+        requestedId !== 'tenant_nour' &&
+        /^tenant_[a-zA-Z0-9_-]{6,80}$/.test(requestedId) &&
+        !existing.some((t) => t.id === requestedId);
       const newTenantId =
         isPlatformAdmin && requestedId
           ? requestedId
+          : isSafeClientTenantId
+          ? requestedId
           : `tenant_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const requestedOwnerId = String(body.ownerId || '').trim();
+      const isSafeClientOwnerId =
+        Boolean(requestedOwnerId) &&
+        /^owner_[a-zA-Z0-9_-]{6,80}$/.test(requestedOwnerId) &&
+        !owners.some((o) => o.id === requestedOwnerId);
       const newOwnerId =
-        isPlatformAdmin && body.ownerId
-          ? String(body.ownerId).trim()
+        isPlatformAdmin && requestedOwnerId
+          ? requestedOwnerId
+          : isSafeClientOwnerId
+          ? requestedOwnerId
           : `owner_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
       const cleanOwnerUsername = (body.ownerUsername || body.username || '').trim();
 
@@ -2006,6 +2085,11 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         country: body.country.trim(),
         city: body.city.trim(),
         currency: getCurrencyForCountry(body.country.trim()).code,
+        defaultLanguage: isSupportedLanguage(body.defaultLanguage)
+          ? body.defaultLanguage
+          : getDefaultLanguageForCountry(body.country.trim()),
+        isAutoLanguage: body.isAutoLanguage ?? true,
+        isAutoCurrency: body.isAutoCurrency ?? true,
         slug: body.slug || `assoc-${Date.now()}`,
         logoUrl: body.logoUrl || 'https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80',
         bannerImageUrl: body.bannerImageUrl || 'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80',
@@ -2373,11 +2457,39 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
       try {
         const settingsDb = loadSettingsDatabase(id);
+        const targetCountry = body.country !== undefined ? body.country : (settingsDb.settings?.country || updatedTenant.country || 'المغرب');
+        const nextAutoCurr = body.isAutoCurrency !== undefined
+          ? Boolean(body.isAutoCurrency)
+          : settingsDb.settings?.isAutoCurrency;
+        const nextAutoLang = body.isAutoLanguage !== undefined
+          ? Boolean(body.isAutoLanguage)
+          : settingsDb.settings?.isAutoLanguage;
+        const resolvedCurrDef =
+          body.currency && nextAutoCurr !== true
+            ? getCurrencyByCode(body.currency)
+            : nextAutoCurr === true || (body.country !== undefined && nextAutoCurr !== false)
+              ? getCurrencyForCountry(targetCountry)
+              : resolveAssociationCurrency(settingsDb.settings, updatedTenant);
+        const resolvedLangVal =
+          isSupportedLanguage(body.defaultLanguage) && nextAutoLang !== true
+            ? body.defaultLanguage
+            : nextAutoLang === true || (body.country !== undefined && nextAutoLang !== false)
+              ? getDefaultLanguageForCountry(targetCountry)
+              : (settingsDb.settings?.defaultLanguage || getDefaultLanguageForCountry(targetCountry));
         const nextSettings = {
           ...settingsDb.settings,
           ...(body.name !== undefined ? { name: body.name } : {}),
           ...(body.nameFr !== undefined ? { nameFr: body.nameFr } : {}),
           ...(body.nameEn !== undefined ? { nameEn: body.nameEn } : {}),
+          ...(body.country !== undefined ? { country: body.country } : {}),
+          ...(body.city !== undefined ? { city: body.city } : {}),
+          currency: resolvedCurrDef.shortAr,
+          currencyFr: resolvedCurrDef.shortFr,
+          currencyEn: resolvedCurrDef.code,
+          currencyCode: resolvedCurrDef.code,
+          defaultLanguage: resolvedLangVal,
+          ...(nextAutoLang !== undefined ? { isAutoLanguage: nextAutoLang } : {}),
+          ...(nextAutoCurr !== undefined ? { isAutoCurrency: nextAutoCurr } : {}),
           ...(updatedTenant.logoUrl !== undefined && updatedTenant.logoUrl ? { logoUrl: updatedTenant.logoUrl } : {}),
           ...(updatedTenant.bannerImageUrl !== undefined && updatedTenant.bannerImageUrl ? { bannerImageUrl: updatedTenant.bannerImageUrl } : {}),
           ...(body.tagline !== undefined ? { tagline: body.tagline } : {}),

@@ -28,6 +28,12 @@ import type {
 import { firestoreSyncService } from '../services/firestoreSyncService';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 import { isPaidCompletedContribution } from '../utils/paymentStatus';
+import { getFirebaseIdTokenHeader } from '../firebase';
+import {
+  extractRecordTimestampMs,
+  getLocalMutationTimestamp,
+  recordLocalMutationTimestamp,
+} from '../utils/mediaPersistenceGuard';
 
 function normalizeCampaignTenant(tenantId?: string | null): string {
   const raw = (tenantId || '').trim();
@@ -47,6 +53,17 @@ function getAdminHeader(session: CurrentAdminSession | null | undefined, tenantI
   return headers;
 }
 
+async function getAdminWriteHeaders(
+  session: CurrentAdminSession | null | undefined,
+  tenantId?: string
+): Promise<Record<string, string>> {
+  const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+  return {
+    ...getAdminHeader(session, tenantId),
+    ...firebaseHeaders,
+  };
+}
+
 /**
  * Fetch all campaigns and contribution types
  */
@@ -55,58 +72,87 @@ export async function apiFetchCampaigns(tenantId?: string): Promise<{
   contributionTypes: ContributionTypeConfig[];
 }> {
   const currentTenant = normalizeCampaignTenant(tenantId || getActiveTenantIdFromStorage());
-  const deletedIds = getDeletedCampaignIds(currentTenant);
-  try {
-    const res = await fetch(`/api/campaigns?tenantId=${encodeURIComponent(currentTenant)}&_t=${Date.now()}`, {
-      cache: 'no-store',
-      headers: {
-        'Accept': 'application/json',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'x-tenant-id': currentTenant,
-      },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && Array.isArray(data.campaigns)) {
-        const cleanCampaigns = data.campaigns.filter((c: any) => c && c.id && !deletedIds.includes(c.id));
-        if (cleanCampaigns.length > 0) {
-          // Cache locally WITHOUT triggering a Firestore write on a read operation
-          saveCampaigns(cleanCampaigns, currentTenant, false);
-          if (Array.isArray(data.contributionTypes)) {
-            const activeOnly = data.contributionTypes.filter((t: any) => !t.isDeleted);
-            saveContributionTypes(activeOnly, currentTenant);
+  const deletedIds = new Set(getDeletedCampaignIds(currentTenant));
+  let serverCampaigns: DonationCampaign[] = [];
+  let activeTypes: ContributionTypeConfig[] = getStoredContributionTypes(currentTenant);
+
+  const [serverResult, fsCampaigns] = await Promise.all([
+    (async () => {
+      try {
+        const res = await fetch(`/api/campaigns?tenantId=${encodeURIComponent(currentTenant)}&_t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: {
+            'Accept': 'application/json',
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            'x-tenant-id': currentTenant,
+          },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.success && Array.isArray(data.campaigns)) {
+            if (Array.isArray(data.contributionTypes)) {
+              const filteredTypes = data.contributionTypes.filter((t: any) => !t.isDeleted);
+              saveContributionTypes(filteredTypes, currentTenant);
+              activeTypes = filteredTypes;
+            }
+            return data.campaigns.filter((c: any) => c && c.id && !deletedIds.has(c.id)) as DonationCampaign[];
           }
-          const activeTypes = Array.isArray(data.contributionTypes)
-            ? data.contributionTypes.filter((t: any) => !t.isDeleted)
-            : getStoredContributionTypes(currentTenant);
-          return {
-            campaigns: cleanCampaigns,
-            contributionTypes: activeTypes,
-          };
+        }
+      } catch (err) {
+        console.warn('[CampaignsAPI] Server fetch warning:', err);
+      }
+      return [] as DonationCampaign[];
+    })(),
+    firestoreSyncService
+      .fetchCampaignsFromFirestore(currentTenant)
+      .then((list) => (list || []).filter((c: any) => c && c.id && !deletedIds.has(c.id)))
+      .catch(() => [] as DonationCampaign[]),
+  ]);
+
+  serverCampaigns = serverResult;
+  const localCached = getStoredCampaigns(currentTenant).filter((c) => c && c.id && !deletedIds.has(c.id));
+  const localGuardTs = getLocalMutationTimestamp(`tenant:${currentTenant}:campaigns`);
+
+  if (serverCampaigns.length > 0 || fsCampaigns.length > 0) {
+    const byId = new Map<string, DonationCampaign>();
+    for (const sc of serverCampaigns) {
+      byId.set(sc.id, sc);
+    }
+    for (const fc of fsCampaigns) {
+      const existing = byId.get(fc.id);
+      if (!existing) {
+        byId.set(fc.id, fc);
+      } else {
+        const fsTs = extractRecordTimestampMs(fc);
+        const svTs = extractRecordTimestampMs(existing);
+        if (fsTs > svTs + 500) {
+          byId.set(fc.id, { ...existing, ...fc });
         }
       }
     }
-  } catch (err) {
-    console.warn('[CampaignsAPI] Server fetch failed, checking Firestore fallback:', err);
-  }
-
-  try {
-    const fsCampaigns = await firestoreSyncService.fetchCampaignsFromFirestore(currentTenant);
-    const cleanFs = (fsCampaigns || []).filter((c: any) => c && c.id && !deletedIds.includes(c.id));
-    if (cleanFs.length > 0) {
-      saveCampaigns(cleanFs, currentTenant, false);
-      return {
-        campaigns: cleanFs,
-        contributionTypes: getStoredContributionTypes(currentTenant),
-      };
+    // Never allow a stale server/Firestore response to roll back a strictly newer local save
+    if (localGuardTs > 0) {
+      for (const lc of localCached) {
+        const remote = byId.get(lc.id);
+        const lcTs = extractRecordTimestampMs(lc);
+        const remoteTs = remote ? extractRecordTimestampMs(remote) : 0;
+        if (lcTs >= localGuardTs - 500 && lcTs > remoteTs + 500) {
+          byId.set(lc.id, remote ? { ...remote, ...lc } : lc);
+        }
+      }
     }
-  } catch (fsErr) {
-    console.warn('[CampaignsAPI] Firestore fetch fallback notice:', fsErr);
+
+    const mergedCampaigns = Array.from(byId.values());
+    saveCampaigns(mergedCampaigns, currentTenant, false);
+    return {
+      campaigns: mergedCampaigns,
+      contributionTypes: activeTypes,
+    };
   }
 
   return {
-    campaigns: getStoredCampaigns(currentTenant),
-    contributionTypes: getStoredContributionTypes(currentTenant),
+    campaigns: localCached,
+    contributionTypes: activeTypes,
   };
 }
 
@@ -137,7 +183,7 @@ export async function apiCreateCampaign(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify(payload),
@@ -147,6 +193,7 @@ export async function apiCreateCampaign(
     if (res.ok && data.success && data.campaign) {
       const current = getStoredCampaigns(activeTenant);
       const updated = [data.campaign, ...current.filter((c) => c.id !== data.campaign.id)];
+      recordLocalMutationTimestamp(`tenant:${activeTenant}:campaigns`, data.campaign.updatedAt || Date.now());
       saveCampaigns(updated, activeTenant, false);
       // Synchronize directly with Firestore for immediate multi-client and refresh persistence
       await firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated, getDeletedCampaignIds(activeTenant));
@@ -208,7 +255,7 @@ export async function apiToggleCampaignVisibility(
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify(
@@ -276,7 +323,7 @@ export async function apiUpdateCampaign(
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify(payload),
@@ -352,7 +399,7 @@ export async function apiToggleCampaignStatus(
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify({ status, tenantId: activeTenant }),
@@ -391,7 +438,7 @@ export async function apiDeleteCampaign(
       method: 'DELETE',
       headers: {
         'Accept': 'application/json',
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
         'x-tenant-id': activeTenant,
       },
     });
@@ -541,15 +588,15 @@ export async function apiSubmitDonationContribution(payload: {
     const assocCurrency = resolveAssociationCurrency(getStoredSettings(targetTenant));
     const minErr =
       assocCurrency.code === 'MAD'
-        ? 'الحد الأدنى للتبرع هو 50 درهمًا.'
-        : `الحد الأدنى للتبرع هو 50 ${assocCurrency.nameAr}.`;
+        ? 'الحد الأدنى لمبلغ التبرع هو 100 درهم'
+        : `الحد الأدنى لمبلغ التبرع هو 100 ${assocCurrency.nameAr}`;
     const rawAmount: unknown = payload.amount;
     const isEmptyValue =
       rawAmount === undefined ||
       rawAmount === null ||
       (typeof rawAmount === 'string' && rawAmount.trim() === '');
     const numericAmount = Number(rawAmount);
-    if (isEmptyValue || !Number.isFinite(numericAmount) || numericAmount < 50) {
+    if (isEmptyValue || !Number.isFinite(numericAmount) || numericAmount < 100) {
       return {
         success: false,
         error: minErr,
@@ -629,13 +676,13 @@ export async function apiSubmitDonationContribution(payload: {
       const assocCurrency = resolveAssociationCurrency(getStoredSettings(targetTenant));
       const minErr =
         assocCurrency.code === 'MAD'
-          ? 'الحد الأدنى للتبرع هو 50 درهمًا.'
-          : `الحد الأدنى للتبرع هو 50 ${assocCurrency.nameAr}.`;
+          ? 'الحد الأدنى لمبلغ التبرع هو 100 درهم'
+          : `الحد الأدنى لمبلغ التبرع هو 100 ${assocCurrency.nameAr}`;
       if (payload.source === 'admin_manual') {
         if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
           return { success: false, error: 'يرجى إدخال مبلغ صحيح أكبر من صفر.' };
         }
-      } else if (!Number.isFinite(parsedAmount) || parsedAmount < 50) {
+      } else if (!Number.isFinite(parsedAmount) || parsedAmount < 100) {
         return { success: false, error: minErr };
       }
     }
@@ -696,7 +743,7 @@ export async function apiDeleteContribution(
     const res = await fetch(`/api/campaigns/contributions/${contributionId}?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'DELETE',
       headers: {
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
       },
     });
     const data = await res.json();
@@ -739,7 +786,7 @@ export async function apiSaveContributionType(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify(typeData),
@@ -819,7 +866,7 @@ export async function apiDeleteContributionType(
       method: 'DELETE',
       headers: {
         'Accept': 'application/json',
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
         'x-tenant-id': activeTenant,
       },
     });
@@ -940,7 +987,7 @@ export async function apiToggleContributionTypeStatus(
     const res = await fetch(`/api/campaigns/types/${typeId}/toggle?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'PATCH',
       headers: {
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session, activeTenant)),
         'x-tenant-id': activeTenant,
       },
     });
@@ -991,7 +1038,7 @@ export async function apiSaveDonationPresets(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session),
+        ...(await getAdminWriteHeaders(session)),
       },
       body: JSON.stringify({ presets }),
     });
@@ -1041,12 +1088,14 @@ export const campaignsApi = {
     const token = getEffectiveAuthTokenForTenant(activeTenant);
     if (token) {
       try {
+        const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
         await fetch(`/api/campaigns/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'x-tenant-id': activeTenant,
             Authorization: `Bearer ${token}`,
+            ...firebaseHeaders,
           },
           body: JSON.stringify({ campaigns, deletedCampaignIds: deletedIds, tenantId: activeTenant }),
         });
@@ -1065,12 +1114,14 @@ export const campaignsApi = {
     const token = getEffectiveAuthTokenForTenant(activeTenant);
     if (token) {
       try {
+        const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
         await fetch(`/api/campaigns/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'x-tenant-id': activeTenant,
             Authorization: `Bearer ${token}`,
+            ...firebaseHeaders,
           },
           body: JSON.stringify({ contributions, tenantId: activeTenant }),
         });
