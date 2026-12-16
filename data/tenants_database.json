@@ -23,10 +23,10 @@
     "enablePublicDonations": false,
     "tagline": "الشفافية والتكافل والتنمية المجتمعية المستدامة",
     "stats": {
-      "totalBalance": 46250,
-      "campaignsCount": 3,
       "membersCount": 14,
-      "activitiesCount": 8
+      "activitiesCount": 8,
+      "campaignsCount": 3,
+      "totalBalance": 46250
     },
     "currency": "MAD",
     "defaultLanguage": "ar",
@@ -37,7 +37,7 @@
     "rib": "011 780 0000 123456789012 45",
     "ribBank": "011 780 0000 123456789012 45",
     "bankName": "التجاري وفا بنك / Attijariwafa Bank",
-    "updatedAt": "2026-11-23T15:42:30.975Z",
+    "updatedAt": "2026-12-16T18:53:21.485Z",
     "associationDomains": [
       "جميع المجالات"
     ],
@@ -46,11 +46,13 @@
     "activationFeePaid": 199,
     "activationFeeCurrency": "MAD",
     "activationFeeDate": "2026-01-01T00:00:00.000Z",
-    "credentialsUpdatedAt": "2026-11-23T16:42:47.709Z",
+    "credentialsUpdatedAt": "2026-12-16T18:32:26.102Z",
     "hasCustomPassword": true,
-    "_updatedAt": "2026-12-14T12:33:57.594Z",
+    "_updatedAt": "2026-12-16T18:32:28.314Z",
     "description": "جمعية تنموية رائدة تهدف إلى ترسيخ قيم التضامن الاجتماعي والتنمية المستدامة وتمكين الفئات الهشة.",
-    "address": "شارع الجيش الملكي، وسط المدينة، الدار البيضاء"
+    "address": "شارع الجيش الملكي، وسط المدينة، الدار البيضاء",
+    "passwordHash": "scrypt$b1e96921ab1e0671b961780bcd8e1f0be3f2da55ef15b0794813825a3393fb297cd650b5c6743abd40e36f9958d20194c5c3c6a48075287e66c139c5330972c3",
+    "passwordSalt": "012e40370230baccb398fc070150f96e"
   },
   {
     "id": "tenant_amal",
@@ -160,11 +162,7 @@
       "campaignsCount": 3,
       "totalBalance": 32000
     },
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255561,
-      "nanoseconds": 359000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "hasCustomPassword": true,
     "defaultLanguage": "ar",
     "isAutoLanguage": true,
@@ -225,11 +223,7 @@
       "seconds": 1797247829
     },
     "hasCustomPassword": true,
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255561,
-      "nanoseconds": 562000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "currency": "MAD",
     "bankName": "التجاري وفا بنك / Attijariwafa Bank",
     "credentialsUpdatedAt": "2026-11-25T18:04:54.636Z",
@@ -271,11 +265,7 @@
     "enablePublicDonations": true,
     "hasCustomPassword": true,
     "ribBank": "011 780 0000 123456789012 45",
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255561,
-      "nanoseconds": 363000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "_updatedAt": {
       "seconds": 1797247829,
       "type": "firestore/timestamp/1.0",
@@ -331,11 +321,7 @@
     "enablePublicDonations": true,
     "phone": "+201012345678",
     "ribBank": "011 780 0000 123456789012 45",
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255561,
-      "nanoseconds": 361000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "currency": "EGP",
     "associationDomains": [
       "جميع المجالات"
@@ -379,11 +365,7 @@
     "currency": "MAD",
     "hasCustomPassword": true,
     "ribBank": "011 780 0000 123456789012 45",
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255561,
-      "nanoseconds": 564000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "isAutoCurrency": true,
     "rib": "011 780 0000 123456789012 45",
     "defaultLanguage": "ar",
@@ -494,11 +476,7 @@
     "phone": "+212 6 59 86 53 26",
     "ownerName": "عبدالله",
     "nameFr": "Bir watakwa",
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255561,
-      "nanoseconds": 364000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "lastRenewalPaymentId": "pay_1792931407481_799lu",
     "isVisibleOnPublicPortal": false,
     "isTemplate": false,
@@ -528,11 +506,7 @@
     "subscriptionStartedAt": "2026-11-21T12:36:00.707Z",
     "country": "المغرب",
     "tier": "pro",
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255561,
-      "nanoseconds": 366000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "bankName": "التجاري وفا بنك / Attijariwafa Bank",
     "paymentVerified": true,
     "ownerName": "علي طالب",
@@ -598,11 +572,7 @@
     },
     "createdAt": "2026-10-27T16:25:07.996Z",
     "ribBank": "011 780 0000 123456789012 45",
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255561,
-      "nanoseconds": 360000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "ownerId": "owner_1793118307992_9sn4",
     "lastRenewalDate": "2026-10-27T18:36:50.859Z",
     "ownerName": "يوسف علي",
@@ -743,11 +713,7 @@
     "createdAt": "2026-10-28T12:55:49.195Z",
     "monthlyFee": 180,
     "paymentVerifiedBy": "الإدارة العامة",
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255562,
-      "nanoseconds": 248000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "nameFr": "Association جمعية النور",
     "ownerName": "يوسف الادرييسي",
     "enablePublicDonations": true,
@@ -827,11 +793,7 @@
     "name": "جمعية الأمل",
     "monthlyFee": 180,
     "city": "الدار البيضاء",
-    "updatedAt": {
-      "type": "firestore/timestamp/1.0",
-      "seconds": 1797255561,
-      "nanoseconds": 359000000
-    },
+    "updatedAt": "1970-01-01T00:00:00.000Z",
     "phone": "+212 6 89 56 32 48",
     "ownerName": "محمد الإدريسي",
     "country": "المغرب",

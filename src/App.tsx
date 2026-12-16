@@ -4508,18 +4508,26 @@ export default function App() {
       }
 
       if (
-        cleanAdminUsername &&
+        (cleanAdminUsername || res.authToken) &&
         currentAdminSession &&
         currentAdminSession.type !== 'sub_admin' &&
         currentAdminSession.role !== 'secondary_admin'
       ) {
         const updatedSession: CurrentAdminSession = {
           ...currentAdminSession,
-          username: cleanAdminUsername,
+          ...(cleanAdminUsername ? { username: cleanAdminUsername } : {}),
+          ...(res.authToken ? { token: res.authToken } : {}),
         };
         setCurrentAdminSession(updatedSession);
         saveCurrentAdminSession(updatedSession);
       }
+    }
+
+    if (res.passwordUpdated) {
+      addToast(
+        'success',
+        res.message || 'تم تحديث كلمة المرور بنجاح وتفعيلها في نظام المصادقة (Firebase Authentication).'
+      );
     }
 
     const updatedLogs = addAuditLog(

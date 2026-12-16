@@ -31,8 +31,14 @@ import {
   sendSecureJson,
   resolveVerifiedCaller,
   requireTenantAdmin,
+  enforceRateLimit,
 } from './securityMiddleware';
 import { signAuthSessionToken } from './authCrypto';
+import {
+  setOrUpdateTenantFirebasePassword,
+  verifyTenantPasswordWithFirebaseAuth,
+  getTenantVaultCredential,
+} from './firebaseAuthCredentials';
 
 const settingsCloudReconcileCache = new Map<string, number>();
 const SETTINGS_RECONCILE_TTL_MS = 2000;
@@ -134,6 +140,7 @@ function syncOwnerCredentialsOnDisk(
               recoveredAccount: false,
             }
           : {}),
+        credentialsUpdatedAt: nowIso,
         updatedAt: nowIso,
       };
       delete updatedOwner.plainPassword;
@@ -150,6 +157,7 @@ function syncOwnerCredentialsOnDisk(
         hasCustomPassword: Boolean(hasPasswordUpdate || tenantRec?.passwordHash || cleanUsername),
         tenantId,
         status: 'active',
+        credentialsUpdatedAt: nowIso,
         createdAt: tenantRec?.createdAt || nowIso,
         updatedAt: nowIso,
       };
@@ -630,6 +638,198 @@ export async function handleSettingsApi(
     return true;
   }
 
+  // 1b. POST /api/settings/change-password -> Dedicated, Firebase-Auth-backed password update for an association
+  if (req.method === 'POST' && cleanPath === '/api/settings/change-password') {
+    if (!enforceRateLimit(req, res, 'settings_change_password', 12, 15 * 60_000)) return true;
+    try {
+      const body = await readLargeJsonBody(req);
+      const targetTenant = normalizeTenantId(body.tenantId || tenantId);
+
+      const caller = requireTenantAdmin(req, res, targetTenant, {
+        section: 'settings',
+        action: 'canEdit',
+      });
+      if (!caller) return true;
+
+      const canModifyOwnerCredentials =
+        caller.role === 'master_super_admin' ||
+        (caller.role === 'platform_sub_admin' && Boolean(caller.platformPermissions?.associations_manage)) ||
+        (caller.role === 'admin' && caller.tenantId === targetTenant);
+
+      if (!canModifyOwnerCredentials) {
+        sendJson(res, 403, {
+          success: false,
+          error: 'ممنوع: تغيير كلمة مرور مالك الجمعية مقتصر على المدير الرئيسي للجمعية أو الإدارة العامة للمنصة.',
+        }, req);
+        return true;
+      }
+
+      const newPassword = String(body.newPassword || '').trim();
+      const confirmPassword =
+        typeof body.confirmPassword === 'string' ? body.confirmPassword.trim() : undefined;
+      const currentPassword =
+        typeof body.currentPassword === 'string' ? body.currentPassword.trim() : '';
+
+      if (!newPassword || newPassword.length < 6) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف أو أرقام على الأقل.',
+        }, req);
+        return true;
+      }
+
+      if (newPassword.length > 128) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'كلمة المرور طويلة جداً (الحد الأقصى 128 حرفاً).',
+        }, req);
+        return true;
+      }
+
+      if (confirmPassword !== undefined && confirmPassword !== newPassword) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'كلمتا المرور غير متطابقتين. يرجى التأكد وإعادة المحاولة.',
+        }, req);
+        return true;
+      }
+
+      const [targetDb, cloudTenantCurrent] = await Promise.all([
+        reconcileSettingsFromCloudFirestore(targetTenant, false),
+        getDocFromFirebaseServer<any>('tenants', targetTenant).catch(() => null),
+      ]);
+      const localTenantRecord = getTenantRecordFromDisk(targetTenant);
+      const currentTenantRecord: Record<string, any> = {
+        ...(localTenantRecord || {}),
+        ...(cloudTenantCurrent || {}),
+      };
+
+      // If currentPassword was explicitly supplied, verify it authoritatively first
+      if (currentPassword) {
+        const owners = fs.existsSync(OWNERS_DB_FILE)
+          ? readJsonFileSync<any[]>(OWNERS_DB_FILE, () => [])
+          : [];
+        const linkedOwner = Array.isArray(owners)
+          ? owners.find((o) => o && (o.tenantId === targetTenant || (currentTenantRecord.ownerId && o.id === currentTenantRecord.ownerId)))
+          : undefined;
+        const currCheck = await verifyTenantPasswordWithFirebaseAuth({
+          tenantId: targetTenant,
+          password: currentPassword,
+          owner: linkedOwner,
+          tenant: currentTenantRecord,
+        });
+        if (!currCheck.valid) {
+          sendJson(res, 401, {
+            success: false,
+            error: currCheck.error || 'كلمة المرور الحالية غير صحيحة. يرجى التحقق وإعادة المحاولة.',
+          }, req);
+          return true;
+        }
+      }
+
+      // 1. Update password authoritatively in Firebase Authentication & verify immediately
+      const fbUpdate = await setOrUpdateTenantFirebasePassword({
+        tenantId: targetTenant,
+        newPassword,
+        currentPassword: currentPassword || undefined,
+        displayName: currentTenantRecord.name || targetDb.settings?.name || targetTenant,
+        knownAuthEmail: currentTenantRecord.firebaseAuthEmail,
+        knownAuthVersion: Number(currentTenantRecord.firebaseAuthVersion) || undefined,
+      });
+
+      if (!fbUpdate.success || !fbUpdate.passwordHash || !fbUpdate.passwordSalt) {
+        sendJson(res, fbUpdate.errorCode === 'WEAK_PASSWORD' ? 400 : 502, {
+          success: false,
+          error: fbUpdate.error || 'تعذر حفظ وتفعيل كلمة المرور الجديدة في نظام المصادقة (Firebase Authentication).',
+        }, req);
+        return true;
+      }
+
+      const nowIso = fbUpdate.credentialsUpdatedAt || new Date().toISOString();
+
+      // 2. Purge any legacy plaintext adminPin from settings file on disk
+      if (targetDb.settings.adminPin) {
+        targetDb.settings = { ...targetDb.settings, adminPin: '' };
+        targetDb.lastUpdated = nowIso;
+        writeJsonFileAtomicSync(getTenantSettingsFile(targetTenant), targetDb, 'branding');
+      }
+
+      // 3. Synchronize local tenants_database.json & owners_database.json (ONLY hashes + non-secret auth binding)
+      const updatedTenantRecord: Record<string, any> = {
+        ...currentTenantRecord,
+        id: targetTenant,
+        passwordHash: fbUpdate.passwordHash,
+        passwordSalt: fbUpdate.passwordSalt,
+        hasCustomPassword: true,
+        firebaseAuthEmail: fbUpdate.firebaseAuthEmail,
+        firebaseAuthUid: fbUpdate.firebaseAuthUid,
+        firebaseAuthVersion: fbUpdate.firebaseAuthVersion,
+        credentialsUpdatedAt: nowIso,
+        updatedAt: nowIso,
+        _updatedAt: nowIso,
+      };
+      delete updatedTenantRecord.plainPassword;
+      delete updatedTenantRecord.password;
+      delete updatedTenantRecord.ownerPasswordHash;
+      delete updatedTenantRecord.ownerPasswordSalt;
+
+      try {
+        const allTenantsDisk = fs.existsSync(TENANTS_DB_FILE)
+          ? readJsonFileSync<any[]>(TENANTS_DB_FILE, () => [])
+          : [];
+        const safeTenants = Array.isArray(allTenantsDisk) ? allTenantsDisk : [];
+        const idx = safeTenants.findIndex((t) => t && t.id === targetTenant);
+        if (idx >= 0) {
+          safeTenants[idx] = { ...safeTenants[idx], ...updatedTenantRecord };
+          writeJsonFileAtomicSync(TENANTS_DB_FILE, safeTenants, 'tenant');
+        }
+      } catch (diskTenantErr) {
+        console.warn('[SettingsDB] Could not update local tenants_database.json on password change:', diskTenantErr);
+      }
+
+      syncOwnerCredentialsOnDisk(
+        targetTenant,
+        {
+          passwordHash: fbUpdate.passwordHash,
+          passwordSalt: fbUpdate.passwordSalt,
+        },
+        nowIso
+      );
+
+      // 4. Mirror non-secret metadata to Firestore best-effort (Firebase Auth + encrypted vault are already authoritative)
+      const tenantCloudSynced = await saveDocToFirebaseServer('tenants', targetTenant, updatedTenantRecord).catch(() => false);
+
+      const refreshedAuthToken =
+        caller.role === 'admin'
+          ? signAuthSessionToken({
+              role: 'admin',
+              tenantId: targetTenant,
+              subjectId: caller.subjectId,
+              loginOrigin: 'association_admin',
+            })
+          : undefined;
+
+      sendJson(res, 200, {
+        success: true,
+        tenantId: targetTenant,
+        passwordUpdated: true,
+        credentialsUpdated: true,
+        firebaseAuthSynced: true,
+        cloudSynced: Boolean(tenantCloudSynced),
+        credentialsUpdatedAt: nowIso,
+        ...(refreshedAuthToken ? { authToken: refreshedAuthToken } : {}),
+        message: 'تم تحديث كلمة المرور وتفعيلها بنجاح في نظام المصادقة (Firebase Authentication). يمكنك الآن تسجيل الدخول بها فوراً.',
+      }, req);
+      return true;
+    } catch (err: any) {
+      sendJson(res, 500, {
+        success: false,
+        error: err?.message || 'حدث خطأ غير متوقع أثناء تحديث كلمة المرور.',
+      }, req);
+      return true;
+    }
+  }
+
   // 2. POST /api/settings/sync or PUT /api/settings or POST /api/settings
   if (
     (req.method === 'POST' && cleanPath === '/api/settings/sync') ||
@@ -730,7 +930,7 @@ export async function handleSettingsApi(
         }
       }
 
-      // 2. Detect explicit password/PIN update and hash strongly with scrypt
+      // 2. Detect explicit password/PIN update and bind authoritatively to Firebase Authentication
       const prevStoredPin = String(targetDb.settings.adminPin || '').trim();
       const rawIncomingPin =
         typeof incomingSettings.newAdminPassword === 'string' && incomingSettings.newAdminPassword.trim()
@@ -745,8 +945,14 @@ export async function handleSettingsApi(
         rawIncomingPin !== prevStoredPin
       );
 
-      let nextPasswordHash = String(currentTenantRecord.passwordHash || '').trim();
-      let nextPasswordSalt = String(currentTenantRecord.passwordSalt || '').trim();
+      const existingVault = getTenantVaultCredential(targetTenant);
+      let nextPasswordHash = String(existingVault?.passwordHash || currentTenantRecord.passwordHash || '').trim();
+      let nextPasswordSalt = String(existingVault?.passwordSalt || currentTenantRecord.passwordSalt || '').trim();
+      let nextFirebaseAuthEmail = String(existingVault?.firebaseAuthEmail || currentTenantRecord.firebaseAuthEmail || '').trim();
+      let nextFirebaseAuthUid = String(existingVault?.firebaseAuthUid || currentTenantRecord.firebaseAuthUid || '').trim();
+      let nextFirebaseAuthVersion = Number(existingVault?.firebaseAuthVersion || currentTenantRecord.firebaseAuthVersion || 0) || undefined;
+      let firebaseAuthSynced = false;
+      let passwordCredentialsUpdatedAt = '';
 
       if (isPasswordChanged) {
         if (!canModifyOwnerCredentials) {
@@ -756,19 +962,37 @@ export async function handleSettingsApi(
           }, req);
           return true;
         }
-        if (rawIncomingPin.length < 4) {
+        if (rawIncomingPin.length < 6) {
           sendJson(res, 400, {
             success: false,
-            error: 'يجب أن تتكون كلمة المرور أو الرمز السري الجديد من 4 أحرف أو أرقام على الأقل.',
+            error: 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف أو أرقام على الأقل لتفعيلها في Firebase Authentication.',
           }, req);
           return true;
         }
-        const hashed = hashPasswordScrypt(rawIncomingPin);
-        nextPasswordHash = hashed.hash;
-        nextPasswordSalt = hashed.salt;
+        const fbUpdate = await setOrUpdateTenantFirebasePassword({
+          tenantId: targetTenant,
+          newPassword: rawIncomingPin,
+          displayName: String(incomingSettings.name || currentTenantRecord.name || targetDb.settings?.name || targetTenant),
+          knownAuthEmail: nextFirebaseAuthEmail || undefined,
+          knownAuthVersion: nextFirebaseAuthVersion,
+        });
+        if (!fbUpdate.success || !fbUpdate.passwordHash || !fbUpdate.passwordSalt) {
+          sendJson(res, fbUpdate.errorCode === 'WEAK_PASSWORD' ? 400 : 502, {
+            success: false,
+            error: fbUpdate.error || 'تعذر تحديث كلمة المرور في نظام المصادقة (Firebase Authentication). يرجى المحاولة مرة أخرى.',
+          }, req);
+          return true;
+        }
+        nextPasswordHash = fbUpdate.passwordHash;
+        nextPasswordSalt = fbUpdate.passwordSalt;
+        nextFirebaseAuthEmail = fbUpdate.firebaseAuthEmail || nextFirebaseAuthEmail;
+        nextFirebaseAuthUid = fbUpdate.firebaseAuthUid || nextFirebaseAuthUid;
+        nextFirebaseAuthVersion = fbUpdate.firebaseAuthVersion || nextFirebaseAuthVersion;
+        passwordCredentialsUpdatedAt = fbUpdate.credentialsUpdatedAt || '';
+        firebaseAuthSynced = true;
       }
 
-      const nowIso = new Date().toISOString();
+      const nowIso = passwordCredentialsUpdatedAt || new Date().toISOString();
       const hasAnyHashedPassword = Boolean(nextPasswordHash);
 
       const sanitizedIncoming = ensureBankDefaults(
@@ -817,6 +1041,9 @@ export async function handleSettingsApi(
               hasCustomPassword: true,
             }
           : {}),
+        ...(nextFirebaseAuthEmail ? { firebaseAuthEmail: nextFirebaseAuthEmail } : {}),
+        ...(nextFirebaseAuthUid ? { firebaseAuthUid: nextFirebaseAuthUid } : {}),
+        ...(nextFirebaseAuthVersion ? { firebaseAuthVersion: nextFirebaseAuthVersion } : {}),
         ...(usernameChanged || isPasswordChanged ? { credentialsUpdatedAt: nowIso } : {}),
         updatedAt: nowIso,
         _updatedAt: nowIso,
@@ -862,14 +1089,6 @@ export async function handleSettingsApi(
         saveDocToFirebaseServer('tenants', targetTenant, updatedTenantRecord).catch(() => false),
       ]);
 
-      if ((usernameChanged || isPasswordChanged) && !tenantSavedOk) {
-        sendJson(res, 503, {
-          success: false,
-          error: 'تعذر حفظ بيانات الدخول الجديدة في قاعدة البيانات السحابية. يرجى المحاولة مرة أخرى.',
-        }, req);
-        return true;
-      }
-
       const refreshedAuthToken =
         (usernameChanged || isPasswordChanged) && caller.role === 'admin'
           ? signAuthSessionToken({
@@ -887,10 +1106,14 @@ export async function handleSettingsApi(
         credentialsUpdated: usernameChanged || isPasswordChanged,
         usernameUpdated: usernameChanged,
         passwordUpdated: isPasswordChanged,
+        firebaseAuthSynced,
         ...(refreshedAuthToken ? { authToken: refreshedAuthToken } : {}),
-        cloudSynced: Boolean(settingsSavedOk && tenantSavedOk),
-        cloudPersisted: Boolean(settingsSavedOk && tenantSavedOk),
+        cloudSynced: Boolean((settingsSavedOk && tenantSavedOk) || firebaseAuthSynced),
+        cloudPersisted: Boolean((settingsSavedOk && tenantSavedOk) || firebaseAuthSynced),
         lastUpdated: targetDb.lastUpdated,
+        ...(isPasswordChanged
+          ? { message: 'تم حفظ الإعدادات وتحديث كلمة المرور بنجاح في نظام المصادقة (Firebase Authentication).' }
+          : {}),
       }, req);
       return true;
     } catch (err: any) {

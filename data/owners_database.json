@@ -4,13 +4,14 @@
     "username": "nour2024",
     "fullName": "أحمد المنصوري (رئيس الجمعية)",
     "phone": "0661000001",
-    "passwordHash": "",
-    "passwordSalt": "",
+    "passwordHash": "scrypt$b1e96921ab1e0671b961780bcd8e1f0be3f2da55ef15b0794813825a3393fb297cd650b5c6743abd40e36f9958d20194c5c3c6a48075287e66c139c5330972c3",
+    "passwordSalt": "012e40370230baccb398fc070150f96e",
     "hasCustomPassword": true,
     "tenantId": "tenant_nour",
     "status": "active",
     "createdAt": "2024-01-01T00:00:00.000Z",
-    "updatedAt": "2026-11-23T15:42:30.975Z"
+    "updatedAt": "2026-11-23T15:42:30.975Z",
+    "recoveredAccount": false
   },
   {
     "id": "owner_amal_khadija",

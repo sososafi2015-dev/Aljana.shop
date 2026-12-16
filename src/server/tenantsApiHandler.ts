@@ -43,6 +43,11 @@ import {
 import { normalizeAssociationDomains } from '../utils/associationDomains';
 import { getCurrencyByCode, getCurrencyForCountry, resolveAssociationCurrency } from '../utils/currencyEngine';
 import { getDefaultLanguageForCountry, isSupportedLanguage } from '../utils/languageEngine';
+import {
+  setOrUpdateTenantFirebasePassword,
+  verifyTenantPasswordWithFirebaseAuth,
+  getTenantVaultCredential,
+} from './firebaseAuthCredentials';
 import { calculateUnifiedAssociationFinancials } from '../utils/transparencyUtils';
 
 let tenantsCloudReconcileLastTs = 0;
@@ -411,9 +416,40 @@ async function reconcileTenantsFromCloudFirestore(force = false): Promise<any[]>
               baseMerged.passwordHash = existing.passwordHash;
               baseMerged.passwordSalt = existing.passwordSalt || '';
             }
+            if (!baseMerged.firebaseAuthEmail && existing.firebaseAuthEmail) {
+              baseMerged.firebaseAuthEmail = existing.firebaseAuthEmail;
+              baseMerged.firebaseAuthUid = existing.firebaseAuthUid;
+              baseMerged.firebaseAuthVersion = existing.firebaseAuthVersion;
+            }
             mergedMap.set(ct.id, sanitizeTenantMedia(baseMerged));
             changed = true;
           }
+        }
+      }
+
+      // Overlay authoritative persistent vault credentials so cloud reconciliation NEVER loses or reverts Firebase Auth bindings
+      for (const [tId, tObj] of mergedMap.entries()) {
+        const vaultCred = getTenantVaultCredential(tId);
+        if (!vaultCred) continue;
+        const vaultTs = new Date(vaultCred.credentialsUpdatedAt || vaultCred.updatedAt || 0).getTime();
+        const tenantTs = new Date(tObj.credentialsUpdatedAt || tObj.updatedAt || 0).getTime();
+        if (
+          vaultTs >= tenantTs ||
+          !tObj.firebaseAuthEmail ||
+          !tObj.passwordHash ||
+          tObj.firebaseAuthEmail !== vaultCred.firebaseAuthEmail
+        ) {
+          mergedMap.set(tId, {
+            ...tObj,
+            passwordHash: vaultCred.passwordHash || tObj.passwordHash,
+            passwordSalt: vaultCred.passwordSalt || tObj.passwordSalt,
+            hasCustomPassword: true,
+            firebaseAuthEmail: vaultCred.firebaseAuthEmail,
+            firebaseAuthUid: vaultCred.firebaseAuthUid,
+            firebaseAuthVersion: vaultCred.firebaseAuthVersion,
+            credentialsUpdatedAt: vaultCred.credentialsUpdatedAt || tObj.credentialsUpdatedAt,
+          });
+          changed = true;
         }
       }
 
@@ -515,6 +551,9 @@ function sanitizeTenantForCaller(tenant: any, caller: ReturnType<typeof resolveV
   delete publicCopy.subscriptionStatusHistory;
   delete publicCopy.credentialsUpdatedAt;
   delete publicCopy.recoveredAccount;
+  delete publicCopy.firebaseAuthEmail;
+  delete publicCopy.firebaseAuthUid;
+  delete publicCopy.firebaseAuthVersion;
   return publicCopy;
 }
 
@@ -1130,15 +1169,42 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       const tenants = await reconcileTenantsFromCloudFirestore(true);
       const owners = readOwnersFromDisk();
 
-      // Helper to transparently upgrade legacy hashes or missing cloud hashes to scrypt on valid login
+      // Helper to transparently upgrade legacy hashes or enroll into Firebase Authentication on valid login
       const persistUpgradedScryptCredentials = async (
         tenantObj: any,
         ownerObj: any,
-        plainPass: string
+        plainPass: string,
+        enrollFirebaseAuth = false
       ) => {
         try {
-          const { hash, salt } = hashPasswordScrypt(plainPass);
-          const nowIso = new Date().toISOString();
+          let hash = '';
+          let salt = '';
+          let nowIso = new Date().toISOString();
+
+          if (enrollFirebaseAuth && plainPass.trim().length >= 6) {
+            const fbRes = await setOrUpdateTenantFirebasePassword({
+              tenantId: tenantObj.id,
+              newPassword: plainPass,
+              displayName: tenantObj.name || ownerObj.fullName || tenantObj.id,
+              knownAuthEmail: tenantObj.firebaseAuthEmail,
+              knownAuthVersion: Number(tenantObj.firebaseAuthVersion) || undefined,
+            });
+            if (fbRes.success && fbRes.passwordHash && fbRes.passwordSalt) {
+              hash = fbRes.passwordHash;
+              salt = fbRes.passwordSalt;
+              nowIso = fbRes.credentialsUpdatedAt || nowIso;
+              tenantObj.firebaseAuthEmail = fbRes.firebaseAuthEmail;
+              tenantObj.firebaseAuthUid = fbRes.firebaseAuthUid;
+              tenantObj.firebaseAuthVersion = fbRes.firebaseAuthVersion;
+            }
+          }
+
+          if (!hash) {
+            const scryptPair = hashPasswordScrypt(plainPass);
+            hash = scryptPair.hash;
+            salt = scryptPair.salt;
+          }
+
           tenantObj.passwordHash = hash;
           tenantObj.passwordSalt = salt;
           tenantObj.hasCustomPassword = true;
@@ -1152,6 +1218,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           ownerObj.passwordSalt = salt;
           ownerObj.hasCustomPassword = true;
           ownerObj.recoveredAccount = false;
+          ownerObj.credentialsUpdatedAt = nowIso;
           ownerObj.updatedAt = nowIso;
           delete ownerObj.plainPassword;
 
@@ -1197,24 +1264,38 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           status: 'active',
         };
 
-        let pinCheck = verifyOwnerPasswordServer(password, linkedOwner, targetTenant);
+        let pinCheck = await verifyTenantPasswordWithFirebaseAuth({
+          tenantId: targetTenant.id,
+          password,
+          owner: linkedOwner,
+          tenant: targetTenant,
+        });
 
-        // If tenant has no stored hash yet, check legacy Cloud Firestore settings.adminPin once
-        if (!pinCheck.valid && !targetTenant.passwordHash && !linkedOwner.passwordHash) {
+        const hasFirebaseBinding = Boolean(
+          getTenantVaultCredential(targetTenant.id)?.firebaseAuthEmail || targetTenant.firebaseAuthEmail
+        );
+
+        // If tenant is NOT yet bound to Firebase Auth and has NO stored hash anywhere, check legacy Cloud Firestore settings.adminPin once
+        if (!pinCheck.valid && !hasFirebaseBinding && !targetTenant.passwordHash && !linkedOwner.passwordHash) {
           try {
             const cloudSettings = await getDocFromFirebaseServer<any>('settings', targetTenant.id);
             const cloudPin = String(cloudSettings?.adminPin || '').trim();
             if (cloudPin && password === cloudPin) {
-              pinCheck = { valid: true, needsUpgrade: true };
+              pinCheck = {
+                valid: true,
+                source: 'legacy_settings_pin',
+                needsUpgrade: true,
+                needsFirebaseEnrollment: password.length >= 6,
+              };
             }
           } catch {}
         }
 
         if (!pinCheck.valid) {
-          return sendJson(res, 401, {
+          return sendJson(res, pinCheck.errorCode === 'TOO_MANY_ATTEMPTS_TRY_LATER' ? 429 : 401, {
             success: false,
-            errorCode: 'WRONG_PASSWORD',
-            error: 'كلمة المرور أو الرمز السري غير صحيح. يرجى التحقق وإعادة المحاولة.',
+            errorCode: pinCheck.errorCode || 'WRONG_PASSWORD',
+            error: pinCheck.error || 'كلمة المرور أو الرمز السري غير صحيح. يرجى التحقق وإعادة المحاولة.',
           });
         }
 
@@ -1226,8 +1307,13 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           });
         }
 
-        if (pinCheck.needsUpgrade || !targetTenant.passwordHash) {
-          await persistUpgradedScryptCredentials(targetTenant, linkedOwner, password);
+        if (pinCheck.needsUpgrade || pinCheck.needsFirebaseEnrollment || !targetTenant.passwordHash) {
+          await persistUpgradedScryptCredentials(
+            targetTenant,
+            linkedOwner,
+            password,
+            Boolean(pinCheck.needsFirebaseEnrollment)
+          );
         }
 
         const safeTenant = sanitizePublicTenant(targetTenant);
@@ -1323,21 +1409,31 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
           let verifiedCandidate: CandidatePair | undefined;
           let verifiedNeedsUpgrade = false;
+          let verifiedNeedsFirebaseEnrollment = false;
 
           for (const c of candidates) {
-            const check = verifyOwnerPasswordServer(password, c.owner, c.tenant);
+            const check = await verifyTenantPasswordWithFirebaseAuth({
+              tenantId: c.tenant.id,
+              password,
+              owner: c.owner,
+              tenant: c.tenant,
+            });
             if (check.valid) {
               verifiedCandidate = c;
-              verifiedNeedsUpgrade = check.needsUpgrade || !c.tenant.passwordHash;
+              verifiedNeedsUpgrade = Boolean(check.needsUpgrade || !c.tenant.passwordHash);
+              verifiedNeedsFirebaseEnrollment = Boolean(check.needsFirebaseEnrollment);
               break;
             }
           }
 
-          // Legacy one-time migration ONLY if candidate has NO hash in Cloud Firestore or disk yet
+          // Legacy one-time migration ONLY if candidate is NOT bound to Firebase Auth and has NO hash in Cloud Firestore or disk yet
           if (!verifiedCandidate) {
             for (const c of candidates) {
+              const hasFirebaseBinding = Boolean(
+                getTenantVaultCredential(c.tenant.id)?.firebaseAuthEmail || c.tenant.firebaseAuthEmail
+              );
               const hasAnyHash = Boolean(
-                c.tenant.passwordHash || c.tenant.ownerPasswordHash || c.owner.passwordHash
+                hasFirebaseBinding || c.tenant.passwordHash || c.tenant.ownerPasswordHash || c.owner.passwordHash
               );
               if (!hasAnyHash) {
                 try {
@@ -1346,6 +1442,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                   if (cloudPin && password === cloudPin) {
                     verifiedCandidate = c;
                     verifiedNeedsUpgrade = true;
+                    verifiedNeedsFirebaseEnrollment = password.length >= 6;
                     break;
                   }
                 } catch {}
@@ -1373,8 +1470,13 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               });
             }
 
-            if (verifiedNeedsUpgrade) {
-              await persistUpgradedScryptCredentials(tenant, matchedOwner, password);
+            if (verifiedNeedsUpgrade || verifiedNeedsFirebaseEnrollment) {
+              await persistUpgradedScryptCredentials(
+                tenant,
+                matchedOwner,
+                password,
+                verifiedNeedsFirebaseEnrollment
+              );
             }
 
             const safeTenant = sanitizePublicTenant(tenant);
@@ -1812,8 +1914,16 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         (caller?.role === 'platform_sub_admin' && Boolean(caller.platformPermissions?.associations_manage));
       const isOwnOwnerAdmin =
         caller?.role === 'admin' && resolvedTenantCheckId && caller.tenantId === resolvedTenantCheckId;
-      const hasValidCurrentPassword =
-        Boolean(currentPassword) && verifyOwnerPasswordServer(currentPassword, targetOwner, targetTenant).valid;
+      const hasValidCurrentPassword = Boolean(currentPassword)
+        ? (
+            await verifyTenantPasswordWithFirebaseAuth({
+              tenantId: resolvedTenantCheckId,
+              password: currentPassword,
+              owner: targetOwner,
+              tenant: targetTenant,
+            })
+          ).valid
+        : false;
 
       if (!isPlatformAdmin && !isOwnOwnerAdmin && !hasValidCurrentPassword) {
         return sendJson(res, 401, {
@@ -1823,9 +1933,27 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         }, req);
       }
 
-      const { hash, salt } = hashPasswordScrypt(newPassword);
+      const fbUpdate = await setOrUpdateTenantFirebasePassword({
+        tenantId: resolvedTenantCheckId,
+        newPassword,
+        currentPassword: currentPassword || undefined,
+        displayName: targetTenant?.name || targetOwner?.fullName || resolvedTenantCheckId,
+        knownAuthEmail: targetTenant?.firebaseAuthEmail,
+        knownAuthVersion: Number(targetTenant?.firebaseAuthVersion) || undefined,
+      });
 
-      let resolvedTenantId = tenantId;
+      if (!fbUpdate.success || !fbUpdate.passwordHash || !fbUpdate.passwordSalt) {
+        return sendJson(res, fbUpdate.errorCode === 'WEAK_PASSWORD' ? 400 : 502, {
+          success: false,
+          error: fbUpdate.error || 'تعذر تحديث كلمة المرور في نظام المصادقة (Firebase Authentication).',
+        }, req);
+      }
+
+      const hash = fbUpdate.passwordHash;
+      const salt = fbUpdate.passwordSalt;
+      const effectiveNowIso = fbUpdate.credentialsUpdatedAt || nowIso;
+
+      let resolvedTenantId = resolvedTenantCheckId || tenantId;
       let resolvedOwnerId = ownerId;
 
       if (index >= 0) {
@@ -1834,8 +1962,8 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         owners[index].hasCustomPassword = true;
         delete owners[index].plainPassword;
         owners[index].recoveredAccount = false;
-        owners[index].credentialsUpdatedAt = nowIso;
-        owners[index].updatedAt = nowIso;
+        owners[index].credentialsUpdatedAt = effectiveNowIso;
+        owners[index].updatedAt = effectiveNowIso;
         resolvedTenantId = owners[index].tenantId;
         resolvedOwnerId = owners[index].id;
       } else if (targetTenantIdx >= 0) {
@@ -1850,9 +1978,9 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           hasCustomPassword: true,
           tenantId: foundTenant.id,
           status: 'active',
-          credentialsUpdatedAt: nowIso,
-          createdAt: foundTenant.createdAt || nowIso,
-          updatedAt: nowIso,
+          credentialsUpdatedAt: effectiveNowIso,
+          createdAt: foundTenant.createdAt || effectiveNowIso,
+          updatedAt: effectiveNowIso,
         };
         owners.push(newOwner);
         resolvedTenantId = newOwner.tenantId;
@@ -1867,8 +1995,11 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           passwordHash: hash,
           passwordSalt: salt,
           hasCustomPassword: true,
-          credentialsUpdatedAt: nowIso,
-          updatedAt: nowIso,
+          firebaseAuthEmail: fbUpdate.firebaseAuthEmail,
+          firebaseAuthUid: fbUpdate.firebaseAuthUid,
+          firebaseAuthVersion: fbUpdate.firebaseAuthVersion,
+          credentialsUpdatedAt: effectiveNowIso,
+          updatedAt: effectiveNowIso,
         };
         delete updatedTenant.plainPassword;
         delete updatedTenant.ownerPasswordHash;
@@ -1877,7 +2008,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         writeTenantsToDisk(tenants, false);
         await saveDocToFirebaseServer('tenants', updatedTenant.id, {
           ...updatedTenant,
-          _updatedAt: nowIso,
+          _updatedAt: effectiveNowIso,
         }).catch(() => {});
       }
 
@@ -1893,7 +2024,8 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
       return sendJson(res, 200, {
         success: true,
-        message: 'تم تحديث كلمة المرور بنجاح وحفظها في قاعدة البيانات السحابية.',
+        firebaseAuthSynced: true,
+        message: 'تم تحديث كلمة المرور بنجاح وتفعيلها في نظام المصادقة (Firebase Authentication).',
         tenantId: resolvedTenantId,
         ownerId: resolvedOwnerId,
         ...(refreshedToken ? { authToken: refreshedToken } : {}),
@@ -2032,10 +2164,10 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       }
 
       const plainPassword = String(body.plainPassword || body.password || '').trim();
-      if (!isPlatformAdmin && (!plainPassword || plainPassword.length < 4)) {
+      if (!isPlatformAdmin && (!plainPassword || plainPassword.length < 6)) {
         return sendJson(res, 400, {
           success: false,
-          error: 'يرجى تعيين كلمة مرور لا تقل عن 4 أحرف لحساب مدير الجمعية.',
+          error: 'يرجى تعيين كلمة مرور لا تقل عن 6 أحرف لحساب مدير الجمعية.',
         }, req);
       }
 
@@ -2043,10 +2175,32 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
       let computedHash = '';
       let computedSalt = '';
+      let createdFirebaseAuthEmail = '';
+      let createdFirebaseAuthUid = '';
+      let createdFirebaseAuthVersion: number | undefined;
       if (plainPassword) {
-        const hashed = hashPasswordScrypt(plainPassword);
-        computedHash = hashed.hash;
-        computedSalt = hashed.salt;
+        if (plainPassword.length >= 6) {
+          const fbCreate = await setOrUpdateTenantFirebasePassword({
+            tenantId: newTenantId,
+            newPassword: plainPassword,
+            displayName: String(body.name || newTenantId).trim(),
+          });
+          if (fbCreate.success && fbCreate.passwordHash && fbCreate.passwordSalt) {
+            computedHash = fbCreate.passwordHash;
+            computedSalt = fbCreate.passwordSalt;
+            createdFirebaseAuthEmail = fbCreate.firebaseAuthEmail || '';
+            createdFirebaseAuthUid = fbCreate.firebaseAuthUid || '';
+            createdFirebaseAuthVersion = fbCreate.firebaseAuthVersion;
+          } else {
+            const hashed = hashPasswordScrypt(plainPassword);
+            computedHash = hashed.hash;
+            computedSalt = hashed.salt;
+          }
+        } else {
+          const hashed = hashPasswordScrypt(plainPassword);
+          computedHash = hashed.hash;
+          computedSalt = hashed.salt;
+        }
       } else if (isPlatformAdmin && body.passwordHash && String(body.passwordHash).trim()) {
         computedHash = String(body.passwordHash).trim();
         computedSalt = String(body.passwordSalt || '').trim();
@@ -2087,6 +2241,9 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               credentialsUpdatedAt: nowIso,
             }
           : {}),
+        ...(createdFirebaseAuthEmail ? { firebaseAuthEmail: createdFirebaseAuthEmail } : {}),
+        ...(createdFirebaseAuthUid ? { firebaseAuthUid: createdFirebaseAuthUid } : {}),
+        ...(createdFirebaseAuthVersion ? { firebaseAuthVersion: createdFirebaseAuthVersion } : {}),
         ownerName: body.ownerName.trim(),
         ownerPhone: body.ownerPhone.trim(),
         status: enforcedStatus,

@@ -28,16 +28,16 @@
     "heroBadgeTextFr": "",
     "heroBadgeTextEn": "",
     "themeColors": {
-      "textColor": "#334155",
-      "backgroundColor": "#f8fafc",
-      "navbarColor": "#ffffff",
       "primaryColor": "#047857",
-      "linkColor": "#047857",
-      "bannerOverlayColor": "#000000",
       "secondaryColor": "#0f172a",
       "buttonColor": "#059669",
-      "cardColor": "#ffffff",
-      "headingColor": "#0f172a"
+      "headingColor": "#0f172a",
+      "textColor": "#334155",
+      "backgroundColor": "#f8fafc",
+      "linkColor": "#047857",
+      "bannerOverlayColor": "#000000",
+      "navbarColor": "#ffffff",
+      "cardColor": "#ffffff"
     },
     "enablePublicDonations": false,
     "associationDomains": [
@@ -59,7 +59,21 @@
     "aboutText": "تأسست جمعية البر والتقوى لتكون نموذجًا للعمل الجمعوي المؤسساتي القائم على الشفافية المالية الكاملة وتوثيق الأنشطة الميدانية.",
     "addressEn": "مكناس - المغرب",
     "heroTitleFr": "Ensemble pour le développement solidaire avec Bir watakwa",
-    "id": "tenant_nour"
+    "id": "tenant_nour",
+    "_updatedAt": "2026-12-16T17:31:36.319Z",
+    "lastUpdated": "2026-11-23T16:42:47.709Z",
+    "tenantId": "tenant_nour",
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797445915,
+      "nanoseconds": 195000000
+    },
+    "createdAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797445908,
+      "nanoseconds": 163000000
+    },
+    "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
   },
-  "lastUpdated": "2026-11-23T15:42:30.975Z"
+  "lastUpdated": "2026-12-16T18:32:26.102Z"
 }

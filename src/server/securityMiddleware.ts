@@ -11,6 +11,7 @@ import {
 } from './authCrypto';
 import { readVaultFileWithFallback } from './persistentSecretsVault';
 import { getActiveFirebaseAuthContext } from './firebaseServerStorage';
+import { getTenantVaultCredential } from './firebaseAuthCredentials';
 import type {
   AdminSectionKey,
   PlatformPermissionKey,
@@ -344,6 +345,12 @@ function resolveVerifiedBearerCaller(req: IncomingMessage): VerifiedCaller | nul
     const tenant = tenants.find((t) => t && t.id === tenantId);
     if (tenant) {
       const revokedBefore = getCredentialsRevokedBeforeMs(tenant);
+      if (revokedBefore > payload.iat + 1000) return null;
+    }
+
+    const vaultCred = getTenantVaultCredential(tenantId);
+    if (vaultCred) {
+      const revokedBefore = getCredentialsRevokedBeforeMs(vaultCred);
       if (revokedBefore > payload.iat + 1000) return null;
     }
 

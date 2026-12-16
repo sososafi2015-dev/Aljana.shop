@@ -88,6 +88,7 @@ import { getTenantSubscriptionDetails } from '../paymentStorage';
 import { useAssociationSectionsConfig } from '../associationSectionsStorage';
 import { WhatsAppIcon, validateWhatsAppPhone, buildWhatsAppChatUrl } from '../utils/whatsappUtils';
 import { resolveEffectiveBankSettings } from '../storage';
+import { apiChangeTenantPassword } from '../api/settingsApi';
 import {
   calculateUnifiedAssociationFinancials,
   UnifiedAssociationFinancials,
@@ -584,17 +585,99 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isDomainsDropdownOpen, setIsDomainsDropdownOpen] = useState(false);
   const [domainsSearchQuery, setDomainsSearchQuery] = useState('');
 
+  // Dedicated password state (isolated from formData so external settings refreshes never wipe typed passwords)
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
+  const [showNewAdminPassword, setShowNewAdminPassword] = useState(false);
+  const [isSavingPassword, setIsSavingPassword] = useState(false);
+  const [passwordSuccessMsg, setPasswordSuccessMsg] = useState('');
+  const [passwordErrorMsg, setPasswordErrorMsg] = useState('');
+
+  // Reset password fields only when switching between different associations
+  useEffect(() => {
+    setNewAdminPassword('');
+    setConfirmAdminPassword('');
+    setShowNewAdminPassword(false);
+    setPasswordSuccessMsg('');
+    setPasswordErrorMsg('');
+  }, [activeTenantId]);
+
   // Keep formData in sync whenever external settings or active tenant change
   useEffect(() => {
     const resolvedBank = resolveEffectiveBankSettings(settings);
     setFormData({
       ...settings,
+      adminPin: '',
       adminUsername: resolveAccountUsername(settings),
       ribBank: resolvedBank.ribBank,
       bankName: resolvedBank.bankName,
       associationDomains: normalizeAssociationDomains(settings.associationDomains),
     });
   }, [settings, activeTenantId]);
+
+  const effectiveSettingsTenantId = activeTenantId || currentTenant?.id || 'tenant_nour';
+  const canEditOwnerPassword =
+    isSuperAdmin &&
+    (currentAdminSession?.type !== 'sub_admin' && currentAdminSession?.role !== 'secondary_admin');
+
+  const handleChangePasswordDirect = async (): Promise<boolean> => {
+    setPasswordErrorMsg('');
+    setPasswordSuccessMsg('');
+
+    const cleanNew = newAdminPassword.trim();
+    const cleanConfirm = confirmAdminPassword.trim();
+
+    if (!cleanNew) {
+      setPasswordErrorMsg(tr('يرجى إدخال كلمة المرور الجديدة أولاً.', lang));
+      return false;
+    }
+    if (cleanNew.length < 6) {
+      const msg = tr('يجب أن تتكون كلمة المرور الجديدة من 6 أحرف أو أرقام على الأقل.', lang);
+      setPasswordErrorMsg(msg);
+      addToast?.('error', msg);
+      return false;
+    }
+    if (cleanNew.length > 128) {
+      const msg = tr('كلمة المرور طويلة جداً (الحد الأقصى 128 حرفاً).', lang);
+      setPasswordErrorMsg(msg);
+      addToast?.('error', msg);
+      return false;
+    }
+    if (cleanConfirm !== cleanNew) {
+      const msg = tr('كلمتا المرور غير متطابقتين. يرجى إعادة تأكيد كلمة المرور الجديدة بدقة.', lang);
+      setPasswordErrorMsg(msg);
+      addToast?.('error', msg);
+      return false;
+    }
+
+    setIsSavingPassword(true);
+    try {
+      const res = await apiChangeTenantPassword({
+        tenantId: effectiveSettingsTenantId,
+        newPassword: cleanNew,
+        confirmPassword: cleanConfirm,
+      });
+
+      if (!res.success) {
+        const errMsg = res.error || tr('تعذر تحديث كلمة المرور. يرجى المحاولة مرة أخرى.', lang);
+        setPasswordErrorMsg(errMsg);
+        addToast?.('error', errMsg);
+        return false;
+      }
+
+      const okMsg =
+        res.message ||
+        tr('تم تحديث كلمة المرور وتفعيلها بنجاح في نظام المصادقة (Firebase Authentication).', lang);
+      setNewAdminPassword('');
+      setConfirmAdminPassword('');
+      setShowNewAdminPassword(false);
+      setPasswordSuccessMsg(okMsg);
+      addToast?.('success', okMsg);
+      return true;
+    } finally {
+      setIsSavingPassword(false);
+    }
+  };
 
   const selectedDomains = useMemo(
     () => normalizeAssociationDomains(formData.associationDomains),
@@ -619,6 +702,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleSettingsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    // If the admin typed a new password inside the settings form, update it authoritatively in Firebase Auth first
+    if (newAdminPassword.trim() || confirmAdminPassword.trim()) {
+      const passOk = await handleChangePasswordDirect();
+      if (!passOk) {
+        return;
+      }
+    }
+
     const resolvedBank = resolveEffectiveBankSettings(formData, settings);
     const selectedCurrDef = formData.currencyCode
       ? getCurrencyByCode(formData.currencyCode)
@@ -630,6 +722,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const mergedSettings: AssociationSettings = {
       ...settings,
       ...formData,
+      adminPin: '',
       currency: selectedCurrDef.shortAr,
       currencyFr: selectedCurrDef.shortFr,
       currencyEn: selectedCurrDef.code,
@@ -671,6 +764,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const mergedSettings: AssociationSettings = {
       ...settings,
       ...formData,
+      adminPin: '',
       country: effectiveCountry,
       defaultLanguage: nextLang,
       isAutoLanguage: formData.isAutoLanguage ?? false,
@@ -700,6 +794,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     const nextFormData: AssociationSettings = {
       ...formData,
+      adminPin: '',
       country: effectiveCountry,
       defaultLanguage: autoLang,
       isAutoLanguage: true,
@@ -714,6 +809,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const mergedSettings: AssociationSettings = {
       ...settings,
       ...nextFormData,
+      adminPin: '',
       ribBank: resolvedBank.ribBank,
       bankName: resolvedBank.bankName,
       associationDomains: normalizeAssociationDomains(formData.associationDomains),
@@ -2268,14 +2364,92 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">{tr('الرمز السري للإدارة (PIN)', lang)}</label>
-                <input
-                  type="text"
-                  value={formData.adminPin || ''}
-                  onChange={(e) => setFormData({ ...formData, adminPin: e.target.value })}
-                  placeholder={tr('أدخل كلمة مرور جديدة لتغييرها (أو اتركه فارغاً)', lang)}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs sm:text-sm font-mono font-bold focus:border-emerald-600 focus:bg-white outline-hidden"
-                />
+                <label htmlFor="admin-settings-password-input" className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>{tr('كلمة المرور / الرمز السري للإدارة', lang)}</span>
+                </label>
+                <div className="relative">
+                  <input
+                    id="admin-settings-password-input"
+                    type={showNewAdminPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    disabled={!canEditOwnerPassword || isSavingPassword}
+                    value={newAdminPassword}
+                    onChange={(e) => {
+                      setNewAdminPassword(e.target.value);
+                      if (passwordErrorMsg) setPasswordErrorMsg('');
+                      if (passwordSuccessMsg) setPasswordSuccessMsg('');
+                    }}
+                    placeholder={
+                      canEditOwnerPassword
+                        ? tr('أدخل كلمة مرور جديدة (6 أحرف على الأقل)', lang)
+                        : tr('مقتصر على المدير الرئيسي للجمعية', lang)
+                    }
+                    dir="ltr"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 pe-10 text-xs sm:text-sm font-mono font-bold text-start focus:border-emerald-600 focus:bg-white outline-hidden disabled:opacity-60"
+                  />
+                  {canEditOwnerPassword && (
+                    <button
+                      type="button"
+                      onClick={() => setShowNewAdminPassword((prev) => !prev)}
+                      className="absolute inset-y-0 end-0 px-2.5 flex items-center text-slate-500 hover:text-emerald-700"
+                      title={showNewAdminPassword ? tr('إخفاء كلمة المرور', lang) : tr('إظهار كلمة المرور', lang)}
+                    >
+                      {showNewAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  )}
+                </div>
+
+                {canEditOwnerPassword && (newAdminPassword.length > 0 || confirmAdminPassword.length > 0) && (
+                  <div className="mt-2 space-y-2">
+                    <input
+                      id="admin-settings-confirm-password-input"
+                      type={showNewAdminPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      disabled={isSavingPassword}
+                      value={confirmAdminPassword}
+                      onChange={(e) => {
+                        setConfirmAdminPassword(e.target.value);
+                        if (passwordErrorMsg) setPasswordErrorMsg('');
+                      }}
+                      placeholder={tr('تأكيد كلمة المرور الجديدة', lang)}
+                      dir="ltr"
+                      className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2 text-xs sm:text-sm font-mono font-bold text-start focus:border-emerald-600 focus:bg-white outline-hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={isSavingPassword}
+                      onClick={handleChangePasswordDirect}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors disabled:opacity-60"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {isSavingPassword
+                          ? tr('جاري حفظ وتفعيل كلمة المرور...', lang)
+                          : tr('تحديث وتفعيل كلمة المرور', lang)}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {passwordErrorMsg && (
+                  <p className="mt-1.5 text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                    {passwordErrorMsg}
+                  </p>
+                )}
+
+                {passwordSuccessMsg && (
+                  <p className="mt-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                    <span>{passwordSuccessMsg}</span>
+                  </p>
+                )}
+
+                {!passwordErrorMsg && !passwordSuccessMsg && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {tr('6 أحرف أو أرقام على الأقل — اتركه فارغاً للإبقاء على كلمة المرور الحالية', lang)}
+                  </p>
+                )}
               </div>
             </div>
 
