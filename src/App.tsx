@@ -115,6 +115,7 @@ import {
   getCurrentReferenceVersion,
   isTenantReferenceOutOfSync,
 } from './utils/referenceContentVersioning';
+import { reconcileActivityExpensesWithOperations } from './utils/activityExpenseReconciler';
 import { apiFetchSettings, apiFetchSettingsWithMeta, apiSyncSettings } from './api/settingsApi';
 import { apiFetchSubAdminsWithMeta, apiSyncSubAdmins } from './api/subAdminsApi';
 import { fetchGlobalContributionTypesFromServer } from './contributionTypesStorage';
@@ -218,7 +219,7 @@ import {
   setTenantAuthToken,
   setMasterAuthToken,
 } from './authSessionClient';
-import { getFirebaseIdTokenHeader } from './firebase';
+import { auth, getFirebaseIdTokenHeader } from './firebase';
 import { syncPaymentsFromBackend } from './paymentStorage';
 import { AssociationTenant } from './types';
 import { useAssociationSectionsConfig } from './associationSectionsStorage';
@@ -457,6 +458,39 @@ export default function App() {
   const [polls, setPolls] = useState<Poll[]>(getStoredPolls);
   const [subAdmins, setSubAdmins] = useState<SubAdmin[]>(getStoredSubAdmins);
   const [currentAdminSession, setCurrentAdminSession] = useState<CurrentAdminSession | null>(getStoredCurrentAdminSession);
+
+  const operationsRef = useRef<FinancialOperation[]>(operations);
+  useEffect(() => {
+    operationsRef.current = operations;
+  }, [operations]);
+  const syncedRecoveredActivitiesRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!Array.isArray(activities) || activities.length === 0) return;
+    if (!Array.isArray(operations) || operations.length === 0) return;
+    const rawActive = activeTenantId;
+    const currentActive = (!rawActive || rawActive === 'portal') ? MASTER_TEMPLATE_TENANT_ID : rawActive;
+
+    const { activities: reconciled, didChange, didRecoverFromOperations } =
+      reconcileActivityExpensesWithOperations(activities, operations, currentActive);
+
+    if (didChange) {
+      setActivities(reconciled);
+      saveActivities(reconciled, false, currentActive);
+    }
+
+    if (
+      didRecoverFromOperations &&
+      !syncedRecoveredActivitiesRef.current.has(currentActive) &&
+      role === 'admin' &&
+      (Boolean(auth.currentUser?.emailVerified) || Boolean(getEffectiveAuthTokenForTenant(currentActive)))
+    ) {
+      syncedRecoveredActivitiesRef.current.add(currentActive);
+      apiSyncActivities(reconciled, currentAdminSession, currentActive).catch(() => {
+        syncedRecoveredActivitiesRef.current.delete(currentActive);
+      });
+    }
+  }, [activities, operations, activeTenantId, currentAdminSession, role]);
 
   // Enforce strict access control based on platform status (pending_subscription, pending_activation, inactive vs active)
   useEffect(() => {
@@ -1029,9 +1063,14 @@ export default function App() {
             }
           }
 
-          baseList = reconciled;
-          setActivities(reconciled);
-          saveActivities(reconciled, false, currentActive);
+          const { activities: expenseReconciled } = reconcileActivityExpensesWithOperations(
+            reconciled,
+            operationsRef.current,
+            currentActive
+          );
+          baseList = expenseReconciled;
+          setActivities(expenseReconciled);
+          saveActivities(expenseReconciled, false, currentActive);
           if (remoteTs > 0) {
             setActivitiesTimestamp(remoteTs, currentActive);
           }
@@ -2606,8 +2645,13 @@ export default function App() {
       onActivities: (liveActivities) => {
         setActivities((prev) => {
           const merged = mergeRealtimeItemsByTimestamp(prev, liveActivities, `tenant:${cleanTenant}:activities`);
-          saveData(getScopedKey(KEYS.ACTIVITIES, cleanTenant), merged);
-          return merged;
+          const { activities: reconciled } = reconcileActivityExpensesWithOperations(
+            merged,
+            operationsRef.current,
+            cleanTenant
+          );
+          saveData(getScopedKey(KEYS.ACTIVITIES, cleanTenant), reconciled);
+          return reconciled;
         });
       },
       onCampaigns: (liveCampaigns) => {
@@ -2939,6 +2983,30 @@ export default function App() {
       if (!savedOk) {
         addToast('error', 'تعذر حفظ تعديلات العملية المالية في قاعدة البيانات الدائمة. يرجى إعادة المحاولة.');
         return { success: false, error: 'تعذر الحفظ في الخادم' };
+      }
+
+      // Sync linked activity expense when an expense operation is edited in the Financial Ledger
+      if (taggedUpdatedOp.type === 'expense') {
+        const nextAmount = Number(taggedUpdatedOp.amount) || 0;
+        const syncIso = new Date().toISOString();
+        let didSyncAct = false;
+        const updatedActivitiesList = activities.map((act) => {
+          if (act.financialOperationId === editId && (Number(act.spentAmount) || 0) !== nextAmount) {
+            didSyncAct = true;
+            return {
+              ...act,
+              spentAmount: nextAmount,
+              spentAmountZeroExplicit: nextAmount === 0 ? true : false,
+              updatedAt: syncIso,
+            };
+          }
+          return act;
+        });
+        if (didSyncAct) {
+          setActivities(updatedActivitiesList);
+          saveActivities(updatedActivitiesList, true, cleanTenant);
+          apiSyncActivities(updatedActivitiesList, currentAdminSession, cleanTenant).catch(() => {});
+        }
       }
 
       // Audit log
@@ -3578,8 +3646,20 @@ export default function App() {
     const currentTenant = (!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
 
     if (editingActivity) {
+      const preservedOpId = activityData.financialOperationId ?? editingActivity.financialOperationId;
+      const nextSpentAmount = Number(activityData.spentAmount) || 0;
+      const nowIso = new Date().toISOString();
       const updated = activities.map((act) =>
-        act.id === editingActivity.id ? { ...activityData, id: editingActivity.id } : act
+        act.id === editingActivity.id
+          ? {
+              ...act,
+              ...activityData,
+              id: editingActivity.id,
+              financialOperationId: preservedOpId,
+              spentAmountZeroExplicit: nextSpentAmount === 0 ? true : false,
+              updatedAt: nowIso,
+            }
+          : act
       );
 
       // Persist permanently to backend database FIRST and verify
@@ -3592,6 +3672,44 @@ export default function App() {
       const authoritativeList = Array.isArray(res.activities) ? res.activities : updated;
       setActivities(authoritativeList);
       saveActivities(authoritativeList, true, currentTenant);
+
+      // Keep linked financial expense operation synchronized if its amount changed
+      if (preservedOpId) {
+        const linkedOp = operations.find((op) => op.id === preservedOpId);
+        if (linkedOp && linkedOp.type === 'expense' && (Number(linkedOp.amount) || 0) !== nextSpentAmount) {
+          const opEditPerm = checkAdminPermission(currentAdminSession, subAdmins, 'operations', 'canEdit');
+          if (opEditPerm.allowed) {
+            const opRes = await apiUpdateOperationInPlace(
+              preservedOpId,
+              { amount: nextSpentAmount, tenantId: currentTenant, associationId: currentTenant },
+              linkedOp,
+              currentAdminSession,
+              subAdmins
+            );
+            if (opRes.success && opRes.data?.updatedOperation) {
+              const taggedOp: FinancialOperation = {
+                ...opRes.data.updatedOperation,
+                tenantId: currentTenant,
+                associationId: currentTenant,
+              };
+              const updatedOpsList = operations.map((op) => (op.id === preservedOpId ? taggedOp : op));
+              const reconciledOps = reconcileUnpaidContributionDeductions(
+                contributions,
+                updatedOpsList,
+                currentTenant
+              );
+              setOperations(reconciledOps.reconciledOperations);
+              await saveContributionsAndOperations(
+                reconciledOps.reconciledContributions,
+                reconciledOps.reconciledOperations,
+                currentTenant,
+                reconciledOps.removedOperationIds
+              ).catch(() => {});
+            }
+          }
+        }
+      }
+
       setEditingActivity(null);
 
       const updatedLogs = addAuditLog(

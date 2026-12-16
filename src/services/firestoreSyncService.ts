@@ -87,8 +87,8 @@ class FirestoreSyncService {
     'id', 'tenantId', 'associationId', 'ownerUid', 'title', 'description',
     'date', 'category', 'location', 'spentAmount', 'beneficiariesCount',
     'coverImage', 'galleryImages', 'images', 'videoUrl', 'videoUrls',
-    'videoMetadata', 'financialOperationId', 'isFeatured', 'isActive',
-    '_updatedAt', 'createdAt', 'updatedAt',
+    'videoMetadata', 'financialOperationId', 'spentAmountZeroExplicit',
+    'isFeatured', 'isActive', '_updatedAt', 'createdAt', 'updatedAt',
   ]);
 
   private static readonly TUTORIAL_KEYS = new Set([

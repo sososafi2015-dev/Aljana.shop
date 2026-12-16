@@ -22,7 +22,10 @@ import {
   getDocFromFirebaseServer,
   awaitPendingOffloadBackups,
   restoreFileFromCloudFirestore,
+  getActiveFirebaseAuthContext,
 } from './firebaseServerStorage';
+import { reconcileTenantRecordsFromCloudFirestore } from './tenantRecordsApiHandler';
+import { reconcileActivityExpensesWithOperations } from '../utils/activityExpenseReconciler';
 import {
   applyCorsAndSecurityHeaders,
   sendSecureJson,
@@ -328,6 +331,40 @@ async function persistActivitiesDatabaseAndCloud(
   return cleanDb;
 }
 
+async function applyServerExpenseReconciliation(
+  db: ActivitiesDatabase,
+  cleanTenant: string
+): Promise<ActivitiesDatabase> {
+  try {
+    if (!Array.isArray(db.activities) || db.activities.length === 0) {
+      return db;
+    }
+    const tenantRecords = await reconcileTenantRecordsFromCloudFirestore(cleanTenant, false);
+    const { activities: reconciledActivities, didChange } = reconcileActivityExpensesWithOperations(
+      db.activities,
+      tenantRecords.operations || [],
+      cleanTenant
+    );
+    if (!didChange) {
+      return db;
+    }
+    const updatedDb: ActivitiesDatabase = {
+      ...db,
+      activities: reconciledActivities.map((a) => sanitizeActivityMedia(a, cleanTenant)),
+      lastUpdated:
+        db.lastUpdated && db.lastUpdated !== COLD_SEED_EPOCH
+          ? db.lastUpdated
+          : new Date().toISOString(),
+    };
+    const authCtx = getActiveFirebaseAuthContext();
+    const canSyncCloud = Boolean(authCtx.firebaseIdToken && authCtx.uid && authCtx.emailVerified);
+    saveActivitiesDatabase(updatedDb, cleanTenant, canSyncCloud, false);
+    return updatedDb;
+  } catch {
+    return db;
+  }
+}
+
 async function reconcileActivitiesFromCloudFirestore(
   tenantId: string,
   force = false
@@ -337,7 +374,7 @@ async function reconcileActivitiesFromCloudFirestore(
   const isColdLocal = localDb.lastUpdated === COLD_SEED_EPOCH;
   const lastCheck = activitiesCloudReconcileCache.get(cleanTenant) || 0;
   if (!force && !isColdLocal && Date.now() - lastCheck < ACTIVITIES_RECONCILE_TTL_MS) {
-    return localDb;
+    return applyServerExpenseReconciliation(localDb, cleanTenant);
   }
   activitiesCloudReconcileCache.set(cleanTenant, Date.now());
 
@@ -393,11 +430,11 @@ async function reconcileActivitiesFromCloudFirestore(
         lastUpdated: maxCloudTs > 0 ? new Date(maxCloudTs).toISOString() : new Date().toISOString(),
       };
       saveActivitiesDatabase(reconciledDb, cleanTenant, false, false);
-      return reconciledDb;
+      return applyServerExpenseReconciliation(reconciledDb, cleanTenant);
     }
   } catch {}
 
-  return localDb;
+  return applyServerExpenseReconciliation(localDb, cleanTenant);
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
@@ -682,6 +719,14 @@ export async function handleActivitiesApi(
         return {
           ...prev,
           ...sanitized,
+          financialOperationId:
+            sanitized.financialOperationId !== undefined
+              ? sanitized.financialOperationId
+              : prev.financialOperationId,
+          spentAmountZeroExplicit:
+            sanitized.spentAmountZeroExplicit !== undefined
+              ? sanitized.spentAmountZeroExplicit
+              : prev.spentAmountZeroExplicit,
           coverImage: sanitized.coverImage !== undefined ? sanitized.coverImage : prev.coverImage,
           galleryImages: sanitized.galleryImages !== undefined ? sanitized.galleryImages : prev.galleryImages,
           videoUrl: sanitized.videoUrl !== undefined ? sanitized.videoUrl : prev.videoUrl,

@@ -562,21 +562,29 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
           <span className="text-[11px] text-rose-600 font-medium">معطلة / غير ظاهرة</span>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="bg-amber-50/70 p-4 rounded-2xl border border-amber-200 shadow-xs">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs text-slate-500 font-medium">{t.totalSpentOnActivities || 'المبالغ المنفذة'}</span>
-            <Coins className="w-4 h-4 text-amber-500" />
+            <span className="text-xs text-amber-900 font-bold">
+              {lang === 'ar'
+                ? 'إجمالي المصاريف المالية للأنشطة'
+                : (t.totalSpentOnActivities || 'Total Activities Expenses')}
+            </span>
+            <Coins className="w-4 h-4 text-amber-600" />
           </div>
           <div className="mt-1">
             <SmartAmount
               amount={totalSpent}
               baseCurrencyCode={assocCurrency.code}
               layout="stacked"
-              primaryClassName="text-xl sm:text-2xl font-bold text-slate-900 font-mono"
-              secondaryClassName="text-[11px] text-slate-500 font-semibold mt-0.5 block"
+              primaryClassName="text-xl sm:text-2xl font-bold text-amber-950 font-mono"
+              secondaryClassName="text-[11px] text-amber-700 font-semibold mt-0.5 block"
             />
           </div>
-          <span className="text-[11px] text-slate-400">تكلفة المشاريع</span>
+          <span className="text-[11px] text-amber-700 font-medium">
+            {lang === 'ar'
+              ? `مجموع مصاريف ${totalActivities} أنشطة مسجلة`
+              : `${totalActivities} registered activities`}
+          </span>
         </div>
 
         <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs col-span-2 lg:col-span-1">

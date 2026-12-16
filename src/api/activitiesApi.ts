@@ -553,9 +553,20 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
 
                   if (faItemTime > 0 && faItemTime >= serverItemTime) {
                     const { _updatedAt, ...cleanFa } = normalizedFa as any;
+                    const preserveRecoveredExpense =
+                      (Number(cleanFa.spentAmount) || 0) <= 0 &&
+                      !cleanFa.spentAmountZeroExplicit &&
+                      !cleanFa.financialOperationId &&
+                      (Number(existing.spentAmount) || 0) > 0;
                     map.set(fa.id, {
                       ...existing,
                       ...cleanFa,
+                      ...(preserveRecoveredExpense
+                        ? {
+                            spentAmount: existing.spentAmount,
+                            financialOperationId: existing.financialOperationId,
+                          }
+                        : {}),
                       ...(allowProofFields && existing.proofDocumentUrl
                         ? { proofDocumentUrl: existing.proofDocumentUrl }
                         : {}),

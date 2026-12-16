@@ -258,6 +258,10 @@ export interface ActivityItem {
   isFeatured: boolean;
   isActive?: boolean; // Controls public visibility (true = active / visible to users, false = hidden)
   financialOperationId?: string;
+  spentAmountZeroExplicit?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  _updatedAt?: string;
 }
 
 export type UIElementCategory = 

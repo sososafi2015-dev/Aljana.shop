@@ -178,6 +178,9 @@ export function appendAntiCacheQuery(url?: string, versionId?: string): string |
  * - Unique IDs scoped to the new tenant.
  */
 export function cloneReferenceActivitiesForNewTenant(newTenantId: string): ActivityItem[] {
+  if (!newTenantId || newTenantId === MASTER_TEMPLATE_TENANT_ID || newTenantId === 'portal') {
+    return getMasterReferenceActivities();
+  }
   const masterActivities = getMasterReferenceActivities();
   const meta = getCurrentReferenceVersion();
 

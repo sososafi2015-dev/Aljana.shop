@@ -586,6 +586,8 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
         videoMetadata: effectiveVideoMetadata,
         proofDocumentUrl: editingActivity?.proofDocumentUrl,
         proofAttachment: editingActivity?.proofAttachment,
+        financialOperationId: editingActivity?.financialOperationId,
+        spentAmountZeroExplicit: (Number(spentAmount) || 0) === 0 ? true : false,
         isFeatured,
         isActive,
       });

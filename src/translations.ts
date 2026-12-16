@@ -336,7 +336,7 @@ export const translations = {
     deleteActivityPermanently: 'تأكيد الحذف النهائي',
     activeActivitiesCount: 'أنشطة نشطة وظاهرة',
     inactiveActivitiesCount: 'أنشطة مخفية',
-    totalSpentOnActivities: 'إجمالي المبالغ المنفذة',
+    totalSpentOnActivities: 'إجمالي المصاريف المالية للأنشطة',
     totalBeneficiariesCount: 'إجمالي المستفيدين التقديري',
     activityVisibilityNotice: 'تنبيه: يمكنك إلغاء تفعيل أي نشاط لإخفائه مؤقتًا عن واجهة المستخدمين دون حذفه من قاعدة البيانات، مع إمكانية إعادة تفعيله لاحقًا في أي وقت.',
     statusFilterActiveOnly: '🟢 نشط / ظاهر فقط',
