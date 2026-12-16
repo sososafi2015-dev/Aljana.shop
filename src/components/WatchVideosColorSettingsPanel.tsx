@@ -287,12 +287,17 @@ export const WatchVideosColorSettingsPanel: React.FC<WatchVideosColorSettingsPan
     setStatusMessage(null);
     try {
       let uploadedUrl = '';
+      const coverUploadOpts = {
+        tenantId: 'portal',
+        category: 'portal_watch_videos_covers',
+      };
       try {
-        uploadedUrl = await uploadImageToServer(file);
+        uploadedUrl = await uploadImageToServer(file, coverUploadOpts);
       } catch {
-        uploadedUrl = await ensurePermanentImageUrl(file, {
-          category: 'portal_watch_videos_covers',
-        });
+        uploadedUrl = await ensurePermanentImageUrl(file, coverUploadOpts);
+      }
+      if (!uploadedUrl || uploadedUrl.startsWith('blob:') || uploadedUrl.startsWith('data:')) {
+        throw new Error('تعذر الحصول على رابط دائم لصورة غلاف القسم.');
       }
       updateColorField('coverImageUrl', uploadedUrl);
       if (addToast) {

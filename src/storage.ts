@@ -14,7 +14,8 @@ import {
 } from './contributionTypesStorage';
 import { firestoreSyncService } from './services/firestoreSyncService';
 import { getFirebaseIdTokenHeader } from './firebase';
-import { recordLocalMutationTimestamp } from './utils/mediaPersistenceGuard';
+import { getLocalMutationTimestamp, recordLocalMutationTimestamp } from './utils/mediaPersistenceGuard';
+import { dedupeInFlight, extractAuthoritativeTimestampMs, registerCacheResetter } from './utils/cacheSyncManager';
 import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from './authSessionClient';
 import { normalizeAssociationDomains } from './utils/associationDomains';
 import { getCurrencyForCountry, resolveAssociationCurrency, getCurrencyLabel } from './utils/currencyEngine';
@@ -52,6 +53,12 @@ export const KEYS = {
 
 // In-memory fallback cache when localStorage quota is exceeded or unavailable
 const memoryStorageFallback: Record<string, string> = {};
+
+registerCacheResetter(() => {
+  for (const k of Object.keys(memoryStorageFallback)) {
+    delete memoryStorageFallback[k];
+  }
+});
 
 // Helper to sanitize large base64/dataURL strings in object hierarchies when quota is tight
 function sanitizeLargePayload<T>(data: T, aggressive = false): T {
@@ -1050,6 +1057,10 @@ interface PendingContributionStatusMutation {
 }
 
 const pendingContributionStatusMutations = new Map<string, PendingContributionStatusMutation>();
+
+registerCacheResetter(() => {
+  pendingContributionStatusMutations.clear();
+});
 
 function getPendingContribKey(tenantId: string, contribId: string): string {
   const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
@@ -2435,118 +2446,91 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
   const current = tenantId || getActiveTenantIdFromStorage();
   const cleanTenant = !current || current === 'portal' ? 'tenant_nour' : current;
 
-  const result: {
-    members?: Member[];
-    boardMembers?: BoardMember[];
-    contributions?: MemberContribution[];
-    operations?: FinancialOperation[];
-    registrationFields?: MemberRegistrationField[];
-    auditLogs?: AuditLog[];
-    memberCardSettings?: MemberCardSettings;
-  } = {};
+  return dedupeInFlight(`tenant_records:${cleanTenant}`, async () => {
+    const result: {
+      members?: Member[];
+      boardMembers?: BoardMember[];
+      contributions?: MemberContribution[];
+      operations?: FinancialOperation[];
+      registrationFields?: MemberRegistrationField[];
+      auditLogs?: AuditLog[];
+      memberCardSettings?: MemberCardSettings;
+    } = {};
 
-  try {
-    const cacheBuster = Date.now();
-    const syncAuthHeaders: Record<string, string> = { 'x-tenant-id': cleanTenant };
-    const effectiveToken = getEffectiveAuthTokenForTenant(cleanTenant);
-    if (effectiveToken) {
-      syncAuthHeaders['Authorization'] = `Bearer ${effectiveToken}`;
-    }
-    const canAccessBoard = hasAuthorizedBoardAccessInClient(cleanTenant);
-    const [
-      recordsRes,
-      cardRes,
-      fbMembers,
-      fbBoardMembers,
-      fbOps,
-      fbContribs,
-      fbSubs,
-      fbCard,
-      fbFields,
-    ] = await Promise.all([
-      fetch(`/api/tenant-records?tenantId=${encodeURIComponent(cleanTenant)}&force=true&ts=${cacheBuster}`, {
-        headers: syncAuthHeaders,
-        cache: 'no-store',
-      }).catch(() => null),
-      fetch(`/api/card-settings?tenantId=${encodeURIComponent(cleanTenant)}&force=true&ts=${cacheBuster}`, {
-        headers: { 'x-tenant-id': cleanTenant },
-        cache: 'no-store',
-      }).catch(() => null),
-      firestoreSyncService.fetchMembersFromFirestore(cleanTenant).catch(() => []),
-      canAccessBoard
-        ? firestoreSyncService.fetchBoardMembersFromFirestore(cleanTenant).catch(() => [])
-        : Promise.resolve([]),
-      firestoreSyncService.fetchOperationsFromFirestore(cleanTenant).catch(() => []),
-      firestoreSyncService.fetchContributionsFromFirestore(cleanTenant).catch(() => []),
-      firestoreSyncService.fetchSubAdminsFromFirestore(cleanTenant).catch(() => []),
-      firestoreSyncService.fetchMemberCardSettingsFromFirestore(cleanTenant).catch(() => null),
-      firestoreSyncService.fetchRegistrationFieldsFromFirestore(cleanTenant).catch(() => null),
-    ]);
-
-    const mergeByLatestTimestamp = <T extends { id: string; updatedAt?: string; _updatedAt?: string; createdAt?: string }>(
-      primary: T[],
-      secondary: T[]
-    ): T[] => {
-      const map = new Map<string, T>();
-      for (const item of primary || []) {
-        if (item && item.id) map.set(item.id, item);
+    try {
+      const cacheBuster = Date.now();
+      const syncAuthHeaders: Record<string, string> = {
+        'x-tenant-id': cleanTenant,
+        'Cache-Control': 'no-cache',
+      };
+      const effectiveToken = getEffectiveAuthTokenForTenant(cleanTenant);
+      if (effectiveToken) {
+        syncAuthHeaders['Authorization'] = `Bearer ${effectiveToken}`;
       }
-      for (const item of secondary || []) {
-        if (!item || !item.id) continue;
-        const prev = map.get(item.id);
-        if (!prev) {
-          map.set(item.id, item);
-        } else {
-          const prevTs = new Date((prev as any)._updatedAt || prev.updatedAt || prev.createdAt || 0).getTime();
-          const incTs = new Date((item as any)._updatedAt || item.updatedAt || item.createdAt || 0).getTime();
-          if (incTs > prevTs) {
-            map.set(item.id, { ...prev, ...item });
+      const canAccessBoard = hasAuthorizedBoardAccessInClient(cleanTenant);
+      const [
+        recordsRes,
+        cardRes,
+        fbMembers,
+        fbBoardMembers,
+        fbOps,
+        fbContribs,
+        fbSubs,
+        fbCard,
+        fbFields,
+      ] = await Promise.all([
+        fetch(`/api/tenant-records?tenantId=${encodeURIComponent(cleanTenant)}&force=true&ts=${cacheBuster}`, {
+          headers: syncAuthHeaders,
+          cache: 'no-store',
+        }).catch(() => null),
+        fetch(`/api/card-settings?tenantId=${encodeURIComponent(cleanTenant)}&force=true&ts=${cacheBuster}`, {
+          headers: { 'x-tenant-id': cleanTenant, 'Cache-Control': 'no-cache' },
+          cache: 'no-store',
+        }).catch(() => null),
+        firestoreSyncService.fetchMembersFromFirestore(cleanTenant).catch(() => []),
+        canAccessBoard
+          ? firestoreSyncService.fetchBoardMembersFromFirestore(cleanTenant).catch(() => [])
+          : Promise.resolve([]),
+        firestoreSyncService.fetchOperationsFromFirestore(cleanTenant).catch(() => []),
+        firestoreSyncService.fetchContributionsFromFirestore(cleanTenant).catch(() => []),
+        firestoreSyncService.fetchSubAdminsFromFirestore(cleanTenant).catch(() => []),
+        firestoreSyncService.fetchMemberCardSettingsFromFirestore(cleanTenant).catch(() => null),
+        firestoreSyncService.fetchRegistrationFieldsFromFirestore(cleanTenant).catch(() => null),
+      ]);
+
+      // Merge server + Firestore records, preferring Firestore on newer or equal timestamps
+      const mergeRemoteRecords = <T extends { id: string; updatedAt?: string; _updatedAt?: string; createdAt?: string }>(
+        serverList: T[],
+        firestoreList: T[]
+      ): T[] => {
+        const map = new Map<string, T>();
+        for (const item of serverList || []) {
+          if (item && item.id) map.set(item.id, item);
+        }
+        for (const item of firestoreList || []) {
+          if (!item || !item.id) continue;
+          const prev = map.get(item.id);
+          if (!prev) {
+            map.set(item.id, item);
+          } else {
+            const prevTs = extractAuthoritativeTimestampMs(prev);
+            const incTs = extractAuthoritativeTimestampMs(item);
+            if (incTs >= prevTs) {
+              map.set(item.id, { ...prev, ...item });
+            }
           }
         }
-      }
-      return Array.from(map.values());
-    };
+        return Array.from(map.values());
+      };
 
-    if (recordsRes && recordsRes.ok) {
-      const data = await recordsRes.json();
-      if (data?.success && data.records) {
-        const rec = data.records;
-        if (rec.updatedBy === 'System Init' && (!Array.isArray(fbMembers) || fbMembers.length === 0)) {
-          // If server DB & Firestore have no cloud records yet, push existing local records ONLY if authorized
-          if (effectiveToken) {
-            const localMembers = getStoredMembers(cleanTenant);
-            const localBoard = canAccessBoard ? getStoredBoardMembers(cleanTenant) : undefined;
-            const localContribs = getStoredContributions(cleanTenant);
-            const localOps = getStoredOperations(cleanTenant);
-            const localFields = getStoredRegistrationFields(cleanTenant);
-            const localLogs = getStoredAuditLogs(cleanTenant);
-
-            fetch(`/api/tenant-records?tenantId=${encodeURIComponent(cleanTenant)}`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-tenant-id': cleanTenant,
-                Authorization: `Bearer ${effectiveToken}`,
-              },
-              body: JSON.stringify({
-                tenantId: cleanTenant,
-                records: {
-                  members: localMembers,
-                  ...(localBoard ? { boardMembers: localBoard } : {}),
-                  contributions: localContribs,
-                  operations: localOps,
-                  registrationFields: localFields,
-                  auditLogs: localLogs,
-                },
-                updatedBy: 'مزامنة تلقائية',
-              }),
-            }).catch(() => {});
-          }
-        } else {
+      if (recordsRes && recordsRes.ok) {
+        const data = await recordsRes.json();
+        if (data?.success && data.records) {
+          const rec = data.records;
           const serverMembers: Member[] = Array.isArray(rec.members) ? rec.members : [];
           const authoritativeMembers =
             Array.isArray(fbMembers) && fbMembers.length > 0
-              ? mergeByLatestTimestamp(serverMembers as any[], fbMembers as any[]) as Member[]
+              ? (mergeRemoteRecords(serverMembers as any[], fbMembers as any[]) as Member[])
               : serverMembers;
 
           if (authoritativeMembers.length > 0 || Array.isArray(rec.members)) {
@@ -2557,12 +2541,13 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
             }
             result.members = authoritativeMembers;
           }
+
           if (canAccessBoard) {
             const serverBoard: BoardMember[] = Array.isArray(rec.boardMembers) ? rec.boardMembers : [];
             const cloudBoard: BoardMember[] = Array.isArray(fbBoardMembers) ? fbBoardMembers : [];
             const authoritativeBoard =
               cloudBoard.length > 0
-                ? (mergeByLatestTimestamp(serverBoard as any[], cloudBoard as any[]) as BoardMember[]).sort(
+                ? (mergeRemoteRecords(serverBoard as any[], cloudBoard as any[]) as BoardMember[]).sort(
                     (a, b) => (a.order ?? 999) - (b.order ?? 999)
                   )
                 : serverBoard;
@@ -2576,7 +2561,13 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
             clearStoredBoardMembersCache(cleanTenant);
             result.boardMembers = [];
           }
-          if (Array.isArray(rec.contributions) || Array.isArray(rec.operations) || (Array.isArray(fbOps) && fbOps.length > 0) || (Array.isArray(fbContribs) && fbContribs.length > 0)) {
+
+          if (
+            Array.isArray(rec.contributions) ||
+            Array.isArray(rec.operations) ||
+            (Array.isArray(fbOps) && fbOps.length > 0) ||
+            (Array.isArray(fbContribs) && fbContribs.length > 0)
+          ) {
             // Sync server-tracked deleted IDs first
             if (Array.isArray(rec.deletedOperationIds)) {
               for (const delOpId of rec.deletedOperationIds) {
@@ -2593,101 +2584,83 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
             const deletedContribSet = new Set(getDeletedContributionIds(cleanTenant));
 
             const localContribs = getStoredContributions(cleanTenant);
+            const localContribMap = new Map(localContribs.filter((c) => c?.id).map((c) => [c.id, c]));
             const serverContribs: MemberContribution[] = Array.isArray(rec.contributions) ? rec.contributions : [];
             const remoteContribs: MemberContribution[] =
               Array.isArray(fbContribs) && fbContribs.length > 0
-                ? (mergeByLatestTimestamp(serverContribs as any[], fbContribs as any[]) as MemberContribution[])
+                ? (mergeRemoteRecords(serverContribs as any[], fbContribs as any[]) as MemberContribution[])
                 : serverContribs;
             const remoteContribIds = new Set(remoteContribs.map((c) => c?.id).filter(Boolean));
 
-            // Merge remote and local contributions cleanly by item timestamp without corrupting status fields
-            const mergedContribsMap = new Map<string, MemberContribution>();
-            for (const c of localContribs) {
-              if (c && c.id && !deletedContribSet.has(c.id)) {
-                mergedContribsMap.set(c.id, c);
-              }
-            }
-            for (const c of remoteContribs) {
-              if (c && c.id && !deletedContribSet.has(c.id)) {
-                const prev = mergedContribsMap.get(c.id);
-                if (!prev) {
-                  mergedContribsMap.set(c.id, c);
-                } else {
-                  const prevTs = getContributionItemTimestamp(prev);
-                  const remoteTs = getContributionItemTimestamp(c);
-                  if (prevTs > remoteTs) {
-                    mergedContribsMap.set(c.id, prev);
-                  } else {
-                    // Use the authoritative remote record cleanly (do not leak stale local status/paymentStatus/isPaid)
-                    mergedContribsMap.set(c.id, {
-                      ...c,
-                      proofImageUrl: c.proofImageUrl || prev.proofImageUrl,
-                      receiptUrl: c.receiptUrl || prev.receiptUrl,
-                    });
-                  }
+            const activeContribWriteTs = getLocalMutationTimestamp(`tenant:${cleanTenant}:contributions`);
+            const authoritativeContribs: MemberContribution[] = [];
+
+            // Keep ONLY genuinely in-flight local contributions created during the active 20s local mutation window
+            if (activeContribWriteTs > 0) {
+              for (const lc of localContribs) {
+                if (!lc || !lc.id || deletedContribSet.has(lc.id) || remoteContribIds.has(lc.id)) continue;
+                const lcTs = getContributionItemTimestamp(lc);
+                if (lcTs > 0 && Date.now() - lcTs < 20_000) {
+                  authoritativeContribs.push(lc);
                 }
               }
             }
-            const localOnlyContribs = localContribs.filter(
-              (c) => c && c.id && !deletedContribSet.has(c.id) && !remoteContribIds.has(c.id)
-            );
-            const mergedContribs: MemberContribution[] = applyPendingContributionStatusUpdates(cleanTenant, [
-              ...localOnlyContribs,
-              ...remoteContribs
-                .filter((c) => c && c.id && !deletedContribSet.has(c.id))
-                .map((c) => mergedContribsMap.get(c.id) || c),
-            ]);
+
+            for (const rc of remoteContribs) {
+              if (!rc || !rc.id || deletedContribSet.has(rc.id)) continue;
+              const localMatch = localContribMap.get(rc.id);
+              authoritativeContribs.push({
+                ...rc,
+                proofImageUrl: rc.proofImageUrl || localMatch?.proofImageUrl,
+                receiptUrl: rc.receiptUrl || localMatch?.receiptUrl,
+              });
+            }
+
+            const mergedContribs = applyPendingContributionStatusUpdates(cleanTenant, authoritativeContribs);
 
             const localOps = getStoredOperations(cleanTenant);
             const serverOps: FinancialOperation[] = Array.isArray(rec.operations) ? rec.operations : [];
             const remoteOps: FinancialOperation[] =
               Array.isArray(fbOps) && fbOps.length > 0
-                ? mergeByLatestTimestamp(serverOps as any[], fbOps as any[]) as FinancialOperation[]
+                ? (mergeRemoteRecords(serverOps as any[], fbOps as any[]) as FinancialOperation[])
                 : serverOps;
             const remoteOpIds = new Set(remoteOps.map((o) => o?.id).filter(Boolean));
 
-            const mergedOpsMap = new Map<string, FinancialOperation>();
-            for (const o of localOps) {
-              if (o && o.id && !deletedOpSet.has(o.id)) {
-                mergedOpsMap.set(o.id, o);
-              }
-            }
-            for (const o of remoteOps) {
-              if (o && o.id && !deletedOpSet.has(o.id)) {
-                const prev = mergedOpsMap.get(o.id);
-                mergedOpsMap.set(o.id, prev ? { ...prev, ...o } : o);
-              }
-            }
-            const localOnlyOps = localOps.filter(
-              (o) =>
-                o &&
-                o.id &&
-                !deletedOpSet.has(o.id) &&
-                !remoteOpIds.has(o.id) &&
-                !o.isUnpaidContributionDeduction &&
-                !String(o.id).startsWith('op-unpaid-deduction-')
-            );
-            const mergedOps: FinancialOperation[] = [
-              ...localOnlyOps,
-              ...remoteOps
-                .filter((o) => o && o.id && !deletedOpSet.has(o.id))
-                .map((o) => mergedOpsMap.get(o.id) || o),
-            ];
+            const activeOpsWriteTs = getLocalMutationTimestamp(`tenant:${cleanTenant}:operations`);
+            const authoritativeOps: FinancialOperation[] = [];
 
-            const reconciled = reconcileUnpaidContributionDeductions(mergedContribs, mergedOps, cleanTenant);
+            // Keep ONLY genuinely in-flight local operations created during the active 20s local mutation window
+            if (activeOpsWriteTs > 0) {
+              for (const lo of localOps) {
+                if (
+                  !lo ||
+                  !lo.id ||
+                  deletedOpSet.has(lo.id) ||
+                  remoteOpIds.has(lo.id) ||
+                  lo.isUnpaidContributionDeduction ||
+                  String(lo.id).startsWith('op-unpaid-deduction-')
+                ) {
+                  continue;
+                }
+                const loTs = extractAuthoritativeTimestampMs(lo);
+                if (loTs > 0 && Date.now() - loTs < 20_000) {
+                  authoritativeOps.push(lo);
+                }
+              }
+            }
+
+            for (const ro of remoteOps) {
+              if (!ro || !ro.id || deletedOpSet.has(ro.id)) continue;
+              authoritativeOps.push(ro);
+            }
+
+            const reconciled = reconcileUnpaidContributionDeductions(mergedContribs, authoritativeOps, cleanTenant);
             saveContributions(reconciled.reconciledContributions, cleanTenant, false);
             saveOperations(reconciled.reconciledOperations, cleanTenant, false);
             result.contributions = reconciled.reconciledContributions;
             result.operations = reconciled.reconciledOperations;
-
-            if (localOnlyContribs.length > 0 || localOnlyOps.length > 0 || reconciled.didChange) {
-              saveContributionsAndOperations(
-                reconciled.reconciledContributions,
-                reconciled.reconciledOperations,
-                cleanTenant
-              ).catch(() => {});
-            }
           }
+
           const incomingFields =
             Array.isArray(fbFields) && fbFields.length > 0
               ? fbFields
@@ -2711,65 +2684,64 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
             result.auditLogs = rec.auditLogs;
           }
           if (Array.isArray(rec.subAdmins) || (Array.isArray(fbSubs) && fbSubs.length > 0)) {
-            const localSubs = getStoredSubAdmins(cleanTenant);
-            const subMap = new Map<string, SubAdmin>();
-            for (const s of [...localSubs, ...(Array.isArray(rec.subAdmins) ? rec.subAdmins : []), ...(Array.isArray(fbSubs) ? fbSubs : [])]) {
-              if (s && s.id) {
-                const prev = subMap.get(s.id);
-                subMap.set(s.id, prev ? { ...prev, ...s } : s);
-              }
-            }
-            const mergedSubs = Array.from(subMap.values());
+            // Strictly authoritative merge between server & Firestore (never resurrect deleted localStorage sub-admins)
+            const mergedSubs = mergeRemoteRecords(
+              (Array.isArray(rec.subAdmins) ? rec.subAdmins : []) as any[],
+              (Array.isArray(fbSubs) ? fbSubs : []) as any[]
+            ) as SubAdmin[];
             saveSubAdmins(mergedSubs, false, cleanTenant);
             (result as any).subAdmins = mergedSubs;
           }
         }
+      } else if (Array.isArray(fbMembers) && fbMembers.length > 0) {
+        // Fallback: if API server is temporarily unreachable, hydrate directly from Cloud Firestore
+        saveMembers(fbMembers, cleanTenant, false);
+        result.members = fbMembers;
+        if (canAccessBoard && Array.isArray(fbBoardMembers) && fbBoardMembers.length > 0) {
+          saveBoardMembers(fbBoardMembers, cleanTenant, false);
+          result.boardMembers = fbBoardMembers;
+        }
+        if (Array.isArray(fbContribs) && fbContribs.length > 0) {
+          saveContributions(fbContribs, cleanTenant, false);
+          result.contributions = fbContribs;
+        }
+        if (Array.isArray(fbOps) && fbOps.length > 0) {
+          saveOperations(fbOps, cleanTenant, false);
+          result.operations = fbOps;
+        }
+        if (Array.isArray(fbSubs) && fbSubs.length > 0) {
+          saveSubAdmins(fbSubs, false, cleanTenant);
+          (result as any).subAdmins = fbSubs;
+        }
       }
-    } else if (Array.isArray(fbMembers) && fbMembers.length > 0) {
-      // Fallback: if API server is temporarily unreachable, hydrate directly from Cloud Firestore
-      saveMembers(fbMembers, cleanTenant, false);
-      result.members = fbMembers;
-      if (canAccessBoard && Array.isArray(fbBoardMembers) && fbBoardMembers.length > 0) {
-        saveBoardMembers(fbBoardMembers, cleanTenant, false);
-        result.boardMembers = fbBoardMembers;
+
+      let serverCardSettings: any = null;
+      if (cardRes && cardRes.ok) {
+        const cardData = await cardRes.json();
+        if (cardData?.success && cardData.settings) {
+          serverCardSettings = cardData.settings;
+        }
       }
-      if (Array.isArray(fbOps) && fbOps.length > 0) {
-        saveOperations(fbOps, cleanTenant, false);
-        result.operations = fbOps;
+      if (serverCardSettings || fbCard) {
+        const serverCardTs = extractAuthoritativeTimestampMs(serverCardSettings);
+        const fbCardTs = extractAuthoritativeTimestampMs(fbCard);
+        const winningCard =
+          fbCard && fbCardTs >= serverCardTs
+            ? { ...(serverCardSettings || {}), ...fbCard }
+            : { ...(fbCard || {}), ...(serverCardSettings || {}) };
+        const mergedCard: MemberCardSettings = {
+          ...getStoredMemberCardSettings(cleanTenant),
+          ...winningCard,
+        };
+        saveMemberCardSettings(mergedCard, cleanTenant, false);
+        result.memberCardSettings = mergedCard;
       }
-      if (Array.isArray(fbSubs) && fbSubs.length > 0) {
-        saveSubAdmins(fbSubs, false, cleanTenant);
-        (result as any).subAdmins = fbSubs;
-      }
+    } catch (err) {
+      console.warn('[Storage] syncTenantRecordsFromBackend warning:', err);
     }
 
-    let serverCardSettings: any = null;
-    if (cardRes && cardRes.ok) {
-      const cardData = await cardRes.json();
-      if (cardData?.success && cardData.settings) {
-        serverCardSettings = cardData.settings;
-      }
-    }
-    if (serverCardSettings || fbCard) {
-      const serverCardTs = serverCardSettings?.updatedAt ? new Date(serverCardSettings.updatedAt).getTime() : 0;
-      const fbCardTs = (fbCard as any)?._updatedAt || (fbCard as any)?.updatedAt
-        ? new Date((fbCard as any)._updatedAt || (fbCard as any).updatedAt).getTime()
-        : 0;
-      const winningCard = fbCard && fbCardTs > serverCardTs
-        ? { ...(serverCardSettings || {}), ...fbCard }
-        : { ...(fbCard || {}), ...(serverCardSettings || {}) };
-      const mergedCard: MemberCardSettings = {
-        ...getStoredMemberCardSettings(cleanTenant),
-        ...winningCard,
-      };
-      saveMemberCardSettings(mergedCard, cleanTenant, false);
-      result.memberCardSettings = mergedCard;
-    }
-  } catch (err) {
-    console.warn('[Storage] syncTenantRecordsFromBackend warning:', err);
-  }
-
-  return result;
+    return result;
+  });
 };
 
 export const getStoredRole = (): string => {

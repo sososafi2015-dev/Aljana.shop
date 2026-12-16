@@ -50,8 +50,15 @@ import { SupportDonationsTable } from './SupportDonationsTable';
 import { PaymentMethodCountrySelector } from './PaymentMethodCountrySelector';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import {
+  optimizeImageToWebP,
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+  MAX_RAW_IMAGE_INPUT_BYTES,
+  isOversizedImageError,
+} from '../utils/webpImageOptimizer';
 import { getMasterAuthToken } from '../authSessionClient';
-import { getFirebaseIdTokenHeader } from '../firebase';
+import { auth, getFirebaseIdTokenHeader } from '../firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 import { FirebaseAdminSyncBanner } from './FirebaseAdminSyncBanner';
 import {
   fetchFirestorePayPalGatewayDoc,
@@ -109,13 +116,23 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   const [paypalConfig, setPaypalConfig] = useState<{
     clientId: string;
     businessEmail: string;
+    webhookId: string;
+    webhookConfigured: boolean;
+    recommendedWebhookUrl: string;
+    apiEndpoint: string;
     mode: 'sandbox' | 'live';
     activeMode: 'sandbox' | 'live';
     isConnected: boolean;
     sandboxPaypalTested: boolean;
     sandboxCardTested: boolean;
+    livePaypalTested: boolean;
+    liveCardTested: boolean;
+    liveVerified: boolean;
+    liveVerifiedAt?: string | null;
     lastTestedAt?: string;
     lastTestReport?: { step: string; title: string; passed: boolean; details: string; timestamp: string }[];
+    lastLiveTestReport?: { step: string; title: string; passed: boolean; details: string; timestamp: string }[];
+    recentWebhookEventsCount?: number;
     hasSecret: boolean;
     secretMasked?: string;
     hasSandboxPassword?: boolean;
@@ -127,6 +144,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     sandboxSummary?: {
       clientId: string;
       businessEmail: string;
+      webhookId?: string;
       hasSecret: boolean;
       secretMasked?: string;
       secretSource?: string;
@@ -136,6 +154,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     liveSummary?: {
       clientId: string;
       businessEmail: string;
+      webhookId?: string;
       hasSecret: boolean;
       secretMasked?: string;
       secretSource?: string;
@@ -145,11 +164,20 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   }>({
     clientId: '',
     businessEmail: '',
-    mode: 'sandbox',
-    activeMode: 'sandbox',
+    webhookId: '',
+    webhookConfigured: false,
+    recommendedWebhookUrl: '',
+    apiEndpoint: 'https://api-m.paypal.com',
+    mode: 'live',
+    activeMode: 'live',
     isConnected: false,
     sandboxPaypalTested: false,
     sandboxCardTested: false,
+    livePaypalTested: false,
+    liveCardTested: false,
+    liveVerified: false,
+    liveVerifiedAt: null,
+    recentWebhookEventsCount: 0,
     hasSecret: false,
     secretMasked: '',
     hasSandboxPassword: false,
@@ -163,6 +191,8 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   const [newSandboxPasswordInput, setNewSandboxPasswordInput] = useState('');
   const [isTestingPayPal, setIsTestingPayPal] = useState(false);
   const [isTestingSandboxFlows, setIsTestingSandboxFlows] = useState(false);
+  const [isTestingLiveReadiness, setIsTestingLiveReadiness] = useState(false);
+  const [isRegisteringWebhook, setIsRegisteringWebhook] = useState(false);
   const [isSavingPayPal, setIsSavingPayPal] = useState(false);
   const [showInteractiveSandboxPreview, setShowInteractiveSandboxPreview] = useState(false);
 
@@ -180,7 +210,18 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     };
   };
 
-  const loadPayPalConfig = async (preserveViewMode?: 'sandbox' | 'live') => {
+  const paypalViewModeRef = React.useRef<'sandbox' | 'live'>(paypalConfig.mode);
+  paypalViewModeRef.current = paypalConfig.mode;
+
+  const loadPayPalConfig = async (
+    preserveViewMode?: 'sandbox' | 'live'
+  ): Promise<{
+    ok: boolean;
+    isAdminView: boolean;
+    activeMode: 'sandbox' | 'live';
+    liveHasSecret: boolean;
+    sandboxHasSecret: boolean;
+  } | null> => {
     try {
       const headers = await buildMasterPayPalHeaders(false);
       const [res, firestoreGw] = await Promise.all([
@@ -191,75 +232,126 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
         fetchFirestorePayPalGatewayDoc(true).catch(() => null),
       ]);
       const data = await res.json().catch(() => ({}));
-      if (data.success) {
-        const serverActiveMode: 'sandbox' | 'live' = data.mode === 'live' ? 'live' : 'sandbox';
+      if (res.ok && data.success) {
+        const serverActiveMode: 'sandbox' | 'live' = data.mode === 'sandbox' ? 'sandbox' : 'live';
+        const isAdminView = data.isAdminView !== false && Boolean(data.liveSummary || data.sandboxSummary);
         const viewMode: 'sandbox' | 'live' = preserveViewMode || serverActiveMode;
         const summary = viewMode === 'live' ? data.liveSummary : data.sandboxSummary;
         const fsProfile = viewMode === 'live' ? firestoreGw?.live : firestoreGw?.sandbox;
-        const hasSecret =
-          viewMode === serverActiveMode
-            ? Boolean(data.hasSecret)
-            : Boolean(summary?.hasSecret);
-        const resolvedClientId =
-          (viewMode === serverActiveMode ? data.clientId : summary?.clientId) ||
-          fsProfile?.clientId ||
-          (viewMode === firestoreGw?.mode ? firestoreGw?.clientId : '') ||
-          '';
-        const resolvedBusinessEmail =
-          (viewMode === serverActiveMode ? data.businessEmail : summary?.businessEmail) ||
-          fsProfile?.businessEmail ||
-          (viewMode === firestoreGw?.mode ? firestoreGw?.businessEmail : '') ||
-          '';
-        setPaypalConfig((prev) => ({
-          ...prev,
-          clientId: resolvedClientId,
-          businessEmail: resolvedBusinessEmail,
-          mode: viewMode,
+
+        let computedHasSecret = false;
+        setPaypalConfig((prev) => {
+          const prevSummary = viewMode === 'live' ? prev.liveSummary : prev.sandboxSummary;
+          const hasSecret =
+            viewMode === serverActiveMode
+              ? Boolean(data.hasSecret)
+              : isAdminView
+              ? Boolean(summary?.hasSecret)
+              : Boolean(prevSummary?.hasSecret);
+          computedHasSecret = hasSecret;
+
+          const resolvedClientId =
+            (viewMode === serverActiveMode ? data.clientId : summary?.clientId) ||
+            fsProfile?.clientId ||
+            (viewMode === firestoreGw?.mode ? firestoreGw?.clientId : '') ||
+            (!isAdminView ? prevSummary?.clientId || '' : '');
+          const resolvedBusinessEmail =
+            (viewMode === serverActiveMode ? data.businessEmail : summary?.businessEmail) ||
+            fsProfile?.businessEmail ||
+            (viewMode === firestoreGw?.mode ? firestoreGw?.businessEmail : '') ||
+            (!isAdminView ? prevSummary?.businessEmail || '' : '');
+          const resolvedWebhookId =
+            (viewMode === serverActiveMode ? data.webhookId : summary?.webhookId) ||
+            fsProfile?.webhookId ||
+            (viewMode === firestoreGw?.mode ? firestoreGw?.webhookId : '') ||
+            (!isAdminView ? prevSummary?.webhookId || '' : '');
+
+          return {
+            ...prev,
+            clientId: resolvedClientId,
+            businessEmail: resolvedBusinessEmail,
+            webhookId: resolvedWebhookId,
+            webhookConfigured: Boolean(resolvedWebhookId),
+            recommendedWebhookUrl: data.recommendedWebhookUrl || prev.recommendedWebhookUrl || '',
+            apiEndpoint:
+              viewMode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com',
+            mode: viewMode,
+            activeMode: serverActiveMode,
+            isConnected:
+              viewMode === serverActiveMode
+                ? Boolean(data.isConnected && hasSecret)
+                : isAdminView
+                ? Boolean(summary?.isConnected && hasSecret)
+                : Boolean(prevSummary?.isConnected && hasSecret),
+            sandboxPaypalTested: Boolean(data.sandboxPaypalTested || firestoreGw?.sandboxPaypalTested || prev.sandboxPaypalTested),
+            sandboxCardTested: Boolean(data.sandboxCardTested || firestoreGw?.sandboxCardTested || prev.sandboxCardTested),
+            livePaypalTested: Boolean(data.livePaypalTested || firestoreGw?.livePaypalTested || prev.livePaypalTested),
+            liveCardTested: Boolean(data.liveCardTested || firestoreGw?.liveCardTested || prev.liveCardTested),
+            liveVerified: Boolean(data.liveVerified || (data.livePaypalTested && data.liveCardTested) || prev.liveVerified),
+            liveVerifiedAt: data.liveVerifiedAt || firestoreGw?.liveVerifiedAt || prev.liveVerifiedAt || null,
+            lastTestedAt: data.lastTestedAt || firestoreGw?.lastTestedAt || prev.lastTestedAt,
+            lastTestReport: Array.isArray(data.lastTestReport) ? data.lastTestReport : prev.lastTestReport,
+            lastLiveTestReport: Array.isArray(data.lastLiveTestReport)
+              ? data.lastLiveTestReport
+              : prev.lastLiveTestReport,
+            recentWebhookEventsCount: Number(data.recentWebhookEventsCount ?? prev.recentWebhookEventsCount ?? 0),
+            hasSecret,
+            secretMasked:
+              viewMode === serverActiveMode
+                ? data.secretMasked || prev.secretMasked || ''
+                : isAdminView
+                ? summary?.secretMasked || ''
+                : prevSummary?.secretMasked || '',
+            hasSandboxPassword: isAdminView ? Boolean(data.hasSandboxPassword) : prev.hasSandboxPassword,
+            sandboxPasswordMasked: isAdminView ? data.sandboxPasswordMasked || '' : prev.sandboxPasswordMasked,
+            secretSource:
+              viewMode === serverActiveMode
+                ? data.secretSource || prev.secretSource || 'none'
+                : isAdminView
+                ? summary?.secretSource || 'none'
+                : prevSummary?.secretSource || 'none',
+            persistentVaultActive: isAdminView ? Boolean(data.persistentVaultActive) : prev.persistentVaultActive,
+            detectedEnvVars: Array.isArray(data.detectedEnvVars) ? data.detectedEnvVars : prev.detectedEnvVars,
+            vaultDecryptionWarning: isAdminView ? Boolean(data.vaultDecryptionWarning) : prev.vaultDecryptionWarning,
+            sandboxSummary: data.sandboxSummary || prev.sandboxSummary,
+            liveSummary: data.liveSummary || prev.liveSummary,
+          };
+        });
+
+        const liveHasSecret = isAdminView
+          ? Boolean(data.liveSummary?.hasSecret)
+          : serverActiveMode === 'live'
+          ? Boolean(data.hasSecret)
+          : computedHasSecret;
+        const sandboxHasSecret = isAdminView
+          ? Boolean(data.sandboxSummary?.hasSecret)
+          : serverActiveMode === 'sandbox'
+          ? Boolean(data.hasSecret)
+          : computedHasSecret;
+
+        return {
+          ok: true,
+          isAdminView,
           activeMode: serverActiveMode,
-          isConnected:
-            viewMode === serverActiveMode
-              ? Boolean(data.isConnected && hasSecret)
-              : Boolean(summary?.isConnected && hasSecret),
-          sandboxPaypalTested: Boolean(data.sandboxPaypalTested || firestoreGw?.sandboxPaypalTested),
-          sandboxCardTested: Boolean(data.sandboxCardTested || firestoreGw?.sandboxCardTested),
-          lastTestedAt: data.lastTestedAt || firestoreGw?.lastTestedAt || prev.lastTestedAt,
-          lastTestReport: Array.isArray(data.lastTestReport) ? data.lastTestReport : prev.lastTestReport,
-          hasSecret,
-          secretMasked:
-            viewMode === serverActiveMode
-              ? data.secretMasked || ''
-              : summary?.secretMasked || '',
-          hasSandboxPassword: Boolean(data.hasSandboxPassword),
-          sandboxPasswordMasked: data.sandboxPasswordMasked || '',
-          secretSource:
-            viewMode === serverActiveMode
-              ? data.secretSource || 'none'
-              : summary?.secretSource || 'none',
-          persistentVaultActive: Boolean(data.persistentVaultActive),
-          detectedEnvVars: Array.isArray(data.detectedEnvVars) ? data.detectedEnvVars : [],
-          vaultDecryptionWarning: Boolean(data.vaultDecryptionWarning),
-          sandboxSummary: data.sandboxSummary || prev.sandboxSummary,
-          liveSummary: data.liveSummary || prev.liveSummary,
-        }));
+          liveHasSecret,
+          sandboxHasSecret,
+        };
       }
+      return null;
     } catch (err) {
       console.error('Failed to load PayPal config:', err);
+      return null;
     }
   };
 
   const handleSwitchPayPalModeView = (targetMode: 'sandbox' | 'live') => {
-    if (targetMode === 'live' && (!paypalConfig.sandboxPaypalTested || !paypalConfig.sandboxCardTested)) {
-      onShowToast(
-        'يمكنك إدخال واختبار مفاتيح Live الآن؛ لكن سيظل الوضع النشط للمستخدمين على Sandbox حتى اجتياز اختبارات Sandbox.',
-        'success'
-      );
-    }
     setNewApiSecretInput('');
     setPaypalConfig((prev) => {
       const summary = targetMode === 'live' ? prev.liveSummary : prev.sandboxSummary;
       const updatedCurrentSummary = {
         clientId: prev.clientId,
         businessEmail: prev.businessEmail,
+        webhookId: prev.webhookId,
         hasSecret: prev.hasSecret,
         secretMasked: prev.secretMasked,
         secretSource: prev.secretSource,
@@ -269,10 +361,14 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
       return {
         ...prev,
         mode: targetMode,
+        apiEndpoint:
+          targetMode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com',
         sandboxSummary: prev.mode === 'sandbox' ? updatedCurrentSummary : prev.sandboxSummary,
         liveSummary: prev.mode === 'live' ? updatedCurrentSummary : prev.liveSummary,
-        clientId: summary?.clientId ?? (targetMode === 'live' ? '' : prev.clientId),
-        businessEmail: summary?.businessEmail ?? (targetMode === 'live' ? '' : prev.businessEmail),
+        clientId: summary?.clientId ?? '',
+        businessEmail: summary?.businessEmail ?? '',
+        webhookId: summary?.webhookId ?? '',
+        webhookConfigured: Boolean(summary?.webhookId),
         hasSecret: Boolean(summary?.hasSecret),
         secretMasked: summary?.secretMasked || '',
         secretSource: summary?.secretSource || 'none',
@@ -302,11 +398,17 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   useEffect(() => {
     loadPayPalConfig();
     loadDonations();
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser) {
+        loadPayPalConfig(paypalViewModeRef.current);
+      }
+    });
     const handlePayPalUpdated = () => {
-      loadPayPalConfig();
+      loadPayPalConfig(paypalViewModeRef.current);
     };
     window.addEventListener('paypal-config-updated', handlePayPalUpdated);
     return () => {
+      unsubAuth();
       window.removeEventListener('paypal-config-updated', handlePayPalUpdated);
     };
   }, []);
@@ -413,15 +515,104 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     }
   };
 
-  const handleSavePayPalConfig = async () => {
-    if (!paypalConfig.clientId.trim()) {
-      onShowToast('يرجى إدخال مفتاح API (PayPal Client ID)', 'error');
-      return;
+  const handleRunLiveVerificationSuite = async () => {
+    setIsTestingLiveReadiness(true);
+    try {
+      const headers = await buildMasterPayPalHeaders(true);
+      const livePayload =
+        paypalConfig.mode === 'live'
+          ? {
+              clientId: paypalConfig.clientId.trim() || undefined,
+              clientSecret: newApiSecretInput.trim() || undefined,
+              businessEmail: paypalConfig.businessEmail.trim() || undefined,
+            }
+          : {};
+      const res = await fetch('/api/paypal/verify-live-readiness', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(livePayload),
+      });
+      const data = await res.json().catch(() => ({}));
+      setIsTestingLiveReadiness(false);
+      if (data.success) {
+        await writePayPalGatewayMetadataToFirestoreAndVerify(
+          {
+            mode: 'live',
+            clientId: paypalConfig.clientId.trim(),
+            businessEmail: paypalConfig.businessEmail.trim(),
+            webhookId: paypalConfig.webhookId.trim(),
+            isConnected: true,
+            livePaypalTested: true,
+            liveCardTested: true,
+            liveVerifiedAt: data.liveVerifiedAt || new Date().toISOString(),
+            lastTestedAt: data.liveVerifiedAt || new Date().toISOString(),
+          },
+          'الإدارة العامة للمنصة'
+        ).catch(() => ({ ok: false }));
+        await loadPayPalConfig('live');
+        window.dispatchEvent(new CustomEvent('paypal-config-updated'));
+        onShowToast(data.message || 'نجحت جميع فحوصات الدفع الحقيقي (LIVE) بنجاح!', 'success');
+      } else {
+        setPaypalConfig((prev) => ({
+          ...prev,
+          lastLiveTestReport: Array.isArray(data.report) ? data.report : prev.lastLiveTestReport,
+        }));
+        onShowToast(data.message || 'فشل أحد اختبارات جاهزية الوضع الحقيقي (LIVE)', 'error');
+      }
+    } catch {
+      setIsTestingLiveReadiness(false);
+      onShowToast('تعذر الاتصال بالخادم لتشغيل فحص جاهزية LIVE', 'error');
     }
+  };
 
-    const canActivateLive = paypalConfig.sandboxPaypalTested && paypalConfig.sandboxCardTested;
-    const requestedActiveMode: 'sandbox' | 'live' =
-      paypalConfig.mode === 'live' && !canActivateLive ? paypalConfig.activeMode : paypalConfig.mode;
+  const handleRegisterPayPalWebhook = async () => {
+    setIsRegisteringWebhook(true);
+    try {
+      const headers = await buildMasterPayPalHeaders(true);
+      const res = await fetch('/api/paypal/register-webhook', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mode: paypalConfig.mode,
+          webhookUrl: paypalConfig.recommendedWebhookUrl || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      setIsRegisteringWebhook(false);
+      if (res.ok && data.success && data.webhookId) {
+        await writePayPalGatewayMetadataToFirestoreAndVerify(
+          {
+            mode: paypalConfig.activeMode,
+            clientId: paypalConfig.clientId.trim(),
+            businessEmail: paypalConfig.businessEmail.trim(),
+            webhookId: data.webhookId,
+            isConnected: paypalConfig.isConnected,
+            livePaypalTested: paypalConfig.livePaypalTested,
+            liveCardTested: paypalConfig.liveCardTested,
+            liveVerifiedAt: paypalConfig.liveVerifiedAt,
+          },
+          'الإدارة العامة للمنصة'
+        ).catch(() => ({ ok: false }));
+        await loadPayPalConfig(paypalConfig.mode);
+        window.dispatchEvent(new CustomEvent('paypal-config-updated'));
+        onShowToast(data.message || 'تم تسجيل وربط PayPal Webhook بنجاح.', 'success');
+      } else {
+        onShowToast(data.message || 'تعذر تسجيل Webhook تلقائياً — يمكنك إدخال Webhook ID يدوياً وحفظه.', 'error');
+      }
+    } catch {
+      setIsRegisteringWebhook(false);
+      onShowToast('تعذر الاتصال بالخادم لتسجيل PayPal Webhook.', 'error');
+    }
+  };
+
+  const persistPayPalConfigToServer = async (silentOnSuccess = false): Promise<{ ok: boolean; message?: string }> => {
+    const targetMode: 'sandbox' | 'live' = paypalConfig.mode;
+    const submittedSecret = newApiSecretInput.trim();
+    if (!paypalConfig.clientId.trim()) {
+      const msg = 'يرجى إدخال مفتاح API (PayPal Client ID)';
+      onShowToast(msg, 'error');
+      return { ok: false, message: msg };
+    }
 
     setIsSavingPayPal(true);
     try {
@@ -430,57 +621,109 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
         method: 'POST',
         headers,
         body: JSON.stringify({
-          clientId: paypalConfig.clientId,
-          clientSecret: newApiSecretInput.trim() || undefined,
-          businessEmail: paypalConfig.businessEmail,
+          clientId: paypalConfig.clientId.trim(),
+          clientSecret: submittedSecret || undefined,
+          businessEmail: paypalConfig.businessEmail.trim(),
+          webhookId: paypalConfig.webhookId.trim(),
           sandboxAccountPassword: newSandboxPasswordInput.trim() || undefined,
-          mode: requestedActiveMode,
-          profileMode: paypalConfig.mode,
+          mode: targetMode,
+          profileMode: targetMode,
         }),
       });
       const data = await res.json().catch(() => ({}));
-      setIsSavingPayPal(false);
-      if (data.success) {
-        setNewApiSecretInput('');
-        setNewSandboxPasswordInput('');
-        const fsSync = await writePayPalGatewayMetadataToFirestoreAndVerify(
-          {
-            mode: data.mode === 'live' ? 'live' : 'sandbox',
-            clientId: data.clientId || paypalConfig.clientId.trim(),
-            businessEmail: data.businessEmail ?? paypalConfig.businessEmail.trim(),
-            isConnected: Boolean(data.isConnected),
-            sandboxPaypalTested: Boolean(data.sandboxPaypalTested),
-            sandboxCardTested: Boolean(data.sandboxCardTested),
-            lastTestedAt: new Date().toISOString(),
-          },
-          'الإدارة العامة للمنصة'
-        ).catch(() => ({ ok: false }));
-        await loadPayPalConfig(paypalConfig.mode);
-        await syncPlatformSupportSettingsFromBackend(true).catch(() => {});
-        setSettings((prev) => ({
-          ...prev,
-          paypal: {
-            ...prev.paypal,
-            clientId: data.clientId || paypalConfig.clientId,
-            email: data.businessEmail ?? paypalConfig.businessEmail,
-            mode: data.mode || requestedActiveMode,
-            isConnected: Boolean(data.isConnected),
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('paypal-config-updated'));
+      if (!res.ok || !data.success || data.storageVerified === false) {
+        const errMsg =
+          data.message ||
+          (res.status === 401 || res.status === 403
+            ? 'هذه العملية محصورة بمدير المنصة الرئيسي (Super Admin) فقط. يرجى إعادة تسجيل الدخول.'
+            : 'فشل حفظ إعدادات PayPal بشكل دائم في الخادم.');
+        onShowToast(errMsg, 'error');
+        return { ok: false, message: errMsg };
+      }
+
+      const resolvedSavedMode: 'sandbox' | 'live' = data.mode === 'sandbox' ? 'sandbox' : 'live';
+      const readback = await loadPayPalConfig(targetMode);
+      const targetConfirmedHasSecret =
+        targetMode === 'live'
+          ? Boolean(data.liveSummary?.hasSecret ?? readback?.liveHasSecret)
+          : Boolean(data.sandboxSummary?.hasSecret ?? readback?.sandboxHasSecret);
+
+      if (submittedSecret && !targetConfirmedHasSecret) {
+        const errMsg =
+          'تعذر تأكيد استرجاع المفتاح السري من خزنة الخادم بعد الحفظ. لم يتم اعتماد الحفظ — يرجى المحاولة مجدداً.';
+        onShowToast(errMsg, 'error');
+        return { ok: false, message: errMsg };
+      }
+
+      setNewApiSecretInput('');
+      setNewSandboxPasswordInput('');
+      const fsSync = await writePayPalGatewayMetadataToFirestoreAndVerify(
+        {
+          mode: resolvedSavedMode,
+          clientId: data.clientId || paypalConfig.clientId.trim(),
+          businessEmail: data.businessEmail ?? paypalConfig.businessEmail.trim(),
+          webhookId: data.webhookId ?? paypalConfig.webhookId.trim(),
+          isConnected: Boolean(data.isConnected),
+          sandboxPaypalTested: Boolean(data.sandboxPaypalTested),
+          sandboxCardTested: Boolean(data.sandboxCardTested),
+          livePaypalTested: Boolean(data.livePaypalTested),
+          liveCardTested: Boolean(data.liveCardTested),
+          liveVerifiedAt: data.liveVerifiedAt || paypalConfig.liveVerifiedAt || null,
+          lastTestedAt: new Date().toISOString(),
+          sandbox: data.sandboxSummary
+            ? {
+                clientId: data.sandboxSummary.clientId || '',
+                businessEmail: data.sandboxSummary.businessEmail || '',
+                webhookId: data.sandboxSummary.webhookId || '',
+                isConnected: Boolean(data.sandboxSummary.isConnected),
+                lastTestedAt: data.sandboxSummary.lastTestedAt || null,
+              }
+            : undefined,
+          live: data.liveSummary
+            ? {
+                clientId: data.liveSummary.clientId || '',
+                businessEmail: data.liveSummary.businessEmail || '',
+                webhookId: data.liveSummary.webhookId || '',
+                isConnected: Boolean(data.liveSummary.isConnected),
+                lastTestedAt: data.liveSummary.lastTestedAt || null,
+              }
+            : undefined,
+        },
+        'الإدارة العامة للمنصة'
+      ).catch(() => ({ ok: false }));
+
+      await syncPlatformSupportSettingsFromBackend(true).catch(() => {});
+      setSettings((prev) => ({
+        ...prev,
+        paypal: {
+          ...prev.paypal,
+          clientId: data.clientId || prev.paypal.clientId,
+          email: data.businessEmail ?? prev.paypal.email,
+          mode: resolvedSavedMode,
+          isConnected: Boolean(data.isConnected),
+        },
+      }));
+      window.dispatchEvent(new CustomEvent('paypal-config-updated'));
+      if (!silentOnSuccess) {
         const syncedToFirebase = Boolean(data.firebaseSynced || fsSync.ok);
         onShowToast(
-          (data.message || 'تم حفظ بيانات اعتماد PayPal بنجاح وتفعيل البوابة في الخادم') +
+          (data.message || 'تم حفظ وتأكيد بيانات اعتماد PayPal بشكل دائم وآمن في خزنة الخادم') +
             (syncedToFirebase ? ' (تمت المزامنة والتحقق الدائم مع Firebase)' : ''),
           data.oauthVerified === false ? 'error' : 'success'
         );
-      } else {
-        onShowToast(data.message || 'فشل حفظ إعدادات PayPal', 'error');
       }
+      return { ok: true, message: data.message };
     } catch {
+      const msg = 'حدث خطأ أثناء حفظ إعدادات PayPal';
+      onShowToast(msg, 'error');
+      return { ok: false, message: msg };
+    } finally {
       setIsSavingPayPal(false);
-      onShowToast('حدث خطأ أثناء حفظ إعدادات PayPal', 'error');
     }
+  };
+
+  const handleSavePayPalConfig = async () => {
+    await persistPayPalConfigToServer(false);
   };
 
   useEffect(() => {
@@ -518,8 +761,8 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      setQrUploadError('حجم ملف الصورة كبير جداً. الحد الأقصى المسموح به هو 10 ميغابايت.');
+    if (file.size > MAX_RAW_IMAGE_INPUT_BYTES) {
+      setQrUploadError(OVERSIZED_IMAGE_ERROR_MESSAGE);
       e.target.value = '';
       return;
     }
@@ -535,39 +778,46 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     setQrUploadError(null);
 
     try {
-      // 1. Upload to permanent server disk storage
-      const permanentUrl = await ensurePermanentImageUrl(file);
+      const optimized = await optimizeImageToWebP(file, {
+        category: 'qr',
+        fileName: file.name || 'qr-code.webp',
+        includeDataUrl: true,
+      });
+
+      let finalUrl = '';
+      try {
+        finalUrl = await ensurePermanentImageUrl(optimized.file, {
+          category: 'qr',
+          fileName: optimized.fileName,
+          contentType: 'image/webp',
+        });
+      } catch (uploadErr) {
+        if (isOversizedImageError(uploadErr)) {
+          throw uploadErr;
+        }
+        finalUrl = optimized.dataUrl || '';
+      }
+
+      if (!finalUrl) {
+        throw new Error('تعذر معالجة صورة رمز QR. يرجى المحاولة بصورة أخرى.');
+      }
+
       setSettings(prev => ({
         ...prev,
         cashPlus: {
           ...prev.cashPlus,
-          qrCodeUrl: permanentUrl,
-          qrCodeFileName: file.name,
+          qrCodeUrl: finalUrl,
+          qrCodeFileName: optimized.fileName,
         }
       }));
       markChanged();
-      onShowToast('تم رفع صورة رمز QR Code بنجاح. انقر على «حفظ التعديلات» لحفظها بشكل دائم.', 'success');
-    } catch (err) {
-      console.warn('[PlatformSupportAdminSettings] Permanent image upload failed, falling back to FileReader:', err);
-      try {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = reader.result as string;
-          setSettings(prev => ({
-            ...prev,
-            cashPlus: {
-              ...prev.cashPlus,
-              qrCodeUrl: dataUrl,
-              qrCodeFileName: file.name,
-            }
-          }));
-          markChanged();
-          onShowToast('تم تجهيز صورة رمز QR بنجاح.', 'success');
-        };
-        reader.readAsDataURL(file);
-      } catch (readErr) {
-        setQrUploadError('تعذر معالجة صورة رمز QR. يرجى المحاولة بصورة أخرى.');
-      }
+      onShowToast('تم رفع صورة رمز QR Code بصيغة WebP بنجاح. انقر على «حفظ التعديلات» لحفظها بشكل دائم.', 'success');
+    } catch (err: any) {
+      setQrUploadError(
+        isOversizedImageError(err)
+          ? OVERSIZED_IMAGE_ERROR_MESSAGE
+          : err?.message || 'تعذر معالجة صورة رمز QR. يرجى المحاولة بصورة أخرى.'
+      );
     } finally {
       setIsUploadingQr(false);
       e.target.value = '';
@@ -914,7 +1164,39 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     setSaveErrorMessage(null);
     setSaveSuccessMessage(null);
     try {
-      const res = await savePlatformSupportSettingsPermanent(settings, 'الإدارة العامة للمنصة');
+      // If admin entered a new PayPal Client Secret (LIVE or Sandbox) and clicked the top Save button,
+      // persist and verify it on the server vault FIRST — never silently drop it while showing a success banner!
+      const hadPendingPayPalSecret = Boolean(newApiSecretInput.trim() || newSandboxPasswordInput.trim());
+      if (hadPendingPayPalSecret) {
+        const ppRes = await persistPayPalConfigToServer(true);
+        if (!ppRes.ok) {
+          setSaveErrorMessage(ppRes.message || 'فشل حفظ المفتاح السري لـ PayPal في الخادم.');
+          return;
+        }
+      }
+
+      const activeMode = paypalConfig.activeMode || 'live';
+      const activeSummary = activeMode === 'live' ? paypalConfig.liveSummary : paypalConfig.sandboxSummary;
+      const effectivePayPalClientId =
+        (activeMode === paypalConfig.mode ? paypalConfig.clientId : activeSummary?.clientId) ||
+        settings.paypal.clientId ||
+        '';
+      const effectivePayPalConnected =
+        activeMode === paypalConfig.mode
+          ? Boolean(paypalConfig.isConnected && paypalConfig.hasSecret)
+          : Boolean(activeSummary?.isConnected && activeSummary?.hasSecret);
+
+      const settingsToSave: PlatformSupportSettings = {
+        ...settings,
+        paypal: {
+          ...settings.paypal,
+          clientId: effectivePayPalClientId.trim(),
+          mode: activeMode,
+          isConnected: effectivePayPalConnected,
+        },
+      };
+
+      const res = await savePlatformSupportSettingsPermanent(settingsToSave, 'الإدارة العامة للمنصة');
       if (!res.ok) {
         setRequiresFirebaseAuthPrompt(Boolean(res.requiresFirebaseAuth));
         const errMsg = res.error || 'تعذر تأكيد حفظ الإعدادات في قاعدة بيانات Firebase Firestore.';
@@ -927,8 +1209,11 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
       setRequiresFirebaseAuthPrompt(false);
       setSaveErrorMessage(null);
       setSettings(res.settings);
-      setSaveSuccessMessage('تم حفظ وتأكيد كافة إعدادات الحساب البنكي وCash Plus وطرق الدعم بشكل دائم في Firebase Firestore!');
-      onShowToast('تم حفظ وتأكيد كافة إعدادات طرق الدفع بشكل دائم في Firebase Firestore!', 'success');
+      const okMsg = hadPendingPayPalSecret
+        ? 'تم حفظ وتأكيد مفاتيح PayPal السرية بالخادم وكافة إعدادات طرق الدعم بشكل دائم!'
+        : 'تم حفظ وتأكيد كافة إعدادات الحساب البنكي وCash Plus وطرق الدعم بشكل دائم في Firebase Firestore!';
+      setSaveSuccessMessage(okMsg);
+      onShowToast(okMsg, 'success');
       setTimeout(() => {
         setSaveSuccessMessage(null);
       }, 5000);
@@ -1931,36 +2216,58 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
 
           {settings.paypal.enabled && (
             <div className="space-y-4 pt-3 border-t border-slate-200 text-xs">
-              {/* Connection Status Indicator Bar */}
+              {/* Connection & Active Payment Mode Indicator Bar (LIVE vs TEST/SANDBOX) */}
               <div
+                data-testid="support-paypal-mode-status-bar"
                 className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                  paypalConfig.isConnected
-                    ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950'
-                    : 'bg-amber-50/80 border-amber-300 text-amber-950'
+                  paypalConfig.activeMode === 'live' && paypalConfig.isConnected
+                    ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
+                    : paypalConfig.activeMode === 'sandbox'
+                    ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+                    : 'bg-rose-50/90 border-rose-300 text-rose-950'
                 }`}
               >
                 <div className="flex items-center gap-2.5">
-                  <span className="relative flex h-3 w-3">
-                    {paypalConfig.isConnected && (
+                  <span className="relative flex h-3 w-3 shrink-0">
+                    {paypalConfig.isConnected && paypalConfig.activeMode === 'live' && (
                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                     )}
                     <span
                       className={`relative inline-flex rounded-full h-3 w-3 ${
-                        paypalConfig.isConnected ? 'bg-emerald-600' : 'bg-amber-500'
+                        paypalConfig.isConnected && paypalConfig.activeMode === 'live'
+                          ? 'bg-emerald-600'
+                          : paypalConfig.activeMode === 'sandbox'
+                          ? 'bg-amber-500'
+                          : 'bg-rose-500'
                       }`}
                     ></span>
                   </span>
                   <div>
                     <span className="font-black text-xs block">
-                      حالة الاتصال بـ PayPal:{' '}
-                      <strong className={paypalConfig.isConnected ? 'text-emerald-700' : 'text-amber-700'}>
-                        {paypalConfig.isConnected ? 'متصل ومفعّل بنجاح' : 'غير متصل'}
-                      </strong>
+                      وضع الدفع النشط في المنصة:{' '}
+                      <strong
+                        className={
+                          paypalConfig.activeMode === 'live' ? 'text-emerald-700' : 'text-amber-800'
+                        }
+                      >
+                        {paypalConfig.activeMode === 'live'
+                          ? 'LIVE — الدفع الحقيقي المباشر'
+                          : 'TEST / SANDBOX — الوضع التجريبي'}
+                      </strong>{' '}
+                      ({paypalConfig.isConnected ? 'متصل ومفعّل بنجاح' : 'غير متصل'})
                     </span>
-                    <span className="text-[10px] text-slate-600">
-                      {paypalConfig.lastTestedAt
-                        ? `آخر اختبار وتحقق: ${new Date(paypalConfig.lastTestedAt).toLocaleString('ar-MA')}`
-                        : 'جاهز لإجراء اختبار الاتصال والتحقق'}
+                    <span className="text-[10px] text-slate-600 block">
+                      بوابة الخادم المعتمدة:{' '}
+                      <span className="font-mono font-bold">
+                        {paypalConfig.activeMode === 'live'
+                          ? 'https://api-m.paypal.com'
+                          : 'https://api-m.sandbox.paypal.com'}
+                      </span>
+                      {paypalConfig.liveVerifiedAt || paypalConfig.lastTestedAt
+                        ? ` • آخر تحقق: ${new Date(
+                            paypalConfig.liveVerifiedAt || paypalConfig.lastTestedAt || ''
+                          ).toLocaleString('ar-MA')}`
+                        : ''}
                     </span>
                   </div>
                 </div>
@@ -1968,23 +2275,25 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border ${
-                      paypalConfig.sandboxPaypalTested && paypalConfig.sandboxCardTested
+                      paypalConfig.liveVerified || (paypalConfig.activeMode === 'live' && paypalConfig.isConnected)
                         ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                         : 'bg-slate-100 text-slate-700 border-slate-300'
                     }`}
                   >
-                    {paypalConfig.sandboxPaypalTested && paypalConfig.sandboxCardTested
-                      ? '✓ تم اختبار PayPal والبطاقات المدعومة'
-                      : 'بانتظار اختبار Sandbox'}
+                    {paypalConfig.liveVerified
+                      ? '✓ تم التحقق من LIVE (PayPal + البطاقات)'
+                      : paypalConfig.activeMode === 'live' && paypalConfig.isConnected
+                      ? '✓ مفاتيح LIVE متصلة (OAuth 2.0)'
+                      : 'بانتظار فحص LIVE'}
                   </span>
                   <span
                     className={`px-2.5 py-1 rounded-xl text-[10px] font-bold font-mono border ${
-                      paypalConfig.mode === 'live'
-                        ? 'bg-purple-100 text-purple-800 border-purple-200'
-                        : 'bg-amber-100 text-amber-800 border-amber-200'
+                      paypalConfig.activeMode === 'live'
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-amber-200 text-amber-950 border-amber-300'
                     }`}
                   >
-                    {paypalConfig.mode === 'live' ? 'الوضع المباشر (Live)' : 'بيانات اعتماد Sandbox'}
+                    {paypalConfig.activeMode === 'live' ? 'LIVE' : 'TEST / SANDBOX'}
                   </span>
                 </div>
               </div>
@@ -1995,27 +2304,72 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                   <div className="flex items-center gap-2">
                     <Key className="w-4 h-4 text-orange-600" />
                     <span className="font-bold text-slate-800">
-                      معلوماتي — إدارة بيانات اعتماد API ({paypalConfig.mode === 'live' ? 'بيانات اعتماد Live' : 'بيانات اعتماد Sandbox'})
+                      إدارة بيانات اعتماد PayPal REST API ({paypalConfig.mode === 'live' ? 'LIVE — الدفع الحقيقي' : 'TEST / SANDBOX — تجريبي'})
                     </span>
                   </div>
                   <span className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md font-bold flex items-center gap-1">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>مفاتيح المرور مشفرة ومحمية في الخادم</span>
+                    <span>مفاتيح المرور مشفرة ومحمية على الخادم فقط</span>
                   </span>
                 </div>
 
-                {/* 1. مفاتيح REST API (مفتاح API + كلمة المرور) */}
+                {/* Mode Selector: LIVE (Default) vs TEST / SANDBOX */}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <label className="block text-slate-800 font-bold mb-0.5">
+                      وضع التشغيل وبيئة المعاملات (PAYPAL_MODE):
+                    </label>
+                    <span className="text-[11px] text-slate-600">
+                      {paypalConfig.mode === 'live'
+                        ? 'الوضع الافتراضي والرئيسي هو LIVE لمعالجة المدفوعات الحقيقية عبر PayPal والبطاقات البنكية في جميع أقسام المنصة.'
+                        : 'وضع TEST / SANDBOX مخصص للاختبارات التقنية فقط ولا يعالج مدفوعات حقيقية.'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 p-1 bg-white rounded-xl border border-slate-200 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="paypal-mode-live-btn"
+                      onClick={() => handleSwitchPayPalModeView('live')}
+                      className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
+                        paypalConfig.mode === 'live'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      LIVE (الدفع الحقيقي — الافتراضي)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="paypal-mode-sandbox-btn"
+                      onClick={() => handleSwitchPayPalModeView('sandbox')}
+                      className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
+                        paypalConfig.mode === 'sandbox'
+                          ? 'bg-amber-500 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      TEST / SANDBOX (تجريبي)
+                    </button>
+                  </div>
+                </div>
+
+                {/* 1. مفاتيح REST API (Client ID + Client Secret) */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  {/* مفتاح API (PayPal Client ID) */}
+                  {/* PayPal Client ID */}
                   <div>
                     <label className="block text-slate-700 font-bold mb-1">
-                      مفتاح API (PayPal Client ID): *
+                      مفتاح API ({paypalConfig.mode === 'live' ? 'PayPal LIVE Client ID' : 'PayPal Sandbox Client ID'}): *
                     </label>
                     <input
                       type="text"
                       dir="ltr"
                       data-testid="paypal-client-id-input"
-                      placeholder="AaJbsftKG9QmDMZmcWCiJEGXISIeDhuWL7z7qSYDHT48-QcsJ6QhY_gMEWuvOuvFnhFRHZ4HwiOpjtZT"
+                      placeholder={
+                        paypalConfig.mode === 'live'
+                          ? 'أدخل PayPal LIVE Client ID من لوحة PayPal Developer'
+                          : 'أدخل PayPal Sandbox Client ID'
+                      }
                       value={paypalConfig.clientId}
                       onChange={(e) => {
                         const val = e.target.value.trim();
@@ -2025,23 +2379,25 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                           paypal: { ...prev.paypal, clientId: val },
                         }));
                       }}
-                      className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-orange-500 bg-white"
+                      className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-emerald-500 bg-white"
                       required
                     />
                     <span className="text-[10px] text-slate-500 mt-1 block">
-                      مفتاح API المعتمد لربط بوابة الدفع عبر PayPal والبطاقات البنكية.
+                      {paypalConfig.mode === 'live'
+                        ? 'مفتاح الإنتاج الحقيقي (LIVE) المعتمد للدفع عبر PayPal والبطاقات البنكية (Visa / Mastercard).'
+                        : 'مفتاح الاختبار التجريبي (Sandbox) فقط.'}
                     </span>
                   </div>
 
-                  {/* كلمة المرور (PayPal API Secret Key - Write-Only) */}
+                  {/* PayPal Client Secret (Write-Only) */}
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="block text-slate-700 font-bold">
-                        كلمة المرور (API Secret Key):
+                        المفتاح السري ({paypalConfig.mode === 'live' ? 'LIVE Client Secret' : 'Sandbox Client Secret'}):
                       </label>
                       {paypalConfig.hasSecret && (
                         <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                          ✓ مفعّلة بالخادم ({paypalConfig.secretMasked || '••••••••••••KuE5y'})
+                          ✓ مفعّل بالخادم ({paypalConfig.secretMasked || '••••••••'})
                         </span>
                       )}
                     </div>
@@ -2051,41 +2407,55 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                       data-testid="paypal-client-secret-input"
                       placeholder={
                         paypalConfig.hasSecret
-                          ? `${paypalConfig.secretMasked || '••••••••••••KuE5y'} (محفوظة في الخادم — اكتب هنا لتحديثها)`
-                          : 'أدخل كلمة مرور API (Client Secret)'
+                          ? `${paypalConfig.secretMasked || '••••••••'} (محفوظ ومشفّر بالخادم — اكتب هنا لتحديثه)`
+                          : 'أدخل PAYPAL_CLIENT_SECRET'
                       }
                       value={newApiSecretInput}
                       onChange={(e) => setNewApiSecretInput(e.target.value)}
-                      className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-orange-500 bg-white"
+                      className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-emerald-500 bg-white"
                     />
                     <span className="text-[10px] text-slate-500 mt-1 block">
-                      تُحفظ كلمة مرور API في الخادم الآمن فقط ولا تُكشف في الواجهة الأمامية أو السجلات.
+                      يُحفظ المفتاح السري في الخادم الآمن فقط ولا يُخزن في الواجهة الأمامية أو GitHub إطلاقاً.
                     </span>
                   </div>
                 </div>
 
-                {/* 2. بيانات اعتماد Sandbox (اسم المستخدم + كلمة المرور) */}
+                {/* 2. حساب التاجر + إعدادات Webhook الموثّقة */}
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
                     <span className="font-black text-xs text-slate-800">
-                      بيانات اعتماد Sandbox (حساب الأعمال المربوط)
+                      {paypalConfig.mode === 'live'
+                        ? 'حساب الأعمال الحقيقي (LIVE Merchant) وإشعارات Webhook الفورية'
+                        : 'بيانات حساب الأعمال التجريبي (Sandbox Business Account)'}
                     </span>
-                    <span className="text-[10px] font-bold text-sky-800 bg-sky-100 px-2.5 py-0.5 rounded-full border border-sky-200">
-                      حساب تاجر معتمد
+                    <span
+                      className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                        paypalConfig.mode === 'live'
+                          ? 'text-emerald-800 bg-emerald-100 border-emerald-200'
+                          : 'text-amber-800 bg-amber-100 border-amber-200'
+                      }`}
+                    >
+                      {paypalConfig.mode === 'live' ? 'حساب تاجر LIVE' : 'حساب اختبار Sandbox'}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {/* اسم المستخدم */}
+                    {/* Merchant Email */}
                     <div>
                       <label className="block text-slate-700 font-bold mb-1">
-                        اسم المستخدم (Sandbox Business Account): *
+                        {paypalConfig.mode === 'live'
+                          ? 'البريد الإلكتروني لحساب PayPal التجاري (LIVE):'
+                          : 'اسم المستخدم (Sandbox Business Account):'}
                       </label>
                       <input
                         type="email"
                         dir="ltr"
                         data-testid="paypal-business-email-input"
-                        placeholder="sb-onuud40741552@business.example.com"
+                        placeholder={
+                          paypalConfig.mode === 'live'
+                            ? 'payments@syomax.com'
+                            : 'sb-...@business.example.com'
+                        }
                         value={paypalConfig.businessEmail}
                         onChange={(e) => {
                           const val = e.target.value.trim();
@@ -2096,43 +2466,86 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                           }));
                           markChanged();
                         }}
-                        className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-orange-500 bg-white"
-                        required
+                        className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-emerald-500 bg-white"
                       />
-                      <span className="text-[10px] text-slate-500 mt-1 block">
-                        اسم المستخدم لحساب الأعمال المستلم للمدفوعات: sb-onuud40741552@business.example.com
-                      </span>
                     </div>
 
-                    {/* كلمة المرور لحساب Sandbox */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="block text-slate-700 font-bold">
-                          كلمة المرور (Sandbox Password):
-                        </label>
-                        {paypalConfig.hasSandboxPassword && (
-                          <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                            ✓ محفوظة بالخادم ({paypalConfig.sandboxPasswordMasked || '••••••••'})
+                    {/* Webhook ID OR Sandbox Password */}
+                    {paypalConfig.mode === 'live' ? (
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-slate-700 font-bold">
+                            معرّف التحقق التلقائي (PayPal LIVE Webhook ID):
+                          </label>
+                          {paypalConfig.webhookConfigured && (
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                              ✓ Webhook موثّق
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            dir="ltr"
+                            data-testid="paypal-webhook-id-input"
+                            placeholder="أدخل Webhook ID أو اضغط «تسجيل تلقائي»"
+                            value={paypalConfig.webhookId}
+                            onChange={(e) =>
+                              setPaypalConfig((prev) => ({
+                                ...prev,
+                                webhookId: e.target.value.trim(),
+                                webhookConfigured: Boolean(e.target.value.trim()),
+                              }))
+                            }
+                            className="flex-1 p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-emerald-500 bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleRegisterPayPalWebhook}
+                            disabled={isRegisteringWebhook}
+                            className="px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] shrink-0 cursor-pointer disabled:opacity-60 flex items-center gap-1"
+                          >
+                            {isRegisteringWebhook ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            )}
+                            <span>تسجيل Webhook</span>
+                          </button>
+                        </div>
+                        {paypalConfig.recommendedWebhookUrl && (
+                          <span className="text-[10px] text-slate-500 mt-1 block font-mono truncate" dir="ltr">
+                            Endpoint: {paypalConfig.recommendedWebhookUrl}
                           </span>
                         )}
                       </div>
-                      <input
-                        type="password"
-                        dir="ltr"
-                        data-testid="paypal-sandbox-password-input"
-                        placeholder={
-                          paypalConfig.hasSandboxPassword
-                            ? `${paypalConfig.sandboxPasswordMasked || '••••••••'} (محفوظة في الخادم — اكتب هنا لتحديثها)`
-                            : 'أدخل كلمة مرور حساب Sandbox'
-                        }
-                        value={newSandboxPasswordInput}
-                        onChange={(e) => setNewSandboxPasswordInput(e.target.value)}
-                        className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-orange-500 bg-white"
-                      />
-                      <span className="text-[10px] text-slate-500 mt-1 block">
-                        كلمة مرور حساب Sandbox محفوظة ومحمية في الخادم لأغراض الربط والتحقق.
-                      </span>
-                    </div>
+                    ) : (
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-slate-700 font-bold">
+                            كلمة المرور (Sandbox Password):
+                          </label>
+                          {paypalConfig.hasSandboxPassword && (
+                            <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                              ✓ محفوظة بالخادم ({paypalConfig.sandboxPasswordMasked || '••••••••'})
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          type="password"
+                          dir="ltr"
+                          data-testid="paypal-sandbox-password-input"
+                          placeholder={
+                            paypalConfig.hasSandboxPassword
+                              ? `${paypalConfig.sandboxPasswordMasked || '••••••••'} (محفوظة بالخادم)`
+                              : 'أدخل كلمة مرور حساب Sandbox'
+                          }
+                          value={newSandboxPasswordInput}
+                          onChange={(e) => setNewSandboxPasswordInput(e.target.value)}
+                          className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-amber-500 bg-white"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -2164,7 +2577,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                                 ? 'من ملف .env الآمن على الخادم'
                                 : 'من خزنة الخادم المشفرة AES-256'
                             })`
-                          : 'تنبيه: كلمة المرور السرية (PAYPAL_CLIENT_SECRET) غير مضافة على الخادم حالياً'}
+                          : 'تنبيه: المفتاح السري (PAYPAL_CLIENT_SECRET) غير مضاف على الخادم حالياً'}
                       </span>
                       <p
                         className={`text-[11px] leading-relaxed ${
@@ -2172,25 +2585,18 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                         }`}
                       >
                         {paypalConfig.hasSecret
-                          ? `تتم معالجة وإنشاء الطلبات وتأكيدها عبر خادم المنصة الخلفي (Backend) باستخدام مفتاح API وكلمة المرور السرية المحفوظة بأمان دون كشفها في الواجهة الأمامية.${
+                          ? `تتم جميع عمليات إنشاء الطلبات وتأكيد الدفع عبر خادم المنصة الخلفي (Backend) بربط مباشر مع ${
+                              paypalConfig.mode === 'live' ? 'api-m.paypal.com (LIVE)' : 'api-m.sandbox.paypal.com (SANDBOX)'
+                            }.${
                               paypalConfig.persistentVaultActive
-                                ? ' الإعدادات محفوظة في خزنة دائمة لا تختفي بعد التحديث أو إعادة النشر على Hostinger.'
+                                ? ' الإعدادات محفوظة بشكل دائم ولا تُفقد عند تحديث التطبيق أو إعادة نشره.'
                                 : ''
                             }`
-                          : 'أدخل API Secret Key أعلاه ثم اضغط «حفظ إعدادات PayPal»، أو أضف PAYPAL_CLIENT_SECRET في متغيرات البيئة الآمنة لتفعيل الدفع عبر PayPal والبطاقات البنكية في جميع الأقسام.'}
+                          : 'أدخل PAYPAL_CLIENT_SECRET أعلاه ثم اضغط «حفظ وتفعيل» لتشغيل الدفع عبر PayPal والبطاقات البنكية في جميع أقسام المنصة.'}
                       </p>
                       {paypalConfig.vaultDecryptionWarning && (
                         <p className="text-[10px] font-bold text-amber-300 mt-1">
-                          تنبيه: تعذر فك تشفير مفتاح سري قديم بعد تغيير مفاتيح الخادم — يرجى إعادة إدخال PAYPAL_CLIENT_SECRET وحفظه لتحديث الخزنة المشفرة.
-                        </p>
-                      )}
-                      {paypalConfig.detectedEnvVars && paypalConfig.detectedEnvVars.length > 0 && (
-                        <p
-                          className={`text-[10px] font-mono mt-1 ${
-                            paypalConfig.hasSecret ? 'text-emerald-300/90' : 'text-rose-700'
-                          }`}
-                        >
-                          متغيرات البيئة المقروءة من الخادم: {paypalConfig.detectedEnvVars.join('، ')}
+                          تنبيه: تعذر فك تشفير مفتاح سري قديم — يرجى إعادة إدخال PAYPAL_CLIENT_SECRET وحفظه لتحديث الخزنة المشفرة.
                         </p>
                       )}
                     </div>
@@ -2203,86 +2609,72 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                     }`}
                   >
                     {paypalConfig.hasSecret
-                      ? '✓ مفاتيح API مفعّلة بالخادم'
+                      ? paypalConfig.mode === 'live'
+                        ? '✓ مفاتيح LIVE مفعّلة بالخادم'
+                        : '✓ مفاتيح Sandbox مفعّلة بالخادم'
                       : 'مطلوب API Secret Key'}
                   </span>
                 </div>
 
-                {/* Mode Selector: Sandbox vs Live (Guarded by Sandbox Verification) */}
-                <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <label className="block text-slate-700 font-bold mb-0.5">
-                      وضع التشغيل وبيانات البيئة (PAYPAL_MODE):
-                    </label>
-                    <span className="text-[11px] text-slate-500">
-                      {paypalConfig.mode === 'live' && paypalConfig.activeMode !== 'live'
-                        ? 'وضع التحرير: Live — يمكنك حفظ واختبار مفاتيح Live الآن، بينما يبقى الوضع النشط للمستخدمين Sandbox حتى اجتياز اختبارات Sandbox ثم الحفظ.'
-                        : 'يتم استخدام بيانات البيئة المطابقة لوضع التشغيل تلقائياً. لا يُفعل الوضع الحقيقي قبل اختبار الدفع عبر PayPal والبطاقات المدعومة.'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2 p-1 bg-slate-100 rounded-xl border border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchPayPalModeView('sandbox')}
-                      className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
-                        paypalConfig.mode === 'sandbox'
-                          ? 'bg-white text-amber-800 shadow-xs border border-slate-200'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Sandbox (بيانات اعتماد الاختبار)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchPayPalModeView('live')}
-                      className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
-                        paypalConfig.mode === 'live'
-                          ? 'bg-purple-600 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Live (الدفع الحقيقي المباشر)
-                    </button>
-                  </div>
-                </div>
-
-                {/* Action Buttons: Test Connection, Run Sandbox Flow Verification & Save Config */}
+                {/* Action Buttons: Verify LIVE/Sandbox, Test OAuth & Save Config */}
                 <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleRunSandboxVerificationSuite}
-                      disabled={isTestingSandboxFlows}
-                      data-testid="run-paypal-sandbox-tests-btn"
-                      className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shadow-xs"
-                    >
-                      {isTestingSandboxFlows ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
-                          <span>جاري فحص الدفع عبر PayPal والبطاقات...</span>
-                        </>
-                      ) : (
-                        <>
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>اختبار الدفع عبر PayPal والبطاقات المدعومة (Sandbox)</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowInteractiveSandboxPreview((prev) => !prev)}
-                      data-testid="toggle-interactive-paypal-test-btn"
-                      className="px-3.5 py-2 rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <CreditCard className="w-3.5 h-3.5 text-sky-700" />
-                      <span>
-                        {showInteractiveSandboxPreview
-                          ? 'إخفاء نافذة تجربة الدفع التفاعلي'
-                          : 'تجربة تفاعلية لأزرار PayPal والبطاقات'}
-                      </span>
-                    </button>
+                    {paypalConfig.mode === 'live' ? (
+                      <button
+                        type="button"
+                        onClick={handleRunLiveVerificationSuite}
+                        disabled={isTestingLiveReadiness}
+                        data-testid="run-paypal-live-verification-btn"
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-60"
+                      >
+                        {isTestingLiveReadiness ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+                            <span>جاري فحص جاهزية LIVE (5 خطوات)...</span>
+                          </>
+                        ) : (
+                          <>
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>فحص جاهزية الدفع الحقيقي LIVE (PayPal + البطاقات)</span>
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleRunSandboxVerificationSuite}
+                          disabled={isTestingSandboxFlows}
+                          data-testid="run-paypal-sandbox-tests-btn"
+                          className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shadow-xs"
+                        >
+                          {isTestingSandboxFlows ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+                              <span>جاري فحص Sandbox...</span>
+                            </>
+                          ) : (
+                            <>
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>اختبار PayPal والبطاقات (Sandbox)</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowInteractiveSandboxPreview((prev) => !prev)}
+                          data-testid="toggle-interactive-paypal-test-btn"
+                          className="px-3.5 py-2 rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <CreditCard className="w-3.5 h-3.5 text-sky-700" />
+                          <span>
+                            {showInteractiveSandboxPreview
+                              ? 'إخفاء نافذة تجربة الدفع'
+                              : 'تجربة تفاعلية (Sandbox)'}
+                          </span>
+                        </button>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -2295,8 +2687,8 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                     >
                       {isTestingPayPal ? (
                         <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-600" />
-                          <span>جاري اختبار الاتصال...</span>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                          <span>جاري اختبار OAuth...</span>
                         </>
                       ) : (
                         <>
@@ -2311,63 +2703,80 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                       onClick={handleSavePayPalConfig}
                       disabled={isSavingPayPal}
                       data-testid="save-paypal-config-btn"
-                      className="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shadow-sm shadow-orange-600/20"
+                      className={`px-5 py-2 rounded-xl text-white font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shadow-sm ${
+                        paypalConfig.mode === 'live'
+                          ? 'bg-emerald-700 hover:bg-emerald-800 shadow-emerald-700/20'
+                          : 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20'
+                      }`}
                     >
                       {isSavingPayPal ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
-                          <span>جاري الحفظ...</span>
+                          <span>جاري الحفظ والتفعيل...</span>
                         </>
                       ) : (
                         <>
                           <Save className="w-3.5 h-3.5" />
-                          <span>حفظ إعدادات PayPal</span>
+                          <span>
+                            {paypalConfig.mode === 'live'
+                              ? 'حفظ وتفعيل الدفع الحقيقي (LIVE)'
+                              : 'حفظ وتفعيل الوضع التجريبي (Sandbox)'}
+                          </span>
                         </>
                       )}
                     </button>
                   </div>
                 </div>
 
-                {/* Sandbox Verification Suite Report */}
-                {paypalConfig.lastTestReport && paypalConfig.lastTestReport.length > 0 && (
-                  <div
-                    data-testid="paypal-sandbox-test-report"
-                    className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-black text-slate-800 text-xs">
-                        تقرير التحقق من تكامل PayPal والبطاقات البنكية المدعومة (Backend Verification):
-                      </span>
-                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">
-                        مؤكد عبر الخادم الآمن
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                      {paypalConfig.lastTestReport.map((item) => (
-                        <div
-                          key={item.step}
-                          className={`p-2.5 rounded-xl border flex items-start gap-2 ${
-                            item.passed
-                              ? 'bg-white border-emerald-200 text-slate-800'
-                              : 'bg-rose-50 border-rose-200 text-rose-900'
-                          }`}
-                        >
-                          <CheckCircle2
-                            className={`w-4 h-4 shrink-0 mt-0.5 ${
-                              item.passed ? 'text-emerald-600' : 'text-rose-600'
+                {/* Verification Suite Report (LIVE or Sandbox) */}
+                {(() => {
+                  const activeReport =
+                    paypalConfig.mode === 'live'
+                      ? paypalConfig.lastLiveTestReport
+                      : paypalConfig.lastTestReport;
+                  if (!activeReport || activeReport.length === 0) return null;
+                  return (
+                    <div
+                      data-testid="paypal-verification-report"
+                      className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-black text-slate-800 text-xs">
+                          {paypalConfig.mode === 'live'
+                            ? 'تقرير التحقق من جاهزية الدفع الحقيقي LIVE (PayPal + البطاقات البنكية + Webhooks):'
+                            : 'تقرير التحقق في بيئة Sandbox (Backend Verification):'}
+                        </span>
+                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">
+                          مؤكد عبر الخادم الآمن
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {activeReport.map((item) => (
+                          <div
+                            key={item.step}
+                            className={`p-2.5 rounded-xl border flex items-start gap-2 ${
+                              item.passed
+                                ? 'bg-white border-emerald-200 text-slate-800'
+                                : 'bg-rose-50 border-rose-200 text-rose-900'
                             }`}
-                          />
-                          <div>
-                            <div className="font-bold text-[11px]">{item.title}</div>
-                            <div className="text-[10px] text-slate-500 mt-0.5 leading-relaxed">
-                              {item.details}
+                          >
+                            <CheckCircle2
+                              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                                item.passed ? 'text-emerald-600' : 'text-rose-600'
+                              }`}
+                            />
+                            <div>
+                              <div className="font-bold text-[11px]">{item.title}</div>
+                              <div className="text-[10px] text-slate-500 mt-0.5 leading-relaxed">
+                                {item.details}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Interactive Sandbox Checkout Tester (PayPal Wallet + Supported Bank Cards) */}
                 {showInteractiveSandboxPreview && (

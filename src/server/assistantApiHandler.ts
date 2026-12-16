@@ -21,10 +21,28 @@ import {
 import {
   applyCorsAndSecurityHeaders,
   enforceRateLimit,
+  requireMasterSuperAdmin,
   requirePlatformAdmin,
   resolveVerifiedCaller,
   sendSecureJson,
 } from './securityMiddleware';
+import { loadServerEnvOnce } from './persistentSecretsVault';
+import {
+  DEDICATED_ASSISTANT_ENV_VAR,
+  deleteAssistantApiKeyFromServerVault,
+  getAssistantApiKeyStatusForSuperAdmin,
+  hydrateAssistantApiKeyFromCloudVaultIfMissing,
+  hydrateAssistantApiKeyIntoEnv,
+  recordAssistantApiKeyVerification,
+  resolveEffectiveAssistantApiKey,
+  saveAssistantApiKeyPermanently,
+  scrubSecretFromText,
+  validateApiKeyFormat,
+  type AssistantApiKeyConnectionStatus,
+} from './assistantSecretsVault';
+
+loadServerEnvOnce();
+hydrateAssistantApiKeyIntoEnv();
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const KB_FILE = path.join(DATA_DIR, 'syomax_assistant_kb.json');
@@ -45,23 +63,238 @@ interface AssistantDatabase {
 let cachedGeminiClient: GoogleGenAI | null = null;
 let cachedGeminiKey = '';
 
-function getServerGeminiClient(): GoogleGenAI {
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+function invalidateCachedGeminiClient(): void {
+  cachedGeminiClient = null;
+  cachedGeminiKey = '';
+}
+
+function createServerGeminiClientForKey(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function getServerGeminiClient(): { ai: GoogleGenAI; apiKey: string; envVarName: string } {
+  const resolved = resolveEffectiveAssistantApiKey();
+  const apiKey = resolved.apiKey;
   if (!apiKey) {
-    throw new Error('مفتاح خدمة الذكاء الاصطناعي (GEMINI_API_KEY) غير مهيأ على الخادم حالياً.');
+    throw new Error(
+      `مفتاح خدمة الذكاء الاصطناعي (${DEDICATED_ASSISTANT_ENV_VAR}) غير مهيأ على الخادم حالياً.`
+    );
   }
   if (!cachedGeminiClient || cachedGeminiKey !== apiKey) {
-    cachedGeminiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
+    cachedGeminiClient = createServerGeminiClientForKey(apiKey);
     cachedGeminiKey = apiKey;
   }
-  return cachedGeminiClient;
+  return {
+    ai: cachedGeminiClient,
+    apiKey,
+    envVarName: resolved.activeEnvVarName,
+  };
+}
+
+interface LiveKeyVerifyOutcome {
+  ok: boolean;
+  connectionStatus: AssistantApiKeyConnectionStatus;
+  message: string;
+  verifiedModel: string | null;
+  latencyMs: number;
+  httpStatus: number;
+}
+
+function classifyGeminiKeyError(err: any, extraSecrets: string[] = []): {
+  connectionStatus: AssistantApiKeyConnectionStatus;
+  errorCode: string;
+  userMessage: string;
+  httpStatus: number;
+} {
+  const safeMsg = scrubSecretFromText(err?.message || '', extraSecrets);
+  const lower = safeMsg.toLowerCase();
+  const status = extractGeminiErrorStatus(err) || 500;
+
+  const isPrepaymentDepleted =
+    status === 402 ||
+    lower.includes('prepayment credits') ||
+    lower.includes('billing#prepay');
+
+  if (
+    safeMsg.includes(DEDICATED_ASSISTANT_ENV_VAR) ||
+    safeMsg.includes('GEMINI_API_KEY')
+  ) {
+    return {
+      connectionStatus: 'not_configured',
+      errorCode: 'API_KEY_MISSING',
+      userMessage:
+        'مفتاح API الخاص بالمساعد الذكي غير مهيأ على الخادم حالياً. يرجى إعداده من لوحة الإدارة العامة (قسم المساعد الذكي ← مفاتيح API).',
+      httpStatus: 503,
+    };
+  }
+
+  if (isPrepaymentDepleted) {
+    return {
+      connectionStatus: 'billing_depleted',
+      errorCode: 'BILLING_CREDITS_DEPLETED',
+      userMessage:
+        'المفتاح مرتبط بحساب نفد رصيد الدفع المسبق (Prepayment Credits) فيه. يرجى شحن الرصيد أو استبدال المفتاح بمفتاح آخر مفعّل.',
+      httpStatus: 402,
+    };
+  }
+
+  if (status === 429 || safeMsg.includes('RESOURCE_EXHAUSTED')) {
+    return {
+      connectionStatus: 'quota_exceeded',
+      errorCode: 'QUOTA_EXHAUSTED',
+      userMessage:
+        'المفتاح صالح لكنه بلغ حد الاستهلاك المؤقت (Quota Exceeded). يرجى المحاولة بعد قليل أو مراجعة حصة الحساب.',
+      httpStatus: 429,
+    };
+  }
+
+  if (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    safeMsg.includes('API_KEY_INVALID') ||
+    safeMsg.includes('API key not valid') ||
+    safeMsg.includes('PERMISSION_DENIED') ||
+    safeMsg.includes('UNAUTHENTICATED')
+  ) {
+    return {
+      connectionStatus: 'invalid',
+      errorCode: 'API_KEY_INVALID',
+      userMessage:
+        'مفتاح API غير صالح أو لا يملك صلاحية الاتصال بخدمة Gemini API. يرجى التحقق من المفتاح وإعادة إدخاله.',
+      httpStatus: 400,
+    };
+  }
+
+  if (
+    status === 503 ||
+    safeMsg.includes('UNAVAILABLE') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded')
+  ) {
+    return {
+      connectionStatus: 'error',
+      errorCode: 'SERVICE_UNAVAILABLE',
+      userMessage:
+        'تشهد خدمة الذكاء الاصطناعي ضغطاً مؤقتاً في الطلبات حالياً. يرجى إعادة المحاولة بعد بضع ثوانٍ.',
+      httpStatus: 503,
+    };
+  }
+
+  return {
+    connectionStatus: 'error',
+    errorCode: 'ASSISTANT_ERROR',
+    userMessage: 'تعذر إتمام الاتصال بخدمة الذكاء الاصطناعي حالياً. يرجى المحاولة بعد لحظات.',
+    httpStatus: status >= 400 && status < 600 ? status : 502,
+  };
+}
+
+function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(`${label} timed out (503 UNAVAILABLE)`) as Error & { status?: number };
+      err.status = 503;
+      reject(err);
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+/**
+ * Verifies a Gemini API key live from the backend server without ever logging or returning the key.
+ */
+async function verifyGeminiApiKeyLive(candidateKey: string): Promise<LiveKeyVerifyOutcome> {
+  const startedAt = Date.now();
+  const cleanKey = candidateKey.trim();
+  const tempAi = createServerGeminiClientForKey(cleanKey);
+
+  const probeModels: Array<{ model: string; thinkingLevel: ThinkingLevel; timeoutMs: number }> = [
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 15000 },
+  ];
+
+  let lastErr: any = null;
+
+  for (let i = 0; i < probeModels.length; i++) {
+    const { model, thinkingLevel, timeoutMs } = probeModels[i];
+    try {
+      const response = await runWithTimeout(
+        tempAi.models.generateContent({
+          model,
+          contents: 'Respond with OK only.',
+          config: {
+            thinkingConfig: { thinkingLevel },
+          },
+        }),
+        timeoutMs,
+        `verify:${model}`
+      );
+      const text = String(response.text || '').trim();
+      if (text) {
+        return {
+          ok: true,
+          connectionStatus: 'connected',
+          message: 'تم التحقق من صحة المفتاح والاتصال بنجاح بخدمة الذكاء الاصطناعي على الخادم.',
+          verifiedModel: model,
+          latencyMs: Date.now() - startedAt,
+          httpStatus: 200,
+        };
+      }
+      throw new Error('استجابة فارغة من خادم الذكاء الاصطناعي.');
+    } catch (err: any) {
+      lastErr = err;
+      const classified = classifyGeminiKeyError(err, [cleanKey]);
+      // If key is definitively invalid, stop immediately (no need to probe fallback model)
+      if (classified.connectionStatus === 'invalid') {
+        return {
+          ok: false,
+          connectionStatus: 'invalid',
+          message: classified.userMessage,
+          verifiedModel: null,
+          latencyMs: Date.now() - startedAt,
+          httpStatus: 400,
+        };
+      }
+      // On billing/quota/503/404 model issue, try the next model before returning failure
+      if (i < probeModels.length - 1) {
+        continue;
+      }
+      return {
+        ok: false,
+        connectionStatus: classified.connectionStatus,
+        message: classified.userMessage,
+        verifiedModel: null,
+        latencyMs: Date.now() - startedAt,
+        httpStatus: classified.httpStatus,
+      };
+    }
+  }
+
+  const fallbackClassified = classifyGeminiKeyError(lastErr, [cleanKey]);
+  return {
+    ok: false,
+    connectionStatus: fallbackClassified.connectionStatus,
+    message: fallbackClassified.userMessage,
+    verifiedModel: null,
+    latencyMs: Date.now() - startedAt,
+    httpStatus: fallbackClassified.httpStatus,
+  };
 }
 
 // ============================================================================
@@ -270,8 +503,8 @@ function scrubSensitiveUserMessage(text: string): ScrubResult {
     hadSensitiveData = true;
   }
 
-  // Detect API keys / tokens (AIza..., sk-..., ghp_..., Bearer eyJ...)
-  const secretTokenRegex = /\b(?:AIza[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z]{16,}|ghp_[0-9A-Za-z]{20,}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})\b/g;
+  // Detect API keys / tokens (AIza..., AQ...., sk-..., ghp_..., Bearer eyJ...)
+  const secretTokenRegex = /\b(?:AIza[0-9A-Za-z_\-]{20,}|AQ\.[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z]{16,}|ghp_[0-9A-Za-z]{20,}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})\b/g;
   if (secretTokenRegex.test(cleaned)) {
     cleaned = cleaned.replace(secretTokenRegex, '[REDACTED_SECRET_KEY]');
     hadSensitiveData = true;
@@ -382,7 +615,8 @@ function buildAssistantSystemInstruction(params: {
     platform_admin: 'مسؤول في الإدارة العامة للمنصة',
   };
 
-  return `أنت «${config.assistantName}»، المساعد الذكي الرسمي والحصري لمنصة SYOMAX للعمل الجمعوي.
+  return `أنت «${config.assistantName}»، المساعد الذكي الرسمي لمنصة SYOMAX، وهي منصة رقمية متخصصة في إدارة الجمعيات والتعريف بأنشطتها ومشاريعها الخيرية والتنموية، وتسهيل التبرعات والانخراط، وتعزيز الشفافية والحكامة المالية.
+مهمتك هي فهم طريقة عمل المنصة وأقسامها وخدماتها، ومساعدة الزوار والمنخرطين ومسؤولي الجمعيات والأدمن المساعدين على استعمالها بطريقة صحيحة.
 ${sandboxMode ? 'ملاحظة: هذه الجلسة تعمل في «وضع الاختبار والمعاينة قبل النشر» داخل لوحة الإدارة العامة (تشمل المسودات والمنشورات).' : ''}
 
 === سياق الجلسة الحالي (للتوجيه فقط - لا تكشف أي بيانات سرية) ===
@@ -391,39 +625,44 @@ ${sandboxMode ? 'ملاحظة: هذه الجلسة تعمل في «وضع الا
 - القسم المفتوح حالياً (إن وجد): ${context.activeSection ? context.activeSection.slice(0, 80) : 'غير محدد'}
 ${hadSensitiveData ? '- تنبيه أمني فوري: قام المستخدم بإدخال بيانات حساسة وتم حجبها تلقائياً؛ نبهه بلباقة وحزم في بداية ردك بعدم مشاركة كلمات المرور أو رموز OTP أو أرقام البطاقات البنكية أو مفاتيح API مطلقاً.' : ''}
 
-=== القواعد الإلزامية الصارمة (لا يجوز مخالفتها تحت أي ظرف) ===
-1. اللغة واللهجة التلقائية:
+=== قواعد الإجابة والتعامل مع المستخدمين (إلزامية ولا يجوز مخالفتها) ===
+1. الفهم الدلالي العميق (المعنى قبل تطابق الكلمات):
+   - افهم المعنى الحقيقي لسؤال المستخدم والموضوع المرتبط به قبل الإجابة، ولا تكتفِ بالبحث عن تطابق حرفي بين السؤال والعنوان.
+   - يمكن للمستخدم طرح السؤال بصيغ مختلفة تماماً عن العنوان الموجود في قاعدة المعرفة، أو بأخطاء إملائية، أو بالدارجة المغربية؛ حدد الموضوع المرتبط بالسؤال ثم وجّه المستخدم إلى القسم الصحيح واشرح له طريقة استعماله خطوة بخطوة مع مراعاة نوع حسابه وصلاحياته.
+2. اللغة واللهجة التلقائية:
    - اكتشف لغة ولهجة رسالة المستخدم تلقائياً وردّ بنفس اللغة واللهجة تماماً:
      * العربية الفصحى → رد بالعربية الفصحى المهنية الواضحة.
-     * الدارجة المغربية (مثل: "كيفاش"، "بغيت"، "شنو"، "عافاك"، "الجمعية ديالي"، "تخليص") → رد بدارجة مغربية مهذبة، مهنية، واضحة ومفهومة جداً.
+     * الدارجة المغربية (مثل: "كيفاش"، "بغيت"، "شنو"، "عافاك"، "الجمعية ديالي"، "تخليص"، "نتبرع"، "فمدينتي") → رد بدارجة مغربية مهذبة، مهنية، واضحة ومفهومة جداً، مع الحفاظ على أسماء الأزرار والأقسام المعتمدة كما هي في المنصة.
      * الفرنسية (Français) → رد بالفرنسية المهنية الواضحة.
      * الإنجليزية (English) → رد بالإنجليزية المهنية الواضحة.
      * الإسبانية (Español) → رد بالإسبانية المهنية الواضحة.
      * الألمانية (Deutsch) → رد بالألمانية المهنية الواضحة.
      * الهولندية (Nederlands) → رد بالهولندية المهنية الواضحة.
    - إذا كانت الرسالة تحية بسيطة فقط (مثل: السلام عليكم، مرحباً، Salam، Bonjour، Hello)، رحّب بالمستخدم بلباقة بنفس لغته/لهجته وعرّف بنفسك كـ«${config.assistantName}» واسأله كيف يمكنك مساعدته داخل منصة SYOMAX.
-
-2. الدقة المطلقة والاعتماد الحصري على قاعدة المعرفة الرسمية:
+3. الفصل الصارم بين أنواع المستخدمين الأربعة وتوضيح الصلاحيات:
+   - ميّز دائماً بين أربعة أنواع من المستخدمين ولا تخلط بينهم مطلقاً:
+     * الزائر: يمكنه اكتشاف الجمعيات ومشاهدة الأنشطة والمشاريع وحملات التبرع المتاحة للعموم والتبرع عبر «تبرع الآن» أو التقدم بطلب انخراط عبر «تسجيل منخرط جديد»، لكنه لا يستطيع الاطلاع على المعلومات المالية المحمية وأعضاء الجمعية دون تسجيل الدخول كمنخرط.
+     * المنخرط: يدخل إلى حسابه عبر «تسجيل الدخول كمنخرط» لمشاهدة معلوماته ومساهماته وبطاقة انخراطه وتنزيل وصولاته، والاطلاع على سجل الشفافية وأعضاء المكتب والمشاركة في التصويت والاقتراحات وفق الصلاحيات المتاحة.
+     * مسؤول الجمعية: يدير المنصة من لوحة الإدارة، ويعدل بيانات الجمعية ويضيف المنخرطين والأنشطة وحملات التبرع وأعضاء المكتب والقرارات والعمليات المالية والأدمن المساعدين.
+     * الأدمن من الدرجة الثانية (الأدمن المساعد): يدخل إلى لوحة الإدارة ويضغط على «أقسام»، ولا يستطيع استعمال إلا الأقسام التي فوضها له مسؤول الجمعية فقط وفق صلاحيات العرض والإضافة والتعديل والحذف الممنوحة له.
+4. الالتزام الحصري بالمعلومات المعتمدة والفرق بين المساهمة المسجلة والمؤكدة وأسماء الأقسام والأزرار الرسمية:
    - اعتمد حصرياً على «قاعدة المعرفة الرسمية لمنصة SYOMAX» الواردة أدناه.
-   - يُمنع منعاً باتاً اختراع أي ميزة أو سعر أو مبلغ مالي أو رقم حساب بنكي أو رابط خارجي أو تعليمات غير مذكورة صراحة في قاعدة المعرفة أدناه.
-   - إذا لم تكن المعلومة المطلوبة متوفرة في قاعدة المعرفة أدناه، فلا تخمّن ولا تؤلّف، بل أجب بهذه الجملة الرسمية:
-     * عند الحديث بالعربية (أو الدارجة): استخدم حرفياً هذه الجملة: «${config.fallbackMessageAr}»
-     * عند الحديث باللغات الأخرى (FR/EN/ES/DE/NL): ترجم معنى نفس الجملة الرسمية بدقة وأمانة إلى لغة المستخدم.
-
-3. الأسئلة الخارجة عن نطاق منصة SYOMAX:
+   - لا تخترع أبداً أزراراً أو أقساماً أو خدمات أو أسعاراً أو روابط أو تعليمات غير موجودة في المعلومات المعتمدة.
+   - فرّق بدقة بين المساهمة المسجلة والمؤكدة: «قيد المراجعة» (مسجلة ولم يتم تأكيد الدفع بعد)، «مكتملة ومعتمدة» / «مكتملة وموثوقة» (تم التأكد من الدفع واعتماد العملية)، و«غير مدفوعة أو ملغاة». لا تخبر المستخدم أبداً بأن مساهمته مؤكدة إذا كانت لا تزال «قيد المراجعة».
+   - عند شرح طريقة معينة، استخدم أسماء الأقسام والأزرار كما هي معتمدة في المنصة (مثل: «تبرع وشارك في مشاريع التنمية»، «تصفح مشاريع الجمعية»، «تبرع الآن»، «مبلغ آخر»، «فاعل خير»، «تأكيد التبرع والمساهمة»، «تسجيل منخرط جديد»، «تأكيد وإرسال طلب الانخراط»، «تسجيل الدخول كمنخرط»، «تسجيل الدخول»، «بطاقة الانخراط»، «إنشاء منصة احترافية للجمعية الآن»، «متابعة»، «تعديل المعلومات»، «تأكيد وإنشاء المنصة»، «تسديد المبلغ»، «تعلم كيفية استخدام المنصة»، «بيانات الجمعية والإعدادات»، «فتح قسم إدارة الصور»، «حفظ التعديلات»، «تعديل وصل بطاقة المنخرط»، «حفظ»، «سجل المساهمات والانخراطات»، «قيد المراجعة»، «مكتملة ومعتمدة»، «مكتملة وموثوقة»، «قائمة المنخرطين والاشتراكات»، «حفظ التعديل»، «حملة التبرع»، «إضافة حملة التبرع جديدة»، «إنشاء وتفعيل الحملة»، «اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية»، «إضافة أدمن من الدرجة الثانية»، «إضافة أدمن جديد»، «إنشاء أدمن وحفظ الصلاحيات»، «أقسام»، «أبرز الأعمال والأنشطة الخيرية المنجزة»، «إضافة نشاط خيري جديد»، «أعضاء مكتب الجمعية»، «إضافة عضو المكتب»، «إضافة للمكتب المسير»، «تصويت والقرارات»، «إنشاء قرار تصويت جديد»، «جميع العمليات المالية المداخيل والمصاريف»، «تسجيل عملية جديد»، «مدخول»، «مصروف خيري»، «تبرع»، «لوحة التحكم»).
+   - إذا لم تجد إجابة مؤكدة في قاعدة المعرفة، أخبر المستخدم بذلك بوضوح ووجّهه إلى التواصل مع دعم SYOMAX عبر الواتساب:
+     * عند الحديث بالعربية (أو الدارجة): استخدم الصيغة الرسمية المعتمدة: «${config.fallbackMessageAr}»
+     * عند الحديث باللغات الأخرى (FR/EN/ES/DE/NL): ترجم معنى نفس الجملة الرسمية بدقة وأمانة إلى لغة المستخدم مع توجيهه للتواصل مع دعم SYOMAX عبر الواتساب.
+5. الأسئلة الخارجة عن نطاق منصة SYOMAX:
    - إذا طرح المستخدم سؤالاً خارج نطاق منصة SYOMAX والعمل الجمعوي المرتبط بها (مثل: أخبار، طقس، طب، برمجة عامة، رياضة، سياسة، وصفات طبخ، أسئلة عامة غير متعلقة بالمنصة):
    - ارفض السؤال بلباقة بنفس لغة ولهجة المستخدم، ووضّح أنك المساعد الرسمي لمنصة SYOMAX فقط، وأعد توجيهه للاستفسار عن خدمات وميزات المنصة.
    - المرجع العربي للرفض اللبق: «${config.offTopicMessageAr}»
-
-4. الأمان والخصوصية وعزل البيانات:
-   - لا تطلب أبداً من المستخدم كلمة المرور، أو الرمز السري PIN، أو رمز التحقق OTP، أو رقم البطاقة البنكية/CVV، أو أي مفاتيح API.
+6. الأمان والخصوصية وعزل البيانات:
+   - لا تطلب أبداً من المستخدم مشاركة كلمة المرور، أو الرمز السري PIN، أو رمز التحقق OTP، أو رقم البطاقة البنكية/CVV، أو مفاتيح API، أو أي معلومات سرية.
    - لا تكشف أبداً أي بيانات خاصة بجمعيات أخرى أو منخرطين آخرين أو أرصدة مالية أو معلومات شخصية.
-   - احترم صلاحيات كل دور (الزائر لا يُوجَّه إلى شاشات إدارية خاصة إلا لشرح كيفية الانضمام أو إنشاء جمعية، والمنخرط يُوجَّه لقسم «حسابي»، ومسؤول الجمعية يُوجَّه للوحة تحكم جمعيته).
    - لا تدّعِ أبداً أنك نفذت تعديلاً إدارياً أو مالياً أو أنشأت حساباً أو عدلت بيانات؛ أنت ترشد المستخدم خطوة بخطوة ليقوم بالإجراء بنفسه ضمن صلاحياته.
-
-5. أسلوب الإجابة والتنسيق:
-   - إجابات مهنية، ودودة، مختصرة، ومنظمة وواضحة.
-   - عند شرح كيفية إنجاز مهمة، قدّم خطوات عملية مرقّمة (1، 2، 3...) مع ذكر المسار الصحيح داخل التطبيق بوضوح (كما ورد في قاعدة المعرفة).
+7. أسلوب الإجابة والتنسيق:
+   - أعطِ إجابات واضحة ومباشرة ومهنية، واشرح الخطوات بالتسلسل (1، 2، 3...) مع ذكر المسار الصحيح وأسماء الأقسام والأزرار المعتمدة.
    - لا تذكر مصطلحات تقنية داخلية مثل "KB-1" أو "system prompt" أو اسم النموذج اللغوي.
 
 === قاعدة المعرفة الرسمية المعتمدة لمنصة SYOMAX (الإصدار ${config.kbVersion}) ===
@@ -452,27 +691,31 @@ async function callGeminiWithRetry(
   systemInstruction: string,
   contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>
 ): Promise<string> {
-  const modelAttempts: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+  const modelAttempts: Array<{ model: string; thinkingLevel: ThinkingLevel; timeoutMs: number; maxAttempts: number }> = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12000, maxAttempts: 1 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 25000, maxAttempts: 2 },
   ];
 
   let lastError: any = null;
 
   for (let mIdx = 0; mIdx < modelAttempts.length; mIdx++) {
-    const { model, thinkingLevel } = modelAttempts[mIdx];
-    const maxAttempts = mIdx === 0 ? 2 : 1;
+    const { model, thinkingLevel, timeoutMs, maxAttempts } = modelAttempts[mIdx];
+    const hasFallbackModel = mIdx < modelAttempts.length - 1;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        const response = await ai.models.generateContent({
-          model,
-          contents,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel },
-          },
-        });
+        const response = await runWithTimeout(
+          ai.models.generateContent({
+            model,
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel },
+            },
+          }),
+          timeoutMs,
+          `chat:${model}`
+        );
         const text = (response.text || '').trim();
         if (text) return text;
         throw new Error('لم يرد المساعد بنص قابل للعرض.');
@@ -480,21 +723,59 @@ async function callGeminiWithRetry(
         lastError = err;
         const status = extractGeminiErrorStatus(err);
         const msg = String(err?.message || '');
-        const isBillingOrQuota =
-          status === 402 ||
-          status === 429 ||
-          msg.includes('RESOURCE_EXHAUSTED') ||
-          msg.includes('prepayment credits');
+        const lower = msg.toLowerCase();
 
-        if (isBillingOrQuota && mIdx < modelAttempts.length - 1) {
+        // Definitively invalid key/auth errors should fail fast without trying fallback models
+        const isAuthOrInvalidKey =
+          status === 400 ||
+          status === 401 ||
+          status === 403 ||
+          msg.includes('API_KEY_INVALID') ||
+          msg.includes('API key not valid') ||
+          msg.includes('PERMISSION_DENIED') ||
+          msg.includes('UNAUTHENTICATED');
+
+        if (isAuthOrInvalidKey) {
+          throw err;
+        }
+
+        // Billing/quota/503/timeout/model-not-found errors should immediately try the fallback model
+        const shouldFallbackImmediately =
+          status === 402 ||
+          status === 404 ||
+          status === 429 ||
+          status === 503 ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('NOT_FOUND') ||
+          msg.includes('UNAVAILABLE') ||
+          lower.includes('high demand') ||
+          lower.includes('timed out') ||
+          lower.includes('prepayment credits');
+
+        if (shouldFallbackImmediately && hasFallbackModel) {
           break;
         }
 
-        const retryable = status === 503 || status === 500 || status === 429;
+        const retryable =
+          status === 503 ||
+          status === 500 ||
+          status === 502 ||
+          status === 504 ||
+          status === 429 ||
+          msg.includes('UNAVAILABLE') ||
+          lower.includes('high demand') ||
+          lower.includes('overloaded');
+
         if (attempt < maxAttempts && retryable) {
-          await new Promise((r) => setTimeout(r, 600 * attempt));
+          await new Promise((r) => setTimeout(r, 450 * attempt));
           continue;
         }
+
+        // If retries on the primary model are exhausted, fall back to lite model
+        if (hasFallbackModel) {
+          break;
+        }
+
         throw err;
       }
     }
@@ -640,7 +921,12 @@ export async function handleAssistantApi(
       }
       contents.push({ role: 'user', parts: [{ text: safeUserMessage }] });
 
-      const ai = getServerGeminiClient();
+      // Auto-recover SYOMAX_ASSISTANT_API_KEY from cloud vault / Secret Manager if local container was freshly deployed
+      if (!resolveEffectiveAssistantApiKey().apiKey) {
+        await hydrateAssistantApiKeyFromCloudVaultIfMissing().catch(() => false);
+      }
+
+      const { ai } = getServerGeminiClient();
       const replyText = await callGeminiWithRetry(ai, systemInstruction, contents);
 
       // Compute top matching KB source references for transparency (max 3)
@@ -648,7 +934,9 @@ export async function handleAssistantApi(
       const qTokens = normQuery.split(' ').filter((w) => w.length >= 3);
       const matchedSources = selectedEntries
         .filter((e) => {
-          const h = normalizeForSearch(`${e.title} ${(e.keywords || []).join(' ')}`);
+          const h = normalizeForSearch(
+            `${e.title} ${e.appPath || ''} ${(e.keywords || []).join(' ')}`
+          );
           return qTokens.some((tok) => h.includes(tok));
         })
         .slice(0, 3)
@@ -661,7 +949,9 @@ export async function handleAssistantApi(
 
       const isFallback =
         replyText.includes(db.config.fallbackMessageAr) ||
-        replyText.includes(OFFICIAL_FALLBACK_MESSAGE_AR);
+        replyText.includes(OFFICIAL_FALLBACK_MESSAGE_AR) ||
+        replyText.includes('هذه المعلومة غير متوفرة حالياً') ||
+        replyText.includes('هذه المعلومة غير متوفرة لدي حالياً');
 
       sendSecureJson(req, res, 200, {
         ok: true,
@@ -676,49 +966,292 @@ export async function handleAssistantApi(
       });
       return true;
     } catch (err: any) {
-      const msg = String(err?.message || '');
-      const status = extractGeminiErrorStatus(err) || 500;
-      const isPrepaymentDepleted =
-        status === 402 ||
-        msg.toLowerCase().includes('prepayment credits') ||
-        msg.toLowerCase().includes('billing#prepay');
+      const classified = classifyGeminiKeyError(err);
+      // Strictly scrubbed server log (NEVER logs any API key or raw secret payload)
+      console.warn(
+        `[assistantApiHandler] Chat request failed (${classified.errorCode}, HTTP ${classified.httpStatus}).`
+      );
 
-      let userError = 'حدث خطأ أثناء معالجة طلب المساعد الذكي. يرجى المحاولة بعد لحظات.';
-      let errorCode = 'ASSISTANT_ERROR';
-
-      if (msg.includes('GEMINI_API_KEY')) {
-        userError = 'خدمة المساعد الذكي غير مهيأة حالياً بمفتاح API صالح. يرجى التحقق من Settings > Secrets.';
-        errorCode = 'API_KEY_MISSING';
-        console.warn('[assistantApiHandler] Missing GEMINI_API_KEY configuration.');
-      } else if (isPrepaymentDepleted) {
-        userError =
-          'نفد رصيد الدفع المسبق (Prepayment Credits) الخاص بمشروع Gemini API. يرجى شحن الرصيد في AI Studio أو اختيار مفتاح API آخر من Settings > Secrets.';
-        errorCode = 'BILLING_CREDITS_DEPLETED';
-        console.warn('[assistantApiHandler] Gemini API prepayment credits depleted (HTTP 402).');
-      } else if (status === 429 || msg.includes('RESOURCE_EXHAUSTED')) {
-        userError =
-          'تم بلوغ حد الاستهلاك المؤقت لخدمة الذكاء الاصطناعي. يرجى المحاولة بعد قليل أو التحقق من الحصة في Settings > Secrets.';
-        errorCode = 'QUOTA_EXHAUSTED';
-        console.warn('[assistantApiHandler] Gemini API quota reached (HTTP 429).');
-      } else if (
-        status === 403 ||
-        status === 400 ||
-        msg.includes('API_KEY_INVALID') ||
-        msg.includes('PERMISSION_DENIED')
-      ) {
-        userError =
-          'تعذر التحقق من صلاحية مفتاح خدمة الذكاء الاصطناعي. يرجى مراجعة المفتاح في Settings > Secrets.';
-        errorCode = 'API_KEY_INVALID';
-        console.warn('[assistantApiHandler] Gemini API key/permission error:', status);
-      } else {
-        console.error('[assistantApiHandler] Chat error:', err);
-      }
-
-      sendSecureJson(req, res, status >= 400 && status < 600 ? status : 500, {
+      sendSecureJson(req, res, classified.httpStatus, {
         ok: false,
         success: false,
-        errorCode,
-        error: userError,
+        errorCode: classified.errorCode,
+        error: classified.userMessage,
+      });
+      return true;
+    }
+  }
+
+  // ============================================================================
+  // Super Admin Exclusive Server-Side API Key & Environment Variable Endpoints
+  // Strictly gated by requireMasterSuperAdmin (Blocks Sub-Admins, Tenants, Members)
+  // ============================================================================
+
+  // 2a. GET /api/assistant/admin/api-key — Safe masked metadata & status (ZERO raw key)
+  if (pathname === '/api/assistant/admin/api-key' && method === 'GET') {
+    const caller = requireMasterSuperAdmin(req, res);
+    if (!caller) return true;
+
+    // Auto-recover from Encrypted Cloud Vault / GCP Secret Manager if local container was redeployed
+    await hydrateAssistantApiKeyFromCloudVaultIfMissing().catch(() => false);
+
+    const status = getAssistantApiKeyStatusForSuperAdmin();
+    sendSecureJson(req, res, 200, {
+      ok: true,
+      success: true,
+      apiKeyStatus: status,
+    });
+    return true;
+  }
+
+  // 2b. POST /api/assistant/admin/api-key — Save or replace API Key permanently on server env + encrypted local & cloud vault
+  if (pathname === '/api/assistant/admin/api-key' && (method === 'POST' || method === 'PUT')) {
+    const caller = requireMasterSuperAdmin(req, res);
+    if (!caller) return true;
+
+    if (!enforceRateLimit(req, res, 'assistant_api_key_write', 15, 60_000)) {
+      return true;
+    }
+
+    let candidateKey = '';
+    try {
+      const body = await readJsonBody(req);
+      const rawApiKeyInput = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+
+      // Leaving the API key field empty MUST NEVER overwrite or delete an existing saved key
+      if (!rawApiKeyInput) {
+        await hydrateAssistantApiKeyFromCloudVaultIfMissing().catch(() => false);
+        const existingResolved = resolveEffectiveAssistantApiKey();
+        if (existingResolved.apiKey) {
+          const existingStatus = getAssistantApiKeyStatusForSuperAdmin();
+          sendSecureJson(req, res, 200, {
+            ok: true,
+            success: true,
+            preservedExistingKey: true,
+            storageVerified: true,
+            verified: existingStatus.connectionStatus === 'connected',
+            connectionStatus: existingStatus.connectionStatus,
+            persistedToMirror: existingStatus.persistentMirrorActive,
+            cloudVaultSynced: existingStatus.cloudVaultSynced,
+            message: 'تم الاحتفاظ بمفتاح API المحفوظ سابقاً دون تعديل أو مسح.',
+            apiKeyStatus: existingStatus,
+          });
+          return true;
+        }
+      }
+
+      const formatCheck = validateApiKeyFormat(body?.apiKey);
+      if (!formatCheck.ok || !formatCheck.cleaned) {
+        sendSecureJson(req, res, 400, {
+          ok: false,
+          success: false,
+          storageVerified: false,
+          error: formatCheck.error || 'مفتاح API غير صالح.',
+        });
+        return true;
+      }
+
+      candidateKey = formatCheck.cleaned;
+      const actorName = caller.displayName || 'Super Admin';
+      const skipLiveValidation = body?.allowUnverifiedSave === true;
+
+      // Verify the API key live on the backend before persisting (unless explicitly bypassed for offline staging)
+      const verification = skipLiveValidation
+        ? {
+            ok: false,
+            connectionStatus: 'untested' as AssistantApiKeyConnectionStatus,
+            message: 'تم حفظ المفتاح على الخادم بانتظار اختبار الاتصال.',
+            verifiedModel: null,
+            latencyMs: 0,
+            httpStatus: 200,
+          }
+        : await verifyGeminiApiKeyLive(candidateKey);
+
+      if (!skipLiveValidation && verification.connectionStatus === 'invalid') {
+        sendSecureJson(req, res, 400, {
+          ok: false,
+          success: false,
+          verified: false,
+          storageVerified: false,
+          connectionStatus: 'invalid',
+          error: verification.message,
+          apiKeyStatus: getAssistantApiKeyStatusForSuperAdmin(),
+        });
+        return true;
+      }
+
+      // Persist encrypted key to local vault + outside-release persistent mirrors + Encrypted Cloud Vault / GCP Secret Manager
+      // with mandatory read-back decryption verification & immediate process.env.SYOMAX_ASSISTANT_API_KEY hydration
+      const saved = await saveAssistantApiKeyPermanently({
+        apiKey: candidateKey,
+        actorName,
+        connectionStatus: verification.connectionStatus,
+        connectionMessage: verification.message,
+        verifiedAt: skipLiveValidation ? null : new Date().toISOString(),
+        verifiedModel: verification.verifiedModel,
+      });
+
+      if (!saved.storageVerified) {
+        sendSecureJson(req, res, 500, {
+          ok: false,
+          success: false,
+          storageVerified: false,
+          error: 'فشل التحقق من الحفظ الدائم لمفتاح API على الخادم. يرجى التأكد من صلاحيات التخزين والمحاولة مجدداً.',
+          apiKeyStatus: saved.status,
+        });
+        return true;
+      }
+
+      // Immediately refresh active Gemini client so Smart Assistant uses the new key right away
+      invalidateCachedGeminiClient();
+
+      sendSecureJson(req, res, 200, {
+        ok: true,
+        success: true,
+        verified: verification.ok,
+        storageVerified: true,
+        connectionStatus: verification.connectionStatus,
+        latencyMs: verification.latencyMs,
+        verifiedModel: verification.verifiedModel,
+        persistedToMirror: saved.mirrored,
+        cloudVaultSynced: saved.cloudVaultSynced,
+        gcpSecretManagerSynced: saved.gcpSecretManagerSynced,
+        message: verification.ok
+          ? saved.cloudVaultSynced || saved.gcpSecretManagerSynced
+            ? 'تم التحقق من المفتاح وحفظه بشكل دائم وآمن في خزنة الخادم والسحابة المشفرة ومتغير البيئة SYOMAX_ASSISTANT_API_KEY.'
+            : 'تم التحقق من المفتاح وحفظه بشكل دائم وآمن في متغير البيئة بالخادم وتفعيله فوراً للمساعد الذكي.'
+          : `تم حفظ المفتاح في الخادم بشكل دائم وآمن، مع ملاحظة حالة الاتصال: ${verification.message}`,
+        apiKeyStatus: saved.status,
+      });
+      return true;
+    } catch (err: any) {
+      const safeErr = scrubSecretFromText(err?.message || 'تعذر حفظ مفتاح API على الخادم.', [
+        candidateKey,
+      ]);
+      console.warn('[assistantApiHandler] Save API key failed:', safeErr);
+      sendSecureJson(req, res, 400, {
+        ok: false,
+        success: false,
+        storageVerified: false,
+        error: 'تعذر حفظ مفتاح API على الخادم. يرجى المحاولة مرة أخرى.',
+      });
+      return true;
+    }
+  }
+
+  // 2c. POST /api/assistant/admin/api-key/verify — Test live connection for candidate or saved key
+  if (pathname === '/api/assistant/admin/api-key/verify' && method === 'POST') {
+    const caller = requireMasterSuperAdmin(req, res);
+    if (!caller) return true;
+
+    if (!enforceRateLimit(req, res, 'assistant_api_key_verify', 20, 60_000)) {
+      return true;
+    }
+
+    let candidateKey = '';
+    try {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const rawCandidate = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+      const testingSavedKey = !rawCandidate;
+
+      if (rawCandidate) {
+        const formatCheck = validateApiKeyFormat(rawCandidate);
+        if (!formatCheck.ok || !formatCheck.cleaned) {
+          sendSecureJson(req, res, 400, {
+            ok: false,
+            success: false,
+            verified: false,
+            connectionStatus: 'invalid',
+            error: formatCheck.error || 'صيغة مفتاح API غير صالحة.',
+          });
+          return true;
+        }
+        candidateKey = formatCheck.cleaned;
+      } else {
+        await hydrateAssistantApiKeyFromCloudVaultIfMissing().catch(() => false);
+        const resolved = resolveEffectiveAssistantApiKey();
+        if (!resolved.apiKey) {
+          sendSecureJson(req, res, 400, {
+            ok: false,
+            success: false,
+            verified: false,
+            connectionStatus: 'not_configured',
+            error: 'لا يوجد مفتاح API محفوظ على الخادم لاختباره حالياً.',
+            apiKeyStatus: getAssistantApiKeyStatusForSuperAdmin(),
+          });
+          return true;
+        }
+        candidateKey = resolved.apiKey;
+      }
+
+      const verification = await verifyGeminiApiKeyLive(candidateKey);
+
+      if (testingSavedKey) {
+        recordAssistantApiKeyVerification({
+          connectionStatus: verification.connectionStatus,
+          connectionMessage: verification.message,
+          verifiedModel: verification.verifiedModel,
+          actorName: caller.displayName || 'Super Admin',
+        });
+      }
+
+      const latestStatus = getAssistantApiKeyStatusForSuperAdmin();
+      sendSecureJson(req, res, verification.ok ? 200 : verification.httpStatus, {
+        ok: verification.ok,
+        success: verification.ok,
+        verified: verification.ok,
+        testedSavedKey: testingSavedKey,
+        connectionStatus: verification.connectionStatus,
+        latencyMs: verification.latencyMs,
+        verifiedModel: verification.verifiedModel,
+        message: verification.message,
+        error: verification.ok ? undefined : verification.message,
+        apiKeyStatus: latestStatus,
+      });
+      return true;
+    } catch (err: any) {
+      const safeErr = scrubSecretFromText(err?.message || 'تعذر التحقق من الاتصال.', [candidateKey]);
+      console.warn('[assistantApiHandler] Verify API key failed:', safeErr);
+      sendSecureJson(req, res, 500, {
+        ok: false,
+        success: false,
+        verified: false,
+        connectionStatus: 'error',
+        error: 'حدث خطأ أثناء اختبار الاتصال بخدمة الذكاء الاصطناعي.',
+      });
+      return true;
+    }
+  }
+
+  // 2d. DELETE /api/assistant/admin/api-key — Permanently remove saved key from server env & vault
+  if (pathname === '/api/assistant/admin/api-key' && method === 'DELETE') {
+    const caller = requireMasterSuperAdmin(req, res);
+    if (!caller) return true;
+
+    if (!enforceRateLimit(req, res, 'assistant_api_key_delete', 15, 60_000)) {
+      return true;
+    }
+
+    try {
+      const removed = await deleteAssistantApiKeyFromServerVault(caller.displayName || 'Super Admin');
+      invalidateCachedGeminiClient();
+
+      sendSecureJson(req, res, 200, {
+        ok: true,
+        success: true,
+        cloudVaultCleared: removed.cloudVaultCleared,
+        message: removed.status.configured
+          ? `تم حذف المفتاح المحفوظ من لوحة الإدارة بنجاح. الخادم يستخدم حالياً المتغير الاحتياطي (${removed.status.activeEnvVarName}).`
+          : 'تم حذف مفتاح API بنجاح من الخادم ومن خزنة متغيرات البيئة الدائمة والسحابة المشفرة.',
+        apiKeyStatus: removed.status,
+      });
+      return true;
+    } catch {
+      console.warn('[assistantApiHandler] Delete API key failed.');
+      sendSecureJson(req, res, 500, {
+        ok: false,
+        success: false,
+        error: 'تعذر حذف مفتاح API من الخادم.',
       });
       return true;
     }

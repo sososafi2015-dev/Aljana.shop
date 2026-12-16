@@ -9,10 +9,16 @@ import {
 } from '../initialTutorials';
 import {
   DATA_DIR as DB_DIR,
+  COLD_EPOCH_ISO,
   ensureStorageDirectories,
+  readJsonFileSync,
   readLargeJsonBody,
   writeJsonFileAtomicSync,
 } from './storageEngine';
+import {
+  getDocFromFirebaseServer,
+  saveDocToFirebaseServer,
+} from './firebaseServerStorage';
 import {
   sendSecureJson,
   requirePlatformAdmin,
@@ -78,26 +84,30 @@ function getTenantIdFromRequest(req: IncomingMessage, parsedUrl?: URL): string {
   return 'tenant_nour';
 }
 
+const tutorialsCloudReconcileTs = new Map<string, number>();
+const TUTORIALS_RECONCILE_TTL_MS = 3000;
+
+function getFirestoreDocIdForTutorials(tenantId?: string): string {
+  return isMainPortalWatchScope(tenantId) ? 'main_portal_watch_videos' : 'platform_tutorials';
+}
+
 function loadDatabase(tenantId?: string): TutorialsDatabase {
   const cleanTenant = getCleanTenantId(tenantId);
 
   if (isMainPortalWatchScope(cleanTenant)) {
     const watchDbFile = getDbFile(MAIN_PORTAL_WATCH_VIDEOS_SCOPE);
     try {
-      if (fs.existsSync(watchDbFile)) {
-        const raw = fs.readFileSync(watchDbFile, 'utf-8');
-        const parsed = JSON.parse(raw) as TutorialsDatabase;
-        if (parsed && Array.isArray(parsed.tutorials)) {
-          const dbObj: TutorialsDatabase = {
-            version: parsed.version || 1,
-            tenantId: MAIN_PORTAL_WATCH_VIDEOS_SCOPE,
-            tutorials: parsed.tutorials,
-            lastUpdated: parsed.lastUpdated || '2020-01-01T00:00:00.000Z',
-            isCustomized: parsed.isCustomized === true,
-          };
-          inMemoryTutorialsDbMap.set(MAIN_PORTAL_WATCH_VIDEOS_SCOPE, dbObj);
-          return dbObj;
-        }
+      const parsed = readJsonFileSync<TutorialsDatabase | null>(watchDbFile, null);
+      if (parsed && Array.isArray(parsed.tutorials)) {
+        const dbObj: TutorialsDatabase = {
+          version: parsed.version || 1,
+          tenantId: MAIN_PORTAL_WATCH_VIDEOS_SCOPE,
+          tutorials: parsed.tutorials,
+          lastUpdated: parsed.lastUpdated || COLD_EPOCH_ISO,
+          isCustomized: parsed.isCustomized === true,
+        };
+        inMemoryTutorialsDbMap.set(MAIN_PORTAL_WATCH_VIDEOS_SCOPE, dbObj);
+        return dbObj;
       }
     } catch (err) {
       console.error(`[TutorialsAPI] Failed reading watch videos db file ${watchDbFile}:`, err);
@@ -110,7 +120,7 @@ function loadDatabase(tenantId?: string): TutorialsDatabase {
       version: 1,
       tenantId: MAIN_PORTAL_WATCH_VIDEOS_SCOPE,
       tutorials: JSON.parse(JSON.stringify(initialMainPortalWatchVideos)),
-      lastUpdated: '2020-01-01T00:00:00.000Z',
+      lastUpdated: COLD_EPOCH_ISO,
       isCustomized: false,
     };
 
@@ -125,28 +135,22 @@ function loadDatabase(tenantId?: string): TutorialsDatabase {
   const dbFile = getDbFile(cleanTenant);
 
   try {
-    if (fs.existsSync(masterFile)) {
-      const raw = fs.readFileSync(masterFile, 'utf-8');
-      const parsed = JSON.parse(raw) as TutorialsDatabase;
-      if (parsed && Array.isArray(parsed.tutorials)) {
-        const dbObj: TutorialsDatabase = {
-          version: parsed.version || 1,
-          tenantId: cleanTenant,
-          tutorials: parsed.tutorials,
-          lastUpdated: parsed.lastUpdated || '2020-01-01T00:00:00.000Z',
-          isCustomized: parsed.isCustomized === true,
-        };
-        inMemoryTutorialsDbMap.set(cleanTenant, dbObj);
-        return dbObj;
-      }
+    const parsedMaster = readJsonFileSync<TutorialsDatabase | null>(masterFile, null);
+    if (parsedMaster && Array.isArray(parsedMaster.tutorials)) {
+      const dbObj: TutorialsDatabase = {
+        version: parsedMaster.version || 1,
+        tenantId: cleanTenant,
+        tutorials: parsedMaster.tutorials,
+        lastUpdated: parsedMaster.lastUpdated || COLD_EPOCH_ISO,
+        isCustomized: parsedMaster.isCustomized === true,
+      };
+      inMemoryTutorialsDbMap.set(cleanTenant, dbObj);
+      return dbObj;
     }
-    if (fs.existsSync(dbFile)) {
-      const raw = fs.readFileSync(dbFile, 'utf-8');
-      const parsed = JSON.parse(raw) as TutorialsDatabase;
-      if (parsed && Array.isArray(parsed.tutorials)) {
-        inMemoryTutorialsDbMap.set(cleanTenant, parsed);
-        return parsed;
-      }
+    const parsedTenant = readJsonFileSync<TutorialsDatabase | null>(dbFile, null);
+    if (parsedTenant && Array.isArray(parsedTenant.tutorials)) {
+      inMemoryTutorialsDbMap.set(cleanTenant, parsedTenant);
+      return parsedTenant;
     }
   } catch (err) {
     console.error(`[TutorialsAPI] Failed reading db file ${dbFile}:`, err);
@@ -159,7 +163,7 @@ function loadDatabase(tenantId?: string): TutorialsDatabase {
     version: 1,
     tenantId: cleanTenant,
     tutorials: JSON.parse(JSON.stringify(initialTutorialVideos)),
-    lastUpdated: '2020-01-01T00:00:00.000Z',
+    lastUpdated: COLD_EPOCH_ISO,
     isCustomized: false,
   };
 
@@ -168,6 +172,62 @@ function loadDatabase(tenantId?: string): TutorialsDatabase {
     inMemoryTutorialsDbMap.set(cleanTenant, freshDb);
   } catch {}
   return freshDb;
+}
+
+async function reconcileTutorialsFromCloudFirestore(
+  tenantId?: string,
+  force = false
+): Promise<TutorialsDatabase> {
+  const cleanTenant = getCleanTenantId(tenantId);
+  const localDb = loadDatabase(cleanTenant);
+  const docId = getFirestoreDocIdForTutorials(cleanTenant);
+  const isColdLocal = !localDb.isCustomized || localDb.lastUpdated === COLD_EPOCH_ISO;
+  const lastCheck = tutorialsCloudReconcileTs.get(docId) || 0;
+  if (!force && !isColdLocal && Date.now() - lastCheck < TUTORIALS_RECONCILE_TTL_MS) {
+    return localDb;
+  }
+  tutorialsCloudReconcileTs.set(docId, Date.now());
+
+  try {
+    const cloudDoc = await getDocFromFirebaseServer<any>('portal_settings', docId);
+    if (cloudDoc && Array.isArray(cloudDoc.tutorials)) {
+      const cloudTs = Date.parse(String(cloudDoc.lastUpdated || cloudDoc._updatedAt || cloudDoc.updatedAt || '')) || 0;
+      const localTs = isColdLocal ? 0 : Date.parse(String(localDb.lastUpdated || '')) || 0;
+      const cloudCustomized = cloudDoc.isCustomized === true || cloudTs > 0;
+      if ((isColdLocal && cloudCustomized) || cloudTs > localTs) {
+        const reconciled: TutorialsDatabase = {
+          version: Math.max((localDb.version || 1) + 1, Number(cloudDoc.version) || 1),
+          tenantId: cleanTenant,
+          tutorials: cloudDoc.tutorials,
+          lastUpdated: cloudDoc.lastUpdated || cloudDoc._updatedAt || cloudDoc.updatedAt || new Date().toISOString(),
+          isCustomized: true,
+        };
+        saveDatabase(reconciled, cleanTenant, reconciled.lastUpdated);
+        return reconciled;
+      }
+    }
+  } catch (err) {
+    console.warn('[TutorialsAPI] Cloud Firestore reconcile notice:', err);
+  }
+
+  return localDb;
+}
+
+async function persistTutorialsToCloudFirestore(
+  db: TutorialsDatabase,
+  tenantId?: string
+): Promise<boolean> {
+  const docId = getFirestoreDocIdForTutorials(tenantId);
+  const ok = await saveDocToFirebaseServer('portal_settings', docId, {
+    id: docId,
+    tutorials: db.tutorials,
+    version: db.version || 1,
+    lastUpdated: db.lastUpdated,
+    _updatedAt: db.lastUpdated,
+    isCustomized: true,
+  }).catch(() => false);
+  tutorialsCloudReconcileTs.set(docId, Date.now());
+  return ok;
 }
 
 function saveDatabase(db: TutorialsDatabase, tenantId?: string, explicitLastUpdated?: string): boolean {
@@ -281,7 +341,8 @@ export async function handleTutorialsApi(
 
   // 1. GET /api/tutorials -> List all tutorials (Available for viewing to all associations and visitors)
   if (pathname === '/api/tutorials' && req.method === 'GET') {
-    const db = loadDatabase(tenantId);
+    const forceCloud = parsedUrl.searchParams.get('force') === 'true';
+    const db = await reconcileTutorialsFromCloudFirestore(tenantId, forceCloud);
     sendJson(res, 200, {
       success: true,
       tutorials: db.tutorials,
@@ -324,10 +385,13 @@ export async function handleTutorialsApi(
         if (seenIds.has(id)) return;
         seenIds.add(id);
 
-        const cleanThumbRaw =
+        const rawThumbInput =
           typeof rawItem.thumbnailUrl === 'string' && rawItem.thumbnailUrl.trim() !== ''
-            ? sanitizeTutorialMediaUrl(rawItem.thumbnailUrl)
+            ? rawItem.thumbnailUrl
+            : typeof rawItem.coverImage === 'string' && rawItem.coverImage.trim() !== ''
+            ? rawItem.coverImage
             : '';
+        const cleanThumbRaw = rawThumbInput ? sanitizeTutorialMediaUrl(rawThumbInput) : '';
         const cleanThumb = cleanThumbRaw || undefined;
 
         normalizedTutorials.push({
@@ -370,9 +434,11 @@ export async function handleTutorialsApi(
       }
 
       const verifiedDb = loadDatabase(tenantId);
+      const cloudPersisted = await persistTutorialsToCloudFirestore(verifiedDb, tenantId);
 
       sendJson(res, 200, {
         success: true,
+        cloudPersisted,
         message: 'تم حفظ التعديلات بنجاح',
         tutorials: verifiedDb.tutorials,
         lastUpdated: verifiedDb.lastUpdated,
@@ -418,10 +484,13 @@ export async function handleTutorialsApi(
       }
 
       const db = loadDatabase(tenantId);
-      const cleanThumbRaw =
+      const rawThumbInput =
         typeof body.thumbnailUrl === 'string' && body.thumbnailUrl.trim() !== ''
-          ? sanitizeTutorialMediaUrl(body.thumbnailUrl)
+          ? body.thumbnailUrl
+          : typeof body.coverImage === 'string' && body.coverImage.trim() !== ''
+          ? body.coverImage
           : '';
+      const cleanThumbRaw = rawThumbInput ? sanitizeTutorialMediaUrl(rawThumbInput) : '';
       const cleanThumbnail = cleanThumbRaw || undefined;
 
       const newTutorial: TutorialVideo = {
@@ -457,10 +526,12 @@ export async function handleTutorialsApi(
       }
 
       const verifiedDb = loadDatabase(tenantId);
+      const cloudPersisted = await persistTutorialsToCloudFirestore(verifiedDb, tenantId);
       const persistedNew = verifiedDb.tutorials.find((t) => t.id === newTutorial.id) || newTutorial;
 
       sendJson(res, 201, {
         success: true,
+        cloudPersisted,
         message: 'تمت إضافة فيديو الشرح التعليمي بنجاح وحفظه بشكل دائم.',
         tutorial: persistedNew,
         tutorials: verifiedDb.tutorials,
@@ -527,8 +598,10 @@ export async function handleTutorialsApi(
       }
 
       const verifiedDb = loadDatabase(tenantId);
+      const cloudPersisted = await persistTutorialsToCloudFirestore(verifiedDb, tenantId);
       sendJson(res, 200, {
         success: true,
+        cloudPersisted,
         message: 'تم تحديث ترتيب فيديوهات الشرح بنجاح.',
         tutorials: verifiedDb.tutorials,
         lastUpdated: verifiedDb.lastUpdated,
@@ -585,10 +658,16 @@ export async function handleTutorialsApi(
       }
 
       const current = db.tutorials[index];
-      const resolvedThumbnailUrl =
+      const incomingThumbField =
         body.thumbnailUrl !== undefined
-          ? (typeof body.thumbnailUrl === 'string' && body.thumbnailUrl.trim() !== ''
-              ? sanitizeTutorialMediaUrl(body.thumbnailUrl) || undefined
+          ? body.thumbnailUrl
+          : body.coverImage !== undefined
+          ? body.coverImage
+          : undefined;
+      const resolvedThumbnailUrl =
+        incomingThumbField !== undefined
+          ? (typeof incomingThumbField === 'string' && incomingThumbField.trim() !== ''
+              ? sanitizeTutorialMediaUrl(incomingThumbField) || undefined
               : undefined)
           : current.thumbnailUrl;
 
@@ -632,10 +711,12 @@ export async function handleTutorialsApi(
       }
 
       const verifiedDb = loadDatabase(tenantId);
+      const cloudPersisted = await persistTutorialsToCloudFirestore(verifiedDb, tenantId);
       const persistedTutorial = verifiedDb.tutorials.find((t) => t.id === videoId) || updated;
 
       sendJson(res, 200, {
         success: true,
+        cloudPersisted,
         message: 'تم حفظ التعديلات بنجاح',
         tutorial: persistedTutorial,
         tutorials: verifiedDb.tutorials,
@@ -684,9 +765,11 @@ export async function handleTutorialsApi(
       });
       saveDatabase(db, tenantId);
       const verifiedDb = loadDatabase(tenantId);
+      const cloudPersisted = await persistTutorialsToCloudFirestore(verifiedDb, tenantId);
 
       sendJson(res, 200, {
         success: true,
+        cloudPersisted,
         message: 'تم حذف فيديو الشرح التعليمي بنجاح من قاعدة البيانات.',
         id: videoId,
         title: removed.title,

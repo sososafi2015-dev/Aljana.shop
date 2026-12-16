@@ -35,7 +35,7 @@ import { translations } from '../translations';
 import { MemberVotingSection } from './MemberVotingSection';
 import { VideoPlayer, parseVideoUrl } from '../utils/videoUtils';
 import { CampaignsSection } from './CampaignsSection';
-import { isSectionVisibleForUser, isProofPreviewVisibleForUser } from '../utils/visibilityRules';
+import { isSectionVisibleForUser } from '../utils/visibilityRules';
 import { DynamicUIElementsSection } from './DynamicUIElements';
 import { FinancialAuditorBackdropSvg } from './FinancialAuditorBackdropSvg';
 import { SmartAmount } from './SmartAmount';
@@ -111,7 +111,6 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
   onOpenReportModal,
   onOpenDonationModal,
   canViewBoardMembers: canViewBoardMembersProp,
-  canViewProofDocuments: canViewProofDocumentsProp,
   highlightedCampaignId = null,
 }) => {
   const t = translations[lang] as any;
@@ -178,22 +177,6 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
       uiElements: uiElements || [],
     });
   };
-
-  const canViewProof =
-    canViewProofDocumentsProp !== undefined
-      ? Boolean(
-          canViewProofDocumentsProp &&
-            isProofPreviewVisibleForUser({
-              isAdmin: isAuthorizedAdmin,
-              isMember: isAuthorizedActiveMember,
-              uiElements: uiElements || [],
-            })
-        )
-      : isProofPreviewVisibleForUser({
-          isAdmin: isAuthorizedAdmin,
-          isMember: isAuthorizedActiveMember,
-          uiElements: uiElements || [],
-        });
 
   const getElementTitle = (id: string, fallback: string): string => {
     const el = uiElements?.find((e) => e.id === id);
@@ -712,32 +695,6 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         >
                           <Play className="w-4 h-4 fill-current" />
                           <span>{tr('مشاهدة الفيديو الميداني', lang)}</span>
-                        </button>
-                      )}
-
-                      {(homeFeaturedActivity.proofAttachment || homeFeaturedActivity.proofDocumentUrl) && canViewProof && (
-                        <button
-                          type="button"
-                          id="btn-view-proof-from-featured"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenMediaModal({
-                              title: `${tr('وثيقة وفاتورة إثبات:', lang)} ${featuredTitle}`,
-                              url: homeFeaturedActivity.proofAttachment?.url || homeFeaturedActivity.proofDocumentUrl!,
-                              type: homeFeaturedActivity.proofAttachment?.type === 'image' ? 'image' : 'document',
-                              description: homeFeaturedActivity.proofAttachment?.name
-                                ? `${featuredTitle} - ${homeFeaturedActivity.proofAttachment.name}`
-                                : featuredDesc,
-                              activityId: homeFeaturedActivity.id,
-                              tenantId: cleanActiveTenant,
-                              isProofDocument: true,
-                            });
-                          }}
-                          className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-                          title={tr('معاينة وثيقة أو فاتورة الإثبات المعتمدة لهذا النشاط', lang)}
-                        >
-                          <FileText className="w-4 h-4 text-emerald-700" />
-                          <span>{tr('معاينة وثيقة وفاتورة الإثبات', lang)}</span>
                         </button>
                       )}
 

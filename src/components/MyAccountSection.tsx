@@ -59,6 +59,7 @@ import {
   isPaidIncomeOperation,
   resolveActualPaymentState,
 } from '../utils/paymentStatus';
+import { optimizeImageFileToWebPDataUrl } from '../utils/webpImageOptimizer';
 
 interface MyAccountSectionProps {
   member: Member;
@@ -80,46 +81,16 @@ interface MyAccountSectionProps {
 /**
  * Image compression utility for direct phone gallery upload
  */
-const compressAvatar = (file: File, maxWidth = 400, maxHeight = 400, quality = 0.85): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    if (!file.type.startsWith('image/')) {
-      return reject(new Error('الملف المختار ليس صورة صالحة'));
-    }
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-
-        if (width > height) {
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
-        } else {
-          if (height > maxHeight) {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return reject(new Error('تعذر معالجة الصورة'));
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.onerror = () => reject(new Error('تعذر قراءة الصورة'));
-      img.src = e.target?.result as string;
-    };
-    reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
-    reader.readAsDataURL(file);
+const compressAvatar = (file: File, maxWidth = 480, maxHeight = 480, quality = 0.85): Promise<string> => {
+  if (!file.type.startsWith('image/')) {
+    return Promise.reject(new Error('الملف المختار ليس صورة صالحة'));
+  }
+  return optimizeImageFileToWebPDataUrl(file, {
+    category: 'avatars',
+    maxWidth,
+    maxHeight,
+    initialQuality: quality,
+    fileName: file.name,
   });
 };
 

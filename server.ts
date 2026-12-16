@@ -3,6 +3,14 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { loadServerEnvOnce } from './src/server/persistentSecretsVault';
+import {
+  hydrateAssistantApiKeyFromCloudVaultIfMissing,
+  hydrateAssistantApiKeyIntoEnv,
+} from './src/server/assistantSecretsVault';
+import {
+  hydratePayPalSecretsFromCloudVaultIfMissing,
+  readPayPalConfig,
+} from './src/server/paypalApiHandler';
 import { applyCorsAndSecurityHeaders } from './src/server/securityMiddleware';
 import {
   applySeoRobotsHeader,
@@ -11,6 +19,10 @@ import {
 } from './src/server/seoHandler';
 
 loadServerEnvOnce();
+hydrateAssistantApiKeyIntoEnv();
+readPayPalConfig();
+void hydrateAssistantApiKeyFromCloudVaultIfMissing().catch(() => {});
+void hydratePayPalSecretsFromCloudVaultIfMissing().catch(() => {});
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -106,6 +118,15 @@ async function startServer() {
       console.error('[Server] Failed to load compiled API plugin:', err);
     }
   }
+
+  // Prevent direct static HTTP access to compiled server-side bundle inside dist/
+  app.use((req, res, next) => {
+    if (req.path === '/apiPlugin.mjs' || req.path.endsWith('/apiPlugin.mjs')) {
+      res.status(404).end();
+      return;
+    }
+    next();
+  });
 
   // Serve static production assets from dist
   if (fs.existsSync(distPath)) {

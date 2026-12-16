@@ -20,24 +20,37 @@
     "monthlyFee": 399,
     "isTemplate": true,
     "isVisibleOnPublicPortal": true,
-    "enablePublicDonations": true,
-    "tagline": "الشفافية والتكافل والتنمية المجتمعية المستدامة وحملات تمويل المشاريع الخيرية",
+    "enablePublicDonations": false,
+    "tagline": "الشفافية والتكافل والتنمية المجتمعية المستدامة",
     "stats": {
-      "membersCount": 14,
-      "activitiesCount": 8,
       "totalBalance": 46250,
-      "campaignsCount": 3
+      "campaignsCount": 3,
+      "membersCount": 14,
+      "activitiesCount": 8
     },
     "currency": "MAD",
     "defaultLanguage": "ar",
     "isAutoLanguage": true,
     "isAutoCurrency": true,
-    "whatsapp": "0661000001",
+    "whatsapp": "0661998877",
     "phone": "0661000001",
     "rib": "011 780 0000 123456789012 45",
     "ribBank": "011 780 0000 123456789012 45",
     "bankName": "التجاري وفا بنك / Attijariwafa Bank",
-    "updatedAt": "1970-01-01T00:00:00.000Z"
+    "updatedAt": "2026-11-23T15:42:30.975Z",
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "subscriptionStartedAt": "2026-01-01T00:00:00.000Z",
+    "subscriptionExpiresAt": "2027-01-01T00:00:00.000Z",
+    "activationFeePaid": 199,
+    "activationFeeCurrency": "MAD",
+    "activationFeeDate": "2026-01-01T00:00:00.000Z",
+    "credentialsUpdatedAt": "2026-11-23T16:42:47.709Z",
+    "hasCustomPassword": true,
+    "_updatedAt": "2026-12-14T12:33:57.594Z",
+    "description": "جمعية تنموية رائدة تهدف إلى ترسيخ قيم التضامن الاجتماعي والتنمية المستدامة وتمكين الفئات الهشة.",
+    "address": "شارع الجيش الملكي، وسط المدينة، الدار البيضاء"
   },
   {
     "id": "tenant_amal",
@@ -117,47 +130,718 @@
     "rib": "011 780 0000 123456789012 45",
     "ribBank": "011 780 0000 123456789012 45",
     "bankName": "التجاري وفا بنك / Attijariwafa Bank",
-    "updatedAt": "1970-01-01T00:00:00.000Z"
+    "updatedAt": "1970-01-01T00:00:00.000Z",
+    "ownerUsername": "admin2024"
   },
   {
-    "id": "tenant_al_istithmar",
-    "name": "جمعية الاستثمار",
-    "nameFr": "Association Al Istithmar",
-    "nameEn": "Al Istithmar Association",
+    "id": "tenant_1789045972557_t35i",
+    "name": "جمعية أطلس للتنمية والأعمال الاجتماعية",
+    "nameFr": "Association Atlas pour le Développement et l'Action Sociale",
+    "nameEn": "Atlas Association for Development",
     "country": "المغرب",
-    "city": "الدار البيضاء",
-    "slug": "al-istithmar",
+    "city": "خنيفرة",
+    "slug": "atlas-khenifra",
+    "logoUrl": "https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=300&q=80",
+    "bannerImageUrl": "/api/images/img-864425d054119d65.jpg",
+    "ownerId": "owner_1789045972557_8ycr",
+    "ownerUsername": "atlas2024",
+    "ownerName": "يوسف الرباحي",
+    "ownerPhone": "0612458765",
+    "status": "active",
+    "createdAt": "2024-04-10T09:00:00.000Z",
+    "tier": "pro",
+    "monthlyFee": 299,
+    "isTemplate": false,
+    "isVisibleOnPublicPortal": false,
+    "tagline": "تأهيل دور الأيتام، فك العزلة عن القرى الجبلية، والمبادرات الصحية والتعليمية",
+    "stats": {
+      "activitiesCount": 6,
+      "membersCount": 12,
+      "campaignsCount": 3,
+      "totalBalance": 32000
+    },
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255561,
+      "nanoseconds": 359000000
+    },
+    "hasCustomPassword": true,
+    "defaultLanguage": "ar",
+    "isAutoLanguage": true,
+    "isAutoCurrency": true,
+    "currency": "MAD",
+    "rib": "011 780 0000 123456789012 45",
+    "ribBank": "011 780 0000 123456789012 45",
+    "enablePublicDonations": true,
+    "phone": "0612458765",
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "bankName": "التجاري وفا بنك / Attijariwafa Bank",
+    "_updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "nanoseconds": 228000000,
+      "seconds": 1797247829
+    },
+    "whatsapp": "0612458765",
+    "credentialsUpdatedAt": "2026-11-25T18:03:51.291Z"
+  },
+  {
+    "id": "tenant_1789212385161_k79d",
+    "name": "جمعية البر والإحسان للتضامن الإنساني",
+    "nameFr": "Association Al-Birr pour la Solidarité Humaine",
+    "nameEn": "Al-Birr Association for Human Solidarity",
+    "country": "المغرب",
+    "city": "مراكش",
+    "slug": "albir-marrakech",
+    "logoUrl": "https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=300&q=80",
+    "bannerImageUrl": "/api/images/img-0446dcbcec04ea52.jpg",
+    "ownerId": "owner_1789212385161_ud49",
+    "ownerName": "سليمان بن",
+    "ownerPhone": "+212 6 89 56 23 56",
+    "status": "active",
+    "createdAt": "2024-05-12T14:30:00.000Z",
+    "tier": "pro",
+    "monthlyFee": 349,
+    "isTemplate": false,
+    "isVisibleOnPublicPortal": false,
+    "tagline": "قوافل الإغاثة الشتوية، إفطار الصائم، ومشاريع كفالة الأيتام والأسر المعوزة",
+    "stats": {
+      "totalBalance": 51200,
+      "campaignsCount": 2,
+      "activitiesCount": 5,
+      "membersCount": 15
+    },
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "rib": "011 780 0000 123456789012 45",
+    "defaultLanguage": "ar",
+    "enablePublicDonations": true,
+    "ownerUsername": "albir2024",
+    "_updatedAt": {
+      "nanoseconds": 237000000,
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797247829
+    },
+    "hasCustomPassword": true,
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255561,
+      "nanoseconds": 562000000
+    },
+    "currency": "MAD",
+    "bankName": "التجاري وفا بنك / Attijariwafa Bank",
+    "credentialsUpdatedAt": "2026-11-25T18:04:54.636Z",
+    "whatsapp": "+212 6 89 56 23 56",
+    "isAutoLanguage": true,
+    "ribBank": "011 780 0000 123456789012 45",
+    "phone": "+212 6 89 56 23 56",
+    "isAutoCurrency": true
+  },
+  {
+    "id": "tenant_ihsan_sa",
+    "name": "جمعية الإحسان للتنمية والتكافل الاجتماعي",
+    "nameFr": "Association Al-Ihsan pour le Développement",
+    "nameEn": "Al-Ihsan Society for Social Solidarity",
+    "country": "السعودية",
+    "city": "الرياض",
+    "slug": "al-ihsan-sa",
     "logoUrl": "https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80",
-    "bannerImageUrl": "https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80",
-    "ownerId": "owner_al_istithmar",
-    "ownerName": "مسؤول جمعية الاستثمار",
-    "ownerPhone": "0661000202",
+    "bannerImageUrl": "https://images.unsplash.com/photo-1559027615-cd4628902d4a?auto=format&fit=crop&w=1200&q=80",
+    "ownerId": "owner_ihsan_sa",
+    "ownerName": "عبدالرحمن بن سعود",
+    "ownerPhone": "+966501234567",
+    "status": "active",
+    "createdAt": "2024-06-01T10:00:00.000Z",
+    "tier": "enterprise",
+    "monthlyFee": 599,
+    "isTemplate": false,
+    "isVisibleOnPublicPortal": false,
+    "tagline": "مشاريع التمكين المجتمعي، سلال العطاء، ودعم الأسر المتعففة والطلاب",
+    "stats": {
+      "totalBalance": 98500,
+      "membersCount": 24,
+      "campaignsCount": 2,
+      "activitiesCount": 7
+    },
+    "currency": "SAR",
+    "ownerUsername": "ihsan2024",
+    "credentialsUpdatedAt": "2026-11-21T21:55:42.576Z",
+    "enablePublicDonations": true,
+    "hasCustomPassword": true,
+    "ribBank": "011 780 0000 123456789012 45",
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255561,
+      "nanoseconds": 363000000
+    },
+    "_updatedAt": {
+      "seconds": 1797247829,
+      "type": "firestore/timestamp/1.0",
+      "nanoseconds": 417000000
+    },
+    "isAutoCurrency": true,
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "isAutoLanguage": true,
+    "phone": "+966501234567",
+    "rib": "011 780 0000 123456789012 45",
+    "bankName": "التجاري وفا بنك / Attijariwafa Bank",
+    "defaultLanguage": "ar",
+    "whatsapp": "+966501234567"
+  },
+  {
+    "id": "tenant_takafol_eg",
+    "name": "جمعية تكافل وبناء للرعاية والتنمية",
+    "nameFr": "Association Takaful et Construction",
+    "nameEn": "Takaful & Building Society",
+    "country": "مصر",
+    "city": "القاهرة",
+    "slug": "takafol-cairo",
+    "logoUrl": "https://images.unsplash.com/photo-1532629345422-7515f3d16bb6?auto=format&fit=crop&w=300&q=80",
+    "bannerImageUrl": "https://images.unsplash.com/photo-1532629345422-7515f3d16bb6?auto=format&fit=crop&w=1200&q=80",
+    "ownerId": "owner_takafol_eg",
+    "ownerName": "محمود حسن الشريف",
+    "ownerPhone": "+201012345678",
+    "status": "active",
+    "createdAt": "2024-07-01T11:00:00.000Z",
+    "tier": "pro",
+    "monthlyFee": 299,
+    "isTemplate": false,
+    "isVisibleOnPublicPortal": false,
+    "tagline": "تنمية القرى الأكثر احتياجاً، تيسير الزواج، والقوافل الطبية المجانية",
+    "stats": {
+      "membersCount": 18,
+      "activitiesCount": 6,
+      "campaignsCount": 2,
+      "totalBalance": 65000
+    },
+    "hasCustomPassword": true,
+    "rib": "011 780 0000 123456789012 45",
+    "_updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797247829,
+      "nanoseconds": 382000000
+    },
+    "bankName": "التجاري وفا بنك / Attijariwafa Bank",
+    "ownerUsername": "takafol2024",
+    "whatsapp": "+201012345678",
+    "enablePublicDonations": true,
+    "phone": "+201012345678",
+    "ribBank": "011 780 0000 123456789012 45",
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255561,
+      "nanoseconds": 361000000
+    },
+    "currency": "EGP",
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "credentialsUpdatedAt": "2026-11-21T21:55:42.576Z",
+    "isAutoCurrency": true,
+    "defaultLanguage": "ar",
+    "isAutoLanguage": true
+  },
+  {
+    "id": "tenant_1792430222354_klrf",
+    "name": "جمعية بسمة للتنمية",
+    "nameFr": "Association Basma pour le Développement",
+    "nameEn": "Basma Association for Development",
+    "country": "المغرب",
+    "city": "فاس",
+    "slug": "assoc-1792430222354",
+    "logoUrl": "https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80",
+    "bannerImageUrl": "/api/images/img-2e1d0f4180435a3a.jpg",
+    "ownerId": "owner_1792430222354_0140",
+    "ownerName": "سعيد الفاسي",
+    "ownerPhone": "0611223344",
     "status": "active",
     "paymentVerified": true,
-    "createdAt": "2026-10-19T18:10:00.000Z",
+    "createdAt": "2026-10-19T17:17:02.354Z",
     "tier": "pro",
     "monthlyFee": 299,
     "isTemplate": false,
     "isVisibleOnPublicPortal": false,
     "enablePublicDonations": true,
-    "tagline": "دعم المبادرات التنموية والاستثمار الاجتماعي المستدام",
+    "tagline": "الشفافية والتكافل والتنمية المجتمعية المستدامة",
     "stats": {
-      "membersCount": 1,
       "activitiesCount": 8,
+      "totalBalance": 0,
+      "membersCount": 1,
+      "campaignsCount": 3
+    },
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "currency": "MAD",
+    "hasCustomPassword": true,
+    "ribBank": "011 780 0000 123456789012 45",
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255561,
+      "nanoseconds": 564000000
+    },
+    "isAutoCurrency": true,
+    "rib": "011 780 0000 123456789012 45",
+    "defaultLanguage": "ar",
+    "phone": "0611223344",
+    "ownerUsername": "basma2024",
+    "isAutoLanguage": true,
+    "credentialsUpdatedAt": "2026-11-25T18:06:34.298Z",
+    "whatsapp": "0611223344",
+    "_updatedAt": {
+      "seconds": 1797247829,
+      "nanoseconds": 228000000,
+      "type": "firestore/timestamp/1.0"
+    },
+    "bankName": "التجاري وفا بنك / Attijariwafa Bank"
+  },
+  {
+    "isAutoCurrency": true,
+    "slug": "assoc-1792874152357",
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "ownerId": "owner_1792874152357_qtvk",
+    "rib": "011 780 0000 123456789012 45",
+    "paymentVerifiedBy": "الإدارة العامة",
+    "paymentVerified": true,
+    "monthlyFee": 299,
+    "tier": "pro",
+    "ribBank": "011 780 0000 123456789012 45",
+    "isAutoLanguage": true,
+    "hasCustomPassword": true,
+    "activationFeeDate": "2026-10-25T12:30:07.481Z",
+    "whatsapp": "+212 6 59 86 53 26",
+    "logoUrl": "https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80",
+    "activationFeePaid": 199,
+    "city": "مكناس",
+    "tagline": "الشفافية والتكافل والتنمية المجتمعية المستدامة وحملات تمويل المشاريع الخيرية",
+    "bankName": "التجاري وفا بنك / Attijariwafa Bank",
+    "name": "جمعية البر والتقوى",
+    "lastRenewalDate": "2026-10-25T13:32:09.202Z",
+    "bannerImageUrl": "https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80",
+    "status": "active",
+    "nameEn": "Bir watakwa",
+    "_updatedAt": {
+      "seconds": 1797247829,
+      "nanoseconds": 228000000,
+      "type": "firestore/timestamp/1.0"
+    },
+    "enablePublicDonations": true,
+    "country": "المغرب",
+    "paymentVerifiedAt": "2026-10-25T13:31:57.517Z",
+    "ownerPhone": "+212 6 59 86 53 26",
+    "subscriptionStatusHistory": [
+      {
+        "note": "تم إنشاء المنصة بحالة «في انتظار الدفع» وبانتظار تسديد مبلغ الاشتراك المطلوب وتأكيد التفعيل من الإدارة العامة.",
+        "timestamp": "2026-10-24T20:35:52.358Z",
+        "status": "pending_subscription",
+        "actor": "عبدالله",
+        "label": "في انتظار الدفع"
+      },
+      {
+        "label": "قيد مراجعة الدفع",
+        "note": "تم تسديد الاشتراك وإرسال وصل الدفع (199 MAD - Cash Plus - مرجع: DEP-407477). حالة الطلب الآن «قيد مراجعة الدفع» بانتظار تدقيق الوصل وموافقة الإدارة العامة.",
+        "status": "pending_activation",
+        "actor": "عبدالله",
+        "timestamp": "2026-10-25T12:30:07.481Z"
+      },
+      {
+        "actor": "عبدالله",
+        "timestamp": "2026-10-25T13:30:26.807Z",
+        "label": "في انتظار التفعيل",
+        "note": "تم إرسال تأكيد تسديد الاشتراك (199 MAD) وبانتظار التحقق من الدفع والتفعيل الإداري من الإدارة العامة.",
+        "status": "pending_activation"
+      },
+      {
+        "status": "payment_verified",
+        "label": "تم التحقق من الدفع (بانتظار التفعيل الإداري)",
+        "timestamp": "2026-10-25T13:31:57.517Z",
+        "actor": "الإدارة العامة",
+        "note": "تمت مراجعة طلب الاشتراك والتحقق من صحة الدفع ومطابقة المبلغ بنجاح. المنصة في انتظار قرار التفعيل النهائي."
+      },
+      {
+        "status": "active",
+        "label": "مفعّلة",
+        "actor": "الإدارة العامة",
+        "timestamp": "2026-10-25T13:32:09.202Z",
+        "note": "تم التحقق من صحة الدفع والموافقة الإدارية وتفعيل المنصة رسمياً."
+      }
+    ],
+    "currency": "MAD",
+    "legalDocument": {
+      "status": "pending",
+      "fileSizeFormatted": "1.7 ميجابايت",
+      "fileUrl": "/api/images/img-a678e6f9f759acd3.jpg",
+      "fileType": "image/jpeg",
+      "fileName": "14796.jpg",
+      "uploadedAt": "2026-10-24T20:35:44.495Z",
+      "fileSize": 1742798
+    },
+    "stats": {
+      "activitiesCount": 3,
+      "membersCount": 1,
       "totalBalance": 0,
       "campaignsCount": 3
     },
-    "recoveredAccount": true,
-    "currency": "MAD",
+    "ownerUsername": "taqwa2024",
     "defaultLanguage": "ar",
-    "isAutoLanguage": true,
-    "isAutoCurrency": true,
-    "whatsapp": "0661000202",
-    "phone": "0661000202",
+    "subscriptionStartedAt": "2026-10-25T12:31:50.138Z",
+    "phone": "+212 6 59 86 53 26",
+    "ownerName": "عبدالله",
+    "nameFr": "Bir watakwa",
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255561,
+      "nanoseconds": 364000000
+    },
+    "lastRenewalPaymentId": "pay_1792931407481_799lu",
+    "isVisibleOnPublicPortal": false,
+    "isTemplate": false,
+    "credentialsUpdatedAt": "2026-11-21T21:55:42.576Z",
+    "id": "tenant_1792874152357_46fk",
+    "createdAt": "2026-10-24T20:35:52.358Z",
+    "subscriptionExpiresAt": "2027-10-25T12:31:50.138Z"
+  },
+  {
+    "name": "جمعية علي طالب",
     "rib": "011 780 0000 123456789012 45",
-    "ribBank": "011 780 0000 123456789012 45",
+    "isVisibleOnPublicPortal": false,
+    "subscriptionExpiresAt": "2027-11-21T12:36:00.707Z",
+    "subscriptionStatusHistory": [
+      {
+        "actor": "الإدارة العامة",
+        "status": "active",
+        "timestamp": "2026-11-21T12:36:00.707Z",
+        "note": "تم قبول طلب التفعيل وتفعيل منصة الجمعية رسمياً من طرف الإدارة العامة.",
+        "label": "مفعّلة"
+      }
+    ],
+    "city": "الدار البيضاء",
+    "lastRenewalDate": "2026-11-21T12:36:00.707Z",
+    "nameEn": "Association جمعية علي طالب",
+    "status": "active",
+    "subscriptionStartedAt": "2026-11-21T12:36:00.707Z",
+    "country": "المغرب",
+    "tier": "pro",
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255561,
+      "nanoseconds": 366000000
+    },
     "bankName": "التجاري وفا بنك / Attijariwafa Bank",
-    "ownerUsername": "istithmar24",
-    "updatedAt": "1970-01-01T00:00:00.000Z"
+    "paymentVerified": true,
+    "ownerName": "علي طالب",
+    "paymentVerifiedAt": "2026-11-21T12:36:00.707Z",
+    "whatsapp": "+212 6 98 65 48 75",
+    "createdAt": "2026-10-27T09:59:15.691Z",
+    "lastRenewalPaymentId": "pay_1793095155691_u08en",
+    "id": "tenant_1793094581292_fxxr",
+    "monthlyFee": 180,
+    "nameFr": "Association جمعية علي طالب",
+    "slug": "assoc-1793094581292",
+    "enablePublicDonations": true,
+    "ribBank": "011 780 0000 123456789012 45",
+    "ownerUsername": "admin1292",
+    "activationFeeDate": "2026-10-27T09:59:15.691Z",
+    "phone": "+212 6 98 65 48 75",
+    "activationFeePaid": 199,
+    "ownerId": "owner_1793094581292_9zzz",
+    "isTemplate": false,
+    "currency": "MAD",
+    "bannerImageUrl": "https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80",
+    "activationFeeCurrency": "MAD",
+    "_updatedAt": {
+      "seconds": 1797247829,
+      "nanoseconds": 410000000,
+      "type": "firestore/timestamp/1.0"
+    },
+    "tagline": "الشفافية والتكافل والتنمية المجتمعية المستدامة - الدار البيضاء",
+    "isAutoCurrency": true,
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "logoUrl": "https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80",
+    "ownerPhone": "+212 6 98 65 48 75",
+    "defaultLanguage": "ar",
+    "stats": {
+      "campaignsCount": 3,
+      "totalApprovedContributions": 0,
+      "membersCount": 0,
+      "totalExpenses": 0,
+      "activitiesCount": 0,
+      "totalBalance": 0
+    },
+    "paymentVerifiedBy": "الإدارة العامة",
+    "isAutoLanguage": true
+  },
+  {
+    "paymentVerifiedAt": "2026-10-27T18:36:50.859Z",
+    "logoUrl": "/api/images/img-75f9560a84b1d500.png",
+    "tagline": "الشفافية والتكافل والتنمية المجتمعية المستدامة وحملات تمويل المشاريع الخيرية",
+    "stats": {
+      "activitiesCount": 3,
+      "membersCount": 1,
+      "totalBalance": 0,
+      "campaignsCount": 3
+    },
+    "id": "tenant_1793118307992_urt8",
+    "currency": "MAD",
+    "_updatedAt": {
+      "nanoseconds": 230000000,
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797247829
+    },
+    "createdAt": "2026-10-27T16:25:07.996Z",
+    "ribBank": "011 780 0000 123456789012 45",
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255561,
+      "nanoseconds": 360000000
+    },
+    "ownerId": "owner_1793118307992_9sn4",
+    "lastRenewalDate": "2026-10-27T18:36:50.859Z",
+    "ownerName": "يوسف علي",
+    "monthlyFee": 299,
+    "hasCustomPassword": true,
+    "bannerImageUrl": "/api/images/img-cae62e6c9611e9d9.jpg",
+    "tier": "pro",
+    "paymentVerifiedBy": "الإدارة العامة",
+    "isVisibleOnPublicPortal": false,
+    "isAutoCurrency": true,
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "country": "المغرب",
+    "city": "آسفي",
+    "whatsapp": "+212 6 53 26 45 78",
+    "name": "جمعية الأفق",
+    "legalDocument": {
+      "status": "pending",
+      "fileUrl": "/api/images/img-a075cf4a8412288f.jpg",
+      "fileSize": 636972,
+      "fileSizeFormatted": "622 كيلوبايت",
+      "fileName": "23754.jpg",
+      "fileType": "image/jpeg",
+      "uploadedAt": "2026-10-27T16:24:54.413Z"
+    },
+    "nameFr": "Jam3it ofok",
+    "ownerPhone": "+212 6 53 26 45 78",
+    "paymentVerified": true,
+    "rib": "011 780 0000 123456789012 45",
+    "lastRenewalPaymentId": "pay_1793122564114_7srnq",
+    "credentialsUpdatedAt": "2026-11-21T21:55:42.576Z",
+    "status": "active",
+    "nameEn": "Jam3it ofok",
+    "isTemplate": false,
+    "phone": "+212 6 53 26 45 78",
+    "slug": "assoc-1793118307992",
+    "enablePublicDonations": true,
+    "defaultLanguage": "ar",
+    "subscriptionStatusHistory": [
+      {
+        "label": "في انتظار الدفع",
+        "note": "تم إنشاء المنصة بحالة «في انتظار الدفع» وبانتظار تسديد مبلغ الاشتراك المطلوب وتأكيد التفعيل من الإدارة العامة.",
+        "timestamp": "2026-10-27T16:25:07.996Z",
+        "status": "pending_subscription",
+        "actor": "يوسف علي"
+      },
+      {
+        "timestamp": "2026-10-27T17:36:04.114Z",
+        "status": "pending_activation",
+        "label": "قيد مراجعة الدفع",
+        "note": "تم تسديد الاشتراك وإرسال وصل الدفع (199 MAD - Cash Plus - مرجع: DEP-564113). حالة الطلب الآن «قيد مراجعة الدفع» بانتظار تدقيق الوصل وموافقة الإدارة العامة.",
+        "actor": "يوسف علي"
+      },
+      {
+        "label": "في انتظار التفعيل",
+        "actor": "يوسف علي",
+        "status": "pending_activation",
+        "note": "تم إرسال تأكيد تسديد الاشتراك (199 MAD) وبانتظار التحقق من الدفع والتفعيل الإداري من الإدارة العامة.",
+        "timestamp": "2026-10-27T18:36:22.909Z"
+      },
+      {
+        "actor": "الإدارة العامة",
+        "status": "active",
+        "timestamp": "2026-10-27T18:36:50.859Z",
+        "label": "مفعّلة",
+        "note": "تم التحقق من صحة الدفع والموافقة الإدارية وتفعيل المنصة رسمياً."
+      }
+    ],
+    "bankName": "التجاري وفا بنك / Attijariwafa Bank",
+    "subscriptionStartedAt": "2026-10-27T17:36:31.588Z",
+    "activationFeeDate": "2026-10-27T17:36:04.114Z",
+    "ownerUsername": "youssef77",
+    "isAutoLanguage": true,
+    "activationFeePaid": 199,
+    "subscriptionExpiresAt": "2027-10-27T17:36:31.588Z",
+    "ownerPasswordHash": "00000000000000000000000020c0d68f",
+    "ownerPasswordSalt": "6fb12a1a449c77267a6745c0fb14b5f1"
+  },
+  {
+    "ownerId": "owner_1793192092092_ca46",
+    "isTemplate": false,
+    "bannerImageUrl": "https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80",
+    "bankName": "التجاري وفا بنك / Attijariwafa Bank",
+    "tier": "pro",
+    "ribBank": "011 780 0000 123456789012 45",
+    "slug": "assoc-1793192092092",
+    "stats": {
+      "totalBalance": 0,
+      "membersCount": 0,
+      "activitiesCount": 0,
+      "totalApprovedContributions": 0,
+      "campaignsCount": 3,
+      "totalExpenses": 0
+    },
+    "whatsapp": "+212 6 53 42 15 45",
+    "defaultLanguage": "ar",
+    "activationFeeCurrency": "MAD",
+    "city": "الدار البيضاء",
+    "subscriptionStatusHistory": [
+      {
+        "actor": "الإدارة العامة",
+        "note": "تم قبول طلب التفعيل وتفعيل منصة الجمعية رسمياً من طرف الإدارة العامة.",
+        "timestamp": "2026-11-21T12:35:57.029Z",
+        "label": "مفعّلة",
+        "status": "active"
+      }
+    ],
+    "phone": "+212 6 53 42 15 45",
+    "paymentVerifiedAt": "2026-11-21T12:35:57.029Z",
+    "name": "جمعية النور",
+    "isAutoLanguage": true,
+    "isVisibleOnPublicPortal": false,
+    "tagline": "الشفافية والتكافل والتنمية المجتمعية المستدامة - الدار البيضاء",
+    "isAutoCurrency": true,
+    "ownerPhone": "+212 6 53 42 15 45",
+    "logoUrl": "https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80",
+    "rib": "011 780 0000 123456789012 45",
+    "_updatedAt": {
+      "seconds": 1797247829,
+      "type": "firestore/timestamp/1.0",
+      "nanoseconds": 229000000
+    },
+    "subscriptionExpiresAt": "2027-11-21T12:35:57.029Z",
+    "id": "tenant_1793192092092_o1a7",
+    "country": "المغرب",
+    "activationFeeDate": "2026-10-28T12:55:49.195Z",
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "activationFeePaid": 199,
+    "paymentVerified": true,
+    "status": "active",
+    "nameEn": "Association جمعية النور",
+    "subscriptionStartedAt": "2026-11-21T12:35:57.029Z",
+    "ownerUsername": "admin9217",
+    "lastRenewalPaymentId": "pay_1793192149195_r8iot",
+    "createdAt": "2026-10-28T12:55:49.195Z",
+    "monthlyFee": 180,
+    "paymentVerifiedBy": "الإدارة العامة",
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255562,
+      "nanoseconds": 248000000
+    },
+    "nameFr": "Association جمعية النور",
+    "ownerName": "يوسف الادرييسي",
+    "enablePublicDonations": true,
+    "lastRenewalDate": "2026-11-21T12:35:57.029Z",
+    "currency": "MAD"
+  },
+  {
+    "ownerPhone": "+212 6 89 56 32 48",
+    "isAutoCurrency": true,
+    "activationFeeCurrency": "MAD",
+    "lastRenewalDate": "2026-11-21T21:02:25.549Z",
+    "legalDocument": {
+      "fileSize": 1401396,
+      "fileUrl": "/api/images/img-709989248012dbae.png",
+      "uploadedAt": "2026-11-21T10:49:17.993Z",
+      "fileSizeFormatted": "1.3 ميجابايت",
+      "fileType": "image/png",
+      "fileName": "31264.png",
+      "status": "pending"
+    },
+    "bannerImageUrl": "https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80",
+    "paymentVerifiedAt": "2026-11-21T21:02:25.549Z",
+    "rib": "011 780 0000 123456789012 45",
+    "isVisibleOnPublicPortal": false,
+    "isTemplate": false,
+    "whatsapp": "+212 6 89 56 32 48",
+    "nameFr": "Association Al Amal",
+    "stats": {
+      "membersCount": 1,
+      "campaignsCount": 3,
+      "activitiesCount": 3,
+      "totalBalance": 0
+    },
+    "currency": "MAD",
+    "id": "tenant_1795258190139_2bwc",
+    "slug": "assoc-1795258190139",
+    "nameEn": "Association Al Amal",
+    "status": "active",
+    "paymentVerifiedBy": "الإدارة العامة",
+    "subscriptionStatusHistory": [
+      {
+        "label": "في انتظار الدفع",
+        "note": "تم إنشاء المنصة بحالة «في انتظار الدفع» وبانتظار تسديد مبلغ الاشتراك المطلوب وتأكيد التفعيل من الإدارة العامة.",
+        "status": "pending_subscription",
+        "timestamp": "2026-11-21T10:49:50.144Z",
+        "actor": "محمد الإدريسي"
+      },
+      {
+        "status": "active",
+        "actor": "الإدارة العامة",
+        "note": "تم قبول طلب التفعيل وتفعيل منصة الجمعية رسمياً من طرف الإدارة العامة.",
+        "label": "مفعّلة",
+        "timestamp": "2026-11-21T21:02:25.549Z"
+      }
+    ],
+    "hasCustomPassword": true,
+    "_updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797247829,
+      "nanoseconds": 404000000
+    },
+    "isAutoLanguage": true,
+    "associationDomains": [
+      "جميع المجالات"
+    ],
+    "tagline": "منصة العمل الجمعوي الشفاف والتنمية المستدامة - الدار البيضاء",
+    "ownerUsername": "mohamed4567",
+    "logoUrl": "https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80",
+    "ownerId": "owner_1795258190139_5jr9",
+    "bankName": "التجاري وفا بنك / Attijariwafa Bank",
+    "ribBank": "011 780 0000 123456789012 45",
+    "paymentVerified": true,
+    "activationFeeDate": "2026-11-21T10:52:49.173Z",
+    "subscriptionExpiresAt": "2027-11-21T21:02:25.549Z",
+    "subscriptionStartedAt": "2026-11-21T21:02:25.549Z",
+    "activationFeePaid": 180,
+    "name": "جمعية الأمل",
+    "monthlyFee": 180,
+    "city": "الدار البيضاء",
+    "updatedAt": {
+      "type": "firestore/timestamp/1.0",
+      "seconds": 1797255561,
+      "nanoseconds": 359000000
+    },
+    "phone": "+212 6 89 56 32 48",
+    "ownerName": "محمد الإدريسي",
+    "country": "المغرب",
+    "lastRenewalPaymentId": "pay_1795258369173_x3j3y",
+    "createdAt": "2026-11-21T10:49:50.144Z",
+    "tier": "pro",
+    "enablePublicDonations": true,
+    "credentialsUpdatedAt": "2026-11-21T22:12:12.391Z",
+    "defaultLanguage": "ar",
+    "ownerPasswordHash": "0000000000000000000000005de86d6b",
+    "ownerPasswordSalt": "c388cd858d62310bae37bf85d55d2ab2"
   }
 ]

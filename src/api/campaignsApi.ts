@@ -34,6 +34,7 @@ import {
   getLocalMutationTimestamp,
   recordLocalMutationTimestamp,
 } from '../utils/mediaPersistenceGuard';
+import { dedupeInFlight } from '../utils/cacheSyncManager';
 
 function normalizeCampaignTenant(tenantId?: string | null): string {
   const raw = (tenantId || '').trim();
@@ -72,88 +73,95 @@ export async function apiFetchCampaigns(tenantId?: string): Promise<{
   contributionTypes: ContributionTypeConfig[];
 }> {
   const currentTenant = normalizeCampaignTenant(tenantId || getActiveTenantIdFromStorage());
-  const deletedIds = new Set(getDeletedCampaignIds(currentTenant));
-  let serverCampaigns: DonationCampaign[] = [];
-  let activeTypes: ContributionTypeConfig[] = getStoredContributionTypes(currentTenant);
+  return dedupeInFlight(`campaigns:${currentTenant}`, async () => {
+    const deletedIds = new Set(getDeletedCampaignIds(currentTenant));
+    let activeTypes: ContributionTypeConfig[] = getStoredContributionTypes(currentTenant);
+    let serverRespondedOk = false;
+    let firestoreRespondedOk = false;
 
-  const [serverResult, fsCampaigns] = await Promise.all([
-    (async () => {
-      try {
-        const res = await fetch(`/api/campaigns?tenantId=${encodeURIComponent(currentTenant)}&_t=${Date.now()}`, {
-          cache: 'no-store',
-          headers: {
-            'Accept': 'application/json',
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'x-tenant-id': currentTenant,
-          },
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.success && Array.isArray(data.campaigns)) {
-            if (Array.isArray(data.contributionTypes)) {
-              const filteredTypes = data.contributionTypes.filter((t: any) => !t.isDeleted);
-              saveContributionTypes(filteredTypes, currentTenant);
-              activeTypes = filteredTypes;
+    const [serverCampaigns, fsCampaigns] = await Promise.all([
+      (async () => {
+        try {
+          const res = await fetch(`/api/campaigns?tenantId=${encodeURIComponent(currentTenant)}&_t=${Date.now()}`, {
+            cache: 'no-store',
+            headers: {
+              'Accept': 'application/json',
+              'Cache-Control': 'no-cache, no-store, must-revalidate',
+              'x-tenant-id': currentTenant,
+            },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.success && Array.isArray(data.campaigns)) {
+              serverRespondedOk = true;
+              if (Array.isArray(data.contributionTypes)) {
+                const filteredTypes = data.contributionTypes.filter((t: any) => !t.isDeleted);
+                saveContributionTypes(filteredTypes, currentTenant);
+                activeTypes = filteredTypes;
+              }
+              return data.campaigns.filter((c: any) => c && c.id && !deletedIds.has(c.id)) as DonationCampaign[];
             }
-            return data.campaigns.filter((c: any) => c && c.id && !deletedIds.has(c.id)) as DonationCampaign[];
+          }
+        } catch (err) {
+          console.warn('[CampaignsAPI] Server fetch warning:', err);
+        }
+        return [] as DonationCampaign[];
+      })(),
+      firestoreSyncService
+        .fetchCampaignsFromFirestore(currentTenant)
+        .then((list) => {
+          firestoreRespondedOk = true;
+          return (list || []).filter((c: any) => c && c.id && !deletedIds.has(c.id));
+        })
+        .catch(() => [] as DonationCampaign[]),
+    ]);
+
+    const localCached = getStoredCampaigns(currentTenant).filter((c) => c && c.id && !deletedIds.has(c.id));
+    const localGuardTs = getLocalMutationTimestamp(`tenant:${currentTenant}:campaigns`);
+
+    if (serverCampaigns.length > 0 || fsCampaigns.length > 0 || serverRespondedOk || firestoreRespondedOk) {
+      const byId = new Map<string, DonationCampaign>();
+      for (const sc of serverCampaigns) {
+        byId.set(sc.id, sc);
+      }
+      for (const fc of fsCampaigns) {
+        const existing = byId.get(fc.id);
+        if (!existing) {
+          byId.set(fc.id, fc);
+        } else {
+          const fsTs = extractRecordTimestampMs(fc);
+          const svTs = extractRecordTimestampMs(existing);
+          if (fsTs > 0 && fsTs >= svTs) {
+            byId.set(fc.id, { ...existing, ...fc });
           }
         }
-      } catch (err) {
-        console.warn('[CampaignsAPI] Server fetch warning:', err);
       }
-      return [] as DonationCampaign[];
-    })(),
-    firestoreSyncService
-      .fetchCampaignsFromFirestore(currentTenant)
-      .then((list) => (list || []).filter((c: any) => c && c.id && !deletedIds.has(c.id)))
-      .catch(() => [] as DonationCampaign[]),
-  ]);
-
-  serverCampaigns = serverResult;
-  const localCached = getStoredCampaigns(currentTenant).filter((c) => c && c.id && !deletedIds.has(c.id));
-  const localGuardTs = getLocalMutationTimestamp(`tenant:${currentTenant}:campaigns`);
-
-  if (serverCampaigns.length > 0 || fsCampaigns.length > 0) {
-    const byId = new Map<string, DonationCampaign>();
-    for (const sc of serverCampaigns) {
-      byId.set(sc.id, sc);
-    }
-    for (const fc of fsCampaigns) {
-      const existing = byId.get(fc.id);
-      if (!existing) {
-        byId.set(fc.id, fc);
-      } else {
-        const fsTs = extractRecordTimestampMs(fc);
-        const svTs = extractRecordTimestampMs(existing);
-        if (fsTs > svTs + 500) {
-          byId.set(fc.id, { ...existing, ...fc });
+      // Only protect a strictly newer local save during the short post-write grace window (20s TTL)
+      if (localGuardTs > 0) {
+        for (const lc of localCached) {
+          const remote = byId.get(lc.id);
+          const lcTs = extractRecordTimestampMs(lc);
+          const remoteTs = remote ? extractRecordTimestampMs(remote) : 0;
+          if (lcTs >= localGuardTs - 500 && lcTs > remoteTs + 500) {
+            byId.set(lc.id, remote ? { ...remote, ...lc } : lc);
+          }
         }
       }
-    }
-    // Never allow a stale server/Firestore response to roll back a strictly newer local save
-    if (localGuardTs > 0) {
-      for (const lc of localCached) {
-        const remote = byId.get(lc.id);
-        const lcTs = extractRecordTimestampMs(lc);
-        const remoteTs = remote ? extractRecordTimestampMs(remote) : 0;
-        if (lcTs >= localGuardTs - 500 && lcTs > remoteTs + 500) {
-          byId.set(lc.id, remote ? { ...remote, ...lc } : lc);
-        }
-      }
+
+      const mergedCampaigns = Array.from(byId.values());
+      saveCampaigns(mergedCampaigns, currentTenant, false);
+      return {
+        campaigns: mergedCampaigns,
+        contributionTypes: activeTypes,
+      };
     }
 
-    const mergedCampaigns = Array.from(byId.values());
-    saveCampaigns(mergedCampaigns, currentTenant, false);
+    // Only fall back to local cache when BOTH server and Firestore were unreachable (offline)
     return {
-      campaigns: mergedCampaigns,
+      campaigns: localCached,
       contributionTypes: activeTypes,
     };
-  }
-
-  return {
-    campaigns: localCached,
-    contributionTypes: activeTypes,
-  };
+  });
 }
 
 /**
@@ -456,13 +464,16 @@ export async function apiDeleteCampaign(
 
     const data = await res.json();
     if (data.success) {
-      // Record tombstone locally so that it can never reappear
+      // Record tombstone locally and permanently remove from Firestore collection AND campaigns bundle
       recordDeletedCampaignId(campaignId, activeTenant);
-      firestoreSyncService.deleteCampaignFromFirestore(activeTenant, campaignId).catch(() => {});
-
       const current = getStoredCampaigns(activeTenant);
       const remaining = current.filter((c) => c.id !== campaignId);
-      saveCampaigns(remaining, activeTenant);
+      recordLocalMutationTimestamp(`tenant:${activeTenant}:campaigns`, Date.now());
+      saveCampaigns(remaining, activeTenant, false);
+      await firestoreSyncService.deleteCampaignFromFirestore(activeTenant, campaignId).catch(() => {});
+      await firestoreSyncService
+        .syncCampaignsToFirestore(activeTenant, remaining, getDeletedCampaignIds(activeTenant))
+        .catch(() => {});
       const contribs = getStoredCampaignContributions(activeTenant);
       saveCampaignContributions(contribs.filter((c) => c.campaignId !== campaignId), activeTenant);
       return { success: true, campaigns: remaining };
@@ -498,8 +509,10 @@ export async function apiFetchContributions(params?: {
     if (params?.search) query.set('search', params.search);
     if (activeTenant) query.set('tenantId', activeTenant);
 
-    const res = await fetch(`/api/campaigns/contributions?${query.toString()}`, {
+    const res = await fetch(`/api/campaigns/contributions?${query.toString()}&_t=${Date.now()}`, {
+      cache: 'no-store',
       headers: {
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
         'x-tenant-id': activeTenant,
       },
     });
@@ -1012,7 +1025,10 @@ export async function apiToggleContributionTypeStatus(
  */
 export async function apiFetchDonationPresets(): Promise<number[]> {
   try {
-    const res = await fetch('/api/campaigns/presets');
+    const res = await fetch(`/api/campaigns/presets?_t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' },
+    });
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.presets)) {
@@ -1069,7 +1085,10 @@ export const campaignsApi = {
   },
   getContributionTypes: async (tenantId?: string): Promise<ContributionTypeConfig[]> => {
     try {
-      const res = await fetch('/api/contribution-types');
+      const res = await fetch(`/api/contribution-types?_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' },
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.types) && data.types.length > 0) {

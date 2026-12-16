@@ -6,6 +6,8 @@ import {
   getFromFirestore, 
   getAllFromFirestore, 
   deleteFromFirestore,
+  getFreshDocSnap,
+  getFreshQuerySnap,
   uploadToFirebaseStorage,
   BOOTSTRAP_ADMIN_EMAIL
 } from '../firebase';
@@ -354,7 +356,7 @@ class FirestoreSyncService {
       const cleanTenant = tenantId || 'tenant_nour';
       const col = collection(db, 'activities');
       const q = query(col, where('tenantId', '==', cleanTenant));
-      const snap = await getDocs(q);
+      const snap = await getFreshQuerySnap(q);
       const items: ActivityItem[] = [];
       snap.forEach(d => {
         const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...publicData } = d.data() as any;
@@ -425,7 +427,7 @@ class FirestoreSyncService {
     try {
       const cleanTenant = tenantId || 'tenant_nour';
       const docRef = doc(db, 'settings', cleanTenant);
-      const snap = await getDoc(docRef);
+      const snap = await getFreshDocSnap(docRef);
       if (snap.exists()) {
         const data = snap.data() as AssociationSettings;
         return {
@@ -593,7 +595,7 @@ class FirestoreSyncService {
 
     // 1. Check authoritative bundle in portal_settings/{docKey}
     try {
-      const portalSnap = await getDoc(doc(db, 'portal_settings', docKey));
+      const portalSnap = await getFreshDocSnap(doc(db, 'portal_settings', docKey));
       if (portalSnap.exists()) {
         const data = portalSnap.data();
         if (data && Array.isArray(data.tutorials)) {
@@ -610,7 +612,7 @@ class FirestoreSyncService {
 
     // 2. Fallback to settings/{docKey}
     try {
-      const settingsSnap = await getDoc(doc(db, 'settings', docKey));
+      const settingsSnap = await getFreshDocSnap(doc(db, 'settings', docKey));
       if (settingsSnap.exists()) {
         const data = settingsSnap.data();
         if (data && Array.isArray(data.tutorials)) {
@@ -629,7 +631,7 @@ class FirestoreSyncService {
     if (!isMainPortalWatch) {
       try {
         const col = collection(db, 'tutorials');
-        const snap = await getDocs(col);
+        const snap = await getFreshQuerySnap(col);
         const list: any[] = [];
         let newestTimestamp = '2020-01-01T00:00:00.000Z';
         snap.forEach((d) => {
@@ -790,7 +792,7 @@ class FirestoreSyncService {
       const cleanTenant = tenantId || 'tenant_nour';
       const col = collection(db, 'operations');
       const q = query(col, where('tenantId', '==', cleanTenant));
-      const snap = await getDocs(q);
+      const snap = await getFreshQuerySnap(q);
       const ops: FinancialOperation[] = [];
       snap.forEach(d => ops.push(d.data() as FinancialOperation));
       return ops;
@@ -889,7 +891,7 @@ class FirestoreSyncService {
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const col = collection(db, 'members');
       const q = query(col, where('tenantId', '==', cleanTenant));
-      const snap = await getDocs(q);
+      const snap = await getFreshQuerySnap(q);
       const members: Member[] = [];
       snap.forEach(d => members.push(d.data() as Member));
       return members;
@@ -917,7 +919,7 @@ class FirestoreSyncService {
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const col = collection(db, 'board_members');
       const q = query(col, where('tenantId', '==', cleanTenant));
-      const snap = await getDocs(q);
+      const snap = await getFreshQuerySnap(q);
       const board: BoardMember[] = [];
       snap.forEach((d) => {
         const data = d.data() as BoardMember;
@@ -942,7 +944,7 @@ class FirestoreSyncService {
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const col = collection(db, 'sub_admins');
       const q = query(col, where('tenantId', '==', cleanTenant));
-      const snap = await getDocs(q);
+      const snap = await getFreshQuerySnap(q);
       const list: SubAdmin[] = [];
       snap.forEach((d) => {
         const data = d.data() as SubAdmin;
@@ -1069,8 +1071,8 @@ class FirestoreSyncService {
       const col = collection(db, 'campaigns');
       const q = query(col, where('tenantId', '==', cleanTenant));
       const [snap, bundleSnap] = await Promise.all([
-        getDocs(q).catch(() => null),
-        getDoc(doc(db, 'settings', `${cleanTenant}_campaigns_bundle`)).catch(() => null),
+        getFreshQuerySnap(q).catch(() => null),
+        getFreshDocSnap(doc(db, 'settings', `${cleanTenant}_campaigns_bundle`)).catch(() => null),
       ]);
 
       const removedSet = new Set<string>();
@@ -1169,7 +1171,7 @@ class FirestoreSyncService {
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const col = collection(db, 'campaign_contributions');
       const q = query(col, where('tenantId', '==', cleanTenant));
-      const snap = await getDocs(q);
+      const snap = await getFreshQuerySnap(q);
       const list: CampaignContribution[] = [];
       snap.forEach((d) => {
         const data = d.data() as CampaignContribution;
@@ -1234,7 +1236,7 @@ class FirestoreSyncService {
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const col = collection(db, 'contributions');
       const q = query(col, where('tenantId', '==', cleanTenant));
-      const snap = await getDocs(q);
+      const snap = await getFreshQuerySnap(q);
       const list: MemberContribution[] = [];
       snap.forEach((d) => {
         const data = d.data() as MemberContribution;
@@ -1278,7 +1280,7 @@ class FirestoreSyncService {
     try {
       const cleanTenant = tenantId || 'tenant_nour';
       const docRef = doc(db, 'settings', `${cleanTenant}_member_card`);
-      const snap = await getDoc(docRef);
+      const snap = await getFreshDocSnap(docRef);
       return snap.exists() ? snap.data() : null;
     } catch (err) {
       console.warn('[Firestore] Fetch member card settings error:', err);
@@ -1319,7 +1321,7 @@ class FirestoreSyncService {
   public async fetchPortalSettingsFromFirestore(): Promise<any | null> {
     try {
       const docRef = doc(db, 'portal_settings', 'main');
-      const snap = await getDoc(docRef);
+      const snap = await getFreshDocSnap(docRef);
       return snap.exists() ? snap.data() : null;
     } catch (err) {
       console.warn('[Firestore] Fetch portal settings error:', err);
@@ -1353,7 +1355,7 @@ class FirestoreSyncService {
   public async fetchPlatformIdentityFromFirestore(): Promise<any | null> {
     try {
       const docRef = doc(db, 'platform_identity', 'main');
-      const snap = await getDoc(docRef);
+      const snap = await getFreshDocSnap(docRef);
       return snap.exists() ? snap.data() : null;
     } catch (err) {
       console.warn('[Firestore] Fetch platform identity error:', err);
@@ -1408,18 +1410,18 @@ class FirestoreSyncService {
   public async fetchRegistrationFieldsFromFirestore(tenantId?: string): Promise<any[] | null> {
     try {
       if (tenantId === 'global') {
-        const globalSnap = await getDoc(doc(db, 'settings', 'global_registration_fields'));
+        const globalSnap = await getFreshDocSnap(doc(db, 'settings', 'global_registration_fields'));
         if (globalSnap.exists() && Array.isArray(globalSnap.data()?.registrationFields)) {
           return globalSnap.data().registrationFields;
         }
         return null;
       }
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
-      const docSnap = await getDoc(doc(db, 'settings', `${cleanTenant}_registration_fields`));
+      const docSnap = await getFreshDocSnap(doc(db, 'settings', `${cleanTenant}_registration_fields`));
       if (docSnap.exists() && Array.isArray(docSnap.data()?.registrationFields)) {
         return docSnap.data().registrationFields;
       }
-      const globalSnap = await getDoc(doc(db, 'settings', 'global_registration_fields'));
+      const globalSnap = await getFreshDocSnap(doc(db, 'settings', 'global_registration_fields'));
       if (globalSnap.exists() && Array.isArray(globalSnap.data()?.registrationFields)) {
         return globalSnap.data().registrationFields;
       }

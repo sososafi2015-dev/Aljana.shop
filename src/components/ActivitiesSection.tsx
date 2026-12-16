@@ -30,13 +30,11 @@ import { ActivityItem, ExpenseCategory, Language, UserRole, UIElementConfig, Mem
 import { translations } from '../translations';
 import { BackToHomeButton } from './BackToHomeButton';
 import { VideoPlayer, parseVideoUrl, getActivityVideoUrls } from '../utils/videoUtils';
-import { isProofPreviewVisibleForUser } from '../utils/visibilityRules';
 import { ActivityImageGalleryModal } from './ActivityImageGalleryModal';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
 import { getLocalizedText, formatLocalizedDate } from '../utils/languageEngine';
-import { downloadAuthorizedActivityProof } from '../api/activitiesApi';
 
 interface ActivitiesSectionProps {
   activities: ActivityItem[];
@@ -81,42 +79,8 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
   canAdd = true,
   canEdit = true,
   canDelete = false,
-  uiElements = [],
-  loggedInMember = null,
-  activeTenantId = 'tenant_nour',
-  canViewProofDocuments,
-  isAdminAuthorized,
 }) => {
   const t = translations[lang];
-
-  const cleanActiveTenant =
-    !activeTenantId || activeTenantId === 'portal' ? 'tenant_nour' : activeTenantId;
-
-  const isAuthorizedActiveMember = Boolean(
-    loggedInMember &&
-      loggedInMember.status === 'active' &&
-      (!loggedInMember.tenantId || loggedInMember.tenantId === cleanActiveTenant)
-  );
-  const isAuthorizedAdmin =
-    isAdminAuthorized !== undefined
-      ? isAdminAuthorized
-      : Boolean(role === 'admin' && !loggedInMember);
-
-  const canViewProof =
-    canViewProofDocuments !== undefined
-      ? Boolean(
-          canViewProofDocuments &&
-            isProofPreviewVisibleForUser({
-              isAdmin: isAuthorizedAdmin,
-              isMember: isAuthorizedActiveMember,
-              uiElements,
-            })
-        )
-      : isProofPreviewVisibleForUser({
-          isAdmin: isAuthorizedAdmin,
-          isMember: isAuthorizedActiveMember,
-          uiElements,
-        });
 
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedMediaType, setSelectedMediaType] = useState<'all' | 'image' | 'video'>('all');
@@ -628,68 +592,6 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
               </div>
             )}
 
-            {/* Proof Attachment / Invoice Document */}
-            {(act.proofAttachment || act.proofDocumentUrl) && canViewProof && (
-              <div className="p-5 bg-emerald-50/90 rounded-2xl border border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5 text-xs text-emerald-950 font-medium">
-                  <div className="w-12 h-12 rounded-xl bg-emerald-100 border border-emerald-300 flex items-center justify-center text-emerald-800 shrink-0 shadow-xs">
-                    <FileText className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <span className="font-bold block text-emerald-950 text-sm sm:text-base">
-                      {act.proofAttachment?.name || tr('فاتورة ومستند إثبات المصاريف المعتمد', lang)}
-                    </span>
-                    <span className="text-xs text-emerald-700 block mt-0.5">
-                      {act.proofAttachment?.type === 'pdf' ? tr('ملف وثيقة PDF رسمية', lang) :
-                       act.proofAttachment?.type === 'word' ? tr('مستند Word (DOC/DOCX)', lang) :
-                       act.proofAttachment?.type === 'image' ? tr('صورة الفاتورة / الوصل', lang) : tr('وثيقة إثبات مالي معتمدة', lang)}
-                      {act.proofAttachment?.size ? ` • ${(act.proofAttachment.size / 1024).toFixed(0)} ${tr('كيلوبايت', lang)}` : ''}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2.5 w-full sm:w-auto">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenMediaModal({
-                        title: `${tr('وثيقة وفاتورة إثبات:', lang)} ${actTitle}`,
-                        url: act.proofAttachment?.url || act.proofDocumentUrl!,
-                        type: act.proofAttachment?.type === 'image' ? 'image' : 'document',
-                        description: act.proofAttachment?.name
-                          ? `${actTitle} - ${act.proofAttachment.name}`
-                          : actDesc,
-                        activityId: act.id,
-                        tenantId: cleanActiveTenant,
-                        isProofDocument: true,
-                      })
-                    }
-                    className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer"
-                  >
-                    <Eye className="w-4 h-4" />
-                    <span>{tr('معاينة وثيقة الإثبات', lang)}</span>
-                  </button>
-                  {(act.proofAttachment?.url || act.proofDocumentUrl) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        downloadAuthorizedActivityProof({
-                          activityId: act.id,
-                          proofUrl: act.proofAttachment?.url || act.proofDocumentUrl!,
-                          tenantId: cleanActiveTenant,
-                          fileName: act.proofAttachment?.name || `proof_${act.id}`,
-                        });
-                      }}
-                      className="px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-xs"
-                      title={tr('تحميل الملف', lang)}
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>{tr('تحميل', lang)}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
             {/* Bottom Navigation and Return Actions */}
             <div className="pt-6 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
               <button
@@ -1025,31 +927,6 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                     <Eye className="w-3.5 h-3.5" />
                     <span>{t.viewFullActivityDetails || tr('الاطلاع على تفاصيل النشاط الكاملة', lang)}</span>
                   </button>
-
-                  {(act.proofAttachment || act.proofDocumentUrl) && canViewProof && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenMediaModal({
-                          title: `${tr('وثيقة وفاتورة إثبات:', lang)} ${cardTitle}`,
-                          url: act.proofAttachment?.url || act.proofDocumentUrl!,
-                          type: act.proofAttachment?.type === 'image' ? 'image' : 'document',
-                          description: act.proofAttachment?.name
-                            ? `${cardTitle} - ${act.proofAttachment.name}`
-                            : cardDesc,
-                          activityId: act.id,
-                          tenantId: cleanActiveTenant,
-                          isProofDocument: true,
-                        });
-                      }}
-                      className="py-2.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition-all flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0"
-                      title={tr('معاينة وثيقة أو فاتورة الإثبات المعتمدة', lang)}
-                    >
-                      <FileText className="w-3.5 h-3.5 text-emerald-700" />
-                      <span className="hidden sm:inline">{tr('وثيقة الإثبات', lang)}</span>
-                    </button>
-                  )}
 
                   {role === 'admin' && (
                     <div className="flex items-center gap-1">

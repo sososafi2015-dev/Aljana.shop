@@ -11,10 +11,16 @@ import {
   deleteDoc, 
   collection, 
   getDocs, 
+  getDocsFromServer,
   query, 
   where,
   serverTimestamp,
-  Firestore 
+  Firestore,
+  DocumentReference,
+  DocumentSnapshot,
+  Query,
+  QuerySnapshot,
+  DocumentData
 } from 'firebase/firestore';
 import { 
   getAuth, 
@@ -41,6 +47,12 @@ import {
 } from 'firebase/storage';
 import firebaseConfigData from '../firebase-applet-config.json';
 import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from './authSessionClient';
+import { registerCacheResetter } from './utils/cacheSyncManager';
+import {
+  optimizeImageToWebP,
+  isRasterImageMimeOrName,
+  toWebpFileName,
+} from './utils/webpImageOptimizer';
 
 export const STORAGE_BUCKET_URL = 'gen-lang-client-0919287105.firebasestorage.app';
 
@@ -122,7 +134,12 @@ export interface FirestoreErrorInfo {
  * Helper to resolve current active tenantId from localStorage without circular dependencies
  */
 export function resolveCurrentTenantId(explicitTenantId?: string): string {
-  if (explicitTenantId && explicitTenantId.trim() && explicitTenantId !== 'portal') {
+  if (
+    explicitTenantId &&
+    explicitTenantId.trim() &&
+    explicitTenantId !== 'portal' &&
+    explicitTenantId !== 'main_portal_watch_videos'
+  ) {
     return explicitTenantId.trim().replace(/[^a-zA-Z0-9_\-]/g, '');
   }
   if (typeof window !== 'undefined') {
@@ -236,6 +253,11 @@ export function handleFirestoreError(
   if (code === 'not-found') {
     return new Error(`المستند غير موجود في ${path}.`);
   }
+  if (code === 'resource-exhausted' || /quota\s+(limit\s+)?exceeded/i.test(msg)) {
+    return new Error(
+      'تم الوصول إلى الحد اليومي المجاني لعمليات الكتابة في قاعدة بيانات Firestore. سيتم تجديد الحصة تلقائياً منتصف الليل (بتوقيت المحيط الهادئ) أو يمكن ترقية الخطة من لوحة Firebase.'
+    );
+  }
   if (code === 'unavailable') {
     return new Error(`خدمة Firebase غير متوفرة حالياً، يرجى المحاولة بعد قليل.`);
   }
@@ -306,7 +328,53 @@ export async function saveToFirestore<T extends Record<string, any>>(
 }
 
 /**
- * Generic Firestore Document Fetch
+ * Server-first Firestore document read: always fetches the latest authoritative document
+ * directly from Cloud Firestore servers when online, falling back to local SDK cache
+ * ONLY when offline or transiently unreachable.
+ */
+export async function getFreshDocSnap<T = DocumentData>(
+  docRef: DocumentReference<T>
+): Promise<DocumentSnapshot<T>> {
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (!isOffline) {
+    try {
+      return await getDocFromServer(docRef);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'permission-denied') {
+        throw err;
+      }
+      // Fall through to cached read only on offline/unavailable network errors
+    }
+  }
+  return getDoc(docRef);
+}
+
+/**
+ * Server-first Firestore query/collection read: always fetches the latest authoritative
+ * query results directly from Cloud Firestore servers when online, falling back to local
+ * SDK cache ONLY when offline or transiently unreachable.
+ */
+export async function getFreshQuerySnap<T = DocumentData>(
+  targetQuery: Query<T>
+): Promise<QuerySnapshot<T>> {
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (!isOffline) {
+    try {
+      return await getDocsFromServer(targetQuery);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'permission-denied') {
+        throw err;
+      }
+      // Fall through to cached read only on offline/unavailable network errors
+    }
+  }
+  return getDocs(targetQuery);
+}
+
+/**
+ * Generic Firestore Document Fetch (Server-First)
  */
 export async function getFromFirestore<T>(
   collectionName: string, 
@@ -314,7 +382,7 @@ export async function getFromFirestore<T>(
 ): Promise<T | null> {
   try {
     const docRef = doc(db, collectionName, docId);
-    const snap = await getDoc(docRef);
+    const snap = await getFreshDocSnap(docRef);
     if (snap.exists()) {
       return snap.data() as T;
     }
@@ -326,14 +394,14 @@ export async function getFromFirestore<T>(
 }
 
 /**
- * Generic Firestore Collection Fetch All
+ * Generic Firestore Collection Fetch All (Server-First)
  */
 export async function getAllFromFirestore<T>(
   collectionName: string
 ): Promise<Array<T & { id: string }>> {
   try {
     const colRef = collection(db, collectionName);
-    const snap = await getDocs(colRef);
+    const snap = await getFreshQuerySnap(colRef);
     return snap.docs.map(d => ({
       ...(d.data() as T),
       id: d.id
@@ -375,6 +443,8 @@ const DIRECT_BUCKET_RESTRICT_TTL_MS = 60_000;
 export function resetDirectBucketRestriction(): void {
   directBucketRestrictedUntil = 0;
 }
+
+registerCacheResetter(resetDirectBucketRestriction);
 
 if (typeof window !== 'undefined') {
   onAuthStateChanged(auth, () => {
@@ -448,11 +518,32 @@ export function normalizeStorageCategoryForRules(rawCategory: string): string {
   if (clean === 'portal_covers' || clean === 'portal_cover' || clean === 'donations_cover' || clean === 'cover' || clean === 'portal_watch_videos_covers' || clean === 'portal_watch_videos_cover') return 'covers';
   if (clean === 'portal_hero' || clean === 'hero' || clean === 'banner' || clean === 'branding_banner') return 'banners';
   if (clean === 'platform_logo' || clean === 'portal_logos' || clean === 'portal_logo' || clean === 'logo' || clean === 'branding' || clean === 'branding_logo') return 'logos';
-  if (clean === 'video_thumbnails' || clean === 'video_thumbnail' || clean === 'video_thumb' || clean === 'activity_video_thumb') return 'thumbnails';
+  if (
+    clean === 'video_thumbnails' ||
+    clean === 'video_thumbnail' ||
+    clean === 'video_thumb' ||
+    clean === 'tutorial_thumb' ||
+    clean === 'tutorial_thumbnail' ||
+    clean === 'tutorial_thumbnails' ||
+    clean === 'activity_video_thumb'
+  ) {
+    return 'thumbnails';
+  }
   if (clean.startsWith('activity')) return 'activities';
   if (clean.startsWith('campaign')) return 'campaigns';
   if (clean.startsWith('board')) return 'board';
-  if (clean === 'official_stamp' || clean === 'president_signature' || clean.startsWith('card')) return 'cards';
+  if (
+    clean === 'official_stamp' ||
+    clean === 'president_signature' ||
+    clean === 'signatures' ||
+    clean === 'signature' ||
+    clean === 'stamps' ||
+    clean === 'stamp' ||
+    clean.startsWith('card')
+  ) {
+    return 'cards';
+  }
+  if (clean === 'qr' || clean === 'qrcode') return 'images';
   if (clean.startsWith('member_avatar') || clean.startsWith('member_') || clean === 'avatar') return 'avatars';
   return clean || 'images';
 }
@@ -1017,6 +1108,28 @@ export async function uploadToFirebaseStorage(
       : isVideo
       ? 'videos'
       : 'images');
+
+  // Enforce unified WebP format & smart compression for all raster images before Firebase Storage upload
+  let effectiveStoragePathArg = storagePathOrCategory;
+  if (!isVideo && isRasterImageMimeOrName(resolvedMimeType, resolvedFileName)) {
+    const optimized = await optimizeImageToWebP(targetBlob, {
+      category: rawCategory,
+      fileName: resolvedFileName,
+    });
+    targetBlob = optimized.file;
+    resolvedMimeType = optimized.file.type || 'image/webp';
+    resolvedFileName = optimized.fileName;
+    if (
+      effectiveStoragePathArg &&
+      /\.(jpe?g|png|gif|bmp|avif|jfif|tiff?)$/i.test(effectiveStoragePathArg)
+    ) {
+      effectiveStoragePathArg = effectiveStoragePathArg.replace(
+        /\.(jpe?g|png|gif|bmp|avif|jfif|tiff?)$/i,
+        '.webp'
+      );
+    }
+  }
+
   const resolvedCategory = normalizeStorageCategoryForRules(rawCategory);
   const maxMB = options?.maxSizeMB || (isVideo ? 2048 : 50);
 
@@ -1035,10 +1148,19 @@ export async function uploadToFirebaseStorage(
     auth.currentUser?.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
 
   // Determine structured storage path (use /platform/{category}/{fileName} for Super Admin portal assets to match storage.rules)
+  const isPortalScope =
+    options?.tenantId === 'portal' ||
+    options?.tenantId === 'main_portal_watch_videos' ||
+    tenantId === 'portal';
   let finalStoragePath: string;
   if (
     isFirebaseSuperAdmin &&
-    (tenantId === 'portal' || resolvedCategory === 'logos' || resolvedCategory === 'covers' || resolvedCategory === 'banners')
+    (isPortalScope ||
+      resolvedCategory === 'logos' ||
+      resolvedCategory === 'covers' ||
+      resolvedCategory === 'banners' ||
+      resolvedCategory === 'thumbnails' ||
+      resolvedCategory === 'tutorials')
   ) {
     const safeFile = resolvedFileName
       .replace(/[^a-zA-Z0-9._-]/g, '_')
@@ -1046,18 +1168,21 @@ export async function uploadToFirebaseStorage(
       .slice(0, 120);
     const ts = Date.now();
     const rand = Math.random().toString(36).slice(2, 7);
-    finalStoragePath = `platform/${resolvedCategory}/${ts}_${rand}_${safeFile || 'asset.jpg'}`;
-  } else if (storagePathOrCategory && (storagePathOrCategory.startsWith('tenants/') || storagePathOrCategory.startsWith('platform/'))) {
+    finalStoragePath = `platform/${resolvedCategory}/${ts}_${rand}_${safeFile || toWebpFileName('asset')}`;
+  } else if (
+    effectiveStoragePathArg &&
+    (effectiveStoragePathArg.startsWith('tenants/') || effectiveStoragePathArg.startsWith('platform/'))
+  ) {
     // Ensure immutable versioned filename so browser/CDN caches never serve stale replaced assets
-    const segs = storagePathOrCategory.split('/');
-    const baseName = segs.pop() || resolvedFileName || 'asset.jpg';
+    const segs = effectiveStoragePathArg.split('/');
+    const baseName = segs.pop() || resolvedFileName || toWebpFileName('asset');
     const hasUniquePrefix = /^\d{10,}_[a-z0-9]+_/i.test(baseName);
     const versionedName = hasUniquePrefix
       ? baseName
       : `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${baseName}`;
     finalStoragePath = [...segs, versionedName].join('/');
-  } else if (storagePathOrCategory && storagePathOrCategory.includes('/')) {
-    const parts = storagePathOrCategory.split('/');
+  } else if (effectiveStoragePathArg && effectiveStoragePathArg.includes('/')) {
+    const parts = effectiveStoragePathArg.split('/');
     const cat = normalizeStorageCategoryForRules(options?.category || parts[0] || 'images');
     const fName = parts.slice(1).join('_') || resolvedFileName;
     finalStoragePath = buildStructuredStoragePath({
@@ -1198,18 +1323,55 @@ export async function uploadToFirebaseStorage(
 }
 
 /**
- * Delete a file from Firebase Storage and its metadata record from Firestore
+ * Delete a file from Firebase Storage, server media storage, and its metadata/chunks in Firestore
  */
 export async function deleteFromFirebaseStorage(storagePathOrUrl: string): Promise<boolean> {
   if (!storagePathOrUrl) return false;
+  const cleanUrl = String(storagePathOrUrl).trim();
   try {
-    if (storagePathOrUrl.startsWith('/api/')) {
+    // Handle server-bridged media URLs (`/api/images/<filename>` or `/api/videos/<filename>`)
+    if (cleanUrl.startsWith('/api/images/') || cleanUrl.startsWith('/api/videos/')) {
+      const fileId = sanitizeCloudMediaFileId(cleanUrl);
+      const authToken = getEffectiveAuthTokenForTenant(resolveCurrentTenantId()) || getMasterAuthToken() || '';
+      const fbHeaders = await getFirebaseIdTokenHeader();
+      const headers: Record<string, string> = {
+        ...fbHeaders,
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      };
+      if (fileId) {
+        const endpoint = cleanUrl.startsWith('/api/videos/')
+          ? `/api/videos/${encodeURIComponent(fileId)}`
+          : `/api/images/${encodeURIComponent(fileId)}`;
+        await fetch(endpoint, {
+          method: 'DELETE',
+          cache: 'no-store',
+          credentials: 'include',
+          headers,
+        }).catch(() => {});
+
+        if (auth.currentUser) {
+          await deleteDoc(doc(db, 'media_files', fileId)).catch(() => {});
+        }
+      }
       return true;
     }
+
     if (isDirectBucketUploadAvailable()) {
-      const fileRef = ref(storage, storagePathOrUrl);
+      const fileRef = ref(storage, cleanUrl);
       await deleteObject(fileRef);
     }
+
+    // Best-effort cleanup of corresponding Firestore `media_files` metadata record
+    if (auth.currentUser) {
+      try {
+        const q = query(collection(db, 'media_files'), where('url', '==', cleanUrl));
+        const snap = await getFreshQuerySnap(q);
+        for (const docSnap of snap.docs) {
+          await deleteDoc(docSnap.ref).catch(() => {});
+        }
+      } catch {}
+    }
+
     return true;
   } catch (err) {
     console.warn('[Firebase Storage] Delete file notice:', err);

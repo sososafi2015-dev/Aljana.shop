@@ -50,6 +50,10 @@ import {
 } from '../api/tutorialsApi';
 import { MAIN_PORTAL_WATCH_VIDEOS_SCOPE } from '../initialTutorials';
 import { uploadImageToServer, ensurePermanentImageUrl } from '../api/imageApi';
+import {
+  isOversizedImageError,
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+} from '../utils/webpImageOptimizer';
 import { getMasterAdminSession } from '../tenantStorage';
 import {
   getPortalSettings,
@@ -59,6 +63,8 @@ import {
   DEFAULT_WATCH_VIDEOS_COLORS,
 } from '../portalSettingsStorage';
 import { WatchVideosColorSettingsPanel } from './WatchVideosColorSettingsPanel';
+import { FirebaseAdminSyncBanner } from './FirebaseAdminSyncBanner';
+import { auth } from '../firebase';
 import { VideoUrlInput } from './VideoUrlInput';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
@@ -108,12 +114,22 @@ function getYouTubeThumbnailUrl(url: string): string | null {
   return `https://img.youtube.com/vi/${match[1]}/hqdefault.jpg`;
 }
 
-function getVideoCoverImageUrl(video: TutorialVideo): string {
-  if (video.thumbnailUrl && video.thumbnailUrl.trim() !== '') {
-    return video.thumbnailUrl.trim();
+function getRawCustomThumbnailUrl(video: TutorialVideo): string {
+  const raw =
+    (typeof video.thumbnailUrl === 'string' && video.thumbnailUrl.trim()) ||
+    (typeof (video as any).coverImage === 'string' && String((video as any).coverImage).trim()) ||
+    '';
+  if (!raw || raw.startsWith('blob:')) return '';
+  return raw;
+}
+
+function getVideoCoverImageUrl(video: TutorialVideo, failedUrl?: string): string {
+  const customThumb = getRawCustomThumbnailUrl(video);
+  if (customThumb && customThumb !== failedUrl) {
+    return customThumb;
   }
   const ytThumb = getYouTubeThumbnailUrl(video.videoUrl);
-  if (ytThumb) {
+  if (ytThumb && ytThumb !== failedUrl) {
     return ytThumb;
   }
   return 'https://images.unsplash.com/photo-1551434678-e076c223a692?auto=format&fit=crop&w=1000&q=80';
@@ -1063,6 +1079,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   const [isUploadingInlineThumbnail, setIsUploadingInlineThumbnail] = useState(false);
   const [inlineFormOpen, setInlineFormOpen] = useState<boolean>(true);
   const [uploadingCardThumbnailId, setUploadingCardThumbnailId] = useState<string | null>(null);
+  const [failedThumbnailUrls, setFailedThumbnailUrls] = useState<Record<string, string>>({});
+  const [highlightFirebaseAuth, setHighlightFirebaseAuth] = useState<boolean>(false);
 
   // Modal Form states
   const [formTitle, setFormTitle] = useState('');
@@ -1197,6 +1215,12 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     };
   }, [activeTenantId]);
 
+  const getThumbnailUploadOptions = (recordId?: string) => ({
+    tenantId: isMainPortalWatchScope(activeTenantId) ? 'portal' : activeTenantId,
+    category: 'thumbnails',
+    ...(recordId ? { recordId } : {}),
+  });
+
   // Handle inline cover image upload (native file picker without camera capture)
   const handleInlineThumbnailSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1209,30 +1233,66 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       return;
     }
 
+    if (!auth.currentUser) {
+      setHighlightFirebaseAuth(true);
+    }
+
     setSaveErrorBanner(null);
     setInlineThumbnailFilename(file.name);
     const localPreview = URL.createObjectURL(file);
     setInlineThumbnailPreview(localPreview);
     setIsUploadingInlineThumbnail(true);
 
+    const uploadOptions = getThumbnailUploadOptions(`inline-${Date.now()}`);
+
     try {
-      const permanentUrl = await uploadImageToServer(file);
+      const permanentUrl = await uploadImageToServer(file, uploadOptions);
+      if (!permanentUrl || permanentUrl.startsWith('blob:') || permanentUrl.startsWith('data:')) {
+        throw new Error('تعذر الحصول على رابط دائم لصورة الغلاف.');
+      }
       setInlineThumbnailUrl(permanentUrl);
       setInlineThumbnailPreview(permanentUrl);
       if (addToast) {
-        addToast('success', 'تم رفع صورة غلاف الفيديو ومعاينتها بنجاح.');
+        addToast(
+          auth.currentUser ? 'success' : 'warning',
+          auth.currentUser
+            ? 'تم رفع صورة غلاف الفيديو إلى التخزين السحابي الدائم بنجاح.'
+            : 'تم رفع الصورة مؤقتاً على الخادم؛ يرجى توثيق حساب المسؤول العام في Firebase أعلاه لضمان بقائها الدائم.'
+        );
       }
-    } catch (err) {
-      try {
-        const fallbackUrl = await ensurePermanentImageUrl(file);
-        setInlineThumbnailUrl(fallbackUrl);
-        setInlineThumbnailPreview(fallbackUrl);
-      } catch (fallbackErr: any) {
-        const msg = fallbackErr?.message || 'فشل رفع صورة غلاف الفيديو، يرجى المحاولة مرة أخرى.';
-        setSaveErrorBanner(msg);
-        if (addToast) addToast('error', msg);
+    } catch (err: any) {
+      if (isOversizedImageError(err)) {
+        setInlineThumbnailUrl('');
+        setInlineThumbnailPreview('');
+        setInlineThumbnailFilename('');
+        setSaveErrorBanner(OVERSIZED_IMAGE_ERROR_MESSAGE);
+        if (addToast) addToast('error', OVERSIZED_IMAGE_ERROR_MESSAGE);
+      } else {
+        try {
+          const fallbackUrl = await ensurePermanentImageUrl(file, uploadOptions);
+          if (!fallbackUrl || fallbackUrl.startsWith('blob:') || fallbackUrl.startsWith('data:')) {
+            throw new Error('تعذر الحصول على رابط دائم لصورة الغلاف.');
+          }
+          setInlineThumbnailUrl(fallbackUrl);
+          setInlineThumbnailPreview(fallbackUrl);
+          if (addToast) {
+            addToast('success', 'تم رفع صورة غلاف الفيديو ومعاينتها بنجاح.');
+          }
+        } catch (fallbackErr: any) {
+          setInlineThumbnailUrl('');
+          setInlineThumbnailPreview('');
+          setInlineThumbnailFilename('');
+          const msg = isOversizedImageError(fallbackErr)
+            ? OVERSIZED_IMAGE_ERROR_MESSAGE
+            : fallbackErr?.message || 'فشل رفع صورة غلاف الفيديو، يرجى المحاولة مرة أخرى.';
+          setSaveErrorBanner(msg);
+          if (addToast) addToast('error', msg);
+        }
       }
     } finally {
+      try {
+        URL.revokeObjectURL(localPreview);
+      } catch {}
       setIsUploadingInlineThumbnail(false);
       if (e.target) {
         e.target.value = '';
@@ -1240,7 +1300,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     }
   };
 
-  // Handle uploading/changing cover image directly on an existing video card
+  // Handle uploading/changing cover image directly on an existing video card (uploads to Firebase & persists immediately)
   const handleCardThumbnailSelected = async (videoId: string, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1252,28 +1312,67 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       return;
     }
 
+    if (!auth.currentUser) {
+      setHighlightFirebaseAuth(true);
+    }
+
     setSaveErrorBanner(null);
+    setSaveSuccessBanner(null);
     setUploadingCardThumbnailId(videoId);
+    const uploadOptions = getThumbnailUploadOptions(videoId);
 
     try {
       let permanentUrl = '';
       try {
-        permanentUrl = await uploadImageToServer(file);
-      } catch {
-        permanentUrl = await ensurePermanentImageUrl(file);
+        permanentUrl = await uploadImageToServer(file, uploadOptions);
+      } catch (err) {
+        if (isOversizedImageError(err)) {
+          throw err;
+        }
+        permanentUrl = await ensurePermanentImageUrl(file, uploadOptions);
       }
 
+      if (!permanentUrl || permanentUrl.startsWith('blob:') || permanentUrl.startsWith('data:')) {
+        throw new Error('تعذر الحصول على رابط دائم لصورة الغلاف من التخزين السحابي.');
+      }
+
+      // Immediately update UI and clear any prior broken-image fallback state
+      setFailedThumbnailUrls((prev) => {
+        if (!prev[videoId]) return prev;
+        const next = { ...prev };
+        delete next[videoId];
+        return next;
+      });
       setTutorials((prev) =>
         prev.map((t) => (t.id === videoId ? { ...t, thumbnailUrl: permanentUrl } : t))
       );
       setPlayingVideoIds((prev) => ({ ...prev, [videoId]: false }));
-      setHasPendingChanges(true);
+
+      // Persist immediately to Server Database & Cloud Firestore so it NEVER disappears on refresh/re-login
+      const updated = await updateTutorialVideo(
+        videoId,
+        { thumbnailUrl: permanentUrl },
+        activeTenantId,
+        activeMasterSession
+      );
+
+      setTutorials((prev) =>
+        prev.map((t) => (t.id === videoId ? { ...t, ...updated, thumbnailUrl: updated.thumbnailUrl || permanentUrl } : t))
+      );
+      setHasPendingChanges(false);
+      setLastVerifiedAt(new Date().toISOString());
+      setSaveSuccessBanner('تم رفع صورة غلاف الفيديو وحفظها بشكل دائم في قاعدة البيانات.');
 
       if (addToast) {
-        addToast('success', 'تم تحديث صورة غلاف الفيديو. اضغط «حفظ التعديلات» لحفظها بشكل دائم.');
+        addToast(
+          auth.currentUser ? 'success' : 'warning',
+          auth.currentUser
+            ? 'تم رفع صورة غلاف الفيديو وحفظها بشكل دائم في Firebase بنجاح.'
+            : 'تم حفظ صورة الغلاف على الخادم؛ يرجى توثيق حساب Firebase أعلاه لضمان مزامنتها الدائمة عبر جميع الأجهزة.'
+        );
       }
     } catch (err: any) {
-      const msg = err?.message || 'فشل رفع صورة غلاف الفيديو.';
+      const msg = err?.message || 'فشل رفع وحفظ صورة غلاف الفيديو.';
       setSaveErrorBanner(msg);
       if (addToast) addToast('error', msg);
     } finally {
@@ -1281,6 +1380,27 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       if (e.target) {
         e.target.value = '';
       }
+    }
+  };
+
+  // Handle removing custom cover image directly on a card and persisting immediately
+  const handleRemoveCardThumbnail = async (videoId: string) => {
+    setTutorials((prev) =>
+      prev.map((t) => (t.id === videoId ? { ...t, thumbnailUrl: '' } : t))
+    );
+    setFailedThumbnailUrls((prev) => {
+      if (!prev[videoId]) return prev;
+      const next = { ...prev };
+      delete next[videoId];
+      return next;
+    });
+    try {
+      await updateTutorialVideo(videoId, { thumbnailUrl: '' }, activeTenantId, activeMasterSession);
+      if (addToast) {
+        addToast('info', 'تمت إزالة صورة الغلاف المخصصة وحفظ التعديل.');
+      }
+    } catch {
+      setHasPendingChanges(true);
     }
   };
 
@@ -1293,6 +1413,14 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     setTutorials((prev) =>
       prev.map((t) => (t.id === videoId ? { ...t, [field]: value } : t))
     );
+    if (field === 'thumbnailUrl') {
+      setFailedThumbnailUrls((prev) => {
+        if (!prev[videoId]) return prev;
+        const next = { ...prev };
+        delete next[videoId];
+        return next;
+      });
+    }
     setHasPendingChanges(true);
   };
 
@@ -1332,7 +1460,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     try {
       let resolvedThumb = inlineThumbnailUrl.trim() || undefined;
       if (resolvedThumb && (resolvedThumb.startsWith('data:') || resolvedThumb.startsWith('blob:'))) {
-        resolvedThumb = await ensurePermanentImageUrl(resolvedThumb);
+        resolvedThumb = await ensurePermanentImageUrl(resolvedThumb, getThumbnailUploadOptions(`inline-${Date.now()}`));
       }
 
       const autoRatio = (await probeVideoUrlOrientation(cleanUrl)) || (isVerticalVideoUrl(cleanUrl) ? 'portrait' : 'auto');
@@ -1433,7 +1561,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       if (pendingInlineTitle && pendingInlineUrl) {
         let resolvedThumb = inlineThumbnailUrl.trim() || undefined;
         if (resolvedThumb && (resolvedThumb.startsWith('data:') || resolvedThumb.startsWith('blob:'))) {
-          resolvedThumb = await ensurePermanentImageUrl(resolvedThumb);
+          resolvedThumb = await ensurePermanentImageUrl(resolvedThumb, getThumbnailUploadOptions(`inline-${Date.now()}`));
         }
 
         const autoRatio = (await probeVideoUrlOrientation(pendingInlineUrl)) || (isVerticalVideoUrl(pendingInlineUrl) ? 'portrait' : 'auto');
@@ -1669,6 +1797,10 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       return;
     }
 
+    if (!auth.currentUser) {
+      setHighlightFirebaseAuth(true);
+    }
+
     setFormError(null);
     setThumbnailFile(file);
     setThumbnailFilename(file.name);
@@ -1678,23 +1810,54 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     setThumbnailPreviewUrl(localPreview);
     setIsUploadingThumbnail(true);
 
+    const uploadOptions = getThumbnailUploadOptions(editingTutorial?.id || `tut-${Date.now()}`);
+
     try {
-      const permanentUrl = await uploadImageToServer(file);
+      const permanentUrl = await uploadImageToServer(file, uploadOptions);
+      if (!permanentUrl || permanentUrl.startsWith('blob:') || permanentUrl.startsWith('data:')) {
+        throw new Error('تعذر الحصول على رابط دائم لصورة الغلاف.');
+      }
       setFormThumbnailUrl(permanentUrl);
       setThumbnailPreviewUrl(permanentUrl);
       if (addToast) {
-        addToast('success', 'تم رفع صورة غلاف الفيديو ومعاينتها بنجاح.');
+        addToast(
+          auth.currentUser ? 'success' : 'warning',
+          auth.currentUser
+            ? 'تم رفع صورة غلاف الفيديو إلى التخزين السحابي الدائم بنجاح.'
+            : 'تم رفع الصورة على الخادم؛ يرجى توثيق حساب Firebase لضمان حفظها السحابي الدائم.'
+        );
       }
     } catch (err: any) {
-      console.error('Thumbnail upload failed, trying fallback:', err);
-      try {
-        const fallbackUrl = await ensurePermanentImageUrl(file);
-        setFormThumbnailUrl(fallbackUrl);
-        setThumbnailPreviewUrl(fallbackUrl);
-      } catch (fallbackErr: any) {
-        setFormError(fallbackErr?.message || 'فشل رفع صورة غلاف الفيديو، يرجى المحاولة مرة أخرى.');
+      if (isOversizedImageError(err)) {
+        setFormThumbnailUrl('');
+        setThumbnailPreviewUrl('');
+        setThumbnailFile(null);
+        setFormError(OVERSIZED_IMAGE_ERROR_MESSAGE);
+        if (addToast) addToast('error', OVERSIZED_IMAGE_ERROR_MESSAGE);
+      } else {
+        console.error('Thumbnail upload failed, trying fallback:', err);
+        try {
+          const fallbackUrl = await ensurePermanentImageUrl(file, uploadOptions);
+          if (!fallbackUrl || fallbackUrl.startsWith('blob:') || fallbackUrl.startsWith('data:')) {
+            throw new Error('تعذر الحصول على رابط دائم لصورة الغلاف.');
+          }
+          setFormThumbnailUrl(fallbackUrl);
+          setThumbnailPreviewUrl(fallbackUrl);
+        } catch (fallbackErr: any) {
+          setFormThumbnailUrl('');
+          setThumbnailPreviewUrl('');
+          setThumbnailFile(null);
+          const msg = isOversizedImageError(fallbackErr)
+            ? OVERSIZED_IMAGE_ERROR_MESSAGE
+            : fallbackErr?.message || 'فشل رفع صورة غلاف الفيديو، يرجى المحاولة مرة أخرى.';
+          setFormError(msg);
+          if (addToast) addToast('error', msg);
+        }
       }
     } finally {
+      try {
+        URL.revokeObjectURL(localPreview);
+      } catch {}
       setIsUploadingThumbnail(false);
       if (e.target) {
         e.target.value = '';
@@ -1811,14 +1974,18 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
 
     setIsSaving(true);
     try {
+      const uploadOptions = getThumbnailUploadOptions(editingTutorial?.id || `tut-${Date.now()}`);
       let finalThumbnailUrl = formThumbnailUrl.trim();
       if (thumbnailFile && (!finalThumbnailUrl || finalThumbnailUrl.startsWith('blob:') || finalThumbnailUrl.startsWith('data:'))) {
-        finalThumbnailUrl = await ensurePermanentImageUrl(thumbnailFile);
+        finalThumbnailUrl = await ensurePermanentImageUrl(thumbnailFile, uploadOptions);
       } else if (
         finalThumbnailUrl &&
         (finalThumbnailUrl.startsWith('data:') || finalThumbnailUrl.startsWith('blob:'))
       ) {
-        finalThumbnailUrl = await ensurePermanentImageUrl(finalThumbnailUrl);
+        finalThumbnailUrl = await ensurePermanentImageUrl(finalThumbnailUrl, uploadOptions);
+      }
+      if (finalThumbnailUrl && (finalThumbnailUrl.startsWith('blob:') || finalThumbnailUrl.startsWith('data:'))) {
+        throw new Error('تعذر تحويل صورة غلاف الفيديو إلى رابط دائم. يرجى إعادة رفع صورة الغلاف.');
       }
 
       if (editingTutorial) {
@@ -1838,7 +2005,14 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
           activeMasterSession
         );
 
-        // Strictly update in-place without creating a duplicate
+        // Strictly update in-place without creating a duplicate & clear any previous broken-image state
+        setFailedThumbnailUrls((prev) => {
+          if (!prev[updated.id] && !prev[editingTutorial.id]) return prev;
+          const next = { ...prev };
+          delete next[updated.id];
+          delete next[editingTutorial.id];
+          return next;
+        });
         setTutorials((prev) => {
           const mapped = prev.map((t) => (t.id === editingTutorial.id || t.id === updated.id ? updated : t));
           const seen = new Set<string>();
@@ -1851,9 +2025,11 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
         setPlayingVideoIds((prev) => ({ ...prev, [updated.id]: false }));
         setIsAddModalOpen(false);
         setEditingTutorial(null);
-        setHasPendingChanges(true);
+        setHasPendingChanges(false);
+        setLastVerifiedAt(new Date().toISOString());
+        setSaveSuccessBanner('تم حفظ تعديلات الفيديو وصورة الغلاف بشكل دائم في قاعدة البيانات.');
         if (addToast) {
-          addToast('info', 'تم تأكيد تعديل الفيديو. اضغط الآن على زر «حفظ التعديلات» لتثبيت جميع التغييرات نهائياً.');
+          addToast('success', 'تم حفظ تعديلات الفيديو وصورة الغلاف بنجاح.');
         }
       } else {
         const created = await createTutorialVideo(
@@ -1873,12 +2049,20 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
           activeMasterSession
         );
 
+        setFailedThumbnailUrls((prev) => {
+          if (!prev[created.id]) return prev;
+          const next = { ...prev };
+          delete next[created.id];
+          return next;
+        });
         setTutorials((prev) => [created, ...prev.filter((t) => t.id !== created.id)]);
         setPlayingVideoIds((prev) => ({ ...prev, [created.id]: false }));
         setIsAddModalOpen(false);
-        setHasPendingChanges(true);
+        setHasPendingChanges(false);
+        setLastVerifiedAt(new Date().toISOString());
+        setSaveSuccessBanner('تمت إضافة الفيديو وصورة الغلاف وحفظهما بشكل دائم في قاعدة البيانات.');
         if (addToast) {
-          addToast('info', 'تم تأكيد إضافة الفيديو. اضغط الآن على زر «حفظ التعديلات» لتثبيت جميع التغييرات نهائياً.');
+          addToast('success', 'تمت إضافة الفيديو وصورة الغلاف وحفظهما بنجاح.');
         }
       }
     } catch (err: any) {
@@ -2232,6 +2416,19 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
         </div>
       </div>
 
+      {/* Firebase Auth Verification Banner for Super Admin Cloud Storage & Firestore Persistence */}
+      {canManageVideos && (
+        <FirebaseAdminSyncBanner
+          highlightPrompt={highlightFirebaseAuth}
+          onAuthenticated={() => {
+            setHighlightFirebaseAuth(false);
+            if (addToast) {
+              addToast('success', 'تم توثيق حساب Firebase بنجاح. جميع الصور والفيديوهات تُحفظ الآن سحابياً بشكل دائم.');
+            }
+          }}
+        />
+      )}
+
       {/* Save Success / Error / Pending Verification Banners */}
       {saveSuccessBanner && (
         <div
@@ -2583,8 +2780,11 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
             const isPortrait = orientation === 'portrait';
             const youtubeEmbed = getYouTubeEmbedUrl(video.videoUrl, isPortrait);
             const vimeoEmbed = getVimeoEmbedUrl(video.videoUrl);
-            const hasCustomThumbnail = Boolean(video.thumbnailUrl && video.thumbnailUrl.trim());
-            const coverImageUrl = getVideoCoverImageUrl(video);
+            const rawCustomThumb = getRawCustomThumbnailUrl(video);
+            const hasCustomThumbnail = Boolean(rawCustomThumb);
+            const failedThumbUrl = failedThumbnailUrls[video.id];
+            const isCustomThumbBroken = Boolean(rawCustomThumb && failedThumbUrl === rawCustomThumb);
+            const coverImageUrl = getVideoCoverImageUrl(video, failedThumbUrl);
             const isVideoPlaying = Boolean(playingVideoIds[video.id]);
             const isUploadingThisCardThumb = uploadingCardThumbnailId === video.id;
 
@@ -2644,14 +2844,23 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       {/* Ambient background blur for portrait or non-filling covers */}
                       <div
                         className="absolute inset-0 z-0 bg-cover bg-center filter blur-xl opacity-40 scale-110 pointer-events-none"
-                        style={{ backgroundImage: `url(${coverImageUrl})` }}
+                        style={{ backgroundImage: `url("${coverImageUrl}")` }}
                       />
 
                       {/* Video Cover Image */}
                       <img
+                        key={`${video.id}-${coverImageUrl}`}
                         id={`tutorial-thumbnail-img-${video.id}`}
                         src={coverImageUrl}
                         alt={`غلاف الفيديو: ${video.title}`}
+                        referrerPolicy="no-referrer"
+                        onError={() => {
+                          setFailedThumbnailUrls((prev) =>
+                            prev[video.id] === coverImageUrl
+                              ? prev
+                              : { ...prev, [video.id]: coverImageUrl }
+                          );
+                        }}
                         className={`relative z-10 w-full h-full ${
                           isPortrait ? 'object-contain sm:object-cover' : 'object-cover'
                         } group-hover/cover:scale-105 transition-transform duration-500`}
@@ -2981,7 +3190,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                             {hasCustomThumbnail && (
                               <button
                                 type="button"
-                                onClick={() => handleInlineCardFieldChange(video.id, 'thumbnailUrl', '')}
+                                onClick={() => handleRemoveCardThumbnail(video.id)}
                                 className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] transition-colors cursor-pointer"
                                 title={tr('إزالة الغلاف', activeLang)}
                               >
@@ -2989,6 +3198,13 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                               </button>
                             )}
                           </div>
+
+                          {isCustomThumbBroken && (
+                            <div className="w-full px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-bold flex items-center gap-1.5">
+                              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span>ملف صورة الغلاف السابقة لم يكن محفوظاً في التخزين السحابي؛ يرجى إعادة رفع صورة الغلاف ليتم حفظها بشكل دائم في Firebase.</span>
+                            </div>
+                          )}
 
                           <button
                             type="button"

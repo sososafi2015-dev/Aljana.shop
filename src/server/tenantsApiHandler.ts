@@ -273,15 +273,8 @@ export function readTenantsFromDisk(): any[] {
   const deletedIds = loadDeletedTenantIdsFromDisk();
   const initialFiltered = INITIAL_SERVER_TENANTS.filter((t) => !deletedIds.has(t.id));
 
-  if (!fs.existsSync(TENANTS_FILE)) {
-    try {
-      fs.writeFileSync(TENANTS_FILE, JSON.stringify(initialFiltered, null, 2), 'utf-8');
-    } catch {}
-    return [...initialFiltered];
-  }
   try {
-    const raw = fs.readFileSync(TENANTS_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
+    const parsed = readJsonFileSync<any[] | null>(TENANTS_FILE, () => null);
     if (Array.isArray(parsed) && parsed.length > 0) {
       return parsed
         .filter((t) => t && t.id && !deletedIds.has(t.id))
@@ -295,6 +288,7 @@ export function readTenantsFromDisk(): any[] {
           return t;
         });
     }
+    writeJsonFileAtomicSync(TENANTS_FILE, initialFiltered, 'tenant');
     return [...initialFiltered];
   } catch (err) {
     console.error('[tenantsApiHandler] Error reading tenants_database.json:', err);
@@ -305,16 +299,7 @@ export function readTenantsFromDisk(): any[] {
 export function writeTenantsToDisk(tenants: any[], syncFirestore = true): void {
   ensureDataDir();
   try {
-    const existingTenants = fs.existsSync(TENANTS_FILE)
-      ? (() => {
-          try {
-            const p = JSON.parse(fs.readFileSync(TENANTS_FILE, 'utf-8'));
-            return Array.isArray(p) ? p : [];
-          } catch {
-            return [];
-          }
-        })()
-      : [];
+    const existingTenants = readJsonFileSync<any[]>(TENANTS_FILE, () => []);
 
     const uniqueMap = new Map<string, any>();
     for (const rawT of tenants) {
@@ -335,9 +320,7 @@ export function writeTenantsToDisk(tenants: any[], syncFirestore = true): void {
     }
 
     const finalArray = Array.from(uniqueMap.values());
-    const tmpFile = `${TENANTS_FILE}.tmp.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmpFile, JSON.stringify(finalArray, null, 2), 'utf-8');
-    fs.renameSync(tmpFile, TENANTS_FILE);
+    writeJsonFileAtomicSync(TENANTS_FILE, finalArray, 'tenant');
     tenantsCloudReconcileLastTs = Date.now();
 
     if (syncFirestore) {

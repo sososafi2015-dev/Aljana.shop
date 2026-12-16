@@ -1,10 +1,14 @@
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import {
+  optimizeImageToWebP,
+  isRasterImageMimeOrName,
+} from './webpImageOptimizer';
 
 /**
  * Document & Invoice Optimization Utility for Association Operations
- * - Optimizes photos of invoices/receipts (compressing phone camera images while keeping numbers & text razor sharp)
+ * - Optimizes photos of invoices/receipts/licenses (converting to sharp WebP while keeping numbers & text razor sharp)
  * - Processes PDF documents & images
- * - Automatically uploads files to the permanent server storage (/api/images/...) so URLs are lightweight and permanent
+ * - Automatically uploads files to permanent Firebase Storage / server storage so URLs are lightweight and permanent
  */
 
 export interface OptimizedProofFile {
@@ -26,87 +30,33 @@ export const formatFileSize = (bytes: number): string => {
 };
 
 /**
- * Optimizes an image invoice/receipt and uploads it to permanent server storage:
- * Preserves high resolution (up to 1920px max dimension) and 0.88 quality
- * to keep numbers, stamps, dates, and handwriting 100% legible.
+ * Optimizes an image invoice/receipt/legal license document to sharp WebP
+ * and uploads it to permanent Firebase Storage / server storage.
  */
-export const optimizeInvoiceImage = (file: File): Promise<OptimizedProofFile> => {
-  return new Promise((resolve, reject) => {
-    if (!file.type.startsWith('image/')) {
-      return reject(new Error('الملف المختار ليس صورة صالحة (JPG, PNG, WebP)'));
-    }
+export const optimizeInvoiceImage = async (file: File): Promise<OptimizedProofFile> => {
+  if (!isRasterImageMimeOrName(file.type, file.name)) {
+    throw new Error('الملف المختار ليس صورة صالحة (JPG, PNG, WebP)');
+  }
 
-    // Limit raw upload to 50MB
-    if (file.size > 50 * 1024 * 1024) {
-      return reject(new Error('حجم ملف الصورة كبير جدًا (الحد الأقصى 50 ميجابايت)'));
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = async () => {
-        try {
-          const canvas = document.createElement('canvas');
-          const maxDim = 1920; // 1920px ensures fine text on receipts remains sharp
-          let width = img.width;
-          let height = img.height;
-
-          if (width > height) {
-            if (width > maxDim) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            }
-          } else {
-            if (height > maxDim) {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            return reject(new Error('تعذر معالجة بيانات الصورة'));
-          }
-
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, 0, 0, width, height);
-
-          const outputFormat = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-          const quality = 0.88;
-          const rawDataUrl = canvas.toDataURL(outputFormat, quality);
-
-          const base64Length = rawDataUrl.length - (rawDataUrl.indexOf(',') + 1);
-          const approxBytes = Math.round((base64Length * 3) / 4);
-
-          const permanentUrl = await ensurePermanentImageUrl(rawDataUrl, {
-            category: 'documents',
-            fileName: file.name || 'invoice.jpg',
-            contentType: outputFormat,
-          });
-
-          resolve({
-            dataUrl: permanentUrl,
-            name: file.name,
-            size: approxBytes,
-            originalSize: file.size,
-            type: 'image',
-            mimeType: outputFormat,
-          });
-        } catch (err: any) {
-          reject(new Error(err?.message || 'تعذر حفظ صورة الوثيقة على الخادم الدائم'));
-        }
-      };
-
-      img.onerror = () => reject(new Error('تعذر تحميل الصورة ومعالجتها'));
-      img.src = e.target?.result as string;
-    };
-
-    reader.onerror = () => reject(new Error('فشل قراءة الملف من الجهاز'));
-    reader.readAsDataURL(file);
+  const optimized = await optimizeImageToWebP(file, {
+    category: 'documents',
+    fileName: file.name || 'document.webp',
   });
+
+  const permanentUrl = await ensurePermanentImageUrl(optimized.file, {
+    category: 'documents',
+    fileName: optimized.fileName,
+    contentType: 'image/webp',
+  });
+
+  return {
+    dataUrl: permanentUrl,
+    name: optimized.fileName,
+    size: optimized.compressedSize,
+    originalSize: optimized.originalSize,
+    type: 'image',
+    mimeType: 'image/webp',
+  };
 };
 
 /**

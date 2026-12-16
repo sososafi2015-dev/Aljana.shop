@@ -1,10 +1,15 @@
 import { PlatformSubAdmin, PlatformPermissionKey, PlatformAdminAuditLog, MasterAdminSession } from '../types';
 import { getMasterAuthToken, setMasterAuthToken } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
+import { dedupeInFlight } from '../utils/cacheSyncManager';
 
-function getAuthHeaders(_session?: MasterAdminSession | null): Record<string, string> {
+async function getAuthHeaders(_session?: MasterAdminSession | null): Promise<Record<string, string>> {
+  const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'Accept': 'application/json',
+    'Cache-Control': 'no-cache',
+    ...fbHeaders,
   };
   const token = getMasterAuthToken();
   if (token) {
@@ -19,20 +24,23 @@ function getAuthHeaders(_session?: MasterAdminSession | null): Record<string, st
 export async function apiFetchPlatformSubAdmins(
   session?: MasterAdminSession | null
 ): Promise<{ success: boolean; subAdmins?: PlatformSubAdmin[]; error?: string }> {
-  try {
-    const res = await fetch('/api/platform-subadmins', {
-      method: 'GET',
-      headers: getAuthHeaders(session),
-    });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      return { success: true, subAdmins: data.subAdmins };
+  return dedupeInFlight('platform_subadmins', async () => {
+    try {
+      const res = await fetch(`/api/platform-subadmins?_t=${Date.now()}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: await getAuthHeaders(session),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        return { success: true, subAdmins: data.subAdmins };
+      }
+      return { success: false, error: data.error || 'فشل جلب قائمة الأدمن المساعدين' };
+    } catch (err: any) {
+      console.warn('[PlatformSubAdminsAPI] Fetch error:', err);
+      return { success: false, error: err?.message || 'خطأ في الاتصال بالخادم' };
     }
-    return { success: false, error: data.error || 'فشل جلب قائمة الأدمن المساعدين' };
-  } catch (err: any) {
-    console.warn('[PlatformSubAdminsAPI] Fetch error:', err);
-    return { success: false, error: err?.message || 'خطأ في الاتصال بالخادم' };
-  }
+  });
 }
 
 /**
@@ -52,7 +60,7 @@ export async function apiCreatePlatformSubAdmin(
   try {
     const res = await fetch('/api/platform-subadmins', {
       method: 'POST',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
       body: JSON.stringify(newAdmin),
     });
     const data = await res.json();
@@ -84,7 +92,7 @@ export async function apiUpdatePlatformSubAdmin(
   try {
     const res = await fetch(`/api/platform-subadmins/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
       body: JSON.stringify(updatedData),
     });
     const data = await res.json();
@@ -109,7 +117,7 @@ export async function apiTogglePlatformSubAdminStatus(
   try {
     const res = await fetch(`/api/platform-subadmins/${encodeURIComponent(id)}/status`, {
       method: 'PATCH',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
       body: JSON.stringify({ status }),
     });
     const data = await res.json();
@@ -134,7 +142,7 @@ export async function apiUpdatePlatformSubAdminPermissions(
   try {
     const res = await fetch(`/api/platform-subadmins/${encodeURIComponent(id)}/permissions`, {
       method: 'PATCH',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
       body: JSON.stringify({ permissions }),
     });
     const data = await res.json();
@@ -158,7 +166,7 @@ export async function apiDeletePlatformSubAdmin(
   try {
     const res = await fetch(`/api/platform-subadmins/${encodeURIComponent(id)}`, {
       method: 'DELETE',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
     });
     const data = await res.json();
     if (res.ok && data.success) {
@@ -207,20 +215,23 @@ export async function apiLoginPlatformSubAdmin(
 export async function apiFetchPlatformAuditLogs(
   session?: MasterAdminSession | null
 ): Promise<{ success: boolean; logs?: PlatformAdminAuditLog[]; error?: string }> {
-  try {
-    const res = await fetch('/api/platform-admin-audit-logs', {
-      method: 'GET',
-      headers: getAuthHeaders(session),
-    });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      return { success: true, logs: data.logs };
+  return dedupeInFlight('platform_audit_logs', async () => {
+    try {
+      const res = await fetch(`/api/platform-admin-audit-logs?_t=${Date.now()}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: await getAuthHeaders(session),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        return { success: true, logs: data.logs };
+      }
+      return { success: false, error: data.error || 'فشل جلب سجل العمليات الإدارية' };
+    } catch (err: any) {
+      console.warn('[PlatformSubAdminsAPI] Fetch logs error:', err);
+      return { success: false, error: err?.message || 'خطأ في الاتصال بالخادم' };
     }
-    return { success: false, error: data.error || 'فشل جلب سجل العمليات الإدارية' };
-  } catch (err: any) {
-    console.warn('[PlatformSubAdminsAPI] Fetch logs error:', err);
-    return { success: false, error: err?.message || 'خطأ في الاتصال بالخادم' };
-  }
+  });
 }
 
 /**
@@ -252,7 +263,7 @@ export async function apiLogPlatformAdminActivity(
 
     const res = await fetch('/api/platform-admin-audit-logs', {
       method: 'POST',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
       body: JSON.stringify(payload),
     });
     const data = await res.json();

@@ -24,6 +24,13 @@ import {
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from '../authSessionClient';
 import { isPermanentMediaUrl, verifyMediaUrlAccessible } from '../utils/mediaPersistenceGuard';
+import {
+  optimizeImageToWebP,
+  isRasterImageMimeOrName,
+  isRasterImageDataUrl,
+  isOversizedImageError,
+  toWebpFileName,
+} from '../utils/webpImageOptimizer';
 
 function fileToDataUrl(file: File | Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -100,60 +107,79 @@ export async function uploadImageToServer(
   file: File,
   options?: FirebaseStorageUploadOptions
 ): Promise<string> {
-  // Validate file size (max 50MB)
-  if (file.size > 50 * 1024 * 1024) {
+  const category = options?.category || 'images';
+  let effectiveFile: File = file;
+  let effectiveOptions: FirebaseStorageUploadOptions | undefined = options;
+
+  // Automatically convert & compress all raster images to WebP before upload
+  if (isRasterImageMimeOrName(file.type, file.name)) {
+    const optimized = await optimizeImageToWebP(file, {
+      category,
+      fileName: options?.fileName || file.name,
+    });
+    effectiveFile = optimized.file;
+    effectiveOptions = {
+      ...options,
+      fileName: optimized.fileName,
+      contentType: optimized.file.type || 'image/webp',
+    };
+  } else if (file.size > 50 * 1024 * 1024) {
+    // Non-image documents (e.g. PDF) keep 50MB cap
     throw new Error('حجم الملف كبير جداً (الحد الأقصى المسموح به هو 50 ميجابايت).');
   }
 
-  const isRestrictedProof = String(options?.category || '').trim().toLowerCase() === 'activity_proof';
+  const isRestrictedProof = String(category).trim().toLowerCase() === 'activity_proof';
 
   // 1. Try Firebase Cloud Storage + Server/Firestore Cloud Bridge first (skipped for restricted activity_proof)
   if (!isRestrictedProof) {
     try {
-      const cleanName = (file.name || 'image.jpg').replace(/[^a-zA-Z0-9_.-]/g, '_');
-      const category = options?.category || 'images';
-      const firebaseUrl = await uploadToFirebaseStorage(file, category, {
-        ...options,
+      const cleanName = (effectiveFile.name || 'image.webp').replace(/[^a-zA-Z0-9_.-]/g, '_');
+      const firebaseUrl = await uploadToFirebaseStorage(effectiveFile, category, {
+        ...effectiveOptions,
         fileName: cleanName,
-        contentType: file.type || 'image/jpeg',
+        contentType: effectiveFile.type || 'image/webp',
       });
       if (firebaseUrl && (firebaseUrl.startsWith('http') || firebaseUrl.startsWith('/api/'))) {
         return firebaseUrl;
       }
     } catch (fbErr) {
+      if (isOversizedImageError(fbErr)) {
+        throw fbErr;
+      }
       console.warn('[imageApi] Firebase Storage direct upload notice, falling back to server upload:', fbErr);
     }
   }
 
   // 2. Permanent server endpoint with Firebase ID token forwarding + Cloud Firestore chunk guarantee
   try {
-    const tenantId = resolveCurrentTenantId(options?.tenantId);
+    const tenantId = resolveCurrentTenantId(effectiveOptions?.tenantId);
     const userInfo = resolveCurrentUserIdentifier();
-    const category = options?.category || 'images';
+    const resolvedFileName = effectiveFile.name || 'image.webp';
+    const resolvedMime = effectiveFile.type || 'image/webp';
     const storagePath = buildStructuredStoragePath({
-      fileName: file.name || 'thumbnail.jpg',
+      fileName: resolvedFileName,
       tenantId,
       category,
       userId: userInfo.uid,
     });
-    options?.onProgress?.(35, Math.round(file.size * 0.35), file.size);
+    effectiveOptions?.onProgress?.(35, Math.round(effectiveFile.size * 0.35), effectiveFile.size);
     const authToken = getEffectiveAuthTokenForTenant(tenantId) || getMasterAuthToken();
     const fbHeaders = await getFirebaseIdTokenHeader();
     const res = await fetch('/api/images/upload', {
       method: 'POST',
       headers: {
-        'x-image-filename': encodeURIComponent(file.name || 'thumbnail.jpg'),
-        'x-image-mimetype': file.type || 'image/jpeg',
+        'x-image-filename': encodeURIComponent(resolvedFileName),
+        'x-image-mimetype': resolvedMime,
         'x-tenant-id': encodeURIComponent(tenantId),
         'x-storage-category': encodeURIComponent(category),
         'x-storage-path': encodeURIComponent(storagePath),
-        ...(options?.recordId ? { 'x-record-id': encodeURIComponent(options.recordId) } : {}),
+        ...(effectiveOptions?.recordId ? { 'x-record-id': encodeURIComponent(effectiveOptions.recordId) } : {}),
         'x-uploaded-by': encodeURIComponent(userInfo.email),
         'x-uploaded-by-uid': encodeURIComponent(userInfo.uid),
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         ...fbHeaders,
       },
-      body: file,
+      body: effectiveFile,
     });
 
     if (res.ok) {
@@ -161,42 +187,54 @@ export async function uploadImageToServer(
       if (data.success && data.url) {
         const resolvedFileId = sanitizeCloudMediaFileId(data.fileId || data.filename || data.url);
         if (!data.cloudPersisted && resolvedFileId && auth.currentUser) {
-          await persistBlobToFirestoreChunks(file, {
+          await persistBlobToFirestoreChunks(effectiveFile, {
             fileId: resolvedFileId,
-            originalName: file.name || 'thumbnail.jpg',
-            mimeType: file.type || 'image/jpeg',
+            originalName: resolvedFileName,
+            mimeType: resolvedMime,
             tenantId,
             category,
             url: data.url,
             storagePath,
-            recordId: options?.recordId,
+            recordId: effectiveOptions?.recordId,
           });
         } else if (!data.cloudPersisted && !isRestrictedProof) {
           await indexFallbackMediaInFirestore({
             url: data.url,
             fileId: resolvedFileId,
-            fileName: file.name || 'thumbnail.jpg',
-            contentType: file.type || 'image/jpeg',
-            size: file.size,
-            options,
+            fileName: resolvedFileName,
+            contentType: resolvedMime,
+            size: effectiveFile.size,
+            options: effectiveOptions,
           });
         }
-        options?.onProgress?.(100, file.size, file.size);
+        effectiveOptions?.onProgress?.(100, effectiveFile.size, effectiveFile.size);
         const reachable = await verifyMediaUrlAccessible(data.url).catch(() => true);
         if (!reachable) {
           throw new Error('تعذر التحقق من الوصول إلى الصورة المرفوعة.');
         }
         return data.url;
       }
+    } else if (res.status === 413) {
+      const errJson = await res.json().catch(() => null);
+      if (errJson?.error) {
+        throw new Error(errJson.error);
+      }
     }
   } catch (err) {
+    if (isOversizedImageError(err)) {
+      throw err;
+    }
     console.warn('[imageApi] Direct binary upload failed, falling back to base64 upload:', err);
   }
 
   // 3. Fallback: convert File to base64 and store permanently via /api/images/base64
-  const dataUrl = await fileToDataUrl(file);
+  const dataUrl = await fileToDataUrl(effectiveFile);
   if (dataUrl) {
-    const permanentUrl = await uploadBase64ImageToServer(dataUrl, file.name || 'thumbnail.jpg', options);
+    const permanentUrl = await uploadBase64ImageToServer(
+      dataUrl,
+      effectiveFile.name || 'image.webp',
+      effectiveOptions
+    );
     if (permanentUrl && !permanentUrl.startsWith('data:')) {
       return permanentUrl;
     }
@@ -218,21 +256,40 @@ export async function uploadBase64ImageToServer(
     return dataUrl;
   }
 
-  const cleanName = (filename || options?.fileName || 'image.jpg').replace(/[^a-zA-Z0-9_.-]/g, '_');
   const category = options?.category || 'images';
+  let effectiveDataUrl = dataUrl;
+  let effectiveFile: File | null = null;
+  let cleanName = (filename || options?.fileName || 'image.webp').replace(/[^a-zA-Z0-9_.-]/g, '_');
+
+  // Enforce WebP conversion for all raster base64 images
+  if (isRasterImageDataUrl(dataUrl)) {
+    const optimized = await optimizeImageToWebP(dataUrl, {
+      category,
+      fileName: cleanName,
+      includeDataUrl: true,
+    });
+    effectiveFile = optimized.file;
+    effectiveDataUrl = optimized.dataUrl || (await fileToDataUrl(optimized.file));
+    cleanName = toWebpFileName(cleanName).replace(/[^a-zA-Z0-9_.-]/g, '_');
+  }
+
   const isRestrictedProof = category.trim().toLowerCase() === 'activity_proof';
 
   // 1. Try Firebase Cloud Storage + Server/Firestore Cloud Bridge first (skipped for restricted activity_proof)
   if (!isRestrictedProof) {
     try {
-      const firebaseUrl = await uploadToFirebaseStorage(dataUrl, category, {
+      const firebaseUrl = await uploadToFirebaseStorage(effectiveFile || effectiveDataUrl, category, {
         ...options,
         fileName: cleanName,
+        contentType: effectiveFile?.type || options?.contentType,
       });
       if (firebaseUrl && (firebaseUrl.startsWith('http') || firebaseUrl.startsWith('/api/'))) {
         return firebaseUrl;
       }
     } catch (fbErr) {
+      if (isOversizedImageError(fbErr)) {
+        throw fbErr;
+      }
       console.warn('[imageApi] Firebase Storage base64 upload notice, falling back to server endpoint:', fbErr);
     }
   }
@@ -252,7 +309,7 @@ export async function uploadBase64ImageToServer(
         ...fbHeaders,
       },
       body: JSON.stringify({
-        dataUrl,
+        dataUrl: effectiveDataUrl,
         filename: cleanName,
         fileName: cleanName,
         tenantId,
@@ -267,15 +324,15 @@ export async function uploadBase64ImageToServer(
     if (res.ok) {
       const data = await res.json();
       if (data.success && data.url) {
-        const approxSize = Math.round(((dataUrl.length - (dataUrl.indexOf(',') + 1)) * 3) / 4);
+        const approxSize = Math.round(((effectiveDataUrl.length - (effectiveDataUrl.indexOf(',') + 1)) * 3) / 4);
         const resolvedFileId = sanitizeCloudMediaFileId(data.fileId || data.filename || data.url);
         if (!data.cloudPersisted && resolvedFileId && auth.currentUser) {
           try {
-            const converted = dataUrlToBlob(dataUrl);
+            const converted = dataUrlToBlob(effectiveDataUrl);
             await persistBlobToFirestoreChunks(converted.blob, {
               fileId: resolvedFileId,
               originalName: cleanName,
-              mimeType: data.mimeType || converted.mimeType || 'image/jpeg',
+              mimeType: data.mimeType || converted.mimeType || 'image/webp',
               tenantId,
               category,
               url: data.url,
@@ -287,7 +344,7 @@ export async function uploadBase64ImageToServer(
             url: data.url,
             fileId: resolvedFileId,
             fileName: cleanName,
-            contentType: data.mimeType || 'image/jpeg',
+            contentType: data.mimeType || 'image/webp',
             size: data.size || approxSize,
             options,
           });
@@ -307,7 +364,7 @@ export async function uploadBase64ImageToServer(
     throw new Error(errPayload?.error || `فشل رفع الصورة إلى الخادم الدائم (${res.status})`);
   } catch (err: any) {
     console.error('[imageApi] Base64 upload failed:', err);
-    if (err instanceof Error && err.message && !isPermanentMediaUrl(dataUrl)) {
+    if (err instanceof Error && err.message && !isPermanentMediaUrl(effectiveDataUrl)) {
       throw err;
     }
   }
@@ -326,7 +383,7 @@ export async function ensurePermanentImageUrl(
 
   const options: FirebaseStorageUploadOptions | undefined =
     typeof optionsOrCategory === 'string'
-      ? { category: optionsOrCategory, fileName: `${optionsOrCategory}.jpg` }
+      ? { category: optionsOrCategory, fileName: `${optionsOrCategory}.webp` }
       : optionsOrCategory;
 
   if (input instanceof File) {
@@ -339,20 +396,25 @@ export async function ensurePermanentImageUrl(
     if (trimmed.startsWith('data:')) {
       return await uploadBase64ImageToServer(
         trimmed,
-        options?.fileName || 'cover-thumbnail.jpg',
+        options?.fileName || 'image.webp',
         options
       );
     }
     if (trimmed.startsWith('blob:')) {
-      try {
-        const blob = await fetch(trimmed).then((r) => r.blob());
-        const file = new File([blob], options?.fileName || 'cover-thumbnail.jpg', {
-          type: blob.type || 'image/jpeg',
-        });
-        return await uploadImageToServer(file, options);
-      } catch {
-        return trimmed;
+      const blob = await fetch(trimmed).then((r) => {
+        if (!r.ok) {
+          throw new Error('تعذر قراءة الصورة المؤقتة لرفعها إلى التخزين الدائم.');
+        }
+        return r.blob();
+      });
+      const file = new File([blob], options?.fileName || 'image.webp', {
+        type: blob.type || 'image/webp',
+      });
+      const uploaded = await uploadImageToServer(file, options);
+      if (!uploaded || uploaded.startsWith('blob:') || uploaded.startsWith('data:')) {
+        throw new Error('تعذر حفظ الصورة في التخزين الدائم. يرجى إعادة رفع الصورة.');
       }
+      return uploaded;
     }
     return trimmed;
   }

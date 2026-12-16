@@ -8,7 +8,11 @@ import {
   listCollectionFromFirebaseServer,
   deleteDocFromFirebaseServer,
 } from './firebaseServerStorage';
-import { offloadBase64ToDisk } from './storageEngine';
+import {
+  offloadBase64ToDisk,
+  readJsonFileSync,
+  writeJsonFileAtomicSync,
+} from './storageEngine';
 import {
   applyCorsAndSecurityHeaders,
   sendSecureJson,
@@ -69,6 +73,8 @@ let adCampaignsCloudReconcileLastTs = 0;
 let adRequestsCloudReconcileLastTs = 0;
 const AD_RECONCILE_TTL_MS = 8000;
 
+const SEED_HIST_ISO = '2025-01-01T00:00:00.000Z';
+
 const defaultCampaigns: PlatformAdCampaign[] = [
   {
     id: 'ad_camp_default_1',
@@ -79,12 +85,12 @@ const defaultCampaigns: PlatformAdCampaign[] = [
     tenantCity: 'الدار البيضاء',
     tenantCountry: 'المغرب',
     priorityOrder: 1,
-    startDate: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-    endDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    startDate: '2025-01-01T00:00:00.000Z',
+    endDate: '2027-12-31T23:59:59.000Z',
     title: 'حملة ترويجية للمشاريع التنموية الكبرى',
     notes: 'حملة إعلانية مميزة لتصدر مشاريع التنمية في الصفحة الأولى',
     enabled: true,
-    createdAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    createdAt: SEED_HIST_ISO,
     createdBy: 'Super Admin',
   },
   {
@@ -96,12 +102,12 @@ const defaultCampaigns: PlatformAdCampaign[] = [
     tenantCity: 'مراكش',
     tenantCountry: 'المغرب',
     priorityOrder: 2,
-    startDate: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-    endDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+    startDate: '2025-01-01T00:00:00.000Z',
+    endDate: '2027-12-31T23:59:59.000Z',
     title: 'رعاية ودعم المبادرات التعليمية واليتامى',
     notes: 'ترتيب متقدم ضمن قائمة الجمعيات الأكثر نشاطاً',
     enabled: true,
-    createdAt: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
+    createdAt: SEED_HIST_ISO,
     createdBy: 'Super Admin',
   },
 ];
@@ -121,8 +127,8 @@ const defaultRequests: AdCampaignRequest[] = [
     campaignTitle: 'حملة إعلان مبادرات التعليم والرعاية المدرسية',
     campaignDescription: 'طلب ترويج مشاريع الجمعية وتصدر قائمة التبرعات في الصفحة الأولى لمدة 3 أشهر خلال الموسم الدراسي الجديد.',
     monthsCount: 3,
-    startDate: new Date(Date.now() + 1 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    endDate: new Date(Date.now() + 91 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    startDate: '2025-01-02',
+    endDate: '2025-04-02',
     requestedPriorityOrder: 2,
     amount: 597,
     currency: 'MAD',
@@ -132,13 +138,13 @@ const defaultRequests: AdCampaignRequest[] = [
     paymentId: 'pay_ad_demo_1',
     paymentMethod: 'bank_transfer',
     paymentReference: 'TR-BMCE-992014',
-    paymentSubmittedAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
+    paymentSubmittedAt: SEED_HIST_ISO,
     paymentAmount: 597,
     paymentCurrency: 'MAD',
     proofFileName: 'recu_virement_bmce.jpg',
     proofDocumentUrl: 'https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80',
-    createdAt: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(),
-    updatedAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
+    createdAt: SEED_HIST_ISO,
+    updatedAt: SEED_HIST_ISO,
   },
   {
     id: 'ad_req_demo_2',
@@ -154,8 +160,8 @@ const defaultRequests: AdCampaignRequest[] = [
     campaignTitle: 'حملة ترويجية للمشاريع التنموية الكبرى',
     campaignDescription: 'إعلان سنوي لتسليط الضوء على مبادرات التنمية المستدامة والتضامن الاجتماعي.',
     monthsCount: 1,
-    startDate: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    endDate: new Date(Date.now() + 28 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    startDate: '2025-01-01',
+    endDate: '2025-02-01',
     requestedPriorityOrder: 1,
     amount: 199,
     currency: 'MAD',
@@ -165,14 +171,14 @@ const defaultRequests: AdCampaignRequest[] = [
     paymentId: 'pay_ad_demo_2',
     paymentMethod: 'credit_card',
     paymentReference: 'CMI-8823190',
-    paymentSubmittedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    paymentSubmittedAt: SEED_HIST_ISO,
     paymentAmount: 199,
     paymentCurrency: 'MAD',
     cardLast4: '4242',
-    reviewedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    reviewedAt: SEED_HIST_ISO,
     reviewedBy: 'الإدارة العامة للمنصة',
     approvedCampaignId: 'ad_camp_default_1',
-    createdAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+    createdAt: SEED_HIST_ISO,
   },
   {
     id: 'ad_req_demo_3',
@@ -187,15 +193,15 @@ const defaultRequests: AdCampaignRequest[] = [
     campaignTitle: 'تدشين إعلان مشاريع الإطعام وقفة الشتاء',
     campaignDescription: 'الرغبة في ظهور مشاريع الإطعام الدافئ وقوافل المساعدات الشتوية في الواجهة الأمامية للمنصة.',
     monthsCount: 2,
-    startDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    endDate: new Date(Date.now() + 62 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    startDate: '2025-01-03',
+    endDate: '2025-03-03',
     requestedPriorityOrder: 3,
     amount: 398,
     currency: 'MAD',
     monthlyRate: 199,
     status: 'pending_payment',
     paymentStatus: 'unpaid',
-    createdAt: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
+    createdAt: SEED_HIST_ISO,
   },
   {
     id: 'ad_req_demo_4',
@@ -210,8 +216,8 @@ const defaultRequests: AdCampaignRequest[] = [
     campaignTitle: 'حملة ترميم المدارس القروية',
     campaignDescription: 'إعلان للتعريف ببرنامج تجهيز وترميم أقسام المدارس بالمناطق النائية.',
     monthsCount: 2,
-    startDate: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    endDate: new Date(Date.now() + 55 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    startDate: '2025-01-01',
+    endDate: '2025-03-01',
     requestedPriorityOrder: 2,
     amount: 398,
     currency: 'MAD',
@@ -219,9 +225,9 @@ const defaultRequests: AdCampaignRequest[] = [
     status: 'rejected',
     paymentStatus: 'failed',
     rejectionReason: 'وصل التحويل البنكي المرفق غير واضح والمبلغ المحول لا يطابق مدة الشهرين. يرجى إعادة إرسال الطلب مع وصل بنكي مقروء بالمبلغ الصحيح.',
-    reviewedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    reviewedAt: SEED_HIST_ISO,
     reviewedBy: 'الإدارة المركزية',
-    createdAt: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString(),
+    createdAt: SEED_HIST_ISO,
   }
 ];
 
@@ -236,14 +242,8 @@ function ensureDataDir(): void {
 
 function readCampaignsFromDisk(): PlatformAdCampaign[] {
   ensureDataDir();
-  if (!fs.existsSync(DB_FILE)) {
-    writeCampaignsToDisk(defaultCampaigns);
-    return defaultCampaigns;
-  }
-
   try {
-    const raw = fs.readFileSync(DB_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
+    const parsed = readJsonFileSync<any>(DB_FILE, null);
     if (Array.isArray(parsed)) {
       return parsed;
     }
@@ -256,7 +256,7 @@ function readCampaignsFromDisk(): PlatformAdCampaign[] {
 function writeCampaignsToDisk(campaigns: PlatformAdCampaign[], syncFirestore = true): void {
   ensureDataDir();
   try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(campaigns, null, 2), 'utf-8');
+    writeJsonFileAtomicSync(DB_FILE, campaigns, 'ad_campaigns');
     inMemoryCampaigns = campaigns;
     adCampaignsCloudReconcileLastTs = Date.now();
     if (syncFirestore) {
@@ -266,6 +266,7 @@ function writeCampaignsToDisk(campaigns: PlatformAdCampaign[], syncFirestore = t
           c && c.id
             ? saveDocToFirebaseServer('ad_campaigns', c.id, {
                 ...c,
+                isActive: c.enabled !== false,
                 _updatedAt: c.updatedAt || c.createdAt || nowIso,
               }).catch(() => {})
             : Promise.resolve()
@@ -309,14 +310,8 @@ async function reconcileAdCampaignsFromCloudFirestore(): Promise<PlatformAdCampa
 
 function readRequestsFromDisk(): AdCampaignRequest[] {
   ensureDataDir();
-  if (!fs.existsSync(REQUESTS_DB_FILE)) {
-    writeRequestsToDisk(defaultRequests);
-    return defaultRequests;
-  }
-
   try {
-    const raw = fs.readFileSync(REQUESTS_DB_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
+    const parsed = readJsonFileSync<any>(REQUESTS_DB_FILE, null);
     if (Array.isArray(parsed) && parsed.length > 0) {
       return parsed;
     }
@@ -329,12 +324,13 @@ function readRequestsFromDisk(): AdCampaignRequest[] {
 function writeRequestsToDisk(requests: AdCampaignRequest[], syncFirestore = true): void {
   ensureDataDir();
   try {
-    fs.writeFileSync(REQUESTS_DB_FILE, JSON.stringify(requests, null, 2), 'utf-8');
+    writeJsonFileAtomicSync(REQUESTS_DB_FILE, requests, 'ad_proof');
     inMemoryRequests = requests;
     adRequestsCloudReconcileLastTs = Date.now();
     if (syncFirestore) {
       const nowIso = new Date().toISOString();
       saveDocToFirebaseServer('settings', 'ad_campaign_requests_bundle', {
+        tenantId: 'global',
         requests,
         updatedAt: nowIso,
         _updatedAt: nowIso,

@@ -6,6 +6,7 @@ import {
   onSnapshot,
   Unsubscribe,
 } from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   db,
   auth,
@@ -40,6 +41,8 @@ import {
 } from '../paymentStorage';
 import { applyRealtimePlatformSupportSettings } from '../platformSupportStorage';
 import { applyRealtimeSetupServiceConfig } from '../setupServiceStorage';
+import { applyRealtimeTutorials } from '../api/tutorialsApi';
+import { MAIN_PORTAL_WATCH_VIDEOS_SCOPE } from '../initialTutorials';
 import {
   getDeletedActivityIds,
   getDeletedCampaignIds,
@@ -140,6 +143,43 @@ export function subscribePlatformRealtime(): Unsubscribe {
     )
   );
 
+  // 2b. Watch Videos (شاهد شرح بالفيديو كيفية استخدام المنصة) & Platform Tutorials live sync
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'portal_settings', MAIN_PORTAL_WATCH_VIDEOS_SCOPE),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        if (!Array.isArray(data?.tutorials)) return;
+        if (!shouldEmit('main_portal_watch_videos', data.tutorials)) return;
+        applyRealtimeTutorials(
+          data.tutorials,
+          String(data.lastUpdated || data._updatedAt || new Date().toISOString()),
+          MAIN_PORTAL_WATCH_VIDEOS_SCOPE
+        );
+      },
+      (error) => reportListenerError(error, `portal_settings/${MAIN_PORTAL_WATCH_VIDEOS_SCOPE}`)
+    )
+  );
+
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'portal_settings', 'platform_tutorials'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        if (!Array.isArray(data?.tutorials)) return;
+        if (!shouldEmit('platform_tutorials', data.tutorials)) return;
+        applyRealtimeTutorials(
+          data.tutorials,
+          String(data.lastUpdated || data._updatedAt || new Date().toISOString()),
+          'platform_tutorials'
+        );
+      },
+      (error) => reportListenerError(error, 'portal_settings/platform_tutorials')
+    )
+  );
+
   // 3. Tenants Collection (associations directory, logos, banners, activation status)
   unsubscribers.push(
     onSnapshot(
@@ -161,38 +201,90 @@ export function subscribePlatformRealtime(): Unsubscribe {
     )
   );
 
-  // 4. Live Ad Campaigns (Pillar 8: non-bootstrap callers query only active campaigns)
+  // 4. Live Ad Campaigns & 5. Live Tenant Payments — auth-reactive so delayed Firebase Auth
+  // restoration or login/logout dynamically attaches/detaches protected listeners.
+  let authScopedUnsubs: Unsubscribe[] = [];
+  let lastAuthScopeKey = '';
   let adCampaignsSawData = false;
-  const isBootstrapAdminSession = Boolean(
-    auth.currentUser?.email === BOOTSTRAP_ADMIN_EMAIL && auth.currentUser?.emailVerified
-  );
-  const adCampaignsQuery = isBootstrapAdminSession
-    ? collection(db, 'ad_campaigns')
-    : query(collection(db, 'ad_campaigns'), where('isActive', '==', true));
-  unsubscribers.push(
-    onSnapshot(
-      adCampaignsQuery,
-      (snap) => {
-        const list: PlatformAdCampaign[] = [];
-        snap.forEach((docSnap) => {
-          const data = docSnap.data() as PlatformAdCampaign;
-          if (data && data.id) {
-            list.push(data);
+  let tenantPaymentsSawData = false;
+
+  const detachAuthScopedListeners = () => {
+    for (const u of authScopedUnsubs) {
+      try {
+        u();
+      } catch {}
+    }
+    authScopedUnsubs = [];
+  };
+
+  const attachAuthScopedListeners = () => {
+    const isVerified = isVerifiedFirebaseSession();
+    const isBootstrapAdminSession = Boolean(
+      auth.currentUser?.email === BOOTSTRAP_ADMIN_EMAIL && auth.currentUser?.emailVerified
+    );
+    const scopeKey = `${auth.currentUser?.uid || 'anon'}:${isVerified}:${isBootstrapAdminSession}`;
+    if (scopeKey === lastAuthScopeKey && authScopedUnsubs.length > 0) return;
+    lastAuthScopeKey = scopeKey;
+    detachAuthScopedListeners();
+
+    const adCampaignsQuery = isBootstrapAdminSession
+      ? collection(db, 'ad_campaigns')
+      : query(collection(db, 'ad_campaigns'), where('isActive', '==', true));
+
+    authScopedUnsubs.push(
+      onSnapshot(
+        adCampaignsQuery,
+        (snap) => {
+          const list: PlatformAdCampaign[] = [];
+          snap.forEach((docSnap) => {
+            const data = docSnap.data() as PlatformAdCampaign;
+            if (data && data.id) {
+              list.push(data);
+            }
+          });
+          if (list.length > 0) {
+            adCampaignsSawData = true;
+          } else if (!adCampaignsSawData) {
+            return;
           }
-        });
-        if (list.length > 0) {
-          adCampaignsSawData = true;
-        } else if (!adCampaignsSawData) {
-          // Unseeded initial empty collection — keep local defaults until data exists
-          return;
-        }
-        list.sort((a, b) => (a.priorityOrder || 99) - (b.priorityOrder || 99));
-        if (!shouldEmit('ad_campaigns', list)) return;
-        applyRealtimeAdCampaigns(list);
-      },
-      (error) => reportListenerError(error, 'ad_campaigns')
-    )
-  );
+          list.sort((a, b) => (a.priorityOrder || 99) - (b.priorityOrder || 99));
+          if (!shouldEmit('ad_campaigns', list)) return;
+          applyRealtimeAdCampaigns(list);
+        },
+        (error) => reportListenerError(error, 'ad_campaigns')
+      )
+    );
+
+    if (isVerified) {
+      authScopedUnsubs.push(
+        onSnapshot(
+          collection(db, 'tenant_payments'),
+          (snap) => {
+            const list: TenantPaymentRecord[] = [];
+            snap.forEach((docSnap) => {
+              const data = docSnap.data() as TenantPaymentRecord;
+              if (data && (data.id || docSnap.id) && data.tenantId) {
+                list.push({ ...data, id: data.id || docSnap.id });
+              }
+            });
+            if (list.length > 0) {
+              tenantPaymentsSawData = true;
+            } else if (!tenantPaymentsSawData) {
+              return;
+            }
+            list.sort(
+              (a, b) =>
+                new Date(b.submittedAt || b.createdAt || 0).getTime() -
+                new Date(a.submittedAt || a.createdAt || 0).getTime()
+            );
+            if (!shouldEmit('tenant_payments', list)) return;
+            applyRealtimeTenantPayments(list);
+          },
+          (error) => reportListenerError(error, 'tenant_payments')
+        )
+      );
+    }
+  };
 
   // 4b. Ad Promotion Section Central Config (price, titles, copy, button labels)
   unsubscribers.push(
@@ -250,39 +342,17 @@ export function subscribePlatformRealtime(): Unsubscribe {
     )
   );
 
-  // 5. Live Tenant Activation & Subscription Payments (verified Firebase sessions only; Express API handles JWT sessions)
-  let tenantPaymentsSawData = false;
-  if (isVerifiedFirebaseSession()) {
-    unsubscribers.push(
-      onSnapshot(
-        collection(db, 'tenant_payments'),
-        (snap) => {
-          const list: TenantPaymentRecord[] = [];
-          snap.forEach((docSnap) => {
-            const data = docSnap.data() as TenantPaymentRecord;
-            if (data && (data.id || docSnap.id) && data.tenantId) {
-              list.push({ ...data, id: data.id || docSnap.id });
-            }
-          });
-          if (list.length > 0) {
-            tenantPaymentsSawData = true;
-          } else if (!tenantPaymentsSawData) {
-            return;
-          }
-          list.sort(
-            (a, b) =>
-              new Date(b.submittedAt || b.createdAt || 0).getTime() -
-              new Date(a.submittedAt || a.createdAt || 0).getTime()
-          );
-          if (!shouldEmit('tenant_payments', list)) return;
-          applyRealtimeTenantPayments(list);
-        },
-        (error) => reportListenerError(error, 'tenant_payments')
-      )
-    );
-  }
+  // Attach initial auth-scoped listeners and re-evaluate whenever Firebase Auth changes
+  attachAuthScopedListeners();
+  const unsubAuth = onAuthStateChanged(auth, () => {
+    attachAuthScopedListeners();
+  });
 
   return () => {
+    try {
+      unsubAuth();
+    } catch {}
+    detachAuthScopedListeners();
     for (const unsub of unsubscribers) {
       try {
         unsub();
@@ -440,7 +510,7 @@ export function subscribeTenantRealtime(
       const list = Array.from(byId.values());
       if (list.length > 0) {
         sawNonEmpty.add(path);
-      } else if (!sawNonEmpty.has(path) || deletedIds.size === 0) {
+      } else if (!sawNonEmpty.has(path) && latestBundleRemovedIds.length === 0) {
         return;
       }
 
@@ -491,129 +561,175 @@ export function subscribeTenantRealtime(
     );
   }
 
-  // 4. Association Members (Verified Firebase sessions only)
-  if (handlers.onMembers && isVerifiedFirebaseSession()) {
-    const path = `members[tenantId=${cleanTenant}]`;
-    const q = query(collection(db, 'members'), where('tenantId', '==', cleanTenant));
-    unsubscribers.push(
-      onSnapshot(
-        q,
-        (snap) => {
-          const list: Member[] = [];
-          snap.forEach((docSnap) => {
-            const data = docSnap.data() as Member;
-            if (data && data.id) {
-              list.push(data);
-            }
-          });
-          if (list.length > 0) {
-            sawNonEmpty.add(path);
-          } else if (!sawNonEmpty.has(path)) {
-            return;
-          }
-          if (!shouldEmit(path, list)) return;
-          handlers.onMembers?.(list);
-        },
-        (error) => reportListenerError(error, path)
-      )
-    );
-  }
+  // 4-7 & 9. Protected tenant collections (members, board_members, operations, contributions, ui_elements)
+  // Attached dynamically via onAuthStateChanged so restoring Firebase Auth after mount always subscribes live.
+  let protectedUnsubs: Unsubscribe[] = [];
+  let lastProtectedAuthKey = '';
 
-  // 5. Board Members (Verified Firebase sessions only)
-  if (handlers.onBoardMembers && isVerifiedFirebaseSession()) {
-    const path = `board_members[tenantId=${cleanTenant}]`;
-    const q = query(collection(db, 'board_members'), where('tenantId', '==', cleanTenant));
-    unsubscribers.push(
-      onSnapshot(
-        q,
-        (snap) => {
-          const list: BoardMember[] = [];
-          snap.forEach((docSnap) => {
-            const data = docSnap.data() as BoardMember;
-            if (data && data.id) {
-              list.push(data);
-            }
-          });
-          if (list.length > 0) {
-            sawNonEmpty.add(path);
-          } else if (!sawNonEmpty.has(path)) {
-            return;
-          }
-          if (!shouldEmit(path, list)) return;
-          handlers.onBoardMembers?.(list);
-        },
-        (error) => reportListenerError(error, path)
-      )
-    );
-  }
+  const detachProtectedListeners = () => {
+    for (const u of protectedUnsubs) {
+      try {
+        u();
+      } catch {}
+    }
+    protectedUnsubs = [];
+  };
 
-  // 6. Financial Operations (Verified Firebase sessions only)
-  if (handlers.onOperations && isVerifiedFirebaseSession()) {
-    const path = `operations[tenantId=${cleanTenant}]`;
-    const q = query(collection(db, 'operations'), where('tenantId', '==', cleanTenant));
-    unsubscribers.push(
-      onSnapshot(
-        q,
-        (snap) => {
-          const deletedIds = new Set(getDeletedOperationIds(cleanTenant));
-          const list: FinancialOperation[] = [];
-          snap.forEach((docSnap) => {
-            const data = docSnap.data() as FinancialOperation;
-            if (data && data.id && !deletedIds.has(data.id)) {
-              list.push(data);
-            }
-          });
-          if (list.length > 0) {
-            sawNonEmpty.add(path);
-          } else if (!sawNonEmpty.has(path)) {
-            return;
-          }
-          list.sort(
-            (a, b) =>
-              new Date(b.date || b.createdAt || 0).getTime() -
-              new Date(a.date || a.createdAt || 0).getTime()
-          );
-          if (!shouldEmit(path, list)) return;
-          handlers.onOperations?.(list);
-        },
-        (error) => reportListenerError(error, path)
-      )
-    );
-  }
+  const attachProtectedListeners = () => {
+    const verified = isVerifiedFirebaseSession();
+    const authKey = verified ? `${auth.currentUser?.uid || ''}:verified` : 'unverified';
+    if (authKey === lastProtectedAuthKey) return;
+    lastProtectedAuthKey = authKey;
+    detachProtectedListeners();
+    if (!verified) return;
 
-  // 7. Member Contributions (Verified Firebase sessions only)
-  if (handlers.onContributions && isVerifiedFirebaseSession()) {
-    const path = `contributions[tenantId=${cleanTenant}]`;
-    const q = query(collection(db, 'contributions'), where('tenantId', '==', cleanTenant));
-    unsubscribers.push(
-      onSnapshot(
-        q,
-        (snap) => {
-          const deletedIds = new Set(getDeletedContributionIds(cleanTenant));
-          const list: MemberContribution[] = [];
-          snap.forEach((docSnap) => {
-            const data = docSnap.data() as MemberContribution;
-            if (data && data.id && !deletedIds.has(data.id)) {
-              list.push(data);
+    // 4. Association Members
+    if (handlers.onMembers) {
+      const path = `members[tenantId=${cleanTenant}]`;
+      const q = query(collection(db, 'members'), where('tenantId', '==', cleanTenant));
+      protectedUnsubs.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            const list: Member[] = [];
+            snap.forEach((docSnap) => {
+              const data = docSnap.data() as Member;
+              if (data && data.id) {
+                list.push(data);
+              }
+            });
+            if (list.length > 0) {
+              sawNonEmpty.add(path);
+            } else if (!sawNonEmpty.has(path)) {
+              return;
             }
-          });
-          if (list.length > 0) {
-            sawNonEmpty.add(path);
-          } else if (!sawNonEmpty.has(path)) {
-            return;
-          }
-          list.sort(
-            (a, b) =>
-              new Date(b.createdAt || b.date || 0).getTime() -
-              new Date(a.createdAt || a.date || 0).getTime()
-          );
-          if (!shouldEmit(path, list)) return;
-          handlers.onContributions?.(list);
-        },
-        (error) => reportListenerError(error, path)
-      )
-    );
-  }
+            if (!shouldEmit(path, list)) return;
+            handlers.onMembers?.(list);
+          },
+          (error) => reportListenerError(error, path)
+        )
+      );
+    }
+
+    // 5. Board Members
+    if (handlers.onBoardMembers) {
+      const path = `board_members[tenantId=${cleanTenant}]`;
+      const q = query(collection(db, 'board_members'), where('tenantId', '==', cleanTenant));
+      protectedUnsubs.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            const list: BoardMember[] = [];
+            snap.forEach((docSnap) => {
+              const data = docSnap.data() as BoardMember;
+              if (data && data.id) {
+                list.push(data);
+              }
+            });
+            if (list.length > 0) {
+              sawNonEmpty.add(path);
+            } else if (!sawNonEmpty.has(path)) {
+              return;
+            }
+            if (!shouldEmit(path, list)) return;
+            handlers.onBoardMembers?.(list);
+          },
+          (error) => reportListenerError(error, path)
+        )
+      );
+    }
+
+    // 6. Financial Operations
+    if (handlers.onOperations) {
+      const path = `operations[tenantId=${cleanTenant}]`;
+      const q = query(collection(db, 'operations'), where('tenantId', '==', cleanTenant));
+      protectedUnsubs.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            const deletedIds = new Set(getDeletedOperationIds(cleanTenant));
+            const list: FinancialOperation[] = [];
+            snap.forEach((docSnap) => {
+              const data = docSnap.data() as FinancialOperation;
+              if (data && data.id && !deletedIds.has(data.id)) {
+                list.push(data);
+              }
+            });
+            if (list.length > 0) {
+              sawNonEmpty.add(path);
+            } else if (!sawNonEmpty.has(path)) {
+              return;
+            }
+            list.sort(
+              (a, b) =>
+                new Date(b.date || b.createdAt || 0).getTime() -
+                new Date(a.date || a.createdAt || 0).getTime()
+            );
+            if (!shouldEmit(path, list)) return;
+            handlers.onOperations?.(list);
+          },
+          (error) => reportListenerError(error, path)
+        )
+      );
+    }
+
+    // 7. Member Contributions
+    if (handlers.onContributions) {
+      const path = `contributions[tenantId=${cleanTenant}]`;
+      const q = query(collection(db, 'contributions'), where('tenantId', '==', cleanTenant));
+      protectedUnsubs.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            const deletedIds = new Set(getDeletedContributionIds(cleanTenant));
+            const list: MemberContribution[] = [];
+            snap.forEach((docSnap) => {
+              const data = docSnap.data() as MemberContribution;
+              if (data && data.id && !deletedIds.has(data.id)) {
+                list.push(data);
+              }
+            });
+            if (list.length > 0) {
+              sawNonEmpty.add(path);
+            } else if (!sawNonEmpty.has(path)) {
+              return;
+            }
+            list.sort(
+              (a, b) =>
+                new Date(b.createdAt || b.date || 0).getTime() -
+                new Date(a.createdAt || a.date || 0).getTime()
+            );
+            if (!shouldEmit(path, list)) return;
+            handlers.onContributions?.(list);
+          },
+          (error) => reportListenerError(error, path)
+        )
+      );
+    }
+
+    // 9. UI Elements Configuration
+    if (handlers.onUIElements) {
+      const path = `ui_elements/${cleanTenant}`;
+      protectedUnsubs.push(
+        onSnapshot(
+          doc(db, 'ui_elements', cleanTenant),
+          (snap) => {
+            if (!snap.exists()) return;
+            const data = snap.data() as { elements?: UIElementConfig[] };
+            if (!Array.isArray(data?.elements) || data.elements.length === 0) return;
+            if (!shouldEmit(path, data.elements)) return;
+            handlers.onUIElements?.(data.elements);
+          },
+          (error) => reportListenerError(error, path)
+        )
+      );
+    }
+  };
+
+  attachProtectedListeners();
+  const unsubTenantAuth = onAuthStateChanged(auth, () => {
+    attachProtectedListeners();
+  });
 
   // 8. Polls & Live Member Voting
   if (handlers.onPolls) {
@@ -637,24 +753,6 @@ export function subscribeTenantRealtime(
           }
           if (!shouldEmit(path, list)) return;
           handlers.onPolls?.(list);
-        },
-        (error) => reportListenerError(error, path)
-      )
-    );
-  }
-
-  // 9. UI Elements Configuration (Verified Firebase sessions only; Express API handles public reads)
-  if (handlers.onUIElements && isVerifiedFirebaseSession()) {
-    const path = `ui_elements/${cleanTenant}`;
-    unsubscribers.push(
-      onSnapshot(
-        doc(db, 'ui_elements', cleanTenant),
-        (snap) => {
-          if (!snap.exists()) return;
-          const data = snap.data() as { elements?: UIElementConfig[] };
-          if (!Array.isArray(data?.elements) || data.elements.length === 0) return;
-          if (!shouldEmit(path, data.elements)) return;
-          handlers.onUIElements?.(data.elements);
         },
         (error) => reportListenerError(error, path)
       )
@@ -697,6 +795,10 @@ export function subscribeTenantRealtime(
   }
 
   return () => {
+    try {
+      unsubTenantAuth();
+    } catch {}
+    detachProtectedListeners();
     for (const unsub of unsubscribers) {
       try {
         unsub();

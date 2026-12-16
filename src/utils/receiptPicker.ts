@@ -26,13 +26,15 @@
 //           into Android's native File Manager (DocumentsUI / مدير الملفات) with all files (JPG, JPEG, PNG, WebP, PDF) selectable!
 // 3. Validates selected files in JavaScript to strictly allow JPG, JPEG, PNG, WebP, and PDF up to 25MB.
 
+import { OVERSIZED_IMAGE_ERROR_MESSAGE, isRasterImageMimeOrName } from './webpImageOptimizer';
+
 export const ACCEPTED_RECEIPT_TYPES =
   '.jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf';
 
 export const MOBILE_DOCUMENT_PICKER_ACCEPT =
   'application/octet-stream,application/pdf';
 
-export const MAX_RECEIPT_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
+export const MAX_RECEIPT_FILE_SIZE = 30 * 1024 * 1024; // 30 MB raw ceiling before automatic browser WebP compression
 
 export interface ReceiptValidationResult {
   valid: boolean;
@@ -108,9 +110,12 @@ export function validateReceiptFile(file: File): ReceiptValidationResult {
   }
 
   if (file.size > MAX_RECEIPT_FILE_SIZE) {
+    const isImage = isRasterImageMimeOrName(file.type, file.name);
     return {
       valid: false,
-      error: `حجم ملف الوصل كبير جداً (${formatFileSize(file.size)}). الحد الأقصى المسموح به هو 25 ميغابايت.`,
+      error: isImage
+        ? OVERSIZED_IMAGE_ERROR_MESSAGE
+        : `حجم ملف الوصل كبير جداً (${formatFileSize(file.size)}). الحد الأقصى المسموح به هو 30 ميغابايت.`,
     };
   }
 

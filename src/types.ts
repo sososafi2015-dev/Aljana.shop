@@ -1547,4 +1547,39 @@ export interface AssistantConversationRecord {
   updatedAt: string;
 }
 
+export type AssistantApiKeySource =
+  | 'dedicated_env'
+  | 'gemini_env'
+  | 'dotenv_file'
+  | 'encrypted_server_vault'
+  | 'none';
 
+export type AssistantApiKeyConnectionStatus =
+  | 'connected'
+  | 'invalid'
+  | 'quota_exceeded'
+  | 'billing_depleted'
+  | 'error'
+  | 'untested'
+  | 'not_configured';
+
+export interface AssistantApiKeyStatus {
+  configured: boolean;
+  maskedKey: string;
+  activeEnvVarName: string;
+  dedicatedEnvVarName: string;
+  source: AssistantApiKeySource;
+  detectedEnvVarNames: string[];
+  persistentMirrorActive: boolean;
+  cloudVaultSynced?: boolean;
+  gcpSecretManagerSynced?: boolean;
+  hasDedicatedVaultKey: boolean;
+  hasPlatformEnvFallback: boolean;
+  connectionStatus: AssistantApiKeyConnectionStatus;
+  connectionMessage: string;
+  lastVerifiedAt: string | null;
+  lastVerifiedModel: string | null;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  vaultDecryptionWarning: boolean;
+}

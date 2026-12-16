@@ -58,6 +58,10 @@ import {
   apiSubmitDonationContribution,
 } from '../api/campaignsApi';
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import {
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+  MAX_RAW_IMAGE_INPUT_BYTES,
+} from '../utils/webpImageOptimizer';
 import { uploadToFirebaseStorage } from '../firebase';
 import {
   getStoredContributions,
@@ -217,8 +221,8 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
       addToast('error', tr('يرجى اختيار ملف صورة صالح (JPG, PNG, WebP).', lang));
       return;
     }
-    if (file.size > 20 * 1024 * 1024) {
-      addToast('error', tr('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميغابايت.', lang));
+    if (file.size > MAX_RAW_IMAGE_INPUT_BYTES) {
+      addToast('error', tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang));
       return;
     }
     try {
@@ -226,7 +230,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
       const currentActiveTenant = resolveActiveCampaignTenantId();
       const permanentUrl = await ensurePermanentImageUrl(file, {
         category: 'campaigns',
-        fileName: file.name || 'campaign-cover.jpg',
+        fileName: file.name || 'campaign-cover.webp',
         recordId: editingCampaign?.id,
         tenantId: currentActiveTenant,
         onProgress: (pct) => setImageUploadProgress(pct),

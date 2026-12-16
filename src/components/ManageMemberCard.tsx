@@ -53,6 +53,10 @@ import { resolveEffectiveBankSettings } from '../storage';
 import { translations } from '../translations';
 import { initialMemberCardSettings } from '../initialData';
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import {
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+  MAX_RAW_IMAGE_INPUT_BYTES,
+} from '../utils/webpImageOptimizer';
 import { isPaidCompletedContribution } from '../utils/paymentStatus';
 
 interface ManageMemberCardProps {
@@ -175,8 +179,8 @@ export const ManageMemberCard: React.FC<ManageMemberCardProps> = ({
     const file = e instanceof File ? e : e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      showToast('حجم ملف التوقيع كبير جداً. الحد الأقصى المسموح به هو 10 ميغابايت.');
+    if (file.size > MAX_RAW_IMAGE_INPUT_BYTES) {
+      showToast(OVERSIZED_IMAGE_ERROR_MESSAGE);
       return;
     }
 
@@ -184,7 +188,7 @@ export const ManageMemberCard: React.FC<ManageMemberCardProps> = ({
     try {
       const finalUrl = await ensurePermanentImageUrl(file, {
         category: 'signatures',
-        fileName: file.name || 'signature.png',
+        fileName: file.name || 'signature.webp',
       });
 
       const newSettings: MemberCardSettings = {
@@ -224,8 +228,8 @@ export const ManageMemberCard: React.FC<ManageMemberCardProps> = ({
     const file = e instanceof File ? e : e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      showToast('حجم ملف صورة الخاتم كبير جداً. الحد الأقصى 10 ميغابايت.');
+    if (file.size > MAX_RAW_IMAGE_INPUT_BYTES) {
+      showToast(OVERSIZED_IMAGE_ERROR_MESSAGE);
       return;
     }
 
@@ -233,7 +237,7 @@ export const ManageMemberCard: React.FC<ManageMemberCardProps> = ({
     try {
       const finalUrl = await ensurePermanentImageUrl(file, {
         category: 'stamps',
-        fileName: file.name || 'stamp.png',
+        fileName: file.name || 'stamp.webp',
       });
 
       const newSettings: MemberCardSettings = {

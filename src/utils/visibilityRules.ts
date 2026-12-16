@@ -411,16 +411,15 @@ export function applyVisibilityMapToUIElements(
 }
 
 /**
- * Checks specifically whether proof/invoice previews in featured activities are visible to the user.
- * - Authorized Association/Platform Admin or Active Logged-in Member of the association: Visible.
- * - Non-Members / Visitors / Inactive or Pending Members: Completely hidden.
+ * Activity proof document preview ("معاينة وثيقة وفاتورة الإثبات") is permanently removed
+ * from all activity views across all associations for all user roles.
  */
-export function isProofPreviewVisibleForUser(options: {
+export function isProofPreviewVisibleForUser(_options: {
   uiElements?: UIElementConfig[];
   isMember?: boolean;
   isAdmin?: boolean;
 }): boolean {
-  return Boolean(options.isAdmin || options.isMember);
+  return false;
 }
 
 /**

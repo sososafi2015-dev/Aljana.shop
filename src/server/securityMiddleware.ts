@@ -151,7 +151,7 @@ export function applyCorsAndSecurityHeaders(
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, x-firebase-id-token, x-tenant-id, x-file-name, x-image-filename, x-video-filename, x-mime-type, x-image-mimetype, x-video-mimetype, x-storage-category, x-storage-path, x-record-id, x-activity-id, x-uploaded-by, x-uploaded-by-uid, x-video-id, x-chunk-index, x-total-chunks, x-duration, x-width, x-height, x-resolution, x-thumbnail-saved'
+    'Content-Type, Authorization, Cache-Control, Pragma, x-firebase-id-token, x-tenant-id, x-file-name, x-image-filename, x-video-filename, x-mime-type, x-image-mimetype, x-video-mimetype, x-storage-category, x-storage-path, x-record-id, x-activity-id, x-uploaded-by, x-uploaded-by-uid, x-video-id, x-chunk-index, x-total-chunks, x-duration, x-width, x-height, x-resolution, x-thumbnail-saved'
   );
 
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -990,6 +990,10 @@ const SECRET_KEYS = new Set([
   'clientSecret',
   'accountPassword',
   'apiSecret',
+  'apiKey',
+  'geminiApiKey',
+  'assistantApiKey',
+  'encryptedApiKey',
   'hostingerPassword',
 ]);
 

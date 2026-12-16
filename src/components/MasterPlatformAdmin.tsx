@@ -84,6 +84,7 @@ import { PlatformDomainManager } from './PlatformDomainManager';
 import { PlatformAssistantAdmin } from './PlatformAssistantAdmin';
 import {
   usePlatformIdentity,
+  fetchPlatformIdentity,
   verifyMasterSuperAdminPin,
   apiUnifiedMasterAdminLogin,
   apiVerifyMasterAdminSession,
@@ -96,6 +97,13 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { auth, BOOTSTRAP_ADMIN_EMAIL, getFirebaseIdTokenHeader } from '../firebase';
 import { apiLoginPlatformSubAdmin, apiLogPlatformAdminActivity } from '../api/platformSubAdminsApi';
 import { getAllTenantPayments, getTenantsRequiringRenewal, syncPaymentsFromBackend } from '../paymentStorage';
+import { fetchPortalSettings } from '../portalSettingsStorage';
+import { firestoreSyncService } from '../services/firestoreSyncService';
+import {
+  dispatchAuthoritativeResyncEvent,
+  resetAllClientCachesOnAuthChange,
+} from '../utils/cacheSyncManager';
+import { clearAllLocalMutationGuards } from '../utils/mediaPersistenceGuard';
 import { getCountryFlag, COUNTRIES_LIST } from './CreateAssociationWizardModal';
 import { getCitiesForCountry, isCityValidForCountry } from '../data/geoCitiesDatabase';
 import { LanguageSwitcher } from './LanguageSwitcher';
@@ -153,15 +161,59 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     };
   }, [isAuthenticated, currentSession?.id]);
 
+  // Track whether Super Admin also has an active verified Firebase Auth session for direct Firestore & Storage writes
+  const [isFirebaseAdminLinked, setIsFirebaseAdminLinked] = useState<boolean>(() => {
+    const u = auth.currentUser;
+    return Boolean(u && u.emailVerified && u.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase());
+  });
+  const [syncingFirebaseCloud, setSyncingFirebaseCloud] = useState(false);
+  const [firebaseSyncFeedback, setFirebaseSyncFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const handleLinkAndSyncFirebaseCloud = async () => {
+    setSyncingFirebaseCloud(true);
+    setFirebaseSyncFeedback(null);
+    try {
+      const loginRes = await apiFirebaseSuperAdminLogin();
+      if (!loginRes.success) {
+        setFirebaseSyncFeedback({
+          type: 'error',
+          text: loginRes.error || 'تعذر ربط حساب المشرف العام مع Firebase.',
+        });
+        return;
+      }
+      setIsFirebaseAdminLinked(true);
+      await ensurePlatformAssetsInFirebaseStorage(loginRes.session || currentSession);
+      const { getPortalSettings, savePortalSettings } = await import('../portalSettingsStorage');
+      const { getAssociationSectionsConfig, saveAssociationSectionsConfig } = await import('../associationSectionsStorage');
+      await Promise.allSettled([
+        savePortalSettings(getPortalSettings()),
+        saveAssociationSectionsConfig(getAssociationSectionsConfig(), currentSession?.fullName || 'Super Admin'),
+      ]);
+      setFirebaseSyncFeedback({
+        type: 'success',
+        text: 'تم ربط حساب Firebase ومزامنة الإعدادات والصور والشعار سحابياً بنجاح ✅',
+      });
+    } catch (err: any) {
+      setFirebaseSyncFeedback({
+        type: 'error',
+        text: err?.message || 'حدث خطأ أثناء المزامنة السحابية مع Firebase.',
+      });
+    } finally {
+      setSyncingFirebaseCloud(false);
+    }
+  };
+
   // Automatically sync Platform Logo & Donations Cover into Firebase Storage + Firestore when Super Admin is signed into Firebase Auth
   useEffect(() => {
     if (!isAuthenticated || !isSuperAdmin) return;
     const trySync = (user: typeof auth.currentUser) => {
-      if (
+      const linked = Boolean(
         user &&
         user.emailVerified &&
         user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
-      ) {
+      );
+      setIsFirebaseAdminLinked(linked);
+      if (linked) {
         ensurePlatformAssetsInFirebaseStorage(currentSession).catch(() => {});
       }
     };
@@ -176,13 +228,20 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
   const [paypalHealth, setPaypalHealth] = useState<{
     status: 'ready' | 'missing_client_id' | 'missing_secret' | 'needs_verification' | 'oauth_failed';
     activeMode: 'sandbox' | 'live';
+    apiEndpoint?: string;
     isConfigured: boolean;
     isConnected: boolean;
     hasClientId: boolean;
     hasClientSecret: boolean;
     secretSource: string;
     sandboxTested: boolean;
+    liveVerified?: boolean;
+    liveVerifiedAt?: string | null;
     liveReady: boolean;
+    webhookId?: string;
+    webhookConfigured?: boolean;
+    recommendedWebhookUrl?: string;
+    recentWebhookEventsCount?: number;
     missingItems: string[];
     recommendation: string;
     checkedAt?: string;
@@ -205,16 +264,24 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
+        const resolvedMode: 'sandbox' | 'live' = data.activeMode === 'sandbox' ? 'sandbox' : 'live';
         setPaypalHealth({
           status: data.status,
-          activeMode: data.activeMode === 'live' ? 'live' : 'sandbox',
+          activeMode: resolvedMode,
+          apiEndpoint: data.apiEndpoint || (resolvedMode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com'),
           isConfigured: Boolean(data.isConfigured),
           isConnected: Boolean(data.isConnected),
           hasClientId: Boolean(data.hasClientId),
           hasClientSecret: Boolean(data.hasClientSecret),
           secretSource: data.secretSource || 'none',
           sandboxTested: Boolean(data.sandboxTested),
+          liveVerified: Boolean(data.liveVerified),
+          liveVerifiedAt: data.liveVerifiedAt || null,
           liveReady: Boolean(data.liveReady),
+          webhookId: data.webhookId || '',
+          webhookConfigured: Boolean(data.webhookConfigured),
+          recommendedWebhookUrl: data.recommendedWebhookUrl || '',
+          recentWebhookEventsCount: Number(data.recentWebhookEventsCount || 0),
           missingItems: Array.isArray(data.missingItems) ? data.missingItems : [],
           recommendation: data.recommendation || '',
           checkedAt: data.checkedAt,
@@ -222,7 +289,9 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         if (liveCheck) {
           onShowToast(
             data.status === 'ready'
-              ? `تم التحقق من اتصال بوابة PayPal (${String(data.activeMode || 'sandbox').toUpperCase()}) بنجاح.`
+              ? resolvedMode === 'live'
+                ? 'تم التحقق من بوابة PayPal والبطاقات البنكية في الوضع الحقيقي المباشر (LIVE) بنجاح.'
+                : 'تم التحقق من اتصال بوابة PayPal في الوضع التجريبي (TEST / SANDBOX) بنجاح.'
               : data.recommendation || 'إعدادات بوابة PayPal تحتاج إلى استكمال على الخادم.',
             data.status === 'ready' ? 'success' : 'error'
           );
@@ -397,6 +466,17 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
   const pendingPaymentsCount = pendingActivationTenantIds.size;
   const renewalRequiredCount = getTenantsRequiringRenewal(20).length;
 
+  const triggerAuthoritativeMasterRefresh = () => {
+    clearAllLocalMutationGuards();
+    Promise.all([
+      syncTenantsFromBackend(true).catch(() => null),
+      syncPaymentsFromBackend(true).catch(() => null),
+      fetchPlatformIdentity().catch(() => null),
+      fetchPortalSettings().catch(() => null),
+    ]).catch(() => {});
+    dispatchAuthoritativeResyncEvent('master_admin_login');
+  };
+
   // Unified Login: automatically verifies password and determines role (Super Admin vs. Secondary Admin)
   const handleUnifiedLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -415,6 +495,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         setMasterAdminSession(res.session);
         setCurrentSession(res.session);
         setIsAuthenticated(true);
+        triggerAuthoritativeMasterRefresh();
         if (res.role === 'secondary_admin') {
           const targetTab = getFirstAllowedTab(res.session);
           setActiveTab(targetTab);
@@ -444,6 +525,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         setCurrentSession(res.session);
         setIsAuthenticated(true);
         setActiveTab('associations');
+        triggerAuthoritativeMasterRefresh();
         onShowToast(
           res.message || 'تم تسجيل الدخول بحساب المشرف العام المعتمد ومزامنة التخزين السحابي بنجاح',
           'success'
@@ -483,6 +565,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         setShowBootstrapSetup(false);
         setBootstrapPassword('');
         setBootstrapConfirm('');
+        triggerAuthoritativeMasterRefresh();
         onShowToast(
           res.message || 'تم حفظ كلمة مرور المشرف العام وتفعيل الجلسة بنجاح',
           'success'
@@ -509,12 +592,15 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         details: `تسجيل خروج الأدمن المساعد ${currentSession.fullName} من لوحة الإدارة العامة`,
       });
     }
+    firestoreSyncService.logout().catch(() => {});
     setIsAuthenticated(false);
     setCurrentSession(null);
     setMasterAdminSession(null);
     clearMasterAuthToken();
+    resetAllClientCachesOnAuthChange({ clearLocalDataCache: true, preserveLanguage: true });
     setUnifiedPassword('');
     setActiveTab('associations');
+    dispatchAuthoritativeResyncEvent('master_admin_logout');
     onShowToast('تم تسجيل الخروج من الإدارة العامة للمنصة', 'info');
     onBackToPortal();
   };
@@ -694,10 +780,10 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
       const url = await uploadImageToServer(file, {
         tenantId: editingTenant.id,
         category: 'branding',
-        fileName: `logo_${editingTenant.id}_${Date.now()}.jpg`,
+        fileName: `logo_${editingTenant.id}_${Date.now()}.webp`,
       });
       setEditLogoUrl(url);
-      onShowToast('تم رفع شعار الجمعية بنجاح إلى التخزين الدائم', 'success');
+      onShowToast('تم رفع شعار الجمعية بصيغة WebP بنجاح إلى التخزين الدائم', 'success');
     } catch (err: any) {
       onShowToast(err?.message || 'تعذر رفع صورة الشعار', 'error');
     } finally {
@@ -716,10 +802,10 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
       const url = await uploadImageToServer(file, {
         tenantId: editingTenant.id,
         category: 'banners',
-        fileName: `banner_${editingTenant.id}_${Date.now()}.jpg`,
+        fileName: `banner_${editingTenant.id}_${Date.now()}.webp`,
       });
       setEditBannerUrl(url);
-      onShowToast('تم رفع صورة الغلاف بنجاح إلى التخزين الدائم', 'success');
+      onShowToast('تم رفع صورة الغلاف بصيغة WebP بنجاح إلى التخزين الدائم', 'success');
     } catch (err: any) {
       onShowToast(err?.message || 'تعذر رفع صورة الغلاف', 'error');
     } finally {
@@ -1310,6 +1396,47 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5">
+            {isSuperAdmin && paypalHealth && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('payments')}
+                data-testid="master-header-payment-mode-indicator"
+                title={
+                  paypalHealth.activeMode === 'live'
+                    ? 'بوابة الدفع في الوضع الحقيقي المباشر (LIVE) — انقر لإدارة الإعدادات'
+                    : 'بوابة الدفع في الوضع التجريبي (TEST / SANDBOX) — انقر للتبديل إلى LIVE'
+                }
+                className={`hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
+                  paypalHealth.status !== 'ready'
+                    ? 'bg-rose-500/20 text-rose-200 border-rose-400/40 hover:bg-rose-500/30'
+                    : paypalHealth.activeMode === 'live'
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40 hover:bg-emerald-500/30'
+                    : 'bg-amber-500/20 text-amber-200 border-amber-400/40 hover:bg-amber-500/30'
+                }`}
+              >
+                <span className="relative flex h-2.5 w-2.5">
+                  {paypalHealth.status === 'ready' && paypalHealth.activeMode === 'live' && (
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  )}
+                  <span
+                    className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                      paypalHealth.status !== 'ready'
+                        ? 'bg-rose-400'
+                        : paypalHealth.activeMode === 'live'
+                        ? 'bg-emerald-400'
+                        : 'bg-amber-400'
+                    }`}
+                  ></span>
+                </span>
+                <span>
+                  {paypalHealth.activeMode === 'live'
+                    ? paypalHealth.status === 'ready'
+                      ? 'LIVE • الدفع الحقيقي'
+                      : 'LIVE • يحتاج استكمال'
+                    : 'TEST / SANDBOX • تجريبي'}
+                </span>
+              </button>
+            )}
             <LanguageSwitcher variant="dark" compact id="btn-master-admin-language-switcher" />
             {(isSuperAdmin || hasPermission('associations_manage')) && (
               <button
@@ -1342,7 +1469,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
       {/* Main Container */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
-        {/* Super Admin Only: Automatic PayPal Server Gateway Health Monitor */}
+        {/* Super Admin Only: Payment Gateway Mode & Health Indicator (LIVE vs TEST/SANDBOX) */}
         {isSuperAdmin && paypalHealth && paypalHealth.status !== 'ready' && (
           <div
             data-testid="super-admin-paypal-health-alert"
@@ -1355,10 +1482,10 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-black text-amber-950">
-                    تنبيه تلقائي للمشرف العام: إعداد بوابة الدفع PayPal والبطاقات غير مكتمل على الخادم
+                    تنبيه للمشرف العام: إعداد بوابة الدفع PayPal والبطاقات البنكية غير مكتمل على الخادم
                   </h3>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-200/80 text-amber-950">
-                    الوضع الحالي: {paypalHealth.activeMode === 'live' ? 'Live' : 'Sandbox'}
+                  <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black bg-amber-200/80 text-amber-950">
+                    وضع الدفع الحالي: {paypalHealth.activeMode === 'live' ? 'LIVE (الدفع الحقيقي)' : 'TEST / SANDBOX (تجريبي)'}
                   </span>
                 </div>
                 <p className="text-xs text-amber-900 leading-relaxed">
@@ -1393,20 +1520,122 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
           </div>
         )}
 
-        {isSuperAdmin && paypalHealth && paypalHealth.status === 'ready' && paypalHealth.activeMode === 'sandbox' && !paypalHealth.sandboxTested && (
-          <div className="bg-sky-50 border border-sky-200 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-xs text-sky-950">
-              <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
+        {isSuperAdmin && (!isFirebaseAdminLinked || firebaseSyncFeedback) && (
+          <div
+            data-testid="super-admin-firebase-sync-banner"
+            className={`rounded-2xl px-4 py-3 border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+              firebaseSyncFeedback?.type === 'success'
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                : firebaseSyncFeedback?.type === 'error'
+                  ? 'bg-rose-50 border-rose-300 text-rose-950'
+                  : 'bg-amber-50/90 border-amber-300 text-amber-950'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 text-xs">
+              {firebaseSyncFeedback?.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-0.5">
+                <p className="font-bold">
+                  {firebaseSyncFeedback
+                    ? firebaseSyncFeedback.text
+                    : 'تفعيل المزامنة المباشرة مع Firebase Firestore وFirebase Storage'}
+                </p>
+                {!firebaseSyncFeedback && (
+                  <p className="text-[11px] opacity-90">
+                    أنت مسجل الدخول حالياً برمز المرور فقط. لضمان حفظ جميع التعديلات والصور والشعارات وبيانات الدفع مباشرة في سحابة Firebase عبر جميع الأجهزة وعمليات إعادة النشر، قم بربط حساب المشرف العام عبر Google.
+                  </p>
+                )}
+              </div>
+            </div>
+            {!isFirebaseAdminLinked && (
+              <button
+                type="button"
+                onClick={handleLinkAndSyncFirebaseCloud}
+                disabled={syncingFirebaseCloud}
+                className="px-3.5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingFirebaseCloud ? 'animate-spin' : ''}`} />
+                <span>{syncingFirebaseCloud ? 'جاري الربط والمزامنة...' : 'ربط Firebase ومزامنة البيانات والصور'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {isSuperAdmin && paypalHealth && paypalHealth.status === 'ready' && paypalHealth.activeMode === 'live' && (
+          <div
+            data-testid="super-admin-paypal-live-banner"
+            className="bg-emerald-50/90 border border-emerald-300 rounded-2xl px-4 py-3 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-black text-emerald-950">
+                    وضع الدفع النشط: LIVE — الدفع الحقيقي المباشر (PayPal + البطاقات البنكية)
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-emerald-200/80 text-emerald-950">
+                    api-m.paypal.com
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                      paypalHealth.webhookConfigured
+                        ? 'bg-white text-emerald-800 border-emerald-300'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}
+                  >
+                    {paypalHealth.webhookConfigured ? '✓ Webhook موثّق' : 'Webhook جاهز للتسجيل'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-900/90">
+                  مطبّق موحداً على جميع الأقسام: تفعيل الجمعيات، تجديد الاشتراكات، دعم المنصة، ترويج الإعلانات، وخدمة إعداد المنصة.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => checkPayPalServerHealth(true)}
+                disabled={checkingPayPalHealth}
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-100/70 text-emerald-900 border border-emerald-300 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingPayPalHealth ? 'animate-spin' : ''}`} />
+                <span>فحص LIVE</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('payments')}
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold cursor-pointer"
+              >
+                إعدادات الدفع
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isSuperAdmin && paypalHealth && paypalHealth.status === 'ready' && paypalHealth.activeMode === 'sandbox' && (
+          <div
+            data-testid="super-admin-paypal-sandbox-banner"
+            className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 text-xs text-amber-950">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
-                بوابة PayPal متصلة حالياً في <strong>وضع الاختبار (Sandbox)</strong>. يُنصح بإتمام فحص Sandbox قبل الترقية إلى الوضع الحقيقي (Live).
+                وضع الدفع الحالي: <strong>TEST / SANDBOX (الوضع التجريبي)</strong> — المعاملات الحالية تجريبية فقط عبر{' '}
+                <span className="font-mono text-[11px]">api-m.sandbox.paypal.com</span>. يمكنك التبديل إلى الوضع الحقيقي{' '}
+                <strong>LIVE</strong> من إعدادات الدفع.
               </span>
             </div>
             <button
               type="button"
               onClick={() => setActiveTab('payments')}
-              className="px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+              className="px-3.5 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold shrink-0 cursor-pointer"
             >
-              فتح إعدادات PayPal
+              التبديل إلى LIVE
             </button>
           </div>
         )}

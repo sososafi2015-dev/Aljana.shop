@@ -1,6 +1,8 @@
 import { PlatformSupportSettings, CustomSupportPaymentMethod, SupportDonationRecord } from './types';
 import { loadData, saveData } from './storage';
 import { getMasterAuthToken } from './authSessionClient';
+import { getFirebaseIdTokenHeader } from './firebase';
+import { dedupeInFlight } from './utils/cacheSyncManager';
 import {
   extractSettingsEpochMs,
   fetchFirestoreSupportSettingsDoc,
@@ -64,11 +66,11 @@ export const defaultPlatformSupportSettings: PlatformSupportSettings = {
   },
   paypal: {
     enabled: true,
-    email: 'sb-onuud40741552@business.example.com',
+    email: '',
     paymentUrl: '',
     instructions: 'الدفع المباشر والآمن عبر حساب PayPal أو البطاقات البنكية الدولية لدعم برامج وتطوير SYOMAX منصة العمل الجمعوي.',
-    clientId: 'AaJbsftKG9QmDMZmcWCiJEGXISIeDhuWL7z7qSYDHT48-QcsJ6QhY_gMEWuvOuvFnhFRHZ4HwiOpjtZT',
-    mode: 'sandbox',
+    clientId: '',
+    mode: 'live',
     isConnected: false,
     countriesMode: 'all',
     allowedCountries: [],
@@ -162,7 +164,7 @@ export function normalizePlatformSupportSettings(raw: any): PlatformSupportSetti
       paymentUrl: typeof srcPaypal.paymentUrl === 'string' ? srcPaypal.paymentUrl : '',
       instructions: cleanBrandText(pickStr(srcPaypal.instructions, def.paypal.instructions)),
       clientId: pickStr(srcPaypal.clientId, def.paypal.clientId || ''),
-      mode: srcPaypal.mode === 'live' ? 'live' : 'sandbox',
+      mode: srcPaypal.mode === 'sandbox' ? 'sandbox' : 'live',
       isConnected: typeof srcPaypal.isConnected === 'boolean' ? srcPaypal.isConnected : def.paypal.isConnected,
       countriesMode: srcPaypal.countriesMode || 'all',
       allowedCountries: Array.isArray(srcPaypal.allowedCountries)
@@ -224,6 +226,7 @@ export function applyRealtimePlatformSupportSettings(remoteData: Record<string, 
 export async function syncPlatformSupportSettingsFromBackend(
   forceServer = true
 ): Promise<PlatformSupportSettings> {
+  return dedupeInFlight(`platform_support_settings:${forceServer ? 'server' : 'default'}`, async () => {
   let firestoreSupport: Record<string, any> | null = null;
   let firestorePayment: Record<string, any> | null = null;
   let backendSupport: Record<string, any> | null = null;
@@ -239,7 +242,10 @@ export async function syncPlatformSupportSettingsFromBackend(
         firestorePayment = docData;
       })
       .catch(() => {}),
-    fetch(`/api/platform-support/settings?_t=${Date.now()}`, { cache: 'no-store' })
+    fetch(`/api/platform-support/settings?_t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && data.success && data.settings) {
@@ -314,7 +320,7 @@ export async function syncPlatformSupportSettingsFromBackend(
       paypal: {
         ...normalized.paypal,
         clientId: srvPp.clientId || normalized.paypal.clientId,
-        mode: srvPp.mode === 'live' ? 'live' : 'sandbox',
+        mode: srvPp.mode === 'sandbox' ? 'sandbox' : 'live',
         isConnected: Boolean(srvPp.isConnected),
         email: (srvPp.isConnected && srvPp.email) ? srvPp.email : (normalized.paypal.email || srvPp.email),
       },
@@ -326,6 +332,7 @@ export async function syncPlatformSupportSettingsFromBackend(
     window.dispatchEvent(new CustomEvent('platform-support-settings-updated', { detail: normalized }));
   }
   return normalized;
+  });
 }
 
 /**
@@ -418,11 +425,13 @@ export async function savePlatformSupportSettingsPermanent(
   const masterToken = getMasterAuthToken();
   if (masterToken) {
     try {
+      const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
       await fetch('/api/platform-support/settings', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${masterToken}`,
+          ...fbHeaders,
         },
         body: JSON.stringify(confirmedSupport),
       });
@@ -497,14 +506,20 @@ export function saveAllPlatformSupportDonations(donations: SupportDonationRecord
   // Sync to backend asynchronously (Master Admin only; public donations POST directly to /donations)
   const masterToken = getMasterAuthToken();
   if (masterToken) {
-    fetch('/api/platform-support/donations/sync', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${masterToken}`,
-      },
-      body: JSON.stringify({ donations: sanitized }),
-    }).catch(() => {});
+    getFirebaseIdTokenHeader()
+      .catch(() => ({}))
+      .then((fbHeaders) =>
+        fetch('/api/platform-support/donations/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${masterToken}`,
+            ...fbHeaders,
+          },
+          body: JSON.stringify({ donations: sanitized }),
+        })
+      )
+      .catch(() => {});
   }
 }
 
@@ -533,7 +548,7 @@ export async function submitPlatformSupportDonation(
       paymentMethod: input.paymentMethod,
       paypalOrderId: input.paypalOrderId,
       status: isVerifiedPayPal ? 'confirmed' : 'pending',
-      mode: input.mode === 'live' ? 'live' : 'sandbox',
+      mode: input.mode === 'sandbox' ? 'sandbox' : 'live',
       createdAt: now,
       submittedAt: now,
       reviewedAt: isVerifiedPayPal ? now : undefined,
@@ -587,10 +602,12 @@ export async function confirmPlatformSupportDonation(
   saveAllPlatformSupportDonations(donations);
 
   const masterToken = getMasterAuthToken();
+  const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
   fetch(`/api/platform-support/donations/${encodeURIComponent(id)}/confirm`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...fbHeaders,
       ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
     },
     body: JSON.stringify({ adminName }),
@@ -626,10 +643,12 @@ export async function rejectPlatformSupportDonation(
   saveAllPlatformSupportDonations(donations);
 
   const masterToken = getMasterAuthToken();
+  const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
   fetch(`/api/platform-support/donations/${encodeURIComponent(id)}/reject`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...fbHeaders,
       ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
     },
     body: JSON.stringify({ adminName, reason }),
@@ -639,55 +658,61 @@ export async function rejectPlatformSupportDonation(
 }
 
 /**
- * Fetches all platform support donations from server and merges with local storage.
+ * Fetches authoritative platform support donations from server & Cloud Firestore.
  */
 export async function syncPlatformSupportDonationsFromBackend(): Promise<SupportDonationRecord[]> {
-  try {
-    const masterToken = getMasterAuthToken();
-    const res = await fetch('/api/platform-support/donations', {
-      headers: masterToken ? { Authorization: `Bearer ${masterToken}` } : undefined,
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data && Array.isArray(data.donations)) {
-        const local = getAllPlatformSupportDonations();
-        const map = new Map<string, SupportDonationRecord>();
+  return dedupeInFlight('platform_support_donations', async () => {
+    try {
+      const masterToken = getMasterAuthToken();
+      const headers: Record<string, string> = { 'Cache-Control': 'no-cache' };
+      if (masterToken) headers['Authorization'] = `Bearer ${masterToken}`;
+      const res = await fetch(`/api/platform-support/donations?_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && Array.isArray(data.donations)) {
+          const local = getAllPlatformSupportDonations();
+          const localById = new Map(local.filter((d) => d?.id).map((d) => [d.id, d]));
+          const map = new Map<string, SupportDonationRecord>();
 
-        for (const d of local) {
-          if (d && d.id) map.set(d.id, d);
-        }
-
-        for (const d of data.donations) {
-          if (d && d.id) {
-            const existing = map.get(d.id);
-            if (!existing) {
-              map.set(d.id, d);
-            } else {
+          for (const d of data.donations) {
+            if (d && d.id) {
+              const localMatch = localById.get(d.id);
               map.set(d.id, {
-                ...existing,
                 ...d,
-                status: d.status || existing.status,
-                proofDocumentUrl: existing.proofDocumentUrl || d.proofDocumentUrl,
+                proofDocumentUrl: d.proofDocumentUrl || localMatch?.proofDocumentUrl,
               });
             }
           }
-        }
 
-        const merged = Array.from(map.values()).sort(
-          (a, b) => new Date(b.submittedAt || b.createdAt).getTime() - new Date(a.submittedAt || a.createdAt).getTime()
-        );
+          // Preserve only brand-new (<15s) in-flight local donations
+          const nowMs = Date.now();
+          for (const d of local) {
+            if (!d || !d.id || map.has(d.id)) continue;
+            const createdMs = new Date(d.submittedAt || d.createdAt || 0).getTime();
+            if (createdMs > 0 && nowMs - createdMs < 15_000) {
+              map.set(d.id, d);
+            }
+          }
 
-        saveData(PLATFORM_SUPPORT_DONATIONS_STORAGE_KEY, merged);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('platform-support-donations-changed', { detail: merged }));
+          const merged = Array.from(map.values()).sort(
+            (a, b) => new Date(b.submittedAt || b.createdAt).getTime() - new Date(a.submittedAt || a.createdAt).getTime()
+          );
+
+          saveData(PLATFORM_SUPPORT_DONATIONS_STORAGE_KEY, merged);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('platform-support-donations-changed', { detail: merged }));
+          }
+          return merged;
         }
-        return merged;
       }
+    } catch (err) {
+      console.warn('[platformSupportStorage] syncPlatformSupportDonationsFromBackend failed:', err);
     }
-  } catch (err) {
-    console.warn('[platformSupportStorage] syncPlatformSupportDonationsFromBackend failed:', err);
-  }
-  return getAllPlatformSupportDonations();
+    return getAllPlatformSupportDonations();
+  });
 }
 
 // Initial client-side sync of platform support donations

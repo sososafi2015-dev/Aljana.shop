@@ -10,6 +10,7 @@ import { firestoreSyncService } from '../services/firestoreSyncService';
 import { buildBearerAuthHeaders, getEffectiveAuthTokenForTenant, getMasterAuthToken } from '../authSessionClient';
 import { getFirebaseIdTokenHeader } from '../firebase';
 import { parseTimestampMs, recordLocalMutationTimestamp } from '../utils/mediaPersistenceGuard';
+import { dedupeInFlight } from '../utils/cacheSyncManager';
 
 function getAdminHeader(_session?: CurrentAdminSession | null, tenantId?: string): Record<string, string> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
@@ -302,9 +303,9 @@ export async function apiDeleteActivity(
     const data = await res.json().catch(() => null);
 
     if (res.ok && data && data.success) {
-      // Record tombstone in persistent storage
+      // Record tombstone in persistent storage and await Firestore deletion
       recordDeletedActivityId(activityId, activeTenant);
-      firestoreSyncService.deleteActivityFromFirestore(activeTenant, activityId).catch(() => {});
+      await firestoreSyncService.deleteActivityFromFirestore(activeTenant, activityId).catch(() => {});
 
       // Reconcile and save updated local storage immediately
       const current = getStoredActivities(activeTenant);
@@ -480,108 +481,123 @@ export interface ActivitiesWithMeta {
 export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<ActivitiesWithMeta | null> {
   const rawTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
   const activeTenant = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
-  const hasAuthToken = Boolean(getEffectiveAuthTokenForTenant(activeTenant) || getMasterAuthToken());
-  try {
-    const [res, firestoreActivities] = await Promise.all([
-      fetch(`/api/activities?ts=${Date.now()}&force=true&tenantId=${encodeURIComponent(activeTenant)}`, {
-        method: 'GET',
-        headers: {
-          'Accept': 'application/json',
-          ...buildBearerAuthHeaders({ tenantId: activeTenant, includeTenantHeader: true }),
-        },
-        cache: 'no-store',
-      }).catch(() => null),
-      firestoreSyncService.fetchActivitiesFromFirestore(activeTenant).catch(() => []),
-    ]);
+  return dedupeInFlight(`activities:${activeTenant}`, async () => {
+    const hasAuthToken = Boolean(getEffectiveAuthTokenForTenant(activeTenant) || getMasterAuthToken());
+    try {
+      const [res, firestoreActivities] = await Promise.all([
+        fetch(`/api/activities?ts=${Date.now()}&force=true&tenantId=${encodeURIComponent(activeTenant)}`, {
+          method: 'GET',
+          headers: {
+            'Accept': 'application/json',
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            ...buildBearerAuthHeaders({ tenantId: activeTenant, includeTenantHeader: true }),
+          },
+          cache: 'no-store',
+        }).catch(() => null),
+        firestoreSyncService.fetchActivitiesFromFirestore(activeTenant).catch(() => []),
+      ]);
 
-    const deletedIds = getDeletedActivityIds(activeTenant);
+      const deletedIds = getDeletedActivityIds(activeTenant);
 
-    if (res && res.ok) {
-      const data = await res.json();
-      if (data.success && Array.isArray(data.activities)) {
-        const allowProofFields = Boolean(data.proofAccessGranted || hasAuthToken);
-        const serverActivities: ActivityItem[] = data.activities
-          .filter((a: ActivityItem) => !deletedIds.includes(a.id))
-          .map((a: ActivityItem) => {
-            if (!allowProofFields) {
-              const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...rest } = a as any;
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.activities)) {
+          const allowProofFields = Boolean(data.proofAccessGranted || hasAuthToken);
+          const serverActivities: ActivityItem[] = data.activities
+            .filter((a: ActivityItem) => !deletedIds.includes(a.id))
+            .map((a: ActivityItem) => {
+              if (!allowProofFields) {
+                const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...rest } = a as any;
+                return {
+                  ...rest,
+                  isActive: a.isActive !== false && (a as any).isActive !== 'false',
+                } as ActivityItem;
+              }
               return {
-                ...rest,
+                ...a,
                 isActive: a.isActive !== false && (a as any).isActive !== 'false',
-              } as ActivityItem;
-            }
-            return {
-              ...a,
-              isActive: a.isActive !== false && (a as any).isActive !== 'false',
-            };
-          });
-
-        // Reconcile any newly added or updated activities from Firestore that aren't in deletedIds
-        if (Array.isArray(firestoreActivities) && firestoreActivities.length > 0) {
-          const map = new Map<string, ActivityItem>();
-          const serverDbTime = data.lastUpdated ? new Date(data.lastUpdated).getTime() : 0;
-          let firestoreHadNewer = false;
-
-          for (const a of serverActivities) {
-            if (a && a.id) map.set(a.id, a);
-          }
-          for (const fa of firestoreActivities) {
-            if (fa && fa.id && !deletedIds.includes(fa.id)) {
-              const { proofDocumentUrl: _faDoc, proofAttachment: _faAtt, ...safeFa } = fa as any;
-              const normalizedFa: ActivityItem = {
-                ...safeFa,
-                isActive: fa.isActive !== false && (fa as any).isActive !== 'false',
               };
-              const existing = map.get(fa.id);
-              if (!existing) {
-                const { _updatedAt, ...cleanFa } = normalizedFa as any;
-                map.set(fa.id, cleanFa);
-                firestoreHadNewer = true;
-              } else {
-                const faItemTime = Math.max(
-                  parseTimestampMs((fa as any)._updatedAt),
-                  parseTimestampMs((fa as any).updatedAt)
-                );
-                const serverItemTime = Math.max(
-                  parseTimestampMs((existing as any)._updatedAt),
-                  parseTimestampMs((existing as any).updatedAt),
-                  serverDbTime
-                );
+            });
 
-                if (faItemTime > serverItemTime + 500) {
+          // Reconcile any newly added or updated activities from Firestore that aren't in deletedIds
+          if (Array.isArray(firestoreActivities) && firestoreActivities.length > 0) {
+            const map = new Map<string, ActivityItem>();
+            const serverDbTime = data.lastUpdated ? new Date(data.lastUpdated).getTime() : 0;
+            let firestoreHadNewer = false;
+
+            for (const a of serverActivities) {
+              if (a && a.id) map.set(a.id, a);
+            }
+            for (const fa of firestoreActivities) {
+              if (fa && fa.id && !deletedIds.includes(fa.id)) {
+                const { proofDocumentUrl: _faDoc, proofAttachment: _faAtt, ...safeFa } = fa as any;
+                const normalizedFa: ActivityItem = {
+                  ...safeFa,
+                  isActive: fa.isActive !== false && (fa as any).isActive !== 'false',
+                };
+                const existing = map.get(fa.id);
+                if (!existing) {
                   const { _updatedAt, ...cleanFa } = normalizedFa as any;
-                  map.set(fa.id, {
-                    ...existing,
-                    ...cleanFa,
-                    ...(allowProofFields && existing.proofDocumentUrl
-                      ? { proofDocumentUrl: existing.proofDocumentUrl }
-                      : {}),
-                    ...(allowProofFields && existing.proofAttachment
-                      ? { proofAttachment: existing.proofAttachment }
-                      : {}),
-                  });
+                  map.set(fa.id, cleanFa);
                   firestoreHadNewer = true;
+                } else {
+                  const faItemTime = Math.max(
+                    parseTimestampMs((fa as any)._updatedAt),
+                    parseTimestampMs((fa as any).updatedAt)
+                  );
+                  const serverItemTime = Math.max(
+                    parseTimestampMs((existing as any)._updatedAt),
+                    parseTimestampMs((existing as any).updatedAt),
+                    serverDbTime
+                  );
+
+                  if (faItemTime > 0 && faItemTime >= serverItemTime) {
+                    const { _updatedAt, ...cleanFa } = normalizedFa as any;
+                    map.set(fa.id, {
+                      ...existing,
+                      ...cleanFa,
+                      ...(allowProofFields && existing.proofDocumentUrl
+                        ? { proofDocumentUrl: existing.proofDocumentUrl }
+                        : {}),
+                      ...(allowProofFields && existing.proofAttachment
+                        ? { proofAttachment: existing.proofAttachment }
+                        : {}),
+                    });
+                    if (faItemTime > serverItemTime + 500) {
+                      firestoreHadNewer = true;
+                    }
+                  }
                 }
               }
             }
-          }
 
-          const mergedList = Array.from(map.values());
-          if (firestoreHadNewer && getEffectiveAuthTokenForTenant(activeTenant)) {
-            const writeHeaders = await getAdminWriteHeaders(undefined, activeTenant);
-            fetch(`/api/activities/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-tenant-id': activeTenant,
-                ...writeHeaders,
-              },
-              body: JSON.stringify({ activities: mergedList, tenantId: activeTenant }),
-            }).catch(() => {});
+            const mergedList = Array.from(map.values());
+            if (firestoreHadNewer && getEffectiveAuthTokenForTenant(activeTenant)) {
+              const writeHeaders = await getAdminWriteHeaders(undefined, activeTenant);
+              fetch(`/api/activities/sync?tenantId=${encodeURIComponent(activeTenant)}`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-tenant-id': activeTenant,
+                  ...writeHeaders,
+                },
+                body: JSON.stringify({ activities: mergedList, tenantId: activeTenant }),
+              }).catch(() => {});
+            }
+
+            return {
+              activities: mergedList,
+              lastUpdated: data.lastUpdated,
+              version: data.version,
+              versionId: data.versionId,
+              publishedAt: data.publishedAt,
+              updatedBy: data.updatedBy,
+              modelName: data.modelName,
+            };
           }
 
           return {
-            activities: mergedList,
+            activities: serverActivities,
             lastUpdated: data.lastUpdated,
             version: data.version,
             versionId: data.versionId,
@@ -590,37 +606,27 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
             modelName: data.modelName,
           };
         }
+      }
 
+      if (Array.isArray(firestoreActivities) && firestoreActivities.length > 0) {
         return {
-          activities: serverActivities,
-          lastUpdated: data.lastUpdated,
-          version: data.version,
-          versionId: data.versionId,
-          publishedAt: data.publishedAt,
-          updatedBy: data.updatedBy,
-          modelName: data.modelName,
+          activities: firestoreActivities
+            .filter((a) => !deletedIds.includes(a.id))
+            .map((a) => {
+              const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...safeA } = a as any;
+              return {
+                ...safeA,
+                isActive: a.isActive !== false && (a as any).isActive !== 'false',
+              } as ActivityItem;
+            }),
+          lastUpdated: new Date().toISOString(),
         };
       }
+    } catch (err) {
+      console.warn('[activitiesApi] Failed to fetch server activities:', err);
     }
-
-    if (Array.isArray(firestoreActivities) && firestoreActivities.length > 0) {
-      return {
-        activities: firestoreActivities
-          .filter((a) => !deletedIds.includes(a.id))
-          .map((a) => {
-            const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...safeA } = a as any;
-            return {
-              ...safeA,
-              isActive: a.isActive !== false && (a as any).isActive !== 'false',
-            } as ActivityItem;
-          }),
-        lastUpdated: new Date().toISOString(),
-      };
-    }
-  } catch (err) {
-    console.warn('[activitiesApi] Failed to fetch server activities:', err);
-  }
-  return null;
+    return null;
+  });
 }
 
 export interface AuthorizedProofBlobResult {

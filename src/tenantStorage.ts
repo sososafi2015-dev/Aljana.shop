@@ -43,7 +43,7 @@ import { cloneReferenceActivitiesForNewTenant } from './utils/referenceContentVe
 import { calculateUnifiedAssociationFinancials } from './utils/transparencyUtils';
 import { firestoreSyncService } from './services/firestoreSyncService';
 import { campaignsApi } from './api/campaignsApi';
-import { db, getFirebaseIdTokenHeader } from './firebase';
+import { db, getAllFromFirestore, getFirebaseIdTokenHeader } from './firebase';
 import { doc, setDoc } from 'firebase/firestore';
 import { ensurePermanentImageUrl } from './api/imageApi';
 import {
@@ -51,6 +51,7 @@ import {
   getLocalMutationTimestamp,
   recordLocalMutationTimestamp,
 } from './utils/mediaPersistenceGuard';
+import { dedupeInFlight, extractAuthoritativeTimestampMs } from './utils/cacheSyncManager';
 import { setTenantAuthToken, clearMasterAuthToken, getMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
 import { getCurrencyByCode, getCurrencyForCountry, resolveAssociationCurrency, resolveCountryIsoCode } from './utils/currencyEngine';
 import { getDefaultLanguageForCountry, hasArabicText, isSupportedLanguage } from './utils/languageEngine';
@@ -455,54 +456,9 @@ export function getAllTenants(): AssociationTenant[] {
     }
   }
 
-  // Also scan localStorage for any orphaned tenant settings (`chayef_tenant_<id>_settings`) whose tenant record might have been dropped
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith('chayef_tenant_') && key.endsWith('_settings')) {
-          const extractedId = key.replace(/^chayef_tenant_/, '').replace(/_settings$/, '');
-          if (extractedId && !uniqueTenantsMap.has(extractedId) && !deletedIds.has(extractedId)) {
-            const rawSettings = localStorage.getItem(key);
-            if (rawSettings) {
-              const parsedSettings = JSON.parse(rawSettings);
-              const sName = parsedSettings?.name || parsedSettings?.settings?.name;
-              if (sName && sName !== 'جمعية الشايف' && sName !== 'جمعية النور للتنمية والتضامن') {
-                const sObj = parsedSettings?.settings || parsedSettings;
-                const addressParts = (sObj.address || 'الدار البيضاء، المغرب').split('،');
-                const recoveredTenant: AssociationTenant = {
-                  id: extractedId,
-                  name: sName,
-                  nameFr: sObj.nameFr || `Association ${sName}`,
-                  nameEn: sObj.nameEn || `Association ${sName}`,
-                  country: (addressParts[1] || 'المغرب').trim(),
-                  city: (addressParts[0] || 'الدار البيضاء').trim(),
-                  slug: `assoc-${extractedId.replace(/[^a-zA-Z0-9]/g, '')}`,
-                  logoUrl: sObj.logoUrl || 'https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80',
-                  bannerImageUrl: sObj.bannerImageUrl || 'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80',
-                  ownerId: `owner_${extractedId}`,
-                  ownerName: `مسؤول ${sName}`,
-                  ownerPhone: sObj.phone || '0661000000',
-                  status: 'pending_subscription',
-                  paymentVerified: false,
-                  createdAt: new Date().toISOString(),
-                  tier: 'pro',
-                  monthlyFee: 180,
-                  isTemplate: false,
-                  isVisibleOnPublicPortal: false,
-                  enablePublicDonations: true,
-                  tagline: sObj.tagline || `منصة العمل الجمعوي الشفاف والتنمية المستدامة`,
-                  stats: { membersCount: 1, activitiesCount: 8, totalBalance: 0, campaignsCount: 3 },
-                };
-                uniqueTenantsMap.set(extractedId, recoveredTenant);
-                needsUpdate = true;
-              }
-            }
-          }
-        }
-      }
-    } catch {}
-  }
+  // NOTE: Do NOT scan localStorage for orphaned `chayef_tenant_*_settings` keys.
+  // Authoritative tenants come strictly from Firebase Firestore & backend API;
+  // scanning stale localStorage keys would resurrect deleted associations across devices.
 
   const merged = Array.from(uniqueTenantsMap.values());
 
@@ -626,171 +582,193 @@ export function applyRealtimeTenants(incomingTenants: AssociationTenant[]): void
 }
 
 /**
- * Fetches tenants & owners from backend disk database and performs a non-destructive bidirectional merge
- * with local storage so newly created associations are never lost!
+ * Fetches authoritative tenants & owners from Firebase Firestore and backend API.
+ * Firebase Firestore + Server are treated as the single source of truth; stale localStorage
+ * entries are never pushed back over newer remote records or resurrected after deletion.
  */
 export async function syncTenantsFromBackend(force = false): Promise<AssociationTenant[]> {
-  try {
-    const deletedIds = getDeletedTenantIds();
-    const q = force ? `?force=true&_t=${Date.now()}` : `?_t=${Date.now()}`;
-    const masterTok = getMasterAuthToken();
-    const activeTenant = getActiveTenantId();
-    const tenantTok = masterTok || getEffectiveAuthTokenForTenant(activeTenant);
-    const tenantHeaders: Record<string, string> = {};
-    if (tenantTok) {
-      tenantHeaders['Authorization'] = `Bearer ${tenantTok}`;
-    }
-    if (activeTenant && activeTenant !== 'portal') {
-      tenantHeaders['x-tenant-id'] = activeTenant;
-    }
+  return dedupeInFlight(`tenants:sync:${force ? 'force' : 'normal'}`, async () => {
+    try {
+      const deletedIds = getDeletedTenantIds();
+      const q = force ? `?force=true&_t=${Date.now()}` : `?_t=${Date.now()}`;
+      const masterTok = getMasterAuthToken();
+      const activeTenant = getActiveTenantId();
+      const tenantTok = masterTok || getEffectiveAuthTokenForTenant(activeTenant);
+      const tenantHeaders: Record<string, string> = {
+        'Cache-Control': 'no-cache',
+      };
+      if (tenantTok) {
+        tenantHeaders['Authorization'] = `Bearer ${tenantTok}`;
+      }
+      if (activeTenant && activeTenant !== 'portal') {
+        tenantHeaders['x-tenant-id'] = activeTenant;
+      }
 
-    const [tenantsRes, ownersRes] = await Promise.all([
-      fetch(`/api/tenants${q}`, { cache: 'no-store', headers: tenantHeaders }),
-      masterTok
-        ? fetch('/api/tenants/owners', {
-            cache: 'no-store',
-            headers: { 'Authorization': `Bearer ${masterTok}` },
-          }).catch(() => null)
-        : Promise.resolve(null),
-    ]);
+      const [tenantsRes, firestoreTenants, ownersRes] = await Promise.all([
+        fetch(`/api/tenants${q}`, { cache: 'no-store', headers: tenantHeaders }).catch(() => null),
+        getAllFromFirestore<AssociationTenant>('tenants').catch(() => [] as AssociationTenant[]),
+        masterTok
+          ? fetch(`/api/tenants/owners?_t=${Date.now()}`, {
+              cache: 'no-store',
+              headers: {
+                'Authorization': `Bearer ${masterTok}`,
+                'Cache-Control': 'no-cache',
+              },
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
 
-    if (tenantsRes.ok) {
-      const data = await tenantsRes.json();
-      if (data && Array.isArray(data.deletedTenantIds)) {
-        let deletedChanged = false;
-        for (const delId of data.deletedTenantIds) {
-          if (typeof delId === 'string' && delId.trim() && delId !== MASTER_TEMPLATE_TENANT_ID && !deletedIds.has(delId.trim())) {
-            deletedIds.add(delId.trim());
-            deletedChanged = true;
+      let serverTenants: AssociationTenant[] | null = null;
+      if (tenantsRes && tenantsRes.ok) {
+        const data = await tenantsRes.json().catch(() => null);
+        if (data && Array.isArray(data.deletedTenantIds)) {
+          let deletedChanged = false;
+          for (const delId of data.deletedTenantIds) {
+            if (typeof delId === 'string' && delId.trim() && delId !== MASTER_TEMPLATE_TENANT_ID && !deletedIds.has(delId.trim())) {
+              deletedIds.add(delId.trim());
+              deletedChanged = true;
+            }
+          }
+          if (deletedChanged) {
+            saveData(TENANT_STORAGE_KEYS.DELETED_TENANT_IDS, Array.from(deletedIds));
           }
         }
-        if (deletedChanged) {
-          saveData(TENANT_STORAGE_KEYS.DELETED_TENANT_IDS, Array.from(deletedIds));
+        if (data && Array.isArray(data.tenants)) {
+          serverTenants = data.tenants;
         }
       }
-      if (data && Array.isArray(data.tenants)) {
-        const localTenants = getAllTenants();
-        const mergedMap = new Map<string, AssociationTenant>();
 
-        // 1. Seed with all local tenants first so locally created associations are NEVER lost
+      const hasFirestoreData = Array.isArray(firestoreTenants) && firestoreTenants.length > 0;
+      const hasServerData = Array.isArray(serverTenants);
+
+      if (hasServerData || hasFirestoreData) {
+        const localTenants = getAllTenants();
+        const localMap = new Map<string, AssociationTenant>();
         for (const lt of localTenants) {
           if (lt && lt.id && !deletedIds.has(lt.id)) {
+            localMap.set(lt.id, lt);
+          }
+        }
+
+        const remoteMap = new Map<string, AssociationTenant>();
+
+        // 1. Apply server tenants
+        if (Array.isArray(serverTenants)) {
+          for (const st of serverTenants) {
+            if (!st || !st.id || deletedIds.has(st.id)) continue;
+            remoteMap.set(st.id, st);
+          }
+        }
+
+        // 2. Reconcile Cloud Firestore tenants (authoritative source of truth on tie or newer timestamp)
+        if (Array.isArray(firestoreTenants)) {
+          for (const ft of firestoreTenants) {
+            if (!ft || !ft.id || !ft.name || deletedIds.has(ft.id)) continue;
+            const existingServer = remoteMap.get(ft.id);
+            if (!existingServer) {
+              remoteMap.set(ft.id, ft);
+            } else {
+              const fbTs = Math.max(extractRecordTimestampMs(ft), extractAuthoritativeTimestampMs(ft));
+              const srvTs = Math.max(extractRecordTimestampMs(existingServer), extractAuthoritativeTimestampMs(existingServer));
+              if (fbTs >= srvTs) {
+                remoteMap.set(ft.id, {
+                  ...existingServer,
+                  ...ft,
+                  ownerUsername: ft.ownerUsername || existingServer.ownerUsername,
+                  status: ft.status || existingServer.status,
+                  logoUrl: ft.logoUrl !== undefined && ft.logoUrl !== '' ? ft.logoUrl : existingServer.logoUrl,
+                  bannerImageUrl: ft.bannerImageUrl !== undefined && ft.bannerImageUrl !== '' ? ft.bannerImageUrl : existingServer.bannerImageUrl,
+                  legalDocument: ft.legalDocument || existingServer.legalDocument,
+                });
+              } else {
+                remoteMap.set(ft.id, {
+                  ...ft,
+                  ...existingServer,
+                  logoUrl: existingServer.logoUrl !== undefined && existingServer.logoUrl !== '' ? existingServer.logoUrl : ft.logoUrl,
+                  bannerImageUrl: existingServer.bannerImageUrl !== undefined && existingServer.bannerImageUrl !== '' ? existingServer.bannerImageUrl : ft.bannerImageUrl,
+                });
+              }
+            }
+          }
+        }
+
+        // 3. Reconcile with active in-flight local mutations ONLY (auto-expiring 20s TTL or pending registration)
+        const mergedMap = new Map<string, AssociationTenant>();
+        for (const [id, remote] of remoteMap.entries()) {
+          const local = localMap.get(id);
+          const activeLocalGuardTs = Math.max(
+            getLocalMutationTimestamp(`tenant_meta:${id}`),
+            getLocalMutationTimestamp(`tenant:${id}:settings`)
+          );
+          if (local && activeLocalGuardTs > 0) {
+            const remoteTs = Math.max(extractRecordTimestampMs(remote), extractAuthoritativeTimestampMs(remote));
+            if (remoteTs <= 0 || remoteTs + 500 < activeLocalGuardTs) {
+              mergedMap.set(id, {
+                ...remote,
+                ...local,
+                logoUrl: local.logoUrl || remote.logoUrl,
+                bannerImageUrl: local.bannerImageUrl || remote.bannerImageUrl,
+              });
+              continue;
+            }
+          }
+          mergedMap.set(id, {
+            ...remote,
+            ownerUsername: remote.ownerUsername || local?.ownerUsername,
+            status: remote.status || local?.status || 'active',
+            logoUrl: remote.logoUrl !== undefined && remote.logoUrl !== '' ? remote.logoUrl : (local?.logoUrl || ''),
+            bannerImageUrl: remote.bannerImageUrl !== undefined && remote.bannerImageUrl !== '' ? remote.bannerImageUrl : (local?.bannerImageUrl || ''),
+            legalDocument: remote.legalDocument || local?.legalDocument,
+          });
+        }
+
+        // Keep brand-new locally registered tenant while its async registration POST is still in-flight
+        for (const lt of localTenants) {
+          if (!lt || !lt.id || deletedIds.has(lt.id) || mergedMap.has(lt.id)) continue;
+          const isPendingReg = pendingTenantRegistrations.has(lt.id);
+          const activeGuard = getLocalMutationTimestamp(`tenant_meta:${lt.id}`) > 0;
+          if (isPendingReg || activeGuard) {
             mergedMap.set(lt.id, lt);
           }
         }
 
-        let localHadUnsyncedTenants = false;
-        const serverIds = new Set<string>();
+        const masterDefault = defaultTenants.find((d) => d.id === MASTER_TEMPLATE_TENANT_ID) || defaultTenants[0];
+        if (masterDefault && !mergedMap.has(masterDefault.id)) {
+          mergedMap.set(masterDefault.id, masterDefault);
+        }
 
-        // 2. Merge server tenants
-        for (const st of data.tenants) {
-          if (!st || !st.id || deletedIds.has(st.id)) continue;
-          serverIds.add(st.id);
+        const mergedTenants = Array.from(mergedMap.values());
+        saveData(TENANT_STORAGE_KEYS.ALL_TENANTS, mergedTenants);
 
-          // Avoid duplicate if local already has a user-created tenant_17... with the exact same name as a recovered account
-          if ((st as any).recoveredAccount) {
-            const matchingRealLocal = Array.from(mergedMap.values()).find(
-              (lt) => lt.id !== st.id && lt.id.startsWith('tenant_17') && normalizeArabicText(lt.name) === normalizeArabicText(st.name)
-            );
-            if (matchingRealLocal) {
-              localHadUnsyncedTenants = true;
-              continue;
+        // 4. Sync authoritative owners from backend (preserving local password hashes if server omits them)
+        if (ownersRes && ownersRes.ok) {
+          const ownersData = await ownersRes.json().catch(() => null);
+          if (ownersData && Array.isArray(ownersData.owners)) {
+            const localOwnersMap = new Map<string, AssociationOwner>();
+            for (const lo of getAllOwners()) {
+              if (lo && lo.id) localOwnersMap.set(lo.id, lo);
             }
+            const ownersMap = new Map<string, AssociationOwner>();
+            for (const so of ownersData.owners) {
+              if (!so || !so.id || deletedIds.has(so.tenantId)) continue;
+              const existingO = localOwnersMap.get(so.id);
+              ownersMap.set(so.id, {
+                ...(existingO || {}),
+                ...so,
+                username: so.username || existingO?.username,
+                hasCustomPassword: so.hasCustomPassword ?? existingO?.hasCustomPassword,
+                passwordHash: so.passwordHash || existingO?.passwordHash,
+                passwordSalt: so.passwordSalt || existingO?.passwordSalt,
+              });
+            }
+            // Keep owners for any in-flight pending registrations
+            for (const [ownerId, lo] of localOwnersMap.entries()) {
+              if (!ownersMap.has(ownerId) && pendingTenantRegistrations.has(lo.tenantId)) {
+                ownersMap.set(ownerId, lo);
+              }
+            }
+            saveData(TENANT_STORAGE_KEYS.ALL_OWNERS, Array.from(ownersMap.values()));
           }
-
-              const existing = mergedMap.get(st.id);
-              if (!existing) {
-                mergedMap.set(st.id, st);
-              } else {
-                const serverTs = extractRecordTimestampMs(st);
-                const localTs = Math.max(
-                  extractRecordTimestampMs(existing),
-                  getLocalMutationTimestamp(`tenant_meta:${st.id}`),
-                  getLocalMutationTimestamp(`tenant:${st.id}:settings`)
-                );
-                if (localTs > 0 && (serverTs <= 0 || serverTs + 500 < localTs)) {
-                  mergedMap.set(st.id, {
-                    ...st,
-                    ...existing,
-                    logoUrl: existing.logoUrl || st.logoUrl,
-                    bannerImageUrl: existing.bannerImageUrl || st.bannerImageUrl,
-                  });
-                } else {
-                  mergedMap.set(st.id, {
-                    ...existing,
-                    ...st,
-                    ownerUsername: st.ownerUsername || existing.ownerUsername,
-                    status: st.status || existing.status,
-                    logoUrl: st.logoUrl !== undefined && st.logoUrl !== '' ? st.logoUrl : existing.logoUrl,
-                    bannerImageUrl: st.bannerImageUrl !== undefined && st.bannerImageUrl !== '' ? st.bannerImageUrl : existing.bannerImageUrl,
-                    legalDocument: st.legalDocument || existing.legalDocument,
-                  });
-                }
-              }
-            }
-
-            for (const lt of localTenants) {
-              if (lt && lt.id && !serverIds.has(lt.id) && !deletedIds.has(lt.id)) {
-                localHadUnsyncedTenants = true;
-              }
-            }
-
-            const masterDefault = defaultTenants.find((d) => d.id === MASTER_TEMPLATE_TENANT_ID) || defaultTenants[0];
-            if (masterDefault && !mergedMap.has(masterDefault.id)) {
-              mergedMap.set(masterDefault.id, masterDefault);
-            }
-
-            const mergedTenants = Array.from(mergedMap.values());
-            saveData(TENANT_STORAGE_KEYS.ALL_TENANTS, mergedTenants);
-
-            // 3. Merge owners from backend while preserving local username & hashed credentials
-            let mergedOwners = getAllOwners();
-            if (ownersRes && ownersRes.ok) {
-              const ownersData = await ownersRes.json().catch(() => null);
-              if (ownersData && Array.isArray(ownersData.owners)) {
-                const ownersMap = new Map<string, AssociationOwner>();
-                for (const lo of mergedOwners) {
-                  if (lo && lo.id && !deletedIds.has(lo.tenantId)) {
-                    ownersMap.set(lo.id, lo);
-                  }
-                }
-                for (const so of ownersData.owners) {
-                  if (!so || !so.id || deletedIds.has(so.tenantId)) continue;
-                  const existingO = ownersMap.get(so.id);
-                  if (!existingO) {
-                    ownersMap.set(so.id, so);
-                  } else {
-                    ownersMap.set(so.id, {
-                      ...existingO,
-                      ...so,
-                      username: so.username || existingO.username,
-                      hasCustomPassword: so.hasCustomPassword ?? existingO.hasCustomPassword,
-                      passwordHash: so.passwordHash || existingO.passwordHash,
-                      passwordSalt: so.passwordSalt || existingO.passwordSalt,
-                    });
-                  }
-                }
-                mergedOwners = Array.from(ownersMap.values());
-                saveData(TENANT_STORAGE_KEYS.ALL_OWNERS, mergedOwners);
-              }
-            }
-
-        // If local had any tenants not yet on the server, push the merged state back to the server (Master Admin only)
-        if (localHadUnsyncedTenants && masterTok) {
-          const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
-          fetch('/api/tenants/sync', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${masterTok}`,
-              ...fbHeaders,
-            },
-            body: JSON.stringify({
-              tenants: mergedTenants,
-              owners: mergedOwners,
-              deletedTenantIds: Array.from(deletedIds),
-            }),
-          }).catch(() => {});
         }
 
         if (typeof window !== 'undefined') {
@@ -798,11 +776,11 @@ export async function syncTenantsFromBackend(force = false): Promise<Association
         }
         return mergedTenants;
       }
+    } catch (err) {
+      console.warn('[tenantStorage] syncTenantsFromBackend failed:', err);
     }
-  } catch (err) {
-    console.warn('[tenantStorage] syncTenantsFromBackend failed:', err);
-  }
-  return getAllTenants();
+    return getAllTenants();
+  });
 }
 
 export function getTenantById(tenantId: string): AssociationTenant | undefined {

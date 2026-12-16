@@ -103,7 +103,7 @@ export const DEFAULT_PORTAL_SETTINGS: PlatformPortalSettings = {
     footerCopyrightText: 'جميع الحقوق محفوظة © • القالب المعتمد: جمعية النور للتنمية والتضامن',
   },
   watchVideosColors: { ...DEFAULT_WATCH_VIDEOS_COLORS },
-  lastUpdated: new Date().toISOString(),
+  lastUpdated: '1970-01-01T00:00:00.000Z',
   updatedBy: 'Super Admin',
 };
 
@@ -628,12 +628,13 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
       const verifiedSaved = loadPortalSettingsDatabase(true);
 
       // Mirror authoritative settings to Cloud Firestore (portal_settings/main)
-      await saveDocToFirebaseServer('portal_settings', 'main', {
+      const cloudPortalSaved = await saveDocToFirebaseServer('portal_settings', 'main', {
         ...verifiedSaved,
         _updatedAt: verifiedSaved.lastUpdated,
-      }).catch(() => {});
+      }).catch(() => false);
 
       // Also sync brand name & logo (including removal!) to platform identity (disk + Cloud Firestore)
+      let cloudIdentitySaved = true;
       try {
         const {
           loadPlatformIdentityDatabase,
@@ -654,18 +655,23 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
           idDb.updatedAt = nowIso;
           idDb.updatedBy = caller.displayName || 'Super Admin';
           savePlatformIdentityDatabase(idDb);
-          await syncPlatformIdentityToCloud(idDb);
+          cloudIdentitySaved = await syncPlatformIdentityToCloud(idDb);
         }
       } catch (idSyncErr) {
         console.warn('[PortalSettingsDB] Notice: Could not sync identity database:', idSyncErr);
       }
+
+      const cloudPersisted = Boolean(cloudPortalSaved && cloudIdentitySaved);
 
       sendJson(
         res,
         200,
         {
           success: true,
-          message: 'تم حفظ إعدادات واجهة المنصة العامة بنجاح في قاعدة البيانات الدائمة',
+          cloudPersisted,
+          message: cloudPersisted
+            ? 'تم حفظ إعدادات واجهة المنصة العامة بنجاح في قاعدة البيانات السحابية الدائمة'
+            : 'تم حفظ إعدادات واجهة المنصة في الخادم الدائم (بانتظار ربط حساب Firebase للمزامنة السحابية)',
           settings: verifiedSaved,
         },
         req

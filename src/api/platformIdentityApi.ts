@@ -7,7 +7,9 @@ import {
   signInWithGoogleForSuperAdmin,
   uploadToFirebaseStorage,
   getFirebaseIdTokenHeader,
+  getFreshDocSnap,
 } from '../firebase';
+import { dedupeInFlight, registerCacheResetter } from '../utils/cacheSyncManager';
 import {
   syncPortalLogoLocally,
   getPortalSettings,
@@ -38,13 +40,13 @@ export const DEFAULT_PLATFORM_IDENTITY: PlatformIdentitySettings = {
   associationsWhatsapp: '00212718861646',
   hasCustomPin: false,
   needsMasterPasswordSetup: false,
-  updatedAt: new Date().toISOString(),
+  updatedAt: '1970-01-01T00:00:00.000Z',
   updatedBy: 'System',
 };
 
 function toIsoTimestamp(val: any): string {
-  if (!val) return new Date().toISOString();
-  if (typeof val === 'string') return val;
+  if (!val) return '1970-01-01T00:00:00.000Z';
+  if (typeof val === 'string') return val.trim() || '1970-01-01T00:00:00.000Z';
   if (typeof val?.toDate === 'function') {
     try {
       return val.toDate().toISOString();
@@ -53,7 +55,7 @@ function toIsoTimestamp(val: any): string {
   if (typeof val?.seconds === 'number') {
     return new Date(val.seconds * 1000).toISOString();
   }
-  return new Date().toISOString();
+  return '1970-01-01T00:00:00.000Z';
 }
 
 async function persistPlatformIdentityDocToFirestore(params: {
@@ -115,6 +117,10 @@ function normalizeBrandName(name?: string): string {
 
 let inMemoryIdentity: PlatformIdentitySettings | null = null;
 
+registerCacheResetter(() => {
+  inMemoryIdentity = null;
+});
+
 function safeSetLocalStorage(settings: PlatformIdentitySettings) {
   try {
     localStorage.setItem(PLATFORM_IDENTITY_STORAGE_KEY, JSON.stringify(settings));
@@ -138,7 +144,7 @@ export function getCachedPlatformIdentity(): PlatformIdentitySettings {
           whatsapp: parsed.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp,
           associationsWhatsapp: parsed.associationsWhatsapp || parsed.whatsapp || DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
           hasCustomPin: Boolean(parsed.hasCustomPin),
-          updatedAt: parsed.updatedAt,
+          updatedAt: parsed.updatedAt || '1970-01-01T00:00:00.000Z',
           updatedBy: parsed.updatedBy,
         };
         return inMemoryIdentity;
@@ -230,125 +236,132 @@ export function applyRealtimePlatformIdentity(incoming: Partial<PlatformIdentity
  * reconciling by timestamp so the latest saved logo & identity always win across reloads & sessions.
  */
 export async function fetchPlatformIdentity(): Promise<PlatformIdentitySettings> {
-  let backendIdentity: PlatformIdentitySettings | null = null;
-  let firestoreIdentity: PlatformIdentitySettings | null = null;
+  return dedupeInFlight('platform_identity', async () => {
+    let backendIdentity: PlatformIdentitySettings | null = null;
+    let firestoreIdentity: PlatformIdentitySettings | null = null;
 
-  // 1. Fetch from backend persistent API
-  try {
-    const res = await fetch(`/api/platform-identity?_t=${Date.now()}`, {
-      method: 'GET',
-      headers: {
-        'Accept': 'application/json',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-      },
-      cache: 'no-store',
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.success && data.identity) {
-        backendIdentity = {
-          platformName: normalizeBrandName(data.identity.platformName),
-          platformLogo: data.identity.platformLogo || DEFAULT_PLATFORM_LOGO_URL,
-          whatsapp: data.identity.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp,
-          associationsWhatsapp:
-            data.identity.associationsWhatsapp ||
-            data.identity.whatsapp ||
-            DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
-          hasCustomPin: Boolean(data.identity.hasCustomPin),
-          needsMasterPasswordSetup: Boolean(
-            data.needsMasterPasswordSetup ?? data.identity.needsMasterPasswordSetup
-          ),
-          updatedAt: toIsoTimestamp(data.identity.updatedAt),
-          updatedBy: data.identity.updatedBy,
+    await Promise.all([
+      // 1. Fetch from backend persistent API
+      (async () => {
+        try {
+          const res = await fetch(`/api/platform-identity?_t=${Date.now()}`, {
+            method: 'GET',
+            headers: {
+              'Accept': 'application/json',
+              'Cache-Control': 'no-cache, no-store, must-revalidate',
+            },
+            cache: 'no-store',
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.success && data.identity) {
+              backendIdentity = {
+                platformName: normalizeBrandName(data.identity.platformName),
+                platformLogo: data.identity.platformLogo || DEFAULT_PLATFORM_LOGO_URL,
+                whatsapp: data.identity.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp,
+                associationsWhatsapp:
+                  data.identity.associationsWhatsapp ||
+                  data.identity.whatsapp ||
+                  DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
+                hasCustomPin: Boolean(data.identity.hasCustomPin),
+                needsMasterPasswordSetup: Boolean(
+                  data.needsMasterPasswordSetup ?? data.identity.needsMasterPasswordSetup
+                ),
+                updatedAt: toIsoTimestamp(data.identity.updatedAt),
+                updatedBy: data.identity.updatedBy,
+              };
+            }
+          }
+        } catch (err) {
+          console.warn('[PlatformIdentityApi] Failed to fetch identity from backend:', err);
+        }
+      })(),
+      // 2. Fetch directly from Cloud Firestore server (`platform_identity/main`)
+      (async () => {
+        try {
+          const snap = await getFreshDocSnap(doc(db, 'platform_identity', 'main'));
+          if (snap.exists()) {
+            const fsData = snap.data() as any;
+            if (fsData && typeof fsData === 'object') {
+              firestoreIdentity = {
+                platformName: normalizeBrandName(fsData.platformName),
+                platformLogo:
+                  typeof fsData.platformLogo === 'string' && fsData.platformLogo.trim()
+                    ? fsData.platformLogo.trim()
+                    : typeof fsData.logo === 'string' && fsData.logo.trim()
+                    ? fsData.logo.trim()
+                    : DEFAULT_PLATFORM_LOGO_URL,
+                whatsapp: fsData.whatsapp || fsData.whatsappNumber || DEFAULT_PLATFORM_IDENTITY.whatsapp,
+                associationsWhatsapp:
+                  fsData.associationsWhatsapp ||
+                  fsData.whatsapp ||
+                  fsData.whatsappNumber ||
+                  DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
+                hasCustomPin: Boolean(fsData.hasCustomPin),
+                updatedAt: toIsoTimestamp(fsData._updatedAt || fsData.updatedAt),
+                updatedBy: fsData.updatedBy || 'Super Admin',
+              };
+            }
+          }
+        } catch (fsErr) {
+          console.warn('[PlatformIdentityApi] Firestore fetch identity notice:', fsErr);
+        }
+      })(),
+    ]);
+
+    // 3. Reconcile backend vs Cloud Firestore strictly by timestamp (Firebase wins on >=)
+    let fresh: PlatformIdentitySettings | null = null;
+    if (backendIdentity && firestoreIdentity) {
+      const backendTs = parseTimestampMs(backendIdentity.updatedAt);
+      const fsTs = parseTimestampMs(firestoreIdentity.updatedAt);
+
+      if (fsTs > 0 && fsTs >= backendTs) {
+        fresh = {
+          ...backendIdentity,
+          ...firestoreIdentity,
+          hasCustomPin: backendIdentity.hasCustomPin || firestoreIdentity.hasCustomPin,
+          needsMasterPasswordSetup: backendIdentity.needsMasterPasswordSetup,
         };
+      } else {
+        fresh = backendIdentity;
       }
-    }
-  } catch (err) {
-    console.warn('[PlatformIdentityApi] Failed to fetch identity from backend:', err);
-  }
-
-  // 2. Fetch from Cloud Firestore (`platform_identity/main`) for cross-session durability
-  try {
-    const snap = await getDoc(doc(db, 'platform_identity', 'main'));
-    if (snap.exists()) {
-      const fsData = snap.data() as any;
-      if (fsData && typeof fsData === 'object') {
-        firestoreIdentity = {
-          platformName: normalizeBrandName(fsData.platformName),
-          platformLogo:
-            typeof fsData.platformLogo === 'string' && fsData.platformLogo.trim()
-              ? fsData.platformLogo.trim()
-              : typeof fsData.logo === 'string' && fsData.logo.trim()
-              ? fsData.logo.trim()
-              : DEFAULT_PLATFORM_LOGO_URL,
-          whatsapp: fsData.whatsapp || fsData.whatsappNumber || DEFAULT_PLATFORM_IDENTITY.whatsapp,
-          associationsWhatsapp:
-            fsData.associationsWhatsapp ||
-            fsData.whatsapp ||
-            fsData.whatsappNumber ||
-            DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
-          hasCustomPin: Boolean(fsData.hasCustomPin),
-          updatedAt: toIsoTimestamp(fsData._updatedAt || fsData.updatedAt),
-          updatedBy: fsData.updatedBy || 'Super Admin',
-        };
-      }
-    }
-  } catch (fsErr) {
-    console.warn('[PlatformIdentityApi] Firestore fetch identity notice:', fsErr);
-  }
-
-  // 3. Reconcile backend vs Cloud Firestore strictly by monotonic timestamp (never revert newer logo to older URL)
-  let fresh: PlatformIdentitySettings | null = null;
-  if (backendIdentity && firestoreIdentity) {
-    const backendTs = parseTimestampMs(backendIdentity.updatedAt);
-    const fsTs = parseTimestampMs(firestoreIdentity.updatedAt);
-
-    if (fsTs > backendTs) {
-      fresh = {
-        ...backendIdentity,
-        ...firestoreIdentity,
-        hasCustomPin: backendIdentity.hasCustomPin || firestoreIdentity.hasCustomPin,
-        needsMasterPasswordSetup: backendIdentity.needsMasterPasswordSetup,
-      };
-    } else {
+    } else if (firestoreIdentity) {
+      fresh = firestoreIdentity;
+    } else if (backendIdentity) {
       fresh = backendIdentity;
     }
-  } else if (backendIdentity) {
-    fresh = backendIdentity;
-  } else if (firestoreIdentity) {
-    fresh = firestoreIdentity;
-  }
 
-  if (fresh) {
-    if (!fresh.platformLogo) {
-      fresh.platformLogo = DEFAULT_PLATFORM_LOGO_URL;
-    }
-    const currentCached = getCachedPlatformIdentity();
-    if (isIncomingSnapshotStale('platform_identity', fresh.updatedAt, currentCached.updatedAt)) {
-      return currentCached;
-    }
-    const hasDifferences =
-      currentCached.platformName !== fresh.platformName ||
-      currentCached.platformLogo !== fresh.platformLogo ||
-      currentCached.whatsapp !== fresh.whatsapp ||
-      currentCached.associationsWhatsapp !== fresh.associationsWhatsapp ||
-      currentCached.hasCustomPin !== fresh.hasCustomPin ||
-      currentCached.needsMasterPasswordSetup !== fresh.needsMasterPasswordSetup;
+    if (fresh) {
+      if (!fresh.platformLogo) {
+        fresh.platformLogo = DEFAULT_PLATFORM_LOGO_URL;
+      }
+      const currentCached = getCachedPlatformIdentity();
+      if (isIncomingSnapshotStale('platform_identity', fresh.updatedAt, currentCached.updatedAt)) {
+        return currentCached;
+      }
+      const hasDifferences =
+        currentCached.platformName !== fresh.platformName ||
+        currentCached.platformLogo !== fresh.platformLogo ||
+        currentCached.whatsapp !== fresh.whatsapp ||
+        currentCached.associationsWhatsapp !== fresh.associationsWhatsapp ||
+        currentCached.hasCustomPin !== fresh.hasCustomPin ||
+        currentCached.needsMasterPasswordSetup !== fresh.needsMasterPasswordSetup;
 
-    inMemoryIdentity = fresh;
-    safeSetLocalStorage(fresh);
-    updateDocumentTitle(fresh.platformName);
-    if (fresh.platformLogo) {
-      updateDocumentFavicon(fresh.platformLogo);
+      inMemoryIdentity = fresh;
+      safeSetLocalStorage(fresh);
+      updateDocumentTitle(fresh.platformName);
+      if (fresh.platformLogo) {
+        updateDocumentFavicon(fresh.platformLogo);
+      }
+
+      if (hasDifferences && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(PLATFORM_IDENTITY_EVENT, { detail: fresh }));
+      }
+      return fresh;
     }
 
-    if (hasDifferences && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent(PLATFORM_IDENTITY_EVENT, { detail: fresh }));
-    }
-    return fresh;
-  }
-
-  return getCachedPlatformIdentity();
+    return getCachedPlatformIdentity();
+  });
 }
 
 export interface UnifiedLoginResult {
@@ -665,7 +678,7 @@ export async function updatePlatformSecretPin(
 export async function updatePlatformLogo(
   logo: string,
   session?: MasterAdminSession | null
-): Promise<{ success: boolean; logo?: string; message?: string; error?: string }> {
+): Promise<{ success: boolean; logo?: string; cloudPersisted?: boolean; message?: string; error?: string }> {
   const mutationSeq = beginMutationSequence('platform_identity_logo');
   const previousLogo = getCachedPlatformIdentity().platformLogo || '';
   try {
@@ -715,8 +728,9 @@ export async function updatePlatformLogo(
 
     // Double-persist authoritatively from client SDK to Cloud Firestore (`platform_identity/main` & `portal_settings/main`)
     // adhering strictly to hardened firestore.rules (`isValidPlatformIdentity` & `isValidPortalSetting`)
+    let clientCloudSynced = false;
     try {
-      await persistPlatformIdentityDocToFirestore({
+      const idOk = await persistPlatformIdentityDocToFirestore({
         platformName: updatedIdentity.platformName,
         platformLogo: savedLogo,
         whatsapp: updatedIdentity.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp || '',
@@ -730,6 +744,7 @@ export async function updatePlatformLogo(
         updatedBy,
       });
 
+      let portalOk = idOk;
       if (auth.currentUser && auth.currentUser.emailVerified) {
         const portalRef = doc(db, 'portal_settings', 'main');
         const portalSnap = await getDoc(portalRef).catch(() => null);
@@ -750,7 +765,9 @@ export async function updatePlatformLogo(
           createdAt: existingPortal.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        portalOk = true;
       }
+      clientCloudSynced = Boolean(idOk && portalOk);
     } catch (fsErr) {
       console.warn('[PlatformIdentityApi] Client Firestore mirror notice (server already persisted):', fsErr);
     }
@@ -773,10 +790,15 @@ export async function updatePlatformLogo(
       safeDeleteOldStorageFileIfReplaced(previousLogo, savedLogo).catch(() => {});
     }
 
+    const cloudPersisted = Boolean(data.cloudPersisted || data.cloudSynced || clientCloudSynced);
+
     return {
       success: true,
       logo: savedLogo,
-      message: data.message || 'تم حفظ وتحديث شعار المنصة بنجاح وتطبيقه على جميع الصفحات ✅',
+      cloudPersisted,
+      message: cloudPersisted
+        ? 'تم حفظ وتحديث شعار المنصة بنجاح في Firebase وتطبيقه على جميع الصفحات ✅'
+        : data.message || 'تم حفظ شعار المنصة في الخادم الدائم (قم بربط حساب Firebase للمزامنة السحابية الكاملة)',
     };
   } catch (err: any) {
     console.error('[PlatformIdentityApi] updatePlatformLogo error:', err);
@@ -790,7 +812,7 @@ export async function updatePlatformLogo(
 export async function updatePlatformName(
   name: string,
   session?: MasterAdminSession | null
-): Promise<{ success: boolean; platformName?: string; message?: string; error?: string }> {
+): Promise<{ success: boolean; platformName?: string; cloudPersisted?: boolean; message?: string; error?: string }> {
   try {
     const res = await fetch('/api/platform-identity/update-name', {
       method: 'POST',
@@ -805,12 +827,44 @@ export async function updatePlatformName(
     if (!res.ok || !data.success) {
       return { success: false, error: data.error || 'فشل حفظ وتحديث اسم المنصة' };
     }
-    const fresh = await fetchPlatformIdentity();
-    updateDocumentTitle(fresh.platformName);
+    const updatedAt = data.updatedAt || new Date().toISOString();
+    const updatedBy = session?.fullName || session?.username || 'Super Admin';
+    const current = getCachedPlatformIdentity();
+    const savedName = normalizeBrandName(data.platformName || name);
+    recordLocalMutationTimestamp('platform_identity', updatedAt);
+    recordLocalMutationTimestamp('portal_settings', updatedAt);
+
+    const clientFsOk = await persistPlatformIdentityDocToFirestore({
+      platformName: savedName,
+      platformLogo: current.platformLogo || DEFAULT_PLATFORM_LOGO_URL,
+      whatsapp: current.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp || '',
+      associationsWhatsapp: current.associationsWhatsapp || current.whatsapp || DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp || '',
+      hasCustomPin: Boolean(current.hasCustomPin),
+      updatedAtIso: updatedAt,
+      updatedBy,
+    });
+
+    const nextIdentity: PlatformIdentitySettings = {
+      ...current,
+      platformName: savedName,
+      updatedAt,
+      updatedBy,
+    };
+    inMemoryIdentity = nextIdentity;
+    safeSetLocalStorage(nextIdentity);
+    updateDocumentTitle(savedName);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(PLATFORM_IDENTITY_EVENT, { detail: nextIdentity }));
+    }
+
+    const cloudPersisted = Boolean(data.cloudPersisted || data.cloudSynced || clientFsOk);
     return {
       success: true,
-      platformName: fresh.platformName,
-      message: data.message || 'تم حفظ تعديل اسم المنصة بنجاح ✅',
+      platformName: savedName,
+      cloudPersisted,
+      message: cloudPersisted
+        ? 'تم حفظ تعديل اسم المنصة بنجاح في Firebase ✅'
+        : data.message || 'تم حفظ اسم المنصة في الخادم الدائم ✅',
     };
   } catch (err: any) {
     console.error('[PlatformIdentityApi] updatePlatformName error:', err);
@@ -824,7 +878,7 @@ export async function updatePlatformName(
 export async function updatePlatformWhatsapp(
   whatsapp: string,
   session?: MasterAdminSession | null
-): Promise<{ success: boolean; whatsapp?: string; message?: string; error?: string }> {
+): Promise<{ success: boolean; whatsapp?: string; cloudPersisted?: boolean; message?: string; error?: string }> {
   try {
     const res = await fetch('/api/platform-identity/update-whatsapp', {
       method: 'POST',
@@ -839,11 +893,43 @@ export async function updatePlatformWhatsapp(
     if (!res.ok || !data.success) {
       return { success: false, error: data.error || 'فشل حفظ وتحديث رقم واتساب' };
     }
-    const fresh = await fetchPlatformIdentity();
+    const updatedAt = data.updatedAt || new Date().toISOString();
+    const updatedBy = session?.fullName || session?.username || 'Super Admin';
+    const current = getCachedPlatformIdentity();
+    const savedWhatsapp = data.whatsapp || whatsapp;
+    recordLocalMutationTimestamp('platform_identity', updatedAt);
+
+    const clientFsOk = await persistPlatformIdentityDocToFirestore({
+      platformName: current.platformName,
+      platformLogo: current.platformLogo || DEFAULT_PLATFORM_LOGO_URL,
+      whatsapp: savedWhatsapp,
+      associationsWhatsapp: data.associationsWhatsapp || current.associationsWhatsapp || savedWhatsapp,
+      hasCustomPin: Boolean(current.hasCustomPin),
+      updatedAtIso: updatedAt,
+      updatedBy,
+    });
+
+    const nextIdentity: PlatformIdentitySettings = {
+      ...current,
+      whatsapp: savedWhatsapp,
+      associationsWhatsapp: data.associationsWhatsapp || current.associationsWhatsapp,
+      updatedAt,
+      updatedBy,
+    };
+    inMemoryIdentity = nextIdentity;
+    safeSetLocalStorage(nextIdentity);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(PLATFORM_IDENTITY_EVENT, { detail: nextIdentity }));
+    }
+
+    const cloudPersisted = Boolean(data.cloudPersisted || data.cloudSynced || clientFsOk);
     return {
       success: true,
-      whatsapp: fresh.whatsapp,
-      message: data.message || 'تم حفظ وتحديث رقم واتساب إدارة المنصة بنجاح ✅',
+      whatsapp: savedWhatsapp,
+      cloudPersisted,
+      message: cloudPersisted
+        ? 'تم حفظ وتحديث رقم واتساب إدارة المنصة بنجاح في Firebase ✅'
+        : data.message || 'تم حفظ وتحديث رقم واتساب إدارة المنصة بنجاح ✅',
     };
   } catch (err: any) {
     console.error('[PlatformIdentityApi] updatePlatformWhatsapp error:', err);
@@ -857,7 +943,7 @@ export async function updatePlatformWhatsapp(
 export async function updatePlatformAssociationsWhatsapp(
   associationsWhatsapp: string,
   session?: MasterAdminSession | null
-): Promise<{ success: boolean; associationsWhatsapp?: string; message?: string; error?: string }> {
+): Promise<{ success: boolean; associationsWhatsapp?: string; cloudPersisted?: boolean; message?: string; error?: string }> {
   try {
     const res = await fetch('/api/platform-identity/update-associations-whatsapp', {
       method: 'POST',
@@ -872,11 +958,43 @@ export async function updatePlatformAssociationsWhatsapp(
     if (!res.ok || !data.success) {
       return { success: false, error: data.error || 'فشل حفظ وتحديث رقم واتساب الجمعيات' };
     }
-    const fresh = await fetchPlatformIdentity();
+    const updatedAt = data.updatedAt || new Date().toISOString();
+    const updatedBy = session?.fullName || session?.username || 'Super Admin';
+    const current = getCachedPlatformIdentity();
+    const savedAssocWhatsapp = data.associationsWhatsapp || associationsWhatsapp;
+    recordLocalMutationTimestamp('platform_identity', updatedAt);
+
+    const clientFsOk = await persistPlatformIdentityDocToFirestore({
+      platformName: current.platformName,
+      platformLogo: current.platformLogo || DEFAULT_PLATFORM_LOGO_URL,
+      whatsapp: data.whatsapp || current.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp || '',
+      associationsWhatsapp: savedAssocWhatsapp,
+      hasCustomPin: Boolean(current.hasCustomPin),
+      updatedAtIso: updatedAt,
+      updatedBy,
+    });
+
+    const nextIdentity: PlatformIdentitySettings = {
+      ...current,
+      whatsapp: data.whatsapp || current.whatsapp,
+      associationsWhatsapp: savedAssocWhatsapp,
+      updatedAt,
+      updatedBy,
+    };
+    inMemoryIdentity = nextIdentity;
+    safeSetLocalStorage(nextIdentity);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(PLATFORM_IDENTITY_EVENT, { detail: nextIdentity }));
+    }
+
+    const cloudPersisted = Boolean(data.cloudPersisted || data.cloudSynced || clientFsOk);
     return {
       success: true,
-      associationsWhatsapp: fresh.associationsWhatsapp,
-      message: data.message || 'تم حفظ وتحديث رقم واتساب الجمعيات بنجاح ✅',
+      associationsWhatsapp: savedAssocWhatsapp,
+      cloudPersisted,
+      message: cloudPersisted
+        ? 'تم حفظ وتحديث رقم واتساب الجمعيات بنجاح في Firebase ✅'
+        : data.message || 'تم حفظ وتحديث رقم واتساب الجمعيات بنجاح ✅',
     };
   } catch (err: any) {
     console.error('[PlatformIdentityApi] updatePlatformAssociationsWhatsapp error:', err);

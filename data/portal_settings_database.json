@@ -32,17 +32,17 @@
     "catalogDescription": "تُعرض حصريًا «جمعية النور للتنمية والتضامن» كقالب أساسي معتمد.",
     "donationsSectionTitle": "تبرع وشارك في مشاريع التنمية",
     "donationsSectionDesc": "ساهم وشارك في الخير.",
-    "donationsSectionCoverImage": "/api/images/img-14c1a98e525c0ae1.png",
+    "donationsSectionCoverImage": "/donations-cover.jpg",
     "donationsSectionCoverOverlayOpacity": 70,
     "searchPlaceholder": "ابحث عن جمعية بالاسم أو المدينة...",
     "pillarsTitle": "ماذا تحصل كل جمعية عند إنشائها؟",
     "pillarsSubtitle": "كل جمعية تنضم للمنصة تحصل تلقائياً على نسخة مستقلة كاملة",
     "pillar1Title": "إدارة مالية شفافة بالكامل",
     "pillar1Desc": "لوحة تحكم للمصاريف والمداخيل",
-    "pillar2Title": "سجلات الأعضاء والاشتراكات",
-    "pillar2Desc": "استمارة تسجيل قابلة للتخصيص",
-    "pillar3Title": "أدمن بدرجات وصلاحيات دقيقة",
-    "pillar3Desc": "صاحب الجمعية يمتلك الصلاحية الكاملة",
+    "pillar2Title": "إدارة المنخرطين والاشتراكات",
+    "pillar2Desc": "إدارة وتتبع المنخرطين واشتراكاتهم، مع إمكانية تسجيل المنخرطين عن بُعد",
+    "pillar3Title": "أدمن من الدرجة الثانية بصلاحيات محدودة",
+    "pillar3Desc": "يمكن للأدمن الرئيسي تعيين موظفين أو مساعدين ومنحهم صلاحيات محددة للقيام بمهام وأعمال معينة داخل الجمعية",
     "pillar4Title": "إنشاء حملات التبرع",
     "pillar4Desc": "إمكانية إنشاء وإدارة حملات التبرع لتمويل المشاريع الخيرية وجمع المساهمات الداعمة بكل سهولة وشفافية من خلال لوحة التحكم الخاصة بكل جمعية.",
     "pillar5Title": "عرض جميع الأعمال والأنشطة",
@@ -51,7 +51,7 @@
     "pillar6Desc": "استفد من تبرعات مالية ومساهمات المنخرطين الجدد والمحسنين، واستقطب دعم القطاع الخاص والجالية المقيمة بالخارج، لبناء شراكات وتمويل مشاريعك الخيرية والتنموية وتحقيق أثر أكبر في المجتمع.",
     "footerBrandName": "SYOMAX منصة العمل الجمعوي - Smart Multi-Association Platform",
     "footerCopyrightText": "جميع الحقوق محفوظة © 2026",
-    "platformLogoUrl": "/api/images/img-709989248012dbae.png",
+    "platformLogoUrl": "/syomax-logo.jpg",
     "heroBackgroundImage": "",
     "heroBackgroundOverlayOpacity": 85
   },
@@ -85,7 +85,7 @@
     "iconColor": "#ffffff",
     "interactiveAccentColor": "#ff6b00"
   },
-  "logoUrl": "/api/images/img-709989248012dbae.png",
-  "lastUpdated": "2026-12-02T11:18:40.500Z",
-  "updatedBy": "Super Admin"
+  "logoUrl": "/syomax-logo.jpg",
+  "lastUpdated": "2026-12-14T16:45:50.883Z",
+  "updatedBy": "الإدارة العامة للمنصة"
 }

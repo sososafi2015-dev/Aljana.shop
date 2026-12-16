@@ -3,7 +3,16 @@ import fs from 'fs';
 import path from 'path';
 import type { PlatformSupportSettings, SupportDonationRecord } from '../types';
 import { readPayPalConfig, isOrderConfirmedByPayPal } from './paypalApiHandler';
-import { offloadBase64ToDisk } from './storageEngine';
+import {
+  COLD_EPOCH_ISO,
+  offloadBase64ToDisk,
+  readJsonFileSync,
+  writeJsonFileAtomicSync,
+} from './storageEngine';
+import {
+  getDocFromFirebaseServer,
+  saveDocToFirebaseServer,
+} from './firebaseServerStorage';
 import {
   applyCorsAndSecurityHeaders,
   sendSecureJson,
@@ -34,12 +43,9 @@ function validateSupportProofDataUrl(val: any): { ok: true } | { ok: false; erro
 
 export function readSupportDonationsFromDisk(): SupportDonationRecord[] {
   ensureDataDir();
-  if (!fs.existsSync(DONATIONS_FILE)) {
-    return [];
-  }
   try {
-    const raw = fs.readFileSync(DONATIONS_FILE, 'utf-8');
-    return JSON.parse(raw);
+    const parsed = readJsonFileSync<any>(DONATIONS_FILE, () => []);
+    return Array.isArray(parsed) ? parsed : [];
   } catch (err) {
     console.error('[platformSupportApiHandler] Error reading donations file:', err);
     return [];
@@ -49,7 +55,7 @@ export function readSupportDonationsFromDisk(): SupportDonationRecord[] {
 export function writeSupportDonationsToDisk(donations: SupportDonationRecord[]): void {
   ensureDataDir();
   try {
-    fs.writeFileSync(DONATIONS_FILE, JSON.stringify(donations, null, 2), 'utf-8');
+    writeJsonFileAtomicSync(DONATIONS_FILE, donations, 'platform_support');
   } catch (err) {
     console.error('[platformSupportApiHandler] Error writing donations file:', err);
   }
@@ -93,17 +99,17 @@ export const DEFAULT_PLATFORM_SUPPORT_SETTINGS: PlatformSupportSettings = {
   },
   paypal: {
     enabled: true,
-    email: 'sb-onuud40741552@business.example.com',
+    email: '',
     paymentUrl: '',
     instructions: 'الدفع المباشر والآمن عبر حساب PayPal أو البطاقات البنكية الدولية لدعم برامج وتطوير SYOMAX منصة العمل الجمعوي.',
     clientId: '',
-    mode: 'sandbox',
+    mode: 'live',
     isConnected: false,
     countriesMode: 'all',
     allowedCountries: [],
   },
   customMethods: [],
-  lastUpdated: new Date().toISOString(),
+  lastUpdated: COLD_EPOCH_ISO,
   updatedBy: 'الإدارة العامة للمنصة',
 };
 
@@ -116,11 +122,9 @@ function ensureDataDir() {
 export function readSupportSettingsFromDisk(): PlatformSupportSettings {
   ensureDataDir();
 
-  // If file exists, read it
-  if (fs.existsSync(SETTINGS_FILE)) {
-    try {
-      const raw = fs.readFileSync(SETTINGS_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
+  try {
+    const parsed = readJsonFileSync<any>(SETTINGS_FILE, null);
+    if (parsed && typeof parsed === 'object') {
       const ppConfig = readPayPalConfig();
 
       return {
@@ -138,42 +142,51 @@ export function readSupportSettingsFromDisk(): PlatformSupportSettings {
           ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.creditCard,
           ...(parsed.creditCard || {}),
         },
-        paypal: {
-          ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal,
-          ...(parsed.paypal || {}),
-          clientId: ppConfig.clientId || '',
-          mode: ppConfig.mode || 'sandbox',
-          isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
-          email: ppConfig.businessEmail || parsed.paypal?.email || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.email,
-        },
+        paypal: (() => {
+          const resolvedMode = ppConfig.mode || 'live';
+          const candidateEmail =
+            ppConfig.businessEmail || parsed.paypal?.email || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.email;
+          const isSandboxEmail =
+            /@business\.example\.com$/i.test(String(candidateEmail || '').trim()) ||
+            /^sb-/i.test(String(candidateEmail || '').trim());
+          return {
+            ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal,
+            ...(parsed.paypal || {}),
+            clientId: ppConfig.clientId || '',
+            mode: resolvedMode,
+            isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
+            email: resolvedMode === 'live' && isSandboxEmail ? '' : candidateEmail,
+          };
+        })(),
         customMethods: Array.isArray(parsed.customMethods) ? parsed.customMethods : [],
       };
-    } catch (err) {
-      console.error('[platformSupportApiHandler] Error reading settings file:', err);
     }
+  } catch (err) {
+    console.error('[platformSupportApiHandler] Error reading settings file:', err);
   }
 
-  // If file doesn't exist, initialize it with defaults synced with paypal config
   const ppConfig = readPayPalConfig();
-  const initial: PlatformSupportSettings = {
+  const initialMode = ppConfig.mode || 'live';
+  const initialEmail = ppConfig.businessEmail || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.email;
+  const isInitialSandboxEmail =
+    /@business\.example\.com$/i.test(String(initialEmail || '').trim()) ||
+    /^sb-/i.test(String(initialEmail || '').trim());
+  return {
     ...DEFAULT_PLATFORM_SUPPORT_SETTINGS,
     paypal: {
       ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal,
       clientId: ppConfig.clientId || '',
-      mode: ppConfig.mode || 'sandbox',
+      mode: initialMode,
       isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
-      email: ppConfig.businessEmail || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.email,
+      email: initialMode === 'live' && isInitialSandboxEmail ? '' : initialEmail,
     },
   };
-
-  writeSupportSettingsToDisk(initial);
-  return initial;
 }
 
 export function writeSupportSettingsToDisk(settings: PlatformSupportSettings): void {
   ensureDataDir();
   try {
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), 'utf-8');
+    writeJsonFileAtomicSync(SETTINGS_FILE, settings, 'platform_support');
   } catch (err) {
     console.error('[platformSupportApiHandler] Error writing settings file:', err);
   }
@@ -226,7 +239,35 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
   try {
     // GET /api/platform-support/settings (Public support payment methods & preset amounts)
     if (method === 'GET' && (url === '/api/platform-support/settings' || url.startsWith('/api/platform-support/settings?'))) {
-      const settings = readSupportSettingsFromDisk();
+      let settings = readSupportSettingsFromDisk();
+      try {
+        const cloudDoc = await getDocFromFirebaseServer<any>('platform_support_settings', 'main');
+        if (cloudDoc && typeof cloudDoc === 'object') {
+          const isColdDisk = !settings.lastUpdated || settings.lastUpdated === COLD_EPOCH_ISO;
+          const diskTs = isColdDisk ? 0 : Date.parse(String(settings.lastUpdated || '')) || 0;
+          const cloudTs = Math.max(
+            Date.parse(String(cloudDoc.lastUpdated || '')) || 0,
+            Date.parse(String(cloudDoc._updatedAt || '')) || 0,
+            Date.parse(String(cloudDoc.updatedAt || '')) || 0
+          );
+          if (isColdDisk || cloudTs > diskTs) {
+            const mergedCloud: PlatformSupportSettings = {
+              ...settings,
+              ...cloudDoc,
+              bankAccount: { ...settings.bankAccount, ...(cloudDoc.bankAccount || {}) },
+              cashPlus: { ...settings.cashPlus, ...(cloudDoc.cashPlus || {}) },
+              creditCard: { ...settings.creditCard, ...(cloudDoc.creditCard || {}) },
+              paypal: { ...settings.paypal, ...(cloudDoc.paypal || {}) },
+              customMethods: Array.isArray(cloudDoc.customMethods) ? cloudDoc.customMethods : settings.customMethods,
+              lastUpdated: cloudDoc.lastUpdated || cloudDoc._updatedAt || cloudDoc.updatedAt || new Date().toISOString(),
+            };
+            writeSupportSettingsToDisk(mergedCloud);
+            settings = readSupportSettingsFromDisk();
+          }
+        }
+      } catch (cloudErr) {
+        console.warn('[platformSupportApiHandler] Firestore support settings sync notice:', cloudErr);
+      }
       return sendJson(res, 200, { success: true, settings }, req);
     }
 
@@ -238,6 +279,7 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
       const body = await readBody(req);
       const current = readSupportSettingsFromDisk();
       const { clientSecret: _discardSecret, ...safeIncomingPayPal } = body.paypal || {};
+      const nowIso = new Date().toISOString();
       const updated: PlatformSupportSettings = {
         ...current,
         ...body,
@@ -258,22 +300,26 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
           ...safeIncomingPayPal,
         },
         customMethods: Array.isArray(body.customMethods) ? body.customMethods : current.customMethods,
-        lastUpdated: typeof body.lastUpdated === 'string' && body.lastUpdated ? body.lastUpdated : new Date().toISOString(),
+        lastUpdated: nowIso,
         updatedBy: caller.displayName || body.updatedBy || 'الإدارة العامة للمنصة',
       };
 
-      // Always overlay authoritative server PayPal metadata (credentials are exclusively managed by /api/paypal/config)
       const ppConfig = readPayPalConfig();
       updated.paypal = {
         ...updated.paypal,
         clientId: ppConfig.clientId || '',
-        mode: ppConfig.mode || 'sandbox',
+        mode: ppConfig.mode || 'live',
         isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
       };
 
       writeSupportSettingsToDisk(updated);
+      const cloudPersisted = await saveDocToFirebaseServer('platform_support_settings', 'main', {
+        ...updated,
+        id: 'main',
+        _updatedAt: nowIso,
+      }).catch(() => false);
 
-      return sendJson(res, 200, { success: true, settings: updated }, req);
+      return sendJson(res, 200, { success: true, cloudPersisted, settings: updated }, req);
     }
 
     // ==================== PLATFORM SUPPORT DONATIONS ENDPOINTS ====================
@@ -356,7 +402,7 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         paypalOrderId: body.paypalOrderId,
         transactionId: body.transactionId,
         status: isVerifiedByPayPal ? 'confirmed' : 'pending',
-        mode: body.mode || 'sandbox',
+        mode: body.mode || readPayPalConfig().mode || 'live',
         createdAt: now,
         submittedAt: now,
         reviewedAt: isVerifiedByPayPal ? now : undefined,

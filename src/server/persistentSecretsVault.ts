@@ -145,10 +145,14 @@ export function getPersistentMirrorDirs(): string[] {
 
   const cwd = process.cwd();
   const parentVault = path.resolve(cwd, '..', '.syomax_persistent');
+  const grandParentVault = path.resolve(cwd, '..', '..', '.syomax_persistent');
   const homeVault = path.join(os.homedir(), '.syomax_persistent');
 
   dirs.push(parentVault);
-  if (homeVault !== parentVault) {
+  if (grandParentVault !== parentVault && grandParentVault !== path.resolve('/.syomax_persistent')) {
+    dirs.push(grandParentVault);
+  }
+  if (homeVault !== parentVault && homeVault !== grandParentVault) {
     dirs.push(homeVault);
   }
 
@@ -367,25 +371,36 @@ function deriveAesKey(seed: string): Buffer {
  * Falls back gracefully to SESSION_SECRET / .session_secret when decrypting legacy records.
  */
 function getOrCreateDedicatedVaultSeed(): string {
+  loadServerEnvOnce();
   const g = globalThis as Record<string, any>;
+  const candidates = readAllVaultFileCandidates(VAULT_KEY_FILENAME);
+  const validMirror = candidates.find((c) => c.source === 'mirror' && c.content.trim().length >= 32);
+  const validPrimary = candidates.find((c) => c.source === 'primary' && c.content.trim().length >= 32);
+
   if (g.__syomaxVaultSeed && typeof g.__syomaxVaultSeed === 'string') {
-    return g.__syomaxVaultSeed;
+    const cached = g.__syomaxVaultSeed.trim();
+    if (cached.length >= 16) {
+      // Self-heal if ./data/.vault_key or mirror was removed while the process stayed running
+      if (!validPrimary || !validMirror) {
+        writeVaultFileWithPersistentMirror(VAULT_KEY_FILENAME, cached);
+      }
+      return cached;
+    }
   }
 
-  const candidates = readAllVaultFileCandidates(VAULT_KEY_FILENAME);
-  const chosen =
-    candidates.find((c) => c.source === 'mirror' && c.content.trim().length >= 32) ||
-    candidates.find((c) => c.source === 'primary' && c.content.trim().length >= 32);
-
+  const chosen = validMirror || validPrimary;
   if (chosen) {
     const clean = chosen.content.trim();
     g.__syomaxVaultSeed = clean;
-    writeVaultFileWithPersistentMirror(VAULT_KEY_FILENAME, clean);
+    if (!validPrimary || validPrimary.content.trim() !== clean || !validMirror) {
+      writeVaultFileWithPersistentMirror(VAULT_KEY_FILENAME, clean);
+    }
     return clean;
   }
 
-  // Seed initial vault key from persistent session secret so existing deployments remain seamlessly compatible
-  const sessionSeed = getOrCreatePersistentSessionSecret();
+  // Seed initial vault key from explicit env master key or persistent session secret so deployments stay compatible
+  const envMaster = String(process.env.SYOMAX_VAULT_MASTER_KEY || '').trim();
+  const sessionSeed = envMaster.length >= 16 ? envMaster : getOrCreatePersistentSessionSecret();
   g.__syomaxVaultSeed = sessionSeed;
   writeVaultFileWithPersistentMirror(VAULT_KEY_FILENAME, sessionSeed);
   return sessionSeed;
@@ -401,6 +416,7 @@ function getAllDecryptionCandidateKeys(): Buffer[] {
   };
 
   addSeed(getOrCreateDedicatedVaultSeed());
+  addSeed(process.env.SYOMAX_VAULT_MASTER_KEY);
   addSeed(process.env.SESSION_SECRET);
   addSeed(getOrCreatePersistentSessionSecret());
 

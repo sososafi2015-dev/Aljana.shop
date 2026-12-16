@@ -19,6 +19,7 @@ import {
 } from '../firebase';
 
 import { ensurePermanentImageUrl } from './imageApi';
+import { dedupeInFlight, extractAuthoritativeTimestampMs } from '../utils/cacheSyncManager';
 
 const LOCAL_STORAGE_PREFIX = 'chayef_assoc_tutorials_v1_';
 const LOCAL_META_KEY = 'chayef_assoc_tutorials_meta_v2';
@@ -97,6 +98,32 @@ export function getCachedTutorials(tenantId?: string): TutorialVideo[] {
 
 export const PLATFORM_TUTORIALS_UPDATED_EVENT = 'platform-tutorials-updated';
 
+export function applyRealtimeTutorials(
+  tutorials: TutorialVideo[],
+  lastUpdated?: string,
+  scope?: string
+): void {
+  if (!Array.isArray(tutorials)) return;
+  const targetScope =
+    scope === MAIN_PORTAL_WATCH_VIDEOS_SCOPE ? MAIN_PORTAL_WATCH_VIDEOS_SCOPE : 'tenant_nour';
+  const normalized = tutorials.map((item) => {
+    const thumb =
+      typeof item?.thumbnailUrl === 'string' && item.thumbnailUrl.trim()
+        ? item.thumbnailUrl.trim()
+        : typeof (item as any)?.coverImage === 'string' && (item as any).coverImage.trim()
+        ? String((item as any).coverImage).trim()
+        : undefined;
+    return {
+      ...item,
+      thumbnailUrl: thumb,
+    };
+  });
+  setCachedTutorials(normalized, targetScope, {
+    lastUpdated: lastUpdated || new Date().toISOString(),
+    isCustomized: true,
+  });
+}
+
 export function setCachedTutorials(
   tutorials: TutorialVideo[],
   tenantId?: string,
@@ -147,107 +174,127 @@ export function setCachedTutorials(
 }
 
 /**
- * Fetch all tutorial videos from the server & Cloud Firestore with timestamp reconciliation
- * so customized changes never disappear or revert to initial videos after reload or re-login.
+ * Fetch all tutorial videos from Cloud Firestore & Server database with strict remote-first
+ * timestamp reconciliation. LocalStorage is strictly an offline fallback — NEVER overwrites
+ * authoritative Cloud Firestore or server records.
  */
 export async function fetchTutorialVideos(tenantId?: string): Promise<TutorialVideo[]> {
   const cleanTenant = (tenantId || 'tenant_nour').trim();
-
-  const serverPromise = (async (): Promise<TutorialsBundleMeta | null> => {
-    try {
-      const res = await fetch(`/api/tutorials?tenantId=${encodeURIComponent(cleanTenant)}&_t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: {
-          'x-tenant-id': cleanTenant,
-        },
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && Array.isArray(json.tutorials)) {
-          return {
-            tutorials: json.tutorials,
-            lastUpdated: json.lastUpdated || '2020-01-01T00:00:00.000Z',
-            isCustomized: json.isCustomized === true,
-          };
+  return dedupeInFlight(`tutorials:${cleanTenant}`, async () => {
+    const serverPromise = (async (): Promise<TutorialsBundleMeta | null> => {
+      try {
+        const res = await fetch(`/api/tutorials?tenantId=${encodeURIComponent(cleanTenant)}&_t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: {
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            'x-tenant-id': cleanTenant,
+          },
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.success && Array.isArray(json.tutorials)) {
+            return {
+              tutorials: json.tutorials,
+              lastUpdated: json.lastUpdated || '2020-01-01T00:00:00.000Z',
+              isCustomized: json.isCustomized === true,
+            };
+          }
         }
+      } catch (err) {
+        console.warn('[TutorialsClient] Server fetch notice:', err);
       }
-    } catch (err) {
-      console.warn('[TutorialsClient] Server fetch notice:', err);
+      return null;
+    })();
+
+    const firestorePromise = Promise.race([
+      firestoreSyncService.fetchPlatformTutorialsBundleFromFirestore(cleanTenant),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+    ]).catch(() => null);
+
+    const [serverBundle, firestoreBundle] = await Promise.all([serverPromise, firestorePromise]);
+
+    // Authoritative reconciliation strictly between Cloud Firestore and Server (never localStorage)
+    const remoteCandidates: Array<{ source: 'firestore' | 'server'; bundle: TutorialsBundleMeta; ts: number }> = [];
+    if (firestoreBundle && firestoreBundle.isCustomized) {
+      remoteCandidates.push({
+        source: 'firestore',
+        bundle: firestoreBundle,
+        ts: extractAuthoritativeTimestampMs(firestoreBundle.lastUpdated),
+      });
     }
-    return null;
-  })();
-
-  const firestorePromise = Promise.race([
-    firestoreSyncService.fetchPlatformTutorialsBundleFromFirestore(cleanTenant),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
-  ]).catch(() => null);
-
-  const [serverBundle, firestoreBundle] = await Promise.all([serverPromise, firestorePromise]);
-  const localBundle = getLocalBundleMeta(cleanTenant);
-
-  // Collect all customized bundles and pick the one with the newest lastUpdated timestamp
-  const customizedCandidates: Array<{ source: 'server' | 'firestore' | 'local'; bundle: TutorialsBundleMeta }> = [];
-  if (serverBundle && serverBundle.isCustomized) {
-    customizedCandidates.push({ source: 'server', bundle: serverBundle });
-  }
-  if (firestoreBundle && firestoreBundle.isCustomized) {
-    customizedCandidates.push({ source: 'firestore', bundle: firestoreBundle });
-  }
-  if (localBundle && localBundle.isCustomized) {
-    customizedCandidates.push({ source: 'local', bundle: localBundle });
-  }
-
-  if (customizedCandidates.length > 0) {
-    customizedCandidates.sort((a, b) => (b.bundle.lastUpdated || '').localeCompare(a.bundle.lastUpdated || ''));
-    const winner = customizedCandidates[0];
-
-    setCachedTutorials(winner.bundle.tutorials, cleanTenant, {
-      lastUpdated: winner.bundle.lastUpdated,
-      isCustomized: true,
-    });
-
-    // Self-heal server database if Firestore or local had newer customized data (authenticated master admin only)
-    if (
-      getMasterAuthToken() &&
-      winner.source !== 'server' &&
-      (!serverBundle || !serverBundle.isCustomized || serverBundle.lastUpdated < winner.bundle.lastUpdated)
-    ) {
-      const syncHeaders = await getMasterAdminAuthHeaders();
-      fetch('/api/tutorials/sync', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-tenant-id': cleanTenant,
-          ...syncHeaders,
-        },
-        body: JSON.stringify({
-          tutorials: winner.bundle.tutorials,
-          tenantId: cleanTenant,
-          lastUpdated: winner.bundle.lastUpdated,
-        }),
-      }).catch(() => {});
+    if (serverBundle && serverBundle.isCustomized) {
+      remoteCandidates.push({
+        source: 'server',
+        bundle: serverBundle,
+        ts: extractAuthoritativeTimestampMs(serverBundle.lastUpdated),
+      });
     }
 
-    // Self-heal Firestore if server or local had newer customized data
-    if (
-      winner.source !== 'firestore' &&
-      (!firestoreBundle || !firestoreBundle.isCustomized || firestoreBundle.lastUpdated < winner.bundle.lastUpdated)
-    ) {
-      firestoreSyncService
-        .saveAllTutorialsToFirestore(winner.bundle.tutorials, winner.bundle.lastUpdated, cleanTenant)
-        .catch(() => {});
+    if (remoteCandidates.length > 0) {
+      remoteCandidates.sort((a, b) => {
+        if (b.ts !== a.ts) return b.ts - a.ts;
+        // Tie-breaker: Firebase Firestore is authoritative
+        return a.source === 'firestore' ? -1 : 1;
+      });
+      const winner = remoteCandidates[0];
+
+      setCachedTutorials(winner.bundle.tutorials, cleanTenant, {
+        lastUpdated: winner.bundle.lastUpdated,
+        isCustomized: true,
+      });
+
+      // Self-heal server disk ONLY from authoritative Cloud Firestore when master admin is signed in
+      if (
+        getMasterAuthToken() &&
+        winner.source === 'firestore' &&
+        (!serverBundle ||
+          !serverBundle.isCustomized ||
+          extractAuthoritativeTimestampMs(serverBundle.lastUpdated) < winner.ts)
+      ) {
+        const syncHeaders = await getMasterAdminAuthHeaders();
+        fetch('/api/tutorials/sync', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-tenant-id': cleanTenant,
+            ...syncHeaders,
+          },
+          body: JSON.stringify({
+            tutorials: winner.bundle.tutorials,
+            tenantId: cleanTenant,
+            lastUpdated: winner.bundle.lastUpdated,
+          }),
+        }).catch(() => {});
+      }
+
+      // Mirror newer server-persisted edits into Cloud Firestore when authenticated
+      if (
+        winner.source === 'server' &&
+        (!firestoreBundle ||
+          !firestoreBundle.isCustomized ||
+          extractAuthoritativeTimestampMs(firestoreBundle.lastUpdated) < winner.ts)
+      ) {
+        firestoreSyncService
+          .saveAllTutorialsToFirestore(winner.bundle.tutorials, winner.bundle.lastUpdated, cleanTenant)
+          .catch(() => {});
+      }
+
+      return winner.bundle.tutorials;
     }
 
-    return winner.bundle.tutorials;
-  }
+    // If neither Firestore nor Server is customized, trust server response over local cache
+    if (serverBundle && Array.isArray(serverBundle.tutorials)) {
+      setCachedTutorials(serverBundle.tutorials, cleanTenant);
+      return serverBundle.tutorials;
+    }
+    if (firestoreBundle && Array.isArray(firestoreBundle.tutorials)) {
+      setCachedTutorials(firestoreBundle.tutorials, cleanTenant);
+      return firestoreBundle.tutorials;
+    }
 
-  // If no customized bundle exists yet, use server defaults or local cache
-  if (serverBundle && Array.isArray(serverBundle.tutorials) && serverBundle.tutorials.length > 0) {
-    setCachedTutorials(serverBundle.tutorials, cleanTenant);
-    return serverBundle.tutorials;
-  }
-
-  return getCachedTutorials(cleanTenant);
+    // Offline fallback only
+    return getCachedTutorials(cleanTenant);
+  });
 }
 
 /**
@@ -262,12 +309,21 @@ export async function saveAllTutorialVideos(
 ): Promise<{ tutorials: TutorialVideo[]; lastUpdated: string; verified: boolean }> {
   const cleanTenant = (tenantId || 'tenant_nour').trim();
 
-  // 1. Ensure any temporary/data/blob thumbnail URLs are permanently stored first
+  // 1. Ensure any temporary/data/blob thumbnail URLs are permanently stored in Firebase Storage / Cloud Firestore first
+  const uploadTenantId = isMainPortalWatchScope(cleanTenant) ? 'portal' : cleanTenant;
   const preparedTutorials: TutorialVideo[] = await Promise.all(
     tutorials.map(async (item, index) => {
       let resolvedThumb = item.thumbnailUrl ? item.thumbnailUrl.trim() : undefined;
       if (resolvedThumb && (resolvedThumb.startsWith('data:') || resolvedThumb.startsWith('blob:'))) {
-        resolvedThumb = await ensurePermanentImageUrl(resolvedThumb);
+        resolvedThumb = await ensurePermanentImageUrl(resolvedThumb, {
+          tenantId: uploadTenantId,
+          category: 'thumbnails',
+          recordId: item.id,
+          fileName: `tutorial-cover-${item.id || index + 1}.jpg`,
+        });
+      }
+      if (resolvedThumb && (resolvedThumb.startsWith('data:') || resolvedThumb.startsWith('blob:'))) {
+        throw new Error('تعذر تحويل صورة الغلاف إلى رابط دائم في Firebase Storage. يرجى إعادة رفع صورة الغلاف.');
       }
       return {
         ...item,
@@ -341,13 +397,14 @@ export async function saveAllTutorialVideos(
     throw new Error('حدث عدم تطابق أثناء التحقق من حفظ التعديلات في قاعدة البيانات.');
   }
 
-  // Verify every ID and title matches what we saved
+  // Verify every ID, title, and thumbnailUrl matches what we saved
   for (let i = 0; i < savedTutorials.length; i++) {
     if (
       verifiedTutorials[i]?.id !== savedTutorials[i]?.id ||
-      verifiedTutorials[i]?.title !== savedTutorials[i]?.title
+      verifiedTutorials[i]?.title !== savedTutorials[i]?.title ||
+      (verifiedTutorials[i]?.thumbnailUrl || '') !== (savedTutorials[i]?.thumbnailUrl || '')
     ) {
-      throw new Error('لم تتطابق النسخة المقروءة من قاعدة البيانات مع أحدث التعديلات.');
+      throw new Error('لم تتطابق النسخة المقروءة من قاعدة البيانات مع أحدث التعديلات (بما في ذلك صورة الغلاف).');
     }
   }
 
@@ -384,6 +441,19 @@ export async function createTutorialVideo(
   adminSession?: any
 ): Promise<TutorialVideo> {
   const cleanTenant = (tenantId || 'tenant_nour').trim();
+  const uploadTenantId = isMainPortalWatchScope(cleanTenant) ? 'portal' : cleanTenant;
+
+  let resolvedThumb = data.thumbnailUrl ? data.thumbnailUrl.trim() : undefined;
+  if (resolvedThumb && (resolvedThumb.startsWith('data:') || resolvedThumb.startsWith('blob:'))) {
+    resolvedThumb = await ensurePermanentImageUrl(resolvedThumb, {
+      tenantId: uploadTenantId,
+      category: 'thumbnails',
+      fileName: `tutorial-cover-${Date.now()}.jpg`,
+    });
+    if (resolvedThumb.startsWith('data:') || resolvedThumb.startsWith('blob:')) {
+      throw new Error('تعذر رفع صورة غلاف الفيديو بشكل دائم. يرجى إعادة المحاولة.');
+    }
+  }
 
   const masterHeaders = await getMasterAdminAuthHeaders(adminSession);
   const res = await fetch('/api/tutorials', {
@@ -395,6 +465,7 @@ export async function createTutorialVideo(
     },
     body: JSON.stringify({
       ...data,
+      thumbnailUrl: resolvedThumb,
       tenantId: cleanTenant,
     }),
   });
@@ -419,7 +490,10 @@ export async function createTutorialVideo(
     });
 
     // Mirror full list & item permanently to Cloud Firestore
-    firestoreSyncService.saveAllTutorialsToFirestore(updatedList, lastUpdated, cleanTenant).catch((err) => {
+    await Promise.race([
+      firestoreSyncService.saveAllTutorialsToFirestore(updatedList, lastUpdated, cleanTenant),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4000)),
+    ]).catch((err) => {
       console.warn('[Firestore] Tutorial mirror notice:', err);
     });
     return json.tutorial;
@@ -438,6 +512,26 @@ export async function updateTutorialVideo(
   adminSession?: any
 ): Promise<TutorialVideo> {
   const cleanTenant = (tenantId || 'tenant_nour').trim();
+  const uploadTenantId = isMainPortalWatchScope(cleanTenant) ? 'portal' : cleanTenant;
+
+  const payload: Partial<TutorialVideo> = { ...data };
+  if (typeof payload.thumbnailUrl === 'string') {
+    const trimmedThumb = payload.thumbnailUrl.trim();
+    if (trimmedThumb && (trimmedThumb.startsWith('data:') || trimmedThumb.startsWith('blob:'))) {
+      const permanent = await ensurePermanentImageUrl(trimmedThumb, {
+        tenantId: uploadTenantId,
+        category: 'thumbnails',
+        recordId: id,
+        fileName: `tutorial-cover-${id}.jpg`,
+      });
+      if (!permanent || permanent.startsWith('data:') || permanent.startsWith('blob:')) {
+        throw new Error('تعذر رفع صورة غلاف الفيديو بشكل دائم. يرجى إعادة المحاولة.');
+      }
+      payload.thumbnailUrl = permanent;
+    } else {
+      payload.thumbnailUrl = trimmedThumb;
+    }
+  }
 
   const masterHeaders = await getMasterAdminAuthHeaders(adminSession);
   const res = await fetch(`/api/tutorials/${encodeURIComponent(id)}`, {
@@ -447,7 +541,7 @@ export async function updateTutorialVideo(
       'x-tenant-id': cleanTenant,
       ...masterHeaders,
     },
-    body: JSON.stringify(data),
+    body: JSON.stringify(payload),
   });
 
   let json: any = null;
@@ -473,7 +567,10 @@ export async function updateTutorialVideo(
     });
 
     // Mirror full list & item permanently to Cloud Firestore
-    firestoreSyncService.saveAllTutorialsToFirestore(updatedList, lastUpdated, cleanTenant).catch((err) => {
+    await Promise.race([
+      firestoreSyncService.saveAllTutorialsToFirestore(updatedList, lastUpdated, cleanTenant),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4000)),
+    ]).catch((err) => {
       console.warn('[Firestore] Tutorial mirror update notice:', err);
     });
     return json.tutorial;
@@ -517,10 +614,15 @@ export async function deleteTutorialVideo(id: string, tenantId?: string, adminSe
     });
 
     // Delete permanently from Cloud Firestore & sync full list
-    firestoreSyncService.deleteTutorialFromFirestore(id, cleanTenant).catch(() => {});
-    firestoreSyncService.saveAllTutorialsToFirestore(updatedList, lastUpdated, cleanTenant).catch((err) => {
-      console.warn('[Firestore] Tutorial mirror delete notice:', err);
-    });
+    await Promise.race([
+      Promise.all([
+        firestoreSyncService.deleteTutorialFromFirestore(id, cleanTenant).catch(() => {}),
+        firestoreSyncService.saveAllTutorialsToFirestore(updatedList, lastUpdated, cleanTenant).catch((err) => {
+          console.warn('[Firestore] Tutorial mirror delete notice:', err);
+        }),
+      ]),
+      new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+    ]);
     return true;
   }
 

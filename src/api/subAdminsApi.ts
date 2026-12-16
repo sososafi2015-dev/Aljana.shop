@@ -1,5 +1,7 @@
 import { SubAdmin, CurrentAdminSession } from '../types';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
+import { dedupeInFlight } from '../utils/cacheSyncManager';
 
 export interface SubAdminsWithMeta {
   subAdmins: SubAdmin[];
@@ -23,11 +25,13 @@ function resolveTenantId(session?: CurrentAdminSession | null): string {
   );
 }
 
-function getAuthHeaders(session?: CurrentAdminSession | null): Record<string, string> {
+async function getAuthHeaders(session?: CurrentAdminSession | null): Promise<Record<string, string>> {
   const tenantId = resolveTenantId(session);
+  const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-tenant-id': tenantId,
+    ...fbHeaders,
   };
   const token = getEffectiveAuthTokenForTenant(tenantId);
   if (token) {
@@ -45,29 +49,33 @@ export async function apiFetchSubAdminsWithMeta(): Promise<SubAdminsWithMeta | n
   if (!token) {
     return null;
   }
-  try {
-    const res = await fetch(`/api/subadmins?tenantId=${encodeURIComponent(tenantId)}`, {
-      method: 'GET',
-      headers: {
-        'Accept': 'application/json',
-        'x-tenant-id': tenantId,
-        Authorization: `Bearer ${token}`,
-      },
-    });
+  return dedupeInFlight(`subadmins:${tenantId}`, async () => {
+    try {
+      const res = await fetch(`/api/subadmins?tenantId=${encodeURIComponent(tenantId)}&_t=${Date.now()}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          'Accept': 'application/json',
+          'Cache-Control': 'no-cache',
+          'x-tenant-id': tenantId,
+          Authorization: `Bearer ${token}`,
+        },
+      });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && Array.isArray(data.subAdmins)) {
-        return {
-          subAdmins: data.subAdmins,
-          lastUpdated: data.lastUpdated,
-        };
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.subAdmins)) {
+          return {
+            subAdmins: data.subAdmins,
+            lastUpdated: data.lastUpdated,
+          };
+        }
       }
+    } catch (err) {
+      console.warn('[SubAdminsAPI] Fetch subadmins failed, falling back to local storage:', err);
     }
-  } catch (err) {
-    console.warn('[SubAdminsAPI] Fetch subadmins failed, falling back to local storage:', err);
-  }
-  return null;
+    return null;
+  });
 }
 
 /**
@@ -88,7 +96,7 @@ export async function apiSyncSubAdmins(
   try {
     const res = await fetch('/api/subadmins/sync', {
       method: 'POST',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
       body: JSON.stringify({ subAdmins }),
     });
 
@@ -113,7 +121,7 @@ export async function apiCreateSubAdmin(
   try {
     const res = await fetch('/api/subadmins', {
       method: 'POST',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
       body: JSON.stringify({ subAdmin: newAdmin }),
     });
 
@@ -138,7 +146,7 @@ export async function apiUpdateSubAdmin(
   try {
     const res = await fetch(`/api/subadmins/${encodeURIComponent(admin.id)}`, {
       method: 'PUT',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
       body: JSON.stringify({ subAdmin: admin }),
     });
 
@@ -164,7 +172,7 @@ export async function apiToggleSubAdminStatus(
   try {
     const res = await fetch(`/api/subadmins/${encodeURIComponent(adminId)}/status`, {
       method: 'PATCH',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
       body: JSON.stringify({ status: newStatus }),
     });
 
@@ -193,7 +201,7 @@ export async function apiDeleteSubAdmin(
   try {
     const res = await fetch(`/api/subadmins/${encodeURIComponent(adminId)}`, {
       method: 'DELETE',
-      headers: getAuthHeaders(session),
+      headers: await getAuthHeaders(session),
     });
 
     const data = await res.json();

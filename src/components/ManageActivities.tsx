@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { optimizeImageFileToWebPDataUrl } from '../utils/webpImageOptimizer';
 import { 
   HeartHandshake, 
   Plus, 
@@ -183,44 +184,16 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
     }
   }, [activities]);
 
-  const compressGalleryModalImage = (file: File, maxWidth = 1000, maxHeight = 700, quality = 0.82): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      if (!file.type.startsWith('image/')) {
-        return reject(new Error('الملف المختار ليس صورة صالحة'));
-      }
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          let width = img.width;
-          let height = img.height;
-          if (width > height) {
-            if (width > maxWidth) {
-              height = Math.round((height * maxWidth) / width);
-              width = maxWidth;
-            }
-          } else {
-            if (height > maxHeight) {
-              width = Math.round((width * maxHeight) / height);
-              height = maxHeight;
-            }
-          }
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return reject(new Error('تعذر معالجة بيانات الصورة'));
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, 0, 0, width, height);
-          const outputFormat = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-          resolve(canvas.toDataURL(outputFormat, quality));
-        };
-        img.onerror = () => reject(new Error('تعذر قراءة ملف الصورة'));
-        img.src = ev.target?.result as string;
-      };
-      reader.onerror = () => reject(new Error('خطأ أثناء قراءة الملف'));
-      reader.readAsDataURL(file);
+  const compressGalleryModalImage = (file: File, maxWidth = 1600, maxHeight = 1600, quality = 0.82): Promise<string> => {
+    if (!file.type.startsWith('image/')) {
+      return Promise.reject(new Error('الملف المختار ليس صورة صالحة'));
+    }
+    return optimizeImageFileToWebPDataUrl(file, {
+      category: 'activity_gallery',
+      maxWidth,
+      maxHeight,
+      initialQuality: quality,
+      fileName: file.name,
     });
   };
 
@@ -977,27 +950,6 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
                               <span>{act.galleryImages.length} صور</span>
                             </button>
                           )}
-                          {(act.proofAttachment || act.proofDocumentUrl) && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onOpenMediaModal({
-                                  title: `${act.title} - وثيقة إثبات`,
-                                  url: act.proofAttachment?.url || act.proofDocumentUrl!,
-                                  type: act.proofAttachment?.type === 'image' ? 'image' : 'document',
-                                  description: act.proofAttachment?.name ? `${act.title} - ${act.proofAttachment.name}` : act.description,
-                                  activityId: act.id,
-                                  tenantId: activeTenantId,
-                                  isProofDocument: true,
-                                })
-                              }
-                              className="p-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold flex items-center gap-1 shadow-md transition-colors cursor-pointer"
-                              title="وثيقة أو فاتورة الإثبات"
-                            >
-                              <FileText className="w-3 h-3" />
-                              <span>فاتورة / إثبات</span>
-                            </button>
-                          )}
                         </div>
                       </div>
                     );
@@ -1054,35 +1006,6 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
                         </span>
                       </div>
                     </div>
-
-                    {/* Proof Document / Invoice Status */}
-                    {(act.proofAttachment || act.proofDocumentUrl) && (
-                      <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between text-xs gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0 text-emerald-950 font-medium">
-                          <FileText className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                          <span className="truncate">
-                            {act.proofAttachment?.name || 'وثيقة / فاتورة إثبات'}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenMediaModal({
-                              title: `${act.title} - وثيقة إثبات`,
-                              url: act.proofAttachment?.url || act.proofDocumentUrl!,
-                              type: act.proofAttachment?.type === 'image' ? 'image' : 'document',
-                              description: act.proofAttachment?.name ? `${act.title} - ${act.proofAttachment.name}` : act.description,
-                              activityId: act.id,
-                              tenantId: activeTenantId,
-                              isProofDocument: true,
-                            })
-                          }
-                          className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shrink-0 transition-colors cursor-pointer"
-                        >
-                          معاينة الوثيقة
-                        </button>
-                      </div>
-                    )}
 
                     <div className="flex items-center gap-2 text-[11px] text-slate-500">
                       <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -1243,28 +1166,6 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
                                 </button>
                               );
                             })()}
-
-                            {(act.proofAttachment || act.proofDocumentUrl) && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onOpenMediaModal({
-                                    title: `${act.title} - وثيقة إثبات`,
-                                    url: act.proofAttachment?.url || act.proofDocumentUrl!,
-                                    type: act.proofAttachment?.type === 'image' ? 'image' : 'document',
-                                    description: act.proofAttachment?.name ? `${act.title} - ${act.proofAttachment.name}` : act.description,
-                                    activityId: act.id,
-                                    tenantId: activeTenantId,
-                                    isProofDocument: true,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-2 py-0.5 rounded-md border border-emerald-200 transition-colors cursor-pointer"
-                                title="معاينة وثيقة أو فاتورة الإثبات المعتمدة"
-                              >
-                                <FileText className="w-3 h-3 text-emerald-600" />
-                                <span>فاتورة إثبات</span>
-                              </button>
-                            )}
 
                             {act.galleryImages && act.galleryImages.length > 0 && (
                               <button

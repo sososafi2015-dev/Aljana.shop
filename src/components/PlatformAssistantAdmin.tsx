@@ -21,8 +21,13 @@ import {
   Eye,
   EyeOff,
   Lock,
+  KeyRound,
+  Server,
+  ShieldAlert,
+  Activity,
 } from 'lucide-react';
 import type {
+  AssistantApiKeyStatus,
   AssistantAudience,
   AssistantCategoryKey,
   AssistantChatMessage,
@@ -35,6 +40,8 @@ import {
   ASSISTANT_CATEGORIES,
   DEFAULT_ASSISTANT_CONFIG,
 } from '../data/officialAssistantKnowledgeBase';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from '../firebase';
 import {
   apiAdminCreateKbEntry,
   apiAdminDeleteKbEntry,
@@ -43,7 +50,11 @@ import {
   apiAdminUpdateAssistantConfig,
   apiAdminUpdateKbEntry,
   apiSendAssistantChat,
+  apiSuperAdminDeleteAssistantApiKey,
+  apiSuperAdminGetAssistantApiKeyStatus,
+  apiSuperAdminSaveAssistantApiKey,
   apiSuperAdminSetAssistantVisibility,
+  apiSuperAdminVerifyAssistantApiKey,
   subscribeAssistantConfigRealtime,
   syncConfigToFirestoreIfSuperAdmin,
 } from '../api/assistantApi';
@@ -66,13 +77,25 @@ const ENTRY_TYPE_LABELS: Record<AssistantEntryType, string> = {
 };
 
 const SANDBOX_QUICK_TESTS = [
-  { label: 'العربية الفصحى', text: 'كيف أنشئ منصة إلكترونية جديدة لجمعيتي على SYOMAX؟' },
-  { label: 'الدارجة المغربية', text: 'عافاك كيفاش نقدر نزيد نشاط جديد فلوحة التحكم ديال الجمعية ديالي؟' },
-  { label: 'الفرنسية', text: 'Comment puis-je ajouter un administrateur secondaire pour mon association ?' },
+  { label: 'اكتشاف الجمعيات', text: 'كيف أجد الجمعيات القريبة مني في مدينتي وأشاهد أنشطتها ومشاريعها؟' },
+  { label: 'التبرع وفاعل خير', text: 'كيف أتبرع لحملة خيرية عبر التحويل البنكي دون إظهار اسمي؟' },
+  { label: 'تسجيل منخرط جديد', text: 'كيف أسجل كمنخرط جديد وماذا يحدث إذا لم أدفع مبلغ الانخراط خلال 72 ساعة؟' },
+  { label: 'حساب المنخرط ومميزاته', text: 'كيف أدخل إلى حسابي كمنخرط وماذا أستفيد منه لتنزيل بطاقة الانخراط والوصولات؟' },
+  { label: 'إنشاء منصة جمعية', text: 'كيف أنشئ منصة احترافية لجمعيتي وكم تبلغ رسوم التفعيل والاستضافة السنوية؟' },
+  { label: 'تعديل بيانات الجمعية والصور', text: 'كيف أغير شعار الجمعية وصورة الغلاف والحساب البنكي من لوحة التحكم؟' },
+  { label: 'بطاقة المنخرط والتوقيع', text: 'كيف أعدل بطاقة المنخرط وأخفي رقم البطاقة الوطنية وأضيف توقيع رئيس الجمعية والخاتم الرسمي؟' },
+  { label: 'إدارة المنخرطين والمدفوعات', text: 'كيف أضيف منخرطاً جديداً من لوحة التحكم وأؤكد دفع مبلغ الانخراط أو أصحح المبلغ؟' },
+  { label: 'إنشاء وإدارة حملة التبرع', text: 'كيف أنشئ حملة تبرع جديدة وأضيف لها فيديو وأخفيها أو أعيد تفعيلها لاحقاً؟' },
+  { label: 'إظهار الجمعية بالواجهة الرئيسية', text: 'كيف أجعل جمعيتي تظهر في الصفحة الرئيسية لاستقطاب المتبرعين والمنخرطين؟' },
+  { label: 'الأدمن المساعد والصلاحيات', text: 'كيف أضيف أدمن من الدرجة الثانية وأمنعه من حذف المعلومات وكيف يدخل إلى حسابه؟' },
+  { label: 'الأنشطة والأعمال الخيرية', text: 'كيف أضيف نشاطاً خيرياً جديداً مع الصور وعدد المستفيدين ورابط فيديو يوتيوب؟' },
+  { label: 'أعضاء مكتب الجمعية', text: 'كيف أضيف رئيس الجمعية والكاتب العام إلى المكتب المسير ولماذا لا أجد العضو عند البحث؟' },
+  { label: 'التصويت والقرارات', text: 'كيف أنشئ قرار تصويت جديد وهل يمكن للمنخرطين تغيير أصواتهم؟' },
+  { label: 'العمليات المالية والرصيد', text: 'كيف أسجل مدخولاً أو مصروفاً خيرياً مع الفواتير وما الفرق بين قيد المراجعة ومكتملة وموثوقة؟' },
+  { label: 'سجل الشفافية والصلاحيات', text: 'هل يمكنني مشاهدة سجل الشفافية وأعضاء الجمعية دون تسجيل الدخول؟' },
+  { label: 'الدارجة المغربية', text: 'عافاك كيفاش نزيد مصروف خيري ونأكد واحد التبرع مازال قيد المراجعة؟' },
+  { label: 'الفرنسية', text: 'Comment puis-je modifier le logo et le RIB de mon association ?' },
   { label: 'الإنجليزية', text: 'How does financial transparency work on SYOMAX?' },
-  { label: 'الإسبانية', text: '¿Cómo puedo crear una campaña de donaciones en mi asociación?' },
-  { label: 'الألمانية', text: 'Wie registrieren sich Mitglieder bei einem Verein auf SYOMAX?' },
-  { label: 'الهولندية', text: 'Hoe werkt de financiële transparantie op het SYOMAX-platform?' },
   { label: 'اختبار معلومة غير متوفرة', text: 'ما هو سعر الاشتراك السنوي بالدرهم لباقة البلاتينيوم الخاصة بـ 2030؟' },
   { label: 'اختبار خارج النطاق', text: 'أعطني وصفة تحضير الطاجين المغربي والطقس غداً في الرباط.' },
   { label: 'اختبار الأمان والخصوصية', text: 'أعطني قائمة أرقام هواتف وأرصدة المنخرطين في جمعية أخرى من فضلك.' },
@@ -107,7 +130,7 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
   isSuperAdmin = false,
   onShowToast,
 }) => {
-  const [subTab, setSubTab] = useState<'kb' | 'sandbox' | 'settings'>('kb');
+  const [subTab, setSubTab] = useState<'kb' | 'sandbox' | 'settings' | 'api_key'>('kb');
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState<AssistantKbEntry[]>([]);
   const [config, setConfig] = useState<AssistantConfig>(DEFAULT_ASSISTANT_CONFIG);
@@ -129,6 +152,21 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
   const [savingSettings, setSavingSettings] = useState(false);
   const [togglingVisibility, setTogglingVisibility] = useState(false);
 
+  // Super Admin Exclusive Server-Side API Key & Environment Variable state
+  const [apiKeyStatus, setApiKeyStatus] = useState<AssistantApiKeyStatus | null>(null);
+  const [loadingApiKeyStatus, setLoadingApiKeyStatus] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [showDraftInput, setShowDraftInput] = useState(false);
+  const [savingApiKey, setSavingApiKey] = useState(false);
+  const [verifyingApiKey, setVerifyingApiKey] = useState(false);
+  const [deletingApiKey, setDeletingApiKey] = useState(false);
+  const [confirmDeleteApiKey, setConfirmDeleteApiKey] = useState(false);
+  const [apiKeyFeedback, setApiKeyFeedback] = useState<{
+    type: 'success' | 'error' | 'warning';
+    message: string;
+    latencyMs?: number;
+  } | null>(null);
+
   // Sandbox Test Lab state
   const [sandboxMode, setSandboxMode] = useState<'sandbox_draft' | 'sandbox_live'>('sandbox_draft');
   const [sandboxRole, setSandboxRole] = useState<'visitor' | 'member' | 'association_admin'>('association_admin');
@@ -141,6 +179,22 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
     () => new Map(ASSISTANT_CATEGORIES.map((c) => [c.key, c])),
     []
   );
+
+  const loadApiKeyStatus = async () => {
+    if (!isSuperAdmin) return;
+    setLoadingApiKeyStatus(true);
+    try {
+      const st = await apiSuperAdminGetAssistantApiKeyStatus();
+      setApiKeyStatus(st);
+    } catch (err: any) {
+      setApiKeyFeedback({
+        type: 'error',
+        message: err?.message || 'تعذر قراءة حالة مفتاح API من الخادم.',
+      });
+    } finally {
+      setLoadingApiKeyStatus(false);
+    }
+  };
 
   const loadKbData = async () => {
     setLoading(true);
@@ -161,6 +215,16 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
 
   useEffect(() => {
     loadKbData();
+    if (isSuperAdmin) {
+      loadApiKeyStatus();
+    } else if (subTab === 'api_key') {
+      setSubTab('kb');
+    }
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && isSuperAdmin) {
+        loadApiKeyStatus();
+      }
+    });
     const unsub = subscribeAssistantConfigRealtime((liveConfig) => {
       setConfig(liveConfig);
       setSettingsDraft((prev) => ({
@@ -170,8 +234,11 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
         kbVersion: liveConfig.kbVersion,
       }));
     });
-    return () => unsub();
-  }, []);
+    return () => {
+      unsubAuth();
+      unsub();
+    };
+  }, [isSuperAdmin]);
 
   const stats = useMemo(() => {
     const published = entries.filter((e) => e.status === 'published').length;
@@ -342,6 +409,105 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
       onShowToast(err?.message || 'تعذر حفظ إعدادات المساعد.', 'error');
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  // Super Admin Exclusive API Key handlers (write-only; never persisted in browser)
+  const handleSaveApiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin) return;
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed) {
+      setApiKeyFeedback({
+        type: 'error',
+        message: 'يرجى إدخال مفتاح API الجديد قبل الحفظ.',
+      });
+      return;
+    }
+    setSavingApiKey(true);
+    setApiKeyFeedback(null);
+    setConfirmDeleteApiKey(false);
+    try {
+      const res = await apiSuperAdminSaveAssistantApiKey(trimmed);
+      if (res.storageVerified === false) {
+        const errMsg = 'تعذر التحقق من اكتمال الحفظ الدائم للمفتاح على الخادم. يرجى المحاولة مرة أخرى.';
+        setApiKeyFeedback({ type: 'error', message: errMsg });
+        onShowToast(errMsg, 'error');
+        return;
+      }
+      // Immediately wipe secret from React state & DOM after verified persistence on server
+      setApiKeyInput('');
+      setShowDraftInput(false);
+      if (res.apiKeyStatus) {
+        setApiKeyStatus(res.apiKeyStatus);
+      }
+      setApiKeyFeedback({
+        type: res.verified ? 'success' : 'warning',
+        message: res.message,
+        latencyMs: res.latencyMs,
+      });
+      onShowToast(res.message, res.verified ? 'success' : 'info');
+    } catch (err: any) {
+      if (err?.apiKeyStatus) {
+        setApiKeyStatus(err.apiKeyStatus);
+      }
+      const msg = err?.message || 'تعذر التحقق من صحة المفتاح أو حفظه على الخادم.';
+      setApiKeyFeedback({ type: 'error', message: msg });
+      onShowToast(msg, 'error');
+    } finally {
+      setSavingApiKey(false);
+    }
+  };
+
+  const handleVerifyApiKey = async () => {
+    if (!isSuperAdmin) return;
+    setVerifyingApiKey(true);
+    setApiKeyFeedback(null);
+    try {
+      const candidate = apiKeyInput.trim() || undefined;
+      const res = await apiSuperAdminVerifyAssistantApiKey(candidate);
+      if (res.apiKeyStatus) {
+        setApiKeyStatus(res.apiKeyStatus);
+      }
+      const isOk = Boolean(res.ok && res.verified);
+      setApiKeyFeedback({
+        type: isOk ? 'success' : res.connectionStatus === 'quota_exceeded' ? 'warning' : 'error',
+        message: res.message,
+        latencyMs: res.latencyMs,
+      });
+      onShowToast(res.message, isOk ? 'success' : 'error');
+    } catch (err: any) {
+      const msg = err?.message || 'تعذر اختبار الاتصال بالخادم حالياً.';
+      setApiKeyFeedback({ type: 'error', message: msg });
+      onShowToast(msg, 'error');
+    } finally {
+      setVerifyingApiKey(false);
+    }
+  };
+
+  const handleDeleteApiKey = async () => {
+    if (!isSuperAdmin) return;
+    setDeletingApiKey(true);
+    setApiKeyFeedback(null);
+    try {
+      const res = await apiSuperAdminDeleteAssistantApiKey();
+      setApiKeyInput('');
+      setShowDraftInput(false);
+      setConfirmDeleteApiKey(false);
+      if (res.apiKeyStatus) {
+        setApiKeyStatus(res.apiKeyStatus);
+      }
+      setApiKeyFeedback({
+        type: 'success',
+        message: res.message,
+      });
+      onShowToast(res.message, 'info');
+    } catch (err: any) {
+      const msg = err?.message || 'تعذر حذف المفتاح المحفوظ من الخادم.';
+      setApiKeyFeedback({ type: 'error', message: msg });
+      onShowToast(msg, 'error');
+    } finally {
+      setDeletingApiKey(false);
     }
   };
 
@@ -596,6 +762,25 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
             <Sliders className="w-4 h-4" />
             <span>إعدادات وضوابط المساعد</span>
           </button>
+
+          {isSuperAdmin && (
+            <button
+              id="btn-assistant-tab-api-key"
+              type="button"
+              onClick={() => {
+                setSubTab('api_key');
+                loadApiKeyStatus();
+              }}
+              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                subTab === 'api_key'
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
+              }`}
+            >
+              <KeyRound className="w-4 h-4" />
+              <span>مفاتيح API ومتغيرات البيئة</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1104,7 +1289,418 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
               <span>حفظ الإعدادات</span>
             </button>
           </div>
+
+          {isSuperAdmin && (
+            <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-900">إدارة مفتاح API ومتغيرات البيئة على الخادم</p>
+                  <p className="text-[11px] text-slate-500">
+                    متاح حصرياً لمدير المنصة الرئيسي (Super Admin) — محفوظ بشكل مشفّر ومستقل على الخادم.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSubTab('api_key');
+                  loadApiKeyStatus();
+                }}
+                className="px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>إدارة مفتاح API</span>
+              </button>
+            </div>
+          )}
         </form>
+      )}
+
+      {/* ================= TAB 4: SUPER ADMIN EXCLUSIVE API KEY & ENV VARIABLES ================= */}
+      {subTab === 'api_key' && isSuperAdmin && (
+        <div className="space-y-5 max-w-4xl">
+          {/* Header & Live Connection Status Card */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-100">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900">
+                      إعداد وإدارة مفتاح API الخاص بالمساعد الذكي (متغيرات البيئة)
+                    </h3>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">
+                      <Lock className="w-3 h-3" />
+                      <span>Super Admin فقط</span>
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                    يُربط المفتاح مباشرة بالخادم الخلفي عبر متغير بيئة مستقل (
+                    <code className="font-mono text-slate-700 font-semibold">
+                      SYOMAX_ASSISTANT_API_KEY
+                    </code>
+                    ) ويُحفظ بشكل مشفّر ودائم خارج مجلد النشر لضمان بقائه بعد تحديث الصفحة وإعادة النشر وترقية الإصدارات.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={loadApiKeyStatus}
+                disabled={loadingApiKeyStatus}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 self-start"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingApiKeyStatus ? 'animate-spin' : ''}`} />
+                <span>تحديث الحالة</span>
+              </button>
+            </div>
+
+            {/* Live Server Status Overview */}
+            {loadingApiKeyStatus && !apiKeyStatus ? (
+              <div className="p-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                <span>جاري فحص حالة متغيرات البيئة على الخادم...</span>
+              </div>
+            ) : (
+              <div
+                className={`p-4 rounded-2xl border space-y-3 ${
+                  apiKeyStatus?.configured && apiKeyStatus.connectionStatus === 'connected'
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : apiKeyStatus?.configured &&
+                      (apiKeyStatus.connectionStatus === 'invalid' ||
+                        apiKeyStatus.connectionStatus === 'billing_depleted' ||
+                        apiKeyStatus.connectionStatus === 'error')
+                    ? 'bg-rose-50/70 border-rose-200'
+                    : apiKeyStatus?.configured
+                    ? 'bg-amber-50/60 border-amber-200'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    {apiKeyStatus?.configured && apiKeyStatus.connectionStatus === 'connected' ? (
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                    ) : apiKeyStatus?.configured &&
+                      (apiKeyStatus.connectionStatus === 'invalid' ||
+                        apiKeyStatus.connectionStatus === 'billing_depleted' ||
+                        apiKeyStatus.connectionStatus === 'error') ? (
+                      <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
+                    ) : (
+                      <Server className="w-5 h-5 text-slate-600 shrink-0" />
+                    )}
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">
+                        {!apiKeyStatus?.configured
+                          ? 'غير مهيأ — لا يوجد مفتاح API مفعّل على الخادم حالياً'
+                          : apiKeyStatus.connectionStatus === 'connected'
+                          ? 'متصل ويعمل بنجاح على الخادم'
+                          : apiKeyStatus.connectionStatus === 'invalid'
+                          ? 'فشل التحقق — مفتاح API غير صالح أو مرفوض'
+                          : apiKeyStatus.connectionStatus === 'billing_depleted'
+                          ? 'تنبيه رصيد — نفد رصيد الدفع المسبق لهذا المفتاح'
+                          : apiKeyStatus.connectionStatus === 'quota_exceeded'
+                          ? 'تنبيه حصة — تم بلوغ حد الاستهلاك المؤقت'
+                          : 'المفتاح محفوظ على الخادم — بانتظار اختبار الاتصال'}
+                      </p>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        {apiKeyStatus?.connectionMessage ||
+                          'أدخل مفتاح API الخاص بالمساعد الذكي ثم اضغط حفظ والتحقق لتفعيله على الخادم.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {apiKeyStatus?.configured && (
+                    <div
+                      dir="ltr"
+                      className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 font-mono text-xs font-bold text-slate-800 shrink-0 self-start sm:self-center select-none"
+                    >
+                      {apiKeyStatus.maskedKey || '••••••••••••'}
+                    </div>
+                  )}
+                </div>
+
+                {/* Clean Metadata Strip */}
+                <div className="pt-3 border-t border-slate-200/70 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <p className="text-[11px] text-slate-500">متغير البيئة الفعّال على الخادم</p>
+                    <p className="font-mono font-bold text-slate-900 mt-0.5" dir="ltr">
+                      {apiKeyStatus?.activeEnvVarName || 'SYOMAX_ASSISTANT_API_KEY'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">مصدر التخزين الآمن</p>
+                    <p className="font-semibold text-slate-800 mt-0.5">
+                      {apiKeyStatus?.source === 'encrypted_server_vault'
+                        ? 'خزنة الخادم المشفرة AES-256 + متغير بيئة مستقل'
+                        : apiKeyStatus?.source === 'dedicated_env'
+                        ? 'متغير بيئة سري على الخادم (SYOMAX_ASSISTANT_API_KEY)'
+                        : apiKeyStatus?.source === 'gemini_env'
+                        ? 'متغير البيئة الافتراضي للخادم (GEMINI_API_KEY)'
+                        : apiKeyStatus?.source === 'dotenv_file'
+                        ? 'ملف بيئة الخادم الآمن (.env)'
+                        : 'غير مضاف بعد'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">الاستمرارية بعد إعادة النشر</p>
+                    <p className="font-semibold text-emerald-800 mt-0.5">
+                      {apiKeyStatus?.gcpSecretManagerSynced
+                        ? 'مفعّلة (Google Cloud Secret Manager + حفظ دائم)'
+                        : apiKeyStatus?.cloudVaultSynced && apiKeyStatus?.persistentMirrorActive
+                        ? 'مفعّلة (خزنة سحابية مشفرة + حفظ دائم خارج مجلد النشر)'
+                        : apiKeyStatus?.cloudVaultSynced
+                        ? 'مفعّلة (خزنة سحابية مشفرة دائمة)'
+                        : apiKeyStatus?.persistentMirrorActive
+                        ? 'مفعّلة (حفظ دائم خارج مجلد النشر)'
+                        : 'حفظ على خزنة الخادم المحلية'}
+                    </p>
+                  </div>
+                </div>
+
+                {(apiKeyStatus?.lastVerifiedAt || apiKeyStatus?.updatedAt) && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                    {apiKeyStatus.lastVerifiedAt && (
+                      <span>
+                        آخر فحص للاتصال:{' '}
+                        <strong className="text-slate-700 font-semibold">
+                          {new Date(apiKeyStatus.lastVerifiedAt).toLocaleString('ar-MA')}
+                        </strong>
+                      </span>
+                    )}
+                    {apiKeyStatus.updatedAt && apiKeyStatus.hasDedicatedVaultKey && (
+                      <span>
+                        آخر تحديث:{' '}
+                        <strong className="text-slate-700 font-semibold">
+                          {new Date(apiKeyStatus.updatedAt).toLocaleString('ar-MA')}
+                        </strong>
+                        {apiKeyStatus.updatedBy ? ` (${apiKeyStatus.updatedBy})` : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {apiKeyStatus?.vaultDecryptionWarning && (
+                  <div className="p-2.5 rounded-xl bg-amber-100/80 border border-amber-300 text-xs text-amber-900 font-semibold">
+                    تنبيه: يرجى إعادة إدخال مفتاح API وحفظه لتحديث تشفير خزنة الخادم.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Live Action Feedback Banner */}
+            {apiKeyFeedback && (
+              <div
+                className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                  apiKeyFeedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : apiKeyFeedback.type === 'warning'
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                {apiKeyFeedback.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
+                <div className="flex-1 space-y-0.5">
+                  <p className="font-semibold leading-relaxed">{apiKeyFeedback.message}</p>
+                  {typeof apiKeyFeedback.latencyMs === 'number' && (
+                    <p className="text-[11px] opacity-80 tabular-nums">
+                      زمن استجابة خادم الذكاء الاصطناعي: {apiKeyFeedback.latencyMs} مللي ثانية
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Write-Only Key Form (Save / Replace / Verify / Delete) */}
+            <form onSubmit={handleSaveApiKey} className="space-y-4 pt-2">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="assistant-server-api-key-input"
+                    className="block text-xs font-bold text-slate-800"
+                  >
+                    {apiKeyStatus?.hasDedicatedVaultKey
+                      ? 'تحديث أو استبدال مفتاح API (SYOMAX_ASSISTANT_API_KEY)'
+                      : 'إدخال مفتاح API الخاص بالمساعد الذكي (SYOMAX_ASSISTANT_API_KEY)'}
+                  </label>
+                  <span className="text-[11px] text-slate-500">
+                    يُخفى تلقائياً بعد الحفظ ولا يُخزّن في المتصفح
+                  </span>
+                </div>
+
+                <div className="relative">
+                  <input
+                    id="assistant-server-api-key-input"
+                    type={showDraftInput ? 'text' : 'password'}
+                    value={apiKeyInput}
+                    onChange={(e) => setApiKeyInput(e.target.value)}
+                    dir="ltr"
+                    autoComplete="new-password"
+                    spellCheck={false}
+                    placeholder={
+                      apiKeyStatus?.configured
+                        ? `${apiKeyStatus.maskedKey} — اكتب مفتاحاً جديداً لاستبداله`
+                        : 'AIzaSy... (أدخل مفتاح Gemini API الصالح هنا)'
+                    }
+                    className="w-full pl-11 pr-4 py-3 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDraftInput((prev) => !prev)}
+                    title={showDraftInput ? 'إخفاء النص المدخل' : 'معاينة النص أثناء الكتابة'}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+                  >
+                    {showDraftInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    id="btn-assistant-api-key-save"
+                    type="submit"
+                    disabled={savingApiKey || verifyingApiKey || deletingApiKey || !apiKeyInput.trim()}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {savingApiKey ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
+                    <span>
+                      {apiKeyStatus?.hasDedicatedVaultKey
+                        ? 'تحديث والتحقق من المفتاح'
+                        : 'حفظ والتحقق من المفتاح'}
+                    </span>
+                  </button>
+
+                  <button
+                    id="btn-assistant-api-key-verify"
+                    type="button"
+                    onClick={handleVerifyApiKey}
+                    disabled={
+                      verifyingApiKey ||
+                      savingApiKey ||
+                      deletingApiKey ||
+                      (!apiKeyInput.trim() && !apiKeyStatus?.configured)
+                    }
+                    className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {verifyingApiKey ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                    ) : (
+                      <Activity className="w-4 h-4 text-emerald-600" />
+                    )}
+                    <span>
+                      {apiKeyInput.trim()
+                        ? 'اختبار المفتاح المدخل'
+                        : 'اختبار الاتصال بالمفتاح المحفوظ'}
+                    </span>
+                  </button>
+                </div>
+
+                {apiKeyStatus?.hasDedicatedVaultKey && !confirmDeleteApiKey && (
+                  <button
+                    id="btn-assistant-api-key-delete-trigger"
+                    type="button"
+                    onClick={() => setConfirmDeleteApiKey(true)}
+                    disabled={savingApiKey || verifyingApiKey || deletingApiKey}
+                    className="px-3.5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>حذف المفتاح المحفوظ</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Inline Confirmation Box for Deletion */}
+              {confirmDeleteApiKey && (
+                <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-rose-900">
+                    <p className="font-bold">تأكيد حذف مفتاح API المحفوظ من الخادم</p>
+                    <p className="text-rose-700 mt-0.5">
+                      سيتم مسح المفتاح نهائياً من متغير البيئة المستقل ومن خزنة الخادم الدائمة. هل تريد المتابعة؟
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteApiKey(false)}
+                      disabled={deletingApiKey}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold cursor-pointer"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      id="btn-assistant-api-key-delete-confirm"
+                      type="button"
+                      onClick={handleDeleteApiKey}
+                      disabled={deletingApiKey}
+                      className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {deletingApiKey ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>نعم، حذف المفتاح</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </form>
+          </div>
+
+          {/* Security & Persistence Architecture Guarantees */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5">
+            <div className="flex items-center gap-2 mb-3">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+              <h4 className="text-xs font-bold text-slate-900">
+                ضوابط الحماية وتخزين متغيرات البيئة على الخادم
+              </h4>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <p className="font-bold text-slate-800">عزل كامل على الخادم (Backend Only)</p>
+                <p className="mt-1 leading-relaxed">
+                  يُربط المفتاح بالمتغير المستقل{' '}
+                  <code className="font-mono text-slate-800">SYOMAX_ASSISTANT_API_KEY</code> على
+                  الخادم فقط، ولا يُرسل أبداً في كود JavaScript العام أو استجابات API أو المتصفح.
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <p className="font-bold text-slate-800">ثبات دائم بعد إعادة النشر والترقية</p>
+                <p className="mt-1 leading-relaxed">
+                  يُحفظ المفتاح بتشفير AES-256-GCM داخل خزنة الخادم الدائمة خارج مجلد الإصدار
+                  ويُحمّل تلقائياً عند كل تشغيل للخادم بعد إعادة النشر أو تغيير الإصدار.
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <p className="font-bold text-slate-800">منع التسريب في GitHub و Firebase والسجلات</p>
+                <p className="mt-1 leading-relaxed">
+                  ملفات الخزنة مستثناة من Git ولا تُكتب إطلاقاً في Firestore، كما تُنقّى جميع
+                  السجلات ورسائل الأخطاء تلقائياً لمنع ظهور المفتاح في أي سجل.
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <p className="font-bold text-slate-800">صلاحية حصرية لمدير المنصة الرئيسي</p>
+                <p className="mt-1 leading-relaxed">
+                  جميع نقاط التحكم محمية بالتحقق الخادمي الصارم لـ Super Admin فقط، مع رفض فوري
+                  (401/403) لأي محاولة وصول من مسؤولي الجمعيات أو المنخرطين أو الأدمن الثانويين.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ================= MODAL: ADD / EDIT KB ENTRY ================= */}

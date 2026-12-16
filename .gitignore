@@ -8,6 +8,8 @@ build/
 .env.*
 !.env.example
 data/.session_secret
+data/.vault_key
+data/syomax_assistant_secrets.json
 data/paypal_config.json
 data/paypal_orders_ledger.json
 data/platform_payments.json

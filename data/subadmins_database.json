@@ -1,0 +1,376 @@
+{
+  "subAdmins": [
+    {
+      "id": "subadmin-1793778631464",
+      "fullName": "morad salmi",
+      "username": "morad88",
+      "phone": "0689563256",
+      "passwordHash": "4b8e789bea8b526f5f06c211d849fa50af022eb92ac7dbf5f776b1517e9b7271",
+      "passwordSalt": "7d932c651226166815a22477a5ab71a9",
+      "status": "active",
+      "createdAt": "2026-11-04T07:50:31.464Z",
+      "updatedAt": "2026-11-04T08:50:50.826Z",
+      "permissions": {
+        "official_registers": {
+          "sectionKey": "official_registers",
+          "canView": false,
+          "canEdit": false,
+          "canDelete": false,
+          "canAdd": false
+        },
+        "donationsBenefit": {
+          "sectionKey": "donationsBenefit",
+          "canAdd": false,
+          "canDelete": false,
+          "canView": false,
+          "canEdit": false
+        },
+        "campaigns": {
+          "canEdit": false,
+          "canView": false,
+          "sectionKey": "campaigns",
+          "canDelete": false,
+          "canAdd": false
+        },
+        "settings": {
+          "sectionKey": "settings",
+          "canDelete": false,
+          "canAdd": false,
+          "canView": false,
+          "canEdit": false
+        },
+        "members": {
+          "canDelete": false,
+          "canView": true,
+          "canEdit": true,
+          "sectionKey": "members",
+          "canAdd": true
+        },
+        "platformSetupService": {
+          "canAdd": false,
+          "sectionKey": "platformSetupService",
+          "canView": false,
+          "canEdit": false,
+          "canDelete": false
+        },
+        "boardMembers": {
+          "canAdd": false,
+          "canView": false,
+          "canEdit": false,
+          "canDelete": false,
+          "sectionKey": "boardMembers"
+        },
+        "memberCard": {
+          "canEdit": false,
+          "canView": false,
+          "sectionKey": "memberCard",
+          "canDelete": false,
+          "canAdd": false
+        },
+        "subAdmins": {
+          "sectionKey": "subAdmins",
+          "canDelete": false,
+          "canView": false,
+          "canEdit": false,
+          "canAdd": false
+        },
+        "accessControl": {
+          "canView": false,
+          "canEdit": false,
+          "canAdd": false,
+          "canDelete": false,
+          "sectionKey": "accessControl"
+        },
+        "polls": {
+          "canDelete": false,
+          "canEdit": false,
+          "canView": false,
+          "sectionKey": "polls",
+          "canAdd": false
+        },
+        "audit": {
+          "canAdd": false,
+          "sectionKey": "audit",
+          "canEdit": false,
+          "canView": false,
+          "canDelete": false
+        },
+        "overview": {
+          "canAdd": false,
+          "canDelete": false,
+          "sectionKey": "overview",
+          "canEdit": false,
+          "canView": false
+        },
+        "branding": {
+          "canAdd": false,
+          "sectionKey": "branding",
+          "canEdit": false,
+          "canView": false,
+          "canDelete": false
+        },
+        "contributions": {
+          "canAdd": false,
+          "canView": false,
+          "canEdit": false,
+          "sectionKey": "contributions",
+          "canDelete": false
+        },
+        "nonMemberVisibility": {
+          "canView": false,
+          "canEdit": false,
+          "sectionKey": "nonMemberVisibility",
+          "canDelete": false,
+          "canAdd": false
+        },
+        "activities": {
+          "canEdit": true,
+          "canView": true,
+          "canAdd": true,
+          "sectionKey": "activities",
+          "canDelete": true
+        },
+        "subscriptionRenewal": {
+          "canDelete": false,
+          "canView": false,
+          "canEdit": false,
+          "sectionKey": "subscriptionRenewal",
+          "canAdd": false
+        },
+        "platformTutorials": {
+          "sectionKey": "platformTutorials",
+          "canDelete": false,
+          "canEdit": false,
+          "canView": false,
+          "canAdd": false
+        },
+        "uiElements": {
+          "sectionKey": "uiElements",
+          "canEdit": false,
+          "canView": false,
+          "canDelete": false,
+          "canAdd": false
+        },
+        "operations": {
+          "sectionKey": "operations",
+          "canDelete": false,
+          "canView": false,
+          "canEdit": false,
+          "canAdd": false
+        },
+        "backup": {
+          "sectionKey": "backup",
+          "canAdd": false,
+          "canView": false,
+          "canEdit": false,
+          "canDelete": false
+        },
+        "fields": {
+          "canDelete": false,
+          "sectionKey": "fields",
+          "canAdd": false,
+          "canEdit": false,
+          "canView": false
+        },
+        "createAd": {
+          "canDelete": false,
+          "canAdd": false,
+          "canEdit": false,
+          "canView": false,
+          "sectionKey": "createAd"
+        }
+      },
+      "tenantId": "tenant_nour",
+      "associationId": "tenant_nour",
+      "lastLoginAt": "2026-11-12T10:36:38.350Z",
+      "_updatedAt": "2026-12-02T18:39:08.412Z"
+    },
+    {
+      "id": "subadmin-1",
+      "fullName": "أحمد الناصري (منسق الأنشطة والمشاريع)",
+      "username": "ahmed24",
+      "phone": "0611223344",
+      "passwordHash": "",
+      "passwordSalt": "",
+      "status": "active",
+      "createdAt": "2024-02-01T10:00:00.000Z",
+      "permissions": {
+        "subAdmins": {
+          "canAdd": false,
+          "canDelete": false,
+          "canView": false,
+          "canEdit": false,
+          "sectionKey": "subAdmins"
+        },
+        "backup": {
+          "canView": false,
+          "canEdit": false,
+          "canDelete": false,
+          "sectionKey": "backup",
+          "canAdd": false
+        },
+        "accessControl": {
+          "sectionKey": "accessControl",
+          "canDelete": false,
+          "canAdd": false,
+          "canEdit": false,
+          "canView": false
+        },
+        "platformTutorials": {
+          "canAdd": false,
+          "canDelete": false,
+          "sectionKey": "platformTutorials",
+          "canView": false,
+          "canEdit": false
+        },
+        "official_registers": {
+          "canEdit": false,
+          "canView": false,
+          "canDelete": false,
+          "sectionKey": "official_registers",
+          "canAdd": false
+        },
+        "fields": {
+          "canEdit": false,
+          "canView": false,
+          "canAdd": false,
+          "sectionKey": "fields",
+          "canDelete": false
+        },
+        "donationsBenefit": {
+          "canEdit": false,
+          "canView": false,
+          "canDelete": false,
+          "sectionKey": "donationsBenefit",
+          "canAdd": false
+        },
+        "platformSetupService": {
+          "canEdit": false,
+          "canView": false,
+          "sectionKey": "platformSetupService",
+          "canDelete": false,
+          "canAdd": false
+        },
+        "branding": {
+          "canAdd": false,
+          "canDelete": false,
+          "canEdit": false,
+          "canView": false,
+          "sectionKey": "branding"
+        },
+        "campaigns": {
+          "sectionKey": "campaigns",
+          "canEdit": true,
+          "canView": true,
+          "canAdd": true,
+          "canDelete": false
+        },
+        "createAd": {
+          "canDelete": false,
+          "canEdit": false,
+          "canView": false,
+          "sectionKey": "createAd",
+          "canAdd": false
+        },
+        "audit": {
+          "canAdd": false,
+          "canDelete": false,
+          "sectionKey": "audit",
+          "canView": false,
+          "canEdit": false
+        },
+        "memberCard": {
+          "canDelete": false,
+          "canEdit": false,
+          "canView": false,
+          "sectionKey": "memberCard",
+          "canAdd": false
+        },
+        "polls": {
+          "sectionKey": "polls",
+          "canDelete": false,
+          "canEdit": true,
+          "canView": true,
+          "canAdd": true
+        },
+        "members": {
+          "canView": true,
+          "canEdit": false,
+          "canAdd": false,
+          "canDelete": false,
+          "sectionKey": "members"
+        },
+        "subscriptionRenewal": {
+          "canAdd": false,
+          "canView": false,
+          "canEdit": false,
+          "canDelete": false,
+          "sectionKey": "subscriptionRenewal"
+        },
+        "uiElements": {
+          "canDelete": false,
+          "canEdit": false,
+          "canAdd": false,
+          "canView": false,
+          "sectionKey": "uiElements"
+        },
+        "settings": {
+          "sectionKey": "settings",
+          "canDelete": false,
+          "canAdd": false,
+          "canView": false,
+          "canEdit": false
+        },
+        "nonMemberVisibility": {
+          "sectionKey": "nonMemberVisibility",
+          "canDelete": false,
+          "canEdit": false,
+          "canView": false,
+          "canAdd": false
+        },
+        "operations": {
+          "canAdd": false,
+          "canView": false,
+          "canEdit": false,
+          "canDelete": false,
+          "sectionKey": "operations"
+        },
+        "overview": {
+          "sectionKey": "overview",
+          "canDelete": false,
+          "canView": true,
+          "canEdit": false,
+          "canAdd": false
+        },
+        "activities": {
+          "sectionKey": "activities",
+          "canEdit": true,
+          "canView": true,
+          "canDelete": true,
+          "canAdd": true
+        },
+        "contributions": {
+          "sectionKey": "contributions",
+          "canView": false,
+          "canEdit": false,
+          "canDelete": false,
+          "canAdd": false
+        },
+        "boardMembers": {
+          "sectionKey": "boardMembers",
+          "canView": false,
+          "canEdit": false,
+          "canDelete": false,
+          "canAdd": false
+        }
+      },
+      "notes": "مكلف بمتابعة أنشطة الجمعية ومشاريعها واستطلاعات الرأي",
+      "tenantId": "tenant_nour",
+      "associationId": "tenant_nour",
+      "_updatedAt": "2026-12-02T18:39:08.412Z",
+      "updatedAt": "2024-02-01T10:00:00.000Z"
+    }
+  ],
+  "deletedSubAdminIds": [],
+  "lastUpdated": "2026-12-14T14:08:17.396Z"
+}

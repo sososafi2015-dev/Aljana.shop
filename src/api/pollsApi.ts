@@ -9,12 +9,16 @@ import {
   VOTING_RESTRICTED_MESSAGE,
 } from '../storage';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
+import { dedupeInFlight } from '../utils/cacheSyncManager';
 import type { Poll, PollVote, PollStatus, CurrentAdminSession, VoteChoice } from '../types';
 
-function getAdminHeader(session: CurrentAdminSession | null | undefined, tenantId?: string): Record<string, string> {
+async function getAdminHeader(session: CurrentAdminSession | null | undefined, tenantId?: string): Promise<Record<string, string>> {
   const activeTenant = tenantId || session?.tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+  const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
   const headers: Record<string, string> = {
     'x-tenant-id': activeTenant,
+    ...fbHeaders,
   };
   const token = getEffectiveAuthTokenForTenant(activeTenant);
   if (token) {
@@ -31,51 +35,31 @@ export async function apiFetchPolls(
 ): Promise<{ success: boolean; polls: Poll[]; error?: string }> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage();
   const cleanTenant = !activeTenant || activeTenant === 'portal' ? 'tenant_nour' : activeTenant;
-  try {
-    const res = await fetch(`/api/polls?tenantId=${encodeURIComponent(cleanTenant)}`, {
-      headers: {
-        'x-tenant-id': cleanTenant,
-      },
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP error ${res.status}`);
-    }
-    const data = await res.json();
-    if (data.success && Array.isArray(data.polls)) {
-      if (data.polls.length > 0) {
-        savePolls(data.polls, cleanTenant);
+  return dedupeInFlight(`polls:${cleanTenant}`, async () => {
+    try {
+      const res = await fetch(`/api/polls?tenantId=${encodeURIComponent(cleanTenant)}&_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: {
+          'x-tenant-id': cleanTenant,
+          'Cache-Control': 'no-cache',
+        },
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP error ${res.status}`);
+      }
+      const data = await res.json();
+      if (data.success && Array.isArray(data.polls)) {
+        // Server + Firestore response is authoritative (never push stale localStorage cache back on empty list)
+        savePolls(data.polls, cleanTenant, data.polls.length === 0);
         return { success: true, polls: data.polls };
       }
-      const isExplicitEmpty =
-        typeof window !== 'undefined' &&
-        localStorage.getItem(`chayef_tenant_${cleanTenant}_polls_explicit_empty`) === 'true';
-      if (isExplicitEmpty) {
-        savePolls([], cleanTenant, true);
-        return { success: true, polls: [] };
-      }
       const local = getStoredPolls(cleanTenant);
-      if (local.length > 0) {
-        const token = getEffectiveAuthTokenForTenant(cleanTenant);
-        if (token) {
-          fetch(`/api/polls/sync?tenantId=${encodeURIComponent(cleanTenant)}`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-tenant-id': cleanTenant,
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ tenantId: cleanTenant, polls: local }),
-          }).catch(() => {});
-        }
-        return { success: true, polls: local };
-      }
+      return { success: true, polls: local };
+    } catch {
+      const local = getStoredPolls(cleanTenant);
+      return { success: true, polls: local };
     }
-    const local = getStoredPolls(cleanTenant);
-    return { success: true, polls: local };
-  } catch (err) {
-    const local = getStoredPolls(cleanTenant);
-    return { success: true, polls: local };
-  }
+  });
 }
 
 /**
@@ -88,11 +72,12 @@ export async function apiCreatePoll(
 ): Promise<{ success: boolean; poll?: Poll; polls?: Poll[]; error?: string }> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage();
   try {
+    const adminHeaders = await getAdminHeader(session, activeTenant);
     const res = await fetch(`/api/polls?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session, activeTenant),
+        ...adminHeaders,
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify(pollData),
@@ -121,11 +106,12 @@ export async function apiUpdatePoll(
 ): Promise<{ success: boolean; poll?: Poll; polls?: Poll[]; error?: string }> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage();
   try {
+    const adminHeaders = await getAdminHeader(session, activeTenant);
     const res = await fetch(`/api/polls/${encodeURIComponent(pollId)}?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session, activeTenant),
+        ...adminHeaders,
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify(pollData),
@@ -154,11 +140,12 @@ export async function apiTogglePollStatus(
 ): Promise<{ success: boolean; poll?: Poll; polls?: Poll[]; error?: string }> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage();
   try {
+    const adminHeaders = await getAdminHeader(session, activeTenant);
     const res = await fetch(`/api/polls/${encodeURIComponent(pollId)}/status?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        ...getAdminHeader(session, activeTenant),
+        ...adminHeaders,
         'x-tenant-id': activeTenant,
       },
       body: JSON.stringify({ status }),
@@ -186,10 +173,11 @@ export async function apiTogglePollVisibility(
 ): Promise<{ success: boolean; poll?: Poll; polls?: Poll[]; error?: string }> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage();
   try {
+    const adminHeaders = await getAdminHeader(session, activeTenant);
     const res = await fetch(`/api/polls/${encodeURIComponent(pollId)}/visibility?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'PATCH',
       headers: {
-        ...getAdminHeader(session, activeTenant),
+        ...adminHeaders,
         'x-tenant-id': activeTenant,
       },
     });
@@ -218,10 +206,11 @@ export async function apiDeletePoll(
 ): Promise<{ success: boolean; message?: string; polls?: Poll[]; error?: string }> {
   const activeTenant = tenantId || getActiveTenantIdFromStorage();
   try {
+    const adminHeaders = await getAdminHeader(session, activeTenant);
     const res = await fetch(`/api/polls/${encodeURIComponent(pollId)}?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'DELETE',
       headers: {
-        ...getAdminHeader(session, activeTenant),
+        ...adminHeaders,
         'x-tenant-id': activeTenant,
       },
     });
@@ -301,12 +290,14 @@ export async function apiVotePoll(
   const authToken = getEffectiveAuthTokenForTenant(cleanTenant);
 
   try {
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const res = await fetch(`/api/polls/${encodeURIComponent(pollId)}/vote?tenantId=${encodeURIComponent(cleanTenant)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-tenant-id': cleanTenant,
         'x-voter-session': encodeURIComponent(JSON.stringify(voterSessionPayload)),
+        ...fbHeaders,
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       },
       body: JSON.stringify({

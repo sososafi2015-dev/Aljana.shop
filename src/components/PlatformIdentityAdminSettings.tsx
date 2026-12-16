@@ -35,6 +35,12 @@ import {
   ensurePlatformAssetsInFirebaseStorage,
 } from '../api/platformIdentityApi';
 import { uploadImageToServer } from '../api/imageApi';
+import {
+  optimizeImageToWebP,
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+  MAX_RAW_IMAGE_INPUT_BYTES,
+  isOversizedImageError,
+} from '../utils/webpImageOptimizer';
 import { auth, BOOTSTRAP_ADMIN_EMAIL, signInWithGoogleForSuperAdmin } from '../firebase';
 
 interface Props {
@@ -215,33 +221,41 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
       return;
     }
 
-    if (file.size > 20 * 1024 * 1024) {
-      setLogoErrorMsg('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميجابايت');
+    if (file.size > MAX_RAW_IMAGE_INPUT_BYTES) {
+      setLogoErrorMsg(OVERSIZED_IMAGE_ERROR_MESSAGE);
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
-    setSelectedFile(file);
     setLogoPreviewError(false);
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const result = event.target?.result as string;
-      if (result) {
-        setPreviewLogo(result);
-        setIsLogoModified(true);
-        setLogoErrorMsg(null);
-        setLogoSuccessMsg(null);
-      }
-    };
-    reader.onerror = () => {
-      setLogoErrorMsg('فشل قراءة ملف الصورة من الجهاز');
-    };
-    reader.readAsDataURL(file);
+    setLogoErrorMsg(null);
+    setLogoSuccessMsg(null);
 
-    // Reset input value so re-selecting the same filename still triggers onChange
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
+    (async () => {
+      try {
+        const optimized = await optimizeImageToWebP(file, {
+          category: 'logos',
+          fileName: file.name || 'platform-logo.webp',
+          includeDataUrl: true,
+        });
+        setSelectedFile(optimized.file);
+        if (optimized.dataUrl) {
+          setPreviewLogo(optimized.dataUrl);
+        }
+        setIsLogoModified(true);
+      } catch (err: any) {
+        setSelectedFile(null);
+        setLogoErrorMsg(
+          isOversizedImageError(err)
+            ? OVERSIZED_IMAGE_ERROR_MESSAGE
+            : err?.message || 'فشل معالجة ملف الصورة من الجهاز'
+        );
+      } finally {
+        if (fileInputRef.current) {
+          fileInputRef.current.value = '';
+        }
+      }
+    })();
   };
 
   const handleRemoveLogo = () => {

@@ -1,6 +1,6 @@
 import { PlatformPortalSettings, PlatformPortalThemeSettings, WatchVideosSectionColorSettings } from './types';
 import { ensurePermanentImageUrl } from './api/imageApi';
-import { db, auth, getFirebaseIdTokenHeader } from './firebase';
+import { db, auth, getFirebaseIdTokenHeader, getFreshDocSnap } from './firebase';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { getMasterAuthToken } from './authSessionClient';
 import {
@@ -10,6 +10,7 @@ import {
   recordLocalMutationTimestamp,
   safeDeleteOldStorageFileIfReplaced,
 } from './utils/mediaPersistenceGuard';
+import { dedupeInFlight, registerCacheResetter } from './utils/cacheSyncManager';
 
 export const PORTAL_SETTINGS_STORAGE_KEY = 'smart_platform_portal_ui_settings_v1';
 export const PORTAL_SETTINGS_EVENT = 'portal-settings-changed';
@@ -145,12 +146,16 @@ export const DEFAULT_PORTAL_SETTINGS: PlatformPortalSettings = {
   theme: DEFAULT_PORTAL_THEME,
   watchVideosColors: { ...DEFAULT_WATCH_VIDEOS_COLORS },
   logoUrl: '',
-  lastUpdated: new Date().toISOString(),
+  lastUpdated: '1970-01-01T00:00:00.000Z',
   updatedBy: 'Super Admin',
 };
 
 // In-memory runtime cache
 let cachedPortalSettings: PlatformPortalSettings | null = null;
+
+registerCacheResetter(() => {
+  cachedPortalSettings = null;
+});
 
 function normalizePortalTexts(texts: any): PlatformPortalSettings['texts'] {
   const merged = {
@@ -216,7 +221,7 @@ export function getPortalSettings(): PlatformPortalSettings {
           },
           watchVideosColors: normalizeWatchVideosColors(parsed.watchVideosColors),
           logoUrl: parsed.logoUrl || parsed.texts?.platformLogoUrl || '',
-          lastUpdated: parsed.lastUpdated || new Date().toISOString(),
+          lastUpdated: parsed.lastUpdated || '1970-01-01T00:00:00.000Z',
           updatedBy: parsed.updatedBy || 'Super Admin',
         };
         return cachedPortalSettings;
@@ -275,7 +280,7 @@ function reconcileSettings(base: PlatformPortalSettings, fresh: any): PlatformPo
       ...(fresh.watchVideosColors || {}),
     }),
     logoUrl: fresh.logoUrl ?? fresh.texts?.platformLogoUrl ?? base.logoUrl ?? '',
-    lastUpdated: fresh.lastUpdated || fresh._updatedAt || base.lastUpdated || new Date().toISOString(),
+    lastUpdated: fresh.lastUpdated || fresh._updatedAt || base.lastUpdated || '1970-01-01T00:00:00.000Z',
     updatedBy: fresh.updatedBy || base.updatedBy || 'Super Admin',
   };
 }
@@ -302,81 +307,88 @@ export function applyRealtimePortalSettings(incoming: any): void {
  * Fetches settings from both backend database and Firestore to ensure freshness and persistence across sessions
  */
 export async function fetchPortalSettings(): Promise<PlatformPortalSettings> {
-  let backendSettings: PlatformPortalSettings | null = null;
-  let firestoreSettings: any = null;
+  return dedupeInFlight('portal_settings', async () => {
+    let backendSettings: PlatformPortalSettings | null = null;
+    let firestoreSettings: any = null;
 
-  // 1. Fetch from persistent backend disk database
-  try {
-    const res = await fetch(`/api/portal-settings?_t=${Date.now()}`, {
-      method: 'GET',
-      headers: {
-        'Accept': 'application/json',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-      },
-      cache: 'no-store',
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.success && data.settings) {
-        backendSettings = reconcileSettings(DEFAULT_PORTAL_SETTINGS, data.settings);
+    await Promise.all([
+      // 1. Fetch from persistent backend disk database
+      (async () => {
+        try {
+          const res = await fetch(`/api/portal-settings?_t=${Date.now()}`, {
+            method: 'GET',
+            headers: {
+              'Accept': 'application/json',
+              'Cache-Control': 'no-cache, no-store, must-revalidate',
+            },
+            cache: 'no-store',
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.success && data.settings) {
+              backendSettings = reconcileSettings(DEFAULT_PORTAL_SETTINGS, data.settings);
+            }
+          }
+        } catch (err) {
+          console.warn('[PortalSettingsStorage] Backend fetch warning:', err);
+        }
+      })(),
+      // 2. Fetch directly from Firestore server for cross-device & cloud synchronization
+      (async () => {
+        try {
+          const docRef = doc(db, 'portal_settings', 'main');
+          const snap = await getFreshDocSnap(docRef);
+          if (snap.exists()) {
+            firestoreSettings = snap.data();
+          }
+        } catch (fsErr) {
+          console.warn('[PortalSettingsStorage] Firestore fetch warning:', fsErr);
+        }
+      })(),
+    ]);
+
+    // 3. Reconcile backend disk and Firestore strictly by latest timestamp (Firestore wins on >=)
+    let authoritative: PlatformPortalSettings = backendSettings || getPortalSettings();
+    if (!backendSettings && firestoreSettings) {
+      authoritative = reconcileSettings(DEFAULT_PORTAL_SETTINGS, firestoreSettings);
+    } else if (backendSettings && firestoreSettings) {
+      const fsTime = parseTimestampMs(
+        firestoreSettings.lastUpdated || firestoreSettings._updatedAt || firestoreSettings.updatedAt
+      );
+      const diskTime = parseTimestampMs(backendSettings.lastUpdated);
+
+      if (fsTime > 0 && fsTime >= diskTime) {
+        authoritative = reconcileSettings(backendSettings, firestoreSettings);
+        const masterToken = getMasterAuthToken();
+        if (masterToken && fsTime > diskTime + 500) {
+          const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+          fetch('/api/portal-settings', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${masterToken}`,
+              ...firebaseHeaders,
+            },
+            body: JSON.stringify({ settings: authoritative, updatedBy: authoritative.updatedBy || 'Super Admin' }),
+          }).catch(console.warn);
+        }
       }
     }
-  } catch (err) {
-    console.warn('[PortalSettingsStorage] Backend fetch warning:', err);
-  }
 
-  // 2. Fetch from Firestore for cross-device & cloud synchronization
-  try {
-    const docRef = doc(db, 'portal_settings', 'main');
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      firestoreSettings = snap.data();
+    const currentCached = getPortalSettings();
+    if (isIncomingSnapshotStale('portal_settings', authoritative.lastUpdated, currentCached.lastUpdated)) {
+      return currentCached;
     }
-  } catch (fsErr) {
-    console.warn('[PortalSettingsStorage] Firestore fetch warning:', fsErr);
-  }
 
-  // 3. Reconcile backend disk and Firestore strictly by latest timestamp
-  let authoritative: PlatformPortalSettings = backendSettings || getPortalSettings();
-  if (!backendSettings && firestoreSettings) {
-    authoritative = reconcileSettings(DEFAULT_PORTAL_SETTINGS, firestoreSettings);
-  } else if (backendSettings && firestoreSettings) {
-    const fsTime = parseTimestampMs(
-      firestoreSettings.lastUpdated || firestoreSettings._updatedAt || firestoreSettings.updatedAt
-    );
-    const diskTime = parseTimestampMs(backendSettings.lastUpdated);
+    cachedPortalSettings = authoritative;
+    safeSetLocalStorage(PORTAL_SETTINGS_STORAGE_KEY, authoritative);
 
-    if (fsTime > diskTime) {
-      authoritative = reconcileSettings(backendSettings, firestoreSettings);
-      const masterToken = getMasterAuthToken();
-      if (masterToken) {
-        const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
-        fetch('/api/portal-settings', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${masterToken}`,
-            ...firebaseHeaders,
-          },
-          body: JSON.stringify({ settings: authoritative, updatedBy: authoritative.updatedBy || 'Super Admin' }),
-        }).catch(console.warn);
-      }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(PORTAL_SETTINGS_EVENT, { detail: authoritative }));
     }
-  }
 
-  const currentCached = getPortalSettings();
-  if (isIncomingSnapshotStale('portal_settings', authoritative.lastUpdated, currentCached.lastUpdated)) {
-    return currentCached;
-  }
-
-  cachedPortalSettings = authoritative;
-  safeSetLocalStorage(PORTAL_SETTINGS_STORAGE_KEY, authoritative);
-
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(PORTAL_SETTINGS_EVENT, { detail: authoritative }));
-  }
-
-  return authoritative;
+    return authoritative;
+  });
 }
 
 /**

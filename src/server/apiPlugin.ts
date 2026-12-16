@@ -1,11 +1,17 @@
 import type { Plugin } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { loadServerEnvOnce } from './persistentSecretsVault';
+import {
+  hydrateAssistantApiKeyFromCloudVaultIfMissing,
+  hydrateAssistantApiKeyIntoEnv,
+} from './assistantSecretsVault';
 import { checkAdminPermission } from '../security';
 import type { CurrentAdminSession, AdminSectionKey } from '../types';
 
 loadServerEnvOnce();
-import { runWithFirebaseAuthContext } from './firebaseServerStorage';
+hydrateAssistantApiKeyIntoEnv();
+void hydrateAssistantApiKeyFromCloudVaultIfMissing().catch(() => {});
+import { getActiveFirebaseAuthContext, runWithFirebaseAuthContext } from './firebaseServerStorage';
 import { handleVideoApi } from './videoApiHandler';
 import { handleActivitiesApi } from './activitiesApiHandler';
 import { handleSubAdminsApi, loadSubAdminsDatabase } from './subAdminsApiHandler';
@@ -32,7 +38,14 @@ import { handleAssociationSectionsApi } from './associationSectionsApiHandler';
 import { handlePlatformPaymentsApi } from './platformPaymentsApiHandler';
 import { handlePlatformSupportApi } from './platformSupportApiHandler';
 import { handleSetupServiceApi } from './setupServiceApiHandler';
-import { handlePayPalApi } from './paypalApiHandler';
+import {
+  handlePayPalApi,
+  hydratePayPalSecretsFromCloudVaultIfMissing,
+  readPayPalConfig,
+} from './paypalApiHandler';
+
+readPayPalConfig();
+void hydratePayPalSecretsFromCloudVaultIfMissing().catch(() => {});
 import { handleDomainsApi } from './domainsApiHandler';
 import { handleAdPromotionApi } from './adPromotionApiHandler';
 import { handleAssistantApi } from './assistantApiHandler';
@@ -88,6 +101,20 @@ export function associationApiPlugin(): Plugin {
       if (req.method === 'OPTIONS') {
         sendJson(res, 200, { ok: true }, req);
         return;
+      }
+
+      // Self-heal secrets from Super-Admin-only Encrypted Cloud Vault on first verified Super Admin request after redeploy
+      const fbCtx = getActiveFirebaseAuthContext();
+      if (fbCtx.verified && fbCtx.emailVerified && fbCtx.verifiedAdminRole === 'master_super_admin') {
+        const g = globalThis as Record<PropertyKey, any>;
+        const lastCloudHydrateMs = Number(g.__syomaxCloudSecretsHydrateAttemptMs || 0);
+        if (Date.now() - lastCloudHydrateMs > 30_000) {
+          g.__syomaxCloudSecretsHydrateAttemptMs = Date.now();
+          void Promise.allSettled([
+            hydrateAssistantApiKeyFromCloudVaultIfMissing(),
+            hydratePayPalSecretsFromCloudVaultIfMissing(),
+          ]);
+        }
       }
 
       if (!isBinaryAsset && !enforceRateLimit(req, res, 'api_global', 400, 60_000)) {

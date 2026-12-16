@@ -308,6 +308,7 @@ export const ManageNonMemberVisibility: React.FC<ManageNonMemberVisibilityProps>
   }> = [];
 
   CANONICAL_SECTIONS.forEach((canonical) => {
+    if (canonical.id === 'proof_document_preview') return;
     allKnownIds.add(canonical.id);
     const el = elements.find((e) => e.id === canonical.id);
     displayList.push({
@@ -327,7 +328,11 @@ export const ManageNonMemberVisibility: React.FC<ManageNonMemberVisibilityProps>
   });
 
   elements.forEach((el) => {
-    if (el.id === 'gateway_financials' || el.id === 'pillars_section') return;
+    if (
+      el.id === 'gateway_financials' ||
+      el.id === 'pillars_section' ||
+      el.id === 'proof_document_preview'
+    ) return;
     if (!allKnownIds.has(el.id)) {
       allKnownIds.add(el.id);
       displayList.push({

@@ -9,7 +9,12 @@ import {
   listCollectionFromFirebaseServer,
   deleteDocFromFirebaseServer,
 } from './firebaseServerStorage';
-import { offloadBase64ToDisk } from './storageEngine';
+import {
+  COLD_EPOCH_ISO,
+  offloadBase64ToDisk,
+  readJsonFileSync,
+  writeJsonFileAtomicSync,
+} from './storageEngine';
 import {
   applyCorsAndSecurityHeaders,
   sendSecureJson,
@@ -170,12 +175,8 @@ export async function reconcilePaymentsFromCloudFirestore(force = false): Promis
 
 export function readPaymentsFromDisk(): any[] {
   ensureDataDir();
-  if (!fs.existsSync(PAYMENTS_FILE)) {
-    return [];
-  }
   try {
-    const raw = fs.readFileSync(PAYMENTS_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
+    const parsed = readJsonFileSync<any>(PAYMENTS_FILE, () => []);
     if (!Array.isArray(parsed)) return [];
 
     // Isolate and migrate any platform support payments to the dedicated support donations file
@@ -206,10 +207,9 @@ export function readPaymentsFromDisk(): any[] {
         console.error('[platformPaymentsApiHandler] Error isolating support payments:', err);
       }
 
-      // Keep only valid association subscription/activation/renewal/ad payments
       const associationPaymentsOnly = parsed.filter(isValidAssociationPaymentRecord).map(sanitizePaymentRecordForStorage);
       try {
-        fs.writeFileSync(PAYMENTS_FILE, JSON.stringify(associationPaymentsOnly, null, 2), 'utf-8');
+        writeJsonFileAtomicSync(PAYMENTS_FILE, associationPaymentsOnly, 'payment_proof');
       } catch {}
       return associationPaymentsOnly;
     }
@@ -217,7 +217,7 @@ export function readPaymentsFromDisk(): any[] {
     const validOnly = parsed.filter(isValidAssociationPaymentRecord).map(sanitizePaymentRecordForStorage);
     if (validOnly.length !== parsed.length) {
       try {
-        fs.writeFileSync(PAYMENTS_FILE, JSON.stringify(validOnly, null, 2), 'utf-8');
+        writeJsonFileAtomicSync(PAYMENTS_FILE, validOnly, 'payment_proof');
       } catch {}
     }
     return validOnly;
@@ -230,11 +230,10 @@ export function readPaymentsFromDisk(): any[] {
 export function writePaymentsToDisk(payments: any[], syncFirestore = true): void {
   ensureDataDir();
   try {
-    // Strictly filter out any platform support or invalid payments before writing
     const associationPaymentsOnly = payments
       .filter(isValidAssociationPaymentRecord)
       .map(sanitizePaymentRecordForStorage);
-    fs.writeFileSync(PAYMENTS_FILE, JSON.stringify(associationPaymentsOnly, null, 2), 'utf-8');
+    writeJsonFileAtomicSync(PAYMENTS_FILE, associationPaymentsOnly, 'payment_proof');
     paymentsCloudReconcileLastTs = Date.now();
     if (syncFirestore) {
       Promise.all(
@@ -278,10 +277,11 @@ const defaultServerPaymentSettings = {
   },
   paypal: {
     enabled: true,
-    email: 'sb-onuud40741552@business.example.com',
+    email: '',
+    mode: 'live',
     instructions: 'إتمام عملية الدفع الآمن عبر حساب PayPal أو البطاقات الدولية المعتمدة من أي دولة حول العالم.',
   },
-  lastUpdated: new Date().toISOString(),
+  lastUpdated: COLD_EPOCH_ISO,
   updatedBy: 'الإدارة العامة للمنصة',
 };
 
@@ -410,17 +410,28 @@ function enrichSettingsWithCentralPayPalAndCard(settings: any): any {
         : (Array.isArray(supCard.allowedCountries) ? supCard.allowedCountries : []),
     };
 
+    const resolvedMode = ppConfig.mode || 'live';
+    const candidateEmail =
+      ppConfig.businessEmail ||
+      (preferSupport ? supPp.email : basePp.email) ||
+      supPp.email ||
+      basePp.email ||
+      defaultServerPaymentSettings.paypal.email;
+    const isSandboxEmail =
+      /@business\.example\.com$/i.test(String(candidateEmail || '').trim()) ||
+      /^sb-/i.test(String(candidateEmail || '').trim());
+
     const rawPp: Record<string, any> = {
       ...basePp,
       ...(preferSupport ? supPp : {}),
       enabled: preferSupport
         ? (supPp.enabled ?? basePp.enabled ?? true)
         : (basePp.enabled ?? supPp.enabled ?? true),
-      email: ppConfig.businessEmail || (preferSupport ? supPp.email : basePp.email) || supPp.email || basePp.email || defaultServerPaymentSettings.paypal.email,
+      email: resolvedMode === 'live' && isSandboxEmail ? '' : candidateEmail,
       paymentUrl: (preferSupport ? supPp.paymentUrl : basePp.paymentUrl) || supPp.paymentUrl || basePp.paymentUrl || '',
       instructions: (preferSupport ? supPp.instructions : basePp.instructions) || supPp.instructions || basePp.instructions || defaultServerPaymentSettings.paypal.instructions,
       clientId: ppConfig.clientId || '',
-      mode: ppConfig.mode || 'sandbox',
+      mode: resolvedMode,
       isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
       countriesMode: basePp.countriesMode || supPp.countriesMode || 'all',
       allowedCountries: Array.isArray(basePp.allowedCountries)
@@ -441,33 +452,31 @@ function enrichSettingsWithCentralPayPalAndCard(settings: any): any {
 
 function readSettingsFromDisk(): any {
   ensureDataDir();
-  if (!fs.existsSync(SETTINGS_FILE)) {
-    try {
-      fs.writeFileSync(SETTINGS_FILE, JSON.stringify(defaultServerPaymentSettings, null, 2), 'utf-8');
-      return defaultServerPaymentSettings;
-    } catch {
-      return defaultServerPaymentSettings;
-    }
-  }
   try {
-    const raw = fs.readFileSync(SETTINGS_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
-    return mergePaymentSettingsSafe(defaultServerPaymentSettings, parsed);
+    const parsed = readJsonFileSync<any>(SETTINGS_FILE, null);
+    if (parsed && typeof parsed === 'object') {
+      return mergePaymentSettingsSafe(defaultServerPaymentSettings, parsed);
+    }
+    return { ...defaultServerPaymentSettings };
   } catch (err) {
     console.error('[platformPaymentsApiHandler] Error reading platform_payment_settings.json:', err);
-    return defaultServerPaymentSettings;
+    return { ...defaultServerPaymentSettings };
   }
 }
 
-function writeSettingsToDisk(settings: any): any {
+function writeSettingsToDisk(settings: any, preserveTimestamp = false): any {
   ensureDataDir();
   try {
     const existing = readSettingsFromDisk() || defaultServerPaymentSettings;
     const merged = mergePaymentSettingsSafe(existing, {
       ...settings,
-      lastUpdated: settings.lastUpdated || new Date().toISOString(),
+      lastUpdated: preserveTimestamp
+        ? settings.lastUpdated || existing.lastUpdated || COLD_EPOCH_ISO
+        : settings.lastUpdated && settings.lastUpdated !== COLD_EPOCH_ISO
+        ? settings.lastUpdated
+        : new Date().toISOString(),
     });
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(merged, null, 2), 'utf-8');
+    writeJsonFileAtomicSync(SETTINGS_FILE, merged, 'payment_settings');
     return merged;
   } catch (err) {
     console.error('[platformPaymentsApiHandler] Error writing platform_payment_settings.json:', err);
@@ -528,21 +537,26 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       try {
         const cloudSettings = await getDocFromFirebaseServer<any>('platform_payment_settings', 'main');
         if (cloudSettings && typeof cloudSettings.activationFeeMad === 'number') {
-          const diskTime = settings?.lastUpdated ? new Date(settings.lastUpdated).getTime() : 0;
-          const cloudTime = cloudSettings?.lastUpdated ? new Date(cloudSettings.lastUpdated).getTime() : 0;
-          if (cloudTime > diskTime) {
-            settings = writeSettingsToDisk(cloudSettings);
-          } else {
-            await saveDocToFirebaseServer('platform_payment_settings', 'main', {
-              ...settings,
-              _updatedAt: new Date().toISOString(),
-            });
+          const isColdDisk = !settings?.lastUpdated || settings.lastUpdated === COLD_EPOCH_ISO;
+          const diskTime = isColdDisk ? 0 : Date.parse(String(settings.lastUpdated || '')) || 0;
+          const cloudTime = Math.max(
+            Date.parse(String(cloudSettings.lastUpdated || '')) || 0,
+            Date.parse(String(cloudSettings._updatedAt || '')) || 0,
+            Date.parse(String(cloudSettings.updatedAt || '')) || 0
+          );
+          if (isColdDisk || cloudTime > diskTime) {
+            settings = writeSettingsToDisk(
+              {
+                ...cloudSettings,
+                lastUpdated:
+                  cloudSettings.lastUpdated ||
+                  cloudSettings._updatedAt ||
+                  cloudSettings.updatedAt ||
+                  new Date().toISOString(),
+              },
+              true
+            );
           }
-        } else {
-          await saveDocToFirebaseServer('platform_payment_settings', 'main', {
-            ...settings,
-            _updatedAt: new Date().toISOString(),
-          });
         }
       } catch (e) {
         console.warn('[platformPaymentsApiHandler] Firestore settings sync notice:', e);
@@ -564,20 +578,36 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         delete safePaypal.apiSecret;
         delete safePaypal.sandboxAccountPassword;
       }
+      const nowIso = new Date().toISOString();
       const saved = writeSettingsToDisk({
         ...restBody,
         ...(safePaypal ? { paypal: safePaypal } : {}),
+        lastUpdated: nowIso,
         updatedBy: caller.displayName,
       });
+      let cloudPersisted = false;
       try {
-        await saveDocToFirebaseServer('platform_payment_settings', 'main', {
+        cloudPersisted = await saveDocToFirebaseServer('platform_payment_settings', 'main', {
           ...saved,
-          _updatedAt: new Date().toISOString(),
+          id: 'main',
+          _updatedAt: nowIso,
         });
       } catch (e) {
         console.warn('[platformPaymentsApiHandler] Firestore settings write notice:', e);
       }
-      return sendJson(res, 200, { success: true, settings: enrichSettingsWithCentralPayPalAndCard(saved), message: 'تم حفظ إعدادات الدفع بنجاح.' }, req);
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          cloudPersisted,
+          settings: enrichSettingsWithCentralPayPalAndCard(saved),
+          message: cloudPersisted
+            ? 'تم حفظ إعدادات الدفع بنجاح في قاعدة البيانات السحابية Firestore.'
+            : 'تم حفظ إعدادات الدفع على الخادم الدائم (يرجى ربط حساب Firebase لإتمام المزامنة السحابية).',
+        },
+        req
+      );
     }
 
     // 3. GET /api/platform-payments (Platform Admin OR Tenant Admin scoped to own tenantId)

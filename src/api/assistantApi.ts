@@ -8,6 +8,8 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type {
+  AssistantApiKeyConnectionStatus,
+  AssistantApiKeyStatus,
   AssistantCategoryKey,
   AssistantChatMessage,
   AssistantConfig,
@@ -410,6 +412,114 @@ export async function apiSuperAdminSetAssistantVisibility(
   enabled: boolean
 ): Promise<{ config: AssistantConfig; firestoreSynced: boolean }> {
   return apiAdminUpdateAssistantConfig({ enabled });
+}
+
+// ============================================================================
+// Super Admin Exclusive Server-Side API Key & Env Management (Zero Browser Storage)
+// ============================================================================
+export interface AssistantApiKeyActionResult {
+  ok: boolean;
+  verified?: boolean;
+  connectionStatus?: AssistantApiKeyConnectionStatus;
+  latencyMs?: number;
+  verifiedModel?: string | null;
+  persistedToMirror?: boolean;
+  storageVerified?: boolean;
+  cloudVaultSynced?: boolean;
+  gcpSecretManagerSynced?: boolean;
+  testedSavedKey?: boolean;
+  message: string;
+  apiKeyStatus?: AssistantApiKeyStatus;
+}
+
+export async function apiSuperAdminGetAssistantApiKeyStatus(): Promise<AssistantApiKeyStatus> {
+  const res = await fetch('/api/assistant/admin/api-key', {
+    method: 'GET',
+    cache: 'no-store',
+    headers: await buildMasterHeaders(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok || !data?.apiKeyStatus) {
+    throw new Error(data?.error || 'تعذر تحميل حالة مفتاح API من الخادم.');
+  }
+  return data.apiKeyStatus as AssistantApiKeyStatus;
+}
+
+export async function apiSuperAdminSaveAssistantApiKey(
+  apiKey: string
+): Promise<AssistantApiKeyActionResult> {
+  const res = await fetch('/api/assistant/admin/api-key', {
+    method: 'POST',
+    headers: await buildMasterHeaders(),
+    body: JSON.stringify({ apiKey: apiKey.trim() }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok) {
+    const err = new Error(data?.error || 'تعذر حفظ مفتاح API أو التحقق منه على الخادم.') as Error & {
+      apiKeyStatus?: AssistantApiKeyStatus;
+      connectionStatus?: AssistantApiKeyConnectionStatus;
+    };
+    if (data?.apiKeyStatus) err.apiKeyStatus = data.apiKeyStatus;
+    if (data?.connectionStatus) err.connectionStatus = data.connectionStatus;
+    throw err;
+  }
+  return {
+    ok: true,
+    verified: Boolean(data.verified),
+    connectionStatus: data.connectionStatus,
+    latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+    verifiedModel: data.verifiedModel ?? null,
+    persistedToMirror: Boolean(data.persistedToMirror),
+    storageVerified: data.storageVerified !== false,
+    cloudVaultSynced: Boolean(data.cloudVaultSynced),
+    gcpSecretManagerSynced: Boolean(data.gcpSecretManagerSynced),
+    message: data.message || 'تم حفظ مفتاح API بنجاح في متغير البيئة على الخادم.',
+    apiKeyStatus: data.apiKeyStatus as AssistantApiKeyStatus,
+  };
+}
+
+export async function apiSuperAdminVerifyAssistantApiKey(
+  candidateApiKey?: string
+): Promise<AssistantApiKeyActionResult> {
+  const payload =
+    typeof candidateApiKey === 'string' && candidateApiKey.trim()
+      ? { apiKey: candidateApiKey.trim() }
+      : {};
+  const res = await fetch('/api/assistant/admin/api-key/verify', {
+    method: 'POST',
+    headers: await buildMasterHeaders(),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  return {
+    ok: Boolean(res.ok && data?.ok),
+    verified: Boolean(data?.verified),
+    connectionStatus: data?.connectionStatus,
+    latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : undefined,
+    verifiedModel: data?.verifiedModel ?? null,
+    testedSavedKey: Boolean(data?.testedSavedKey),
+    message:
+      data?.message ||
+      data?.error ||
+      (res.ok ? 'تم التحقق من الاتصال بنجاح.' : 'فشل التحقق من صحة مفتاح API.'),
+    apiKeyStatus: data?.apiKeyStatus as AssistantApiKeyStatus | undefined,
+  };
+}
+
+export async function apiSuperAdminDeleteAssistantApiKey(): Promise<AssistantApiKeyActionResult> {
+  const res = await fetch('/api/assistant/admin/api-key', {
+    method: 'DELETE',
+    headers: await buildMasterHeaders(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || 'تعذر حذف مفتاح API من الخادم.');
+  }
+  return {
+    ok: true,
+    message: data.message || 'تم حذف مفتاح API بنجاح.',
+    apiKeyStatus: data.apiKeyStatus as AssistantApiKeyStatus,
+  };
 }
 
 // ============================================================================

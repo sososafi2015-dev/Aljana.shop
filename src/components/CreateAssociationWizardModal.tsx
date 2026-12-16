@@ -47,6 +47,12 @@ import {
 } from '../api/geoApi';
 import { uploadImageToServer } from '../api/imageApi';
 import { optimizeInvoiceImage } from '../utils/documentOptimizer';
+import {
+  optimizeImageToWebP,
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+  MAX_RAW_IMAGE_INPUT_BYTES,
+  isOversizedImageError,
+} from '../utils/webpImageOptimizer';
 import { getCurrencyForCountry, getCurrencyFullName, getCurrencyLabel } from '../utils/currencyEngine';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
@@ -699,10 +705,9 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
       return;
     }
 
-    // Validate file size: max 15MB
-    const maxSizeBytes = 15 * 1024 * 1024;
-    if (file.size > maxSizeBytes) {
-      setLegalDocUploadError(tr('حجم الصورة يتجاوز الحد الأقصى المسموح به (15 ميجابايت). يرجى اختيار صورة أصغر.', lang));
+    // Validate raw file size before in-browser WebP compression
+    if (file.size > MAX_RAW_IMAGE_INPUT_BYTES) {
+      setLegalDocUploadError(tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang));
       return;
     }
 
@@ -710,34 +715,51 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
 
     (async () => {
       try {
+        // Automatically compress & convert the association license proof image to sharp WebP
+        const optimized = await optimizeImageToWebP(file, {
+          category: 'legal_documents',
+          fileName: file.name || 'association-license.webp',
+          includeDataUrl: true,
+        });
+
         let finalUrl = '';
         try {
-          finalUrl = await uploadImageToServer(file);
-        } catch {
-          try {
-            const optimized = await optimizeInvoiceImage(file);
-            finalUrl = optimized.dataUrl;
-          } catch {
-            finalUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(reader.result as string);
-              reader.onerror = () => reject(new Error('Read error'));
-              reader.readAsDataURL(file);
-            });
+          finalUrl = await uploadImageToServer(optimized.file, {
+            category: 'legal_documents',
+            fileName: optimized.fileName,
+            contentType: 'image/webp',
+          });
+        } catch (uploadErr: any) {
+          if (isOversizedImageError(uploadErr)) {
+            throw uploadErr;
           }
+          try {
+            const invoiceOpt = await optimizeInvoiceImage(optimized.file);
+            finalUrl = invoiceOpt.dataUrl;
+          } catch (innerErr: any) {
+            if (isOversizedImageError(innerErr)) {
+              throw innerErr;
+            }
+            finalUrl = optimized.dataUrl || '';
+          }
+        }
+
+        if (!finalUrl) {
+          throw new Error('تعذر معالجة صورة الوثيقة');
         }
 
         const mbLabel = tr('ميجابايت', lang);
         const kbLabel = tr('كيلوبايت', lang);
-        const formattedSize = file.size >= 1024 * 1024 
-          ? `${(file.size / (1024 * 1024)).toFixed(1)} ${mbLabel}`
-          : `${Math.max(1, Math.round(file.size / 1024))} ${kbLabel}`;
+        const finalSize = optimized.compressedSize;
+        const formattedSize = finalSize >= 1024 * 1024
+          ? `${(finalSize / (1024 * 1024)).toFixed(1)} ${mbLabel}`
+          : `${Math.max(1, Math.round(finalSize / 1024))} ${kbLabel}`;
 
         const doc: AssociationLegalDocument = {
           fileUrl: finalUrl,
-          fileName: file.name,
-          fileType: file.type || 'image/jpeg',
-          fileSize: file.size,
+          fileName: optimized.fileName,
+          fileType: 'image/webp',
+          fileSize: finalSize,
           fileSizeFormatted: formattedSize,
           uploadedAt: new Date().toISOString(),
           status: 'pending',
@@ -746,11 +768,15 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
         setLegalDocument(doc);
         setIsUploadingLegalDoc(false);
         setLegalDocUploadSuccess(
-          tr('تم اختيار وحفظ صورة الوثيقة «{name}» بنجاح.', lang, { name: file.name })
+          tr('تم اختيار وحفظ صورة الوثيقة «{name}» بصيغة WebP بنجاح.', lang, { name: optimized.fileName })
         );
-      } catch {
+      } catch (err: any) {
         setIsUploadingLegalDoc(false);
-        setLegalDocUploadError(tr('حدث خطأ أثناء قراءة صورة الوثيقة. يرجى المحاولة مجددًا.', lang));
+        setLegalDocUploadError(
+          isOversizedImageError(err)
+            ? tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang)
+            : err?.message || tr('حدث خطأ أثناء قراءة صورة الوثيقة. يرجى المحاولة مجددًا.', lang)
+        );
       }
     })();
   };

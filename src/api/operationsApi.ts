@@ -3,6 +3,7 @@ import { checkAdminPermission } from '../security';
 import { getStoredSettings, getActiveTenantIdFromStorage } from '../storage';
 import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
 
 export interface ApiResponse<T = any> {
   success: boolean;
@@ -13,13 +14,16 @@ export interface ApiResponse<T = any> {
 }
 
 /**
- * Builds standard security headers with verified Bearer token & active tenant context
+ * Builds standard security headers with verified Bearer token, Firebase ID token & active tenant context
  */
-function getSecurityHeaders(session: CurrentAdminSession | null | undefined, tenantId?: string): Record<string, string> {
+async function getSecurityHeaders(session: CurrentAdminSession | null | undefined, tenantId?: string): Promise<Record<string, string>> {
   const activeTenant = tenantId || session?.tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+  const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'Cache-Control': 'no-cache',
     'x-tenant-id': activeTenant,
+    ...fbHeaders,
   };
   const token = getEffectiveAuthTokenForTenant(activeTenant);
   if (token) {
@@ -47,9 +51,10 @@ export async function apiVerifyViewPermission(
 
   // Second, call the backend API endpoint to enforce backend verification
   try {
-    const res = await fetch('/api/operations', {
+    const res = await fetch(`/api/operations?_t=${Date.now()}`, {
       method: 'GET',
-      headers: getSecurityHeaders(session),
+      cache: 'no-store',
+      headers: await getSecurityHeaders(session),
     });
     const json = await res.json();
     if (!res.ok) {
@@ -126,7 +131,7 @@ export async function apiCreateOperation(
 
   // 2. Call backend endpoint
   try {
-    const headers: Record<string, string> = getSecurityHeaders(session, resolvedTenant);
+    const headers: Record<string, string> = await getSecurityHeaders(session, resolvedTenant);
     const res = await fetch(`/api/operations?tenantId=${encodeURIComponent(resolvedTenant)}`, {
       method: 'POST',
       headers,
@@ -193,7 +198,7 @@ export async function apiUpdateOperationInPlace(
   try {
     const res = await fetch(`/api/operations/${encodeURIComponent(targetId)}?tenantId=${encodeURIComponent(resolvedTenant || getActiveTenantIdFromStorage() || 'tenant_nour')}`, {
       method: 'PUT',
-      headers: getSecurityHeaders(session, resolvedTenant),
+      headers: await getSecurityHeaders(session, resolvedTenant),
       body: JSON.stringify({
         id: targetId,
         updatedData: updatedFields,
@@ -343,9 +348,9 @@ export async function apiDeleteOperation(
   }
 
   try {
-    const res = await fetch(`/api/operations/${targetId}`, {
+    const res = await fetch(`/api/operations/${encodeURIComponent(targetId)}`, {
       method: 'DELETE',
-      headers: getSecurityHeaders(session),
+      headers: await getSecurityHeaders(session),
     });
     const json = await res.json();
     if (!res.ok) {

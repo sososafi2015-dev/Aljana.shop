@@ -863,14 +863,6 @@ async function ensureCampaignsHydratedFromCloud(
           : '1970-01-01T00:00:00.000Z';
       const dbFile = getTenantCampaignsFile(cleanTenant);
       writeJsonFileAtomicSync(dbFile, localDb, `campaign_${cleanTenant}`);
-      if (seededMissingCampaigns || (isColdLocal && localDb.campaigns.length > 0 && incomingCloudList.length === 0)) {
-        syncTenantCollectionToFirebaseServer(
-          'campaigns',
-          cleanTenant,
-          localDb.campaigns,
-          localDb.deletedCampaignIds
-        ).catch(() => {});
-      }
     }
   } catch (err) {
     console.warn(`[CampaignsDB] Cloud hydration notice for ${cleanTenant}:`, err);

@@ -211,14 +211,11 @@
   ],
   "contributions": [
     {
-      "createdAt": "2024-01-28T16:00:00.000Z",
       "isAnonymous": false,
       "memberId": "donor-cc-10",
-      "donorPhone": "0661778899",
       "contributionTypeId": "type-charity-donation",
       "id": "contrib-don-cc-10",
       "associationId": "tenant_nour",
-      "updatedAt": "2024-01-28T16:00:00.000Z",
       "campaignTitle": "قافلة الشتاء والدفء لقرى الأطلس المعزولة",
       "financialOperationId": "op-camp-cc-10",
       "campaignId": "camp-3",
@@ -237,7 +234,10 @@
       "isPaid": false,
       "paymentStatus": "pending",
       "isNegative": false,
-      "amountSign": "+"
+      "amountSign": "+",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-01-28T16:00:00.000Z",
+      "updatedAt": "2026-12-15T15:30:29.075Z"
     },
     {
       "campaignTitle": "حملة كفالة اليتيم وتأهيل دور الأيتام",
@@ -250,14 +250,11 @@
       "contributionTypeName": "مساهمة مالية في إنجاز مشروع عمل خيري",
       "category": "donation",
       "contributionTypeId": "type-charity-donation",
-      "createdAt": "2026-11-01T18:22:27.872Z",
       "memberId": "anonymous-donor",
       "amount": 200,
-      "updatedAt": "2026-11-01T18:22:27.872Z",
       "campaignId": "camp-1",
       "paymentMethod": "bank_transfer",
       "amountSign": "-",
-      "donorPhone": "",
       "isNegative": true,
       "associationId": "tenant_nour",
       "notes": "تبرع لحملة: حملة كفالة اليتيم وتأهيل دور الأيتام",
@@ -266,25 +263,25 @@
       "memberName": "فاعل خير",
       "paymentStatus": "unpaid",
       "isAnonymous": true,
-      "financialOperationId": "op-camp-cc-1793557347872-aw89"
+      "financialOperationId": "op-camp-cc-1793557347872-aw89",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-01T18:22:27.872Z",
+      "updatedAt": "2026-12-15T15:30:29.144Z"
     },
     {
       "campaignTitle": "قافلة الشتاء والدفء لقرى الأطلس المعزولة",
       "category": "donation",
       "notes": "تبرع لحملة: قافلة الشتاء والدفء لقرى الأطلس المعزولة",
       "campaignId": "camp-3",
-      "donorPhone": "",
       "contributionTypeId": "type-charity-donation",
       "tenantId": "tenant_nour",
       "amountSign": "-",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
       "financialOperationId": "op-camp-cc-1793559590850-yp80",
-      "updatedAt": "2026-11-01T18:59:50.850Z",
       "date": "2026-11-01",
       "memberCode": "فاعل خير",
       "time": "18:59:50",
       "paymentMethod": "bank_transfer",
-      "createdAt": "2026-11-01T18:59:50.850Z",
       "id": "contrib-don-cc-1793559590850-yp80",
       "memberId": "anonymous-donor",
       "associationId": "tenant_nour",
@@ -295,7 +292,10 @@
       "isPaid": false,
       "isNegative": true,
       "paymentStatus": "unpaid",
-      "isAnonymous": true
+      "isAnonymous": true,
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-01T18:59:50.850Z",
+      "updatedAt": "2026-12-15T15:30:29.633Z"
     },
     {
       "paymentStatus": "unpaid",
@@ -310,7 +310,6 @@
       "amount": 400,
       "time": "20:36:17",
       "associationId": "tenant_nour",
-      "donorPhone": "",
       "id": "contrib-don-cc-1793565377263-zeit",
       "notes": "تبرع لحملة: حملة كفالة اليتيم وتأهيل دور الأيتام",
       "amountSign": "-",
@@ -318,22 +317,20 @@
       "isNegative": true,
       "paymentMethod": "check",
       "tenantId": "tenant_nour",
-      "createdAt": "2026-11-01T20:36:17.263Z",
       "financialOperationId": "op-camp-cc-1793565377263-zeit",
       "memberName": "فاعل خير",
-      "updatedAt": "2026-11-01T20:36:17.567Z",
       "campaignTitle": "حملة كفالة اليتيم وتأهيل دور الأيتام",
       "category": "donation",
-      "isAnonymous": true
+      "isAnonymous": true,
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-01T20:36:17.263Z",
+      "updatedAt": "2026-12-15T15:30:29.701Z"
     },
     {
-      "createdAt": "2026-11-02T09:13:28.346Z",
       "memberName": "متبرع اختباري",
-      "updatedAt": "2026-11-02T09:13:28.346Z",
       "campaignId": "camp-1",
       "memberId": "donor-cc-1793610808346-ed4u",
       "paymentMethod": "bank_transfer",
-      "donorPhone": "0600000000",
       "status": "pending",
       "contributionTypeId": "type-charity-donation",
       "financialOperationId": "op-camp-cc-1793610808346-ed4u",
@@ -353,7 +350,10 @@
       "isPaid": false,
       "paymentStatus": "pending",
       "isNegative": false,
-      "amountSign": "+"
+      "amountSign": "+",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-02T09:13:28.346Z",
+      "updatedAt": "2026-12-15T15:30:29.861Z"
     },
     {
       "tenantId": "tenant_nour",
@@ -372,24 +372,22 @@
       "associationId": "tenant_nour",
       "campaignId": "camp-1",
       "amountSign": "-",
-      "createdAt": "2026-11-02T09:46:53.834Z",
       "paymentMethod": "bank_transfer",
       "amount": 500,
-      "donorPhone": "",
-      "updatedAt": "2026-11-02T09:46:53.834Z",
       "financialOperationId": "op-camp-cc-1793612813834-jh6i",
       "memberCode": "متبرع",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
       "status": "unpaid",
       "campaignTitle": "حملة كفالة اليتيم وتأهيل دور الأيتام",
-      "isPaid": false
+      "isPaid": false,
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-02T09:46:53.834Z",
+      "updatedAt": "2026-12-15T15:30:30.184Z"
     },
     {
-      "updatedAt": "2026-11-02T09:57:41.178Z",
       "date": "2026-11-02",
       "contributionTypeId": "type-charity-donation",
       "time": "09:48:18",
-      "createdAt": "2026-11-02T09:48:18.749Z",
       "paymentStatus": "pending",
       "memberCode": "متبرع",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
@@ -398,7 +396,6 @@
       "associationId": "tenant_nour",
       "amountSign": "+",
       "category": "donation",
-      "donorPhone": "",
       "tenantId": "tenant_nour",
       "campaignId": "camp-3",
       "id": "contrib-don-cc-1793612898749-ujkj",
@@ -411,12 +408,13 @@
       "contributionTypeName": "مساهمة مالية في إنجاز مشروع عمل خيري",
       "memberName": "ياسين العامري",
       "status": "pending",
-      "isPaid": false
+      "isPaid": false,
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-02T09:48:18.749Z",
+      "updatedAt": "2026-12-15T15:30:30.253Z"
     },
     {
       "isAnonymous": false,
-      "updatedAt": "2026-11-02T09:57:41.178Z",
-      "createdAt": "2026-11-02T09:57:40.905Z",
       "financialOperationId": "op-camp-cc-1793613460905-jvye",
       "memberId": "donor-mvz0zo1i",
       "memberCode": "متبرع",
@@ -425,7 +423,6 @@
       "amountSign": "+",
       "associationId": "tenant_nour",
       "category": "donation",
-      "donorPhone": "0645895623",
       "tenantId": "tenant_nour",
       "campaignId": "camp-1",
       "id": "contrib-don-cc-1793613460905-jvye",
@@ -440,11 +437,12 @@
       "amount": 500,
       "contributionTypeId": "type-charity-donation",
       "time": "09:57:40",
-      "memberName": "يوسف علي"
+      "memberName": "يوسف علي",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-02T09:57:40.905Z",
+      "updatedAt": "2026-12-15T15:30:30.656Z"
     },
     {
-      "updatedAt": "2026-11-02T10:03:44.388Z",
-      "createdAt": "2026-11-02T10:03:44.388Z",
       "paymentMethod": "bank_transfer",
       "time": "10:03:44",
       "memberCode": "فاعل خير",
@@ -454,7 +452,6 @@
       "date": "2026-11-02",
       "category": "donation",
       "amountSign": "-",
-      "donorPhone": "",
       "tenantId": "tenant_nour",
       "campaignTitle": "حملة حفر وتجهيز آبار مياه الشرب بالدواوير النائية",
       "campaignId": "camp-2",
@@ -469,7 +466,10 @@
       "isAnonymous": true,
       "memberName": "فاعل خير",
       "contributionTypeId": "type-charity-donation",
-      "associationId": "tenant_nour"
+      "associationId": "tenant_nour",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-02T10:03:44.388Z",
+      "updatedAt": "2026-12-15T15:30:30.715Z"
     },
     {
       "category": "donation",
@@ -487,27 +487,24 @@
       "memberCode": "فاعل خير",
       "amount": 800,
       "status": "pending",
-      "updatedAt": "2026-11-02T10:06:31.971Z",
       "date": "2026-11-02",
       "isPaid": false,
       "campaignId": "camp-2",
       "notes": "تبرع لحملة: حملة حفر وتجهيز آبار مياه الشرب بالدواوير النائية",
       "contributionTypeName": "مساهمة مالية في إنجاز مشروع عمل خيري",
       "time": "10:06:31",
-      "createdAt": "2026-11-02T10:06:31.826Z",
       "associationId": "tenant_nour",
-      "donorPhone": "",
       "id": "contrib-don-cc-1793613991826-xvro",
-      "amountSign": "+"
+      "amountSign": "+",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-02T10:06:31.826Z",
+      "updatedAt": "2026-12-15T15:30:30.868Z"
     },
     {
       "memberName": "الحاج بوشعيب المنصوري",
-      "createdAt": "2024-07-05T12:30:00.000Z",
-      "updatedAt": "2024-07-05T12:30:00.000Z",
       "campaignId": "camp-2",
       "memberId": "donor-cc-7",
       "paymentMethod": "check",
-      "donorPhone": "0661223311",
       "contributionTypeId": "type-project-sponsorship",
       "financialOperationId": "op-camp-cc-7",
       "status": "pending",
@@ -527,7 +524,10 @@
       "isPaid": false,
       "paymentStatus": "pending",
       "isNegative": false,
-      "amountSign": "+"
+      "amountSign": "+",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-07-05T12:30:00.000Z",
+      "updatedAt": "2026-12-15T15:30:31.182Z"
     },
     {
       "memberName": "فاعل خير",
@@ -542,13 +542,10 @@
       "notes": "تبرع لحملة: حملة حفر وتجهيز آبار مياه الشرب بالدواوير النائية - سقيا الماء صدقة جارية",
       "contributionTypeId": "type-direct-financial",
       "contributionTypeName": "مساهمة مالية مباشرة",
-      "donorPhone": "",
       "amount": 7000,
-      "updatedAt": "2024-07-19T15:20:00.000Z",
       "memberCode": "فاعل خير",
       "tenantId": "tenant_nour",
       "isAnonymous": true,
-      "createdAt": "2024-07-19T15:20:00.000Z",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
       "paymentMethod": "bank_transfer",
       "financialOperationId": "op-camp-cc-8",
@@ -556,7 +553,10 @@
       "isPaid": false,
       "paymentStatus": "pending",
       "isNegative": false,
-      "amountSign": "+"
+      "amountSign": "+",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-07-19T15:20:00.000Z",
+      "updatedAt": "2026-12-15T15:30:31.245Z"
     },
     {
       "campaignId": "camp-3",
@@ -566,15 +566,12 @@
       "memberName": "مؤسسة التضامن المغربية",
       "isAnonymous": false,
       "amount": 35000,
-      "donorPhone": "0537889900",
       "memberId": "donor-cc-9",
       "contributionTypeName": "كفالة ورعاية المشروع",
-      "createdAt": "2024-01-15T11:00:00.000Z",
       "id": "contrib-don-cc-9",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
       "paymentMethod": "bank_transfer",
       "memberCode": "متبرع",
-      "updatedAt": "2024-01-15T11:00:00.000Z",
       "category": "donation",
       "financialOperationId": "op-camp-cc-9",
       "tenantId": "tenant_nour",
@@ -585,17 +582,18 @@
       "isPaid": false,
       "paymentStatus": "pending",
       "isNegative": false,
-      "amountSign": "+"
+      "amountSign": "+",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-01-15T11:00:00.000Z",
+      "updatedAt": "2026-12-15T15:30:31.650Z"
     },
     {
-      "updatedAt": "2026-11-02T10:33:40.195Z",
       "notes": "واجب الانخراط السنوي - تسجيل إلكتروني جديد",
       "time": "11:33:40",
       "memberName": "Mohamed sami",
       "paymentStatus": "pending",
       "category": "membership_fee",
       "date": "2026-11-02",
-      "createdAt": "2026-11-02T10:33:40.195Z",
       "status": "pending",
       "amountSign": "+",
       "isPaid": false,
@@ -608,7 +606,10 @@
       "id": "contrib-fee-m-1793615620192",
       "associationId": "tenant_nour",
       "memberId": "m-1793615620192",
-      "amount": 1000
+      "amount": 1000,
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-02T10:33:40.195Z",
+      "updatedAt": "2026-12-15T15:30:31.754Z"
     },
     {
       "memberId": "m1",
@@ -621,10 +622,8 @@
       "isNegative": false,
       "memberCode": "ACH-001",
       "notes": "واجب انخراط سنوي: محمد بن عبد الله (ACH-001) - استخلاص واجب الانخراط السنوي للمنخرط محمد بن عبد الله (ACH-001) بتاريخ 2024-01-10",
-      "createdAt": "2026-11-20T13:53:12.691Z",
       "tenantId": "tenant_nour",
       "amountSign": "+",
-      "updatedAt": "2026-11-24T19:04:52.697Z",
       "time": "13:53:12",
       "date": "2024-01-10",
       "isPaid": false,
@@ -632,7 +631,10 @@
       "memberName": "محمد بن عبد الله",
       "category": "membership_fee",
       "contributionTypeName": "واجب الانخراط السنوي",
-      "status": "pending"
+      "status": "pending",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-11-20T13:53:12.691Z",
+      "updatedAt": "2026-12-15T15:30:31.869Z"
     },
     {
       "id": "contrib-1",
@@ -642,7 +644,6 @@
       "amount": 2000,
       "date": "2024-01-10",
       "time": "10:30:00",
-      "createdAt": "2024-01-10T10:30:00Z",
       "status": "completed",
       "category": "membership_fee",
       "paymentMethod": "bank_transfer",
@@ -651,11 +652,13 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "isPaid": true,
-      "updatedAt": "2026-11-24T19:04:53.350Z",
       "isNegative": false,
       "_updatedAt": "2026-12-02T18:39:04.613Z",
       "amountSign": "+",
-      "paymentStatus": "paid"
+      "paymentStatus": "paid",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-01-10T10:30:00Z",
+      "updatedAt": "2026-12-15T15:30:32.174Z"
     },
     {
       "id": "contrib-2",
@@ -665,7 +668,6 @@
       "amount": 1500,
       "date": "2024-01-15",
       "time": "14:20:00",
-      "createdAt": "2024-01-15T14:20:00Z",
       "status": "completed",
       "category": "membership_fee",
       "paymentMethod": "bank_transfer",
@@ -674,7 +676,9 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
-      "updatedAt": "2024-01-15T14:20:00Z"
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-01-15T14:20:00Z",
+      "updatedAt": "2026-12-15T15:30:32.233Z"
     },
     {
       "id": "contrib-3",
@@ -684,7 +688,6 @@
       "amount": 1000,
       "date": "2024-02-01",
       "time": "09:45:00",
-      "createdAt": "2024-02-01T09:45:00Z",
       "status": "completed",
       "category": "membership_fee",
       "paymentMethod": "cash",
@@ -692,8 +695,10 @@
       "financialOperationId": "op-inc-1",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2024-02-01T09:45:00Z",
-      "_updatedAt": "2026-12-02T18:39:04.613Z"
+      "_updatedAt": "2026-12-02T18:39:04.613Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-02-01T09:45:00Z",
+      "updatedAt": "2026-12-15T15:30:32.623Z"
     },
     {
       "id": "contrib-4",
@@ -703,7 +708,6 @@
       "amount": 1000,
       "date": "2024-02-10",
       "time": "11:15:00",
-      "createdAt": "2024-02-10T11:15:00Z",
       "status": "completed",
       "category": "membership_fee",
       "paymentMethod": "bank_transfer",
@@ -712,7 +716,9 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
-      "updatedAt": "2024-02-10T11:15:00Z"
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-02-10T11:15:00Z",
+      "updatedAt": "2026-12-15T15:30:32.690Z"
     },
     {
       "id": "contrib-5",
@@ -722,7 +728,6 @@
       "amount": 1500,
       "date": "2024-03-05",
       "time": "16:00:00",
-      "createdAt": "2024-03-05T16:00:00Z",
       "status": "completed",
       "category": "membership_fee",
       "paymentMethod": "cash",
@@ -731,7 +736,9 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
-      "updatedAt": "2024-03-05T16:00:00Z"
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-03-05T16:00:00Z",
+      "updatedAt": "2026-12-15T15:30:32.855Z"
     },
     {
       "id": "contrib-6",
@@ -741,7 +748,6 @@
       "amount": 1000,
       "date": "2024-03-20",
       "time": "10:00:00",
-      "createdAt": "2024-03-20T10:00:00Z",
       "status": "completed",
       "category": "membership_fee",
       "paymentMethod": "bank_transfer",
@@ -749,8 +755,10 @@
       "financialOperationId": "op-inc-2",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2024-03-20T10:00:00Z",
-      "_updatedAt": "2026-12-02T18:39:04.613Z"
+      "_updatedAt": "2026-12-02T18:39:04.613Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-03-20T10:00:00Z",
+      "updatedAt": "2026-12-15T15:30:33.148Z"
     },
     {
       "id": "contrib-7",
@@ -760,7 +768,6 @@
       "amount": 1000,
       "date": "2024-04-01",
       "time": "15:30:00",
-      "createdAt": "2024-04-01T15:30:00Z",
       "status": "completed",
       "category": "membership_fee",
       "paymentMethod": "cash",
@@ -768,8 +775,10 @@
       "financialOperationId": "op-inc-2",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2024-04-01T15:30:00Z",
-      "_updatedAt": "2026-12-02T18:39:04.613Z"
+      "_updatedAt": "2026-12-02T18:39:04.613Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-04-01T15:30:00Z",
+      "updatedAt": "2026-12-15T15:30:33.215Z"
     },
     {
       "id": "contrib-8",
@@ -779,7 +788,6 @@
       "amount": 1000,
       "date": "2024-04-15",
       "time": "12:00:00",
-      "createdAt": "2024-04-15T12:00:00Z",
       "status": "completed",
       "category": "donation",
       "paymentMethod": "bank_transfer",
@@ -788,7 +796,9 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
-      "updatedAt": "2024-04-15T12:00:00Z"
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-04-15T12:00:00Z",
+      "updatedAt": "2026-12-15T15:30:33.626Z"
     },
     {
       "id": "contrib-9",
@@ -798,7 +808,6 @@
       "amount": 1500,
       "date": "2024-05-10",
       "time": "11:20:00",
-      "createdAt": "2024-05-10T11:20:00Z",
       "status": "completed",
       "category": "project_support",
       "paymentMethod": "bank_transfer",
@@ -806,8 +815,10 @@
       "financialOperationId": "op-inc-2",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2024-05-10T11:20:00Z",
-      "_updatedAt": "2026-12-02T18:39:04.613Z"
+      "_updatedAt": "2026-12-02T18:39:04.613Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-05-10T11:20:00Z",
+      "updatedAt": "2026-12-15T15:30:33.688Z"
     },
     {
       "id": "contrib-10",
@@ -817,7 +828,6 @@
       "amount": 2500,
       "date": "2024-06-25",
       "time": "17:45:00",
-      "createdAt": "2024-06-25T17:45:00Z",
       "status": "completed",
       "category": "charity_zakat",
       "paymentMethod": "bank_transfer",
@@ -826,7 +836,9 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
-      "updatedAt": "2024-06-25T17:45:00Z"
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-06-25T17:45:00Z",
+      "updatedAt": "2026-12-15T15:30:33.849Z"
     },
     {
       "id": "contrib-11",
@@ -836,7 +848,6 @@
       "amount": 2000,
       "date": "2025-01-05",
       "time": "09:15:00",
-      "createdAt": "2025-01-05T09:15:00Z",
       "status": "completed",
       "category": "membership_fee",
       "paymentMethod": "bank_transfer",
@@ -845,7 +856,9 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
-      "updatedAt": "2025-01-05T09:15:00Z"
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2025-01-05T09:15:00Z",
+      "updatedAt": "2026-12-15T15:30:34.141Z"
     },
     {
       "id": "contrib-12",
@@ -855,7 +868,6 @@
       "amount": 2000,
       "date": "2024-04-18",
       "time": "16:10:00",
-      "createdAt": "2024-04-18T16:10:00Z",
       "status": "completed",
       "category": "donation",
       "paymentMethod": "bank_transfer",
@@ -863,8 +875,10 @@
       "financialOperationId": "op-inc-2",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2024-04-18T16:10:00Z",
-      "_updatedAt": "2026-12-02T18:39:04.613Z"
+      "_updatedAt": "2026-12-02T18:39:04.613Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-04-18T16:10:00Z",
+      "updatedAt": "2026-12-15T15:30:34.203Z"
     },
     {
       "id": "contrib-13",
@@ -874,7 +888,6 @@
       "amount": 1200,
       "date": "2024-05-30",
       "time": "14:00:00",
-      "createdAt": "2024-05-30T14:00:00Z",
       "status": "completed",
       "category": "project_support",
       "paymentMethod": "cash",
@@ -883,7 +896,9 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:04.613Z",
-      "updatedAt": "2024-05-30T14:00:00Z"
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2024-05-30T14:00:00Z",
+      "updatedAt": "2026-12-15T15:30:34.705Z"
     }
   ],
   "operations": [
@@ -909,7 +924,8 @@
       "balanceAfter": 0,
       "updatedAt": "2026-11-26T19:38:52.684Z",
       "updatedBy": "أحمد المنصوري (رئيس الجمعية)",
-      "_updatedAt": "2026-12-02T18:39:04.616Z"
+      "_updatedAt": "2026-12-02T18:39:04.616Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-9",
@@ -932,7 +948,8 @@
       "paymentStatus": "pending",
       "balanceAfter": 0,
       "updatedAt": "2024-01-15T11:00:00.000Z",
-      "_updatedAt": "2026-12-02T18:39:04.616Z"
+      "_updatedAt": "2026-12-02T18:39:04.616Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-10",
@@ -955,7 +972,8 @@
       "paymentStatus": "pending",
       "balanceAfter": 0,
       "_updatedAt": "2026-12-02T18:39:04.616Z",
-      "updatedAt": "2024-01-28T16:00:00.000Z"
+      "updatedAt": "2024-01-28T16:00:00.000Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-inc-1",
@@ -975,7 +993,8 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:04.616Z",
-      "updatedAt": "2024-02-15T10:00:00Z"
+      "updatedAt": "2024-02-15T10:00:00Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-inc-2",
@@ -995,7 +1014,8 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:04.616Z",
-      "updatedAt": "2024-04-20T11:30:00Z"
+      "updatedAt": "2024-04-20T11:30:00Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-exp-1",
@@ -1056,7 +1076,8 @@
         }
       ],
       "updatedBy": "الأدمين الرئيسي (Super Admin)",
-      "paymentMethod": "bank_transfer"
+      "paymentMethod": "bank_transfer",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-exp-2",
@@ -1076,7 +1097,8 @@
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
       "updatedAt": "2024-06-02T14:20:00Z",
-      "_updatedAt": "2026-12-02T18:39:04.616Z"
+      "_updatedAt": "2026-12-02T18:39:04.616Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-7",
@@ -1099,7 +1121,8 @@
       "paymentStatus": "pending",
       "balanceAfter": 1500,
       "_updatedAt": "2026-12-02T18:39:04.616Z",
-      "updatedAt": "2024-07-05T12:30:00.000Z"
+      "updatedAt": "2024-07-05T12:30:00.000Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-8",
@@ -1122,7 +1145,8 @@
       "paymentStatus": "pending",
       "balanceAfter": 1500,
       "updatedAt": "2024-07-19T15:20:00.000Z",
-      "_updatedAt": "2026-12-02T18:39:04.616Z"
+      "_updatedAt": "2026-12-02T18:39:04.616Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-exp-3",
@@ -1182,7 +1206,8 @@
         }
       ],
       "paymentMethod": "bank_transfer",
-      "updatedAt": "2026-11-24T10:35:56.722Z"
+      "updatedAt": "2026-11-24T10:35:56.722Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-1793565377263-zeit",
@@ -1205,7 +1230,8 @@
       "paymentStatus": "unpaid",
       "balanceAfter": -13500,
       "updatedAt": "2026-11-01T20:36:17.263Z",
-      "_updatedAt": "2026-12-02T18:39:04.616Z"
+      "_updatedAt": "2026-12-02T18:39:04.616Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-1793559590850-yp80",
@@ -1228,7 +1254,8 @@
       "paymentStatus": "unpaid",
       "balanceAfter": -13500,
       "_updatedAt": "2026-12-02T18:39:04.616Z",
-      "updatedAt": "2026-11-01T18:59:50.850Z"
+      "updatedAt": "2026-11-01T18:59:50.850Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-1793557347872-aw89",
@@ -1251,7 +1278,8 @@
       "paymentStatus": "unpaid",
       "balanceAfter": -13500,
       "updatedAt": "2026-11-01T18:22:27.872Z",
-      "_updatedAt": "2026-12-02T18:39:04.616Z"
+      "_updatedAt": "2026-12-02T18:39:04.616Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-fee-m-1793615620192",
@@ -1275,7 +1303,8 @@
       "balanceAfter": -13500,
       "_updatedAt": "2026-12-02T18:39:04.616Z",
       "updatedBy": "الأدمين الرئيسي (Super Admin)",
-      "updatedAt": "2026-11-25T20:29:51.607Z"
+      "updatedAt": "2026-11-25T20:29:51.607Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-1793613991826-xvro",
@@ -1298,7 +1327,8 @@
       "paymentStatus": "pending",
       "balanceAfter": -13500,
       "updatedAt": "2026-11-02T09:06:13.591Z",
-      "_updatedAt": "2026-12-02T18:39:04.616Z"
+      "_updatedAt": "2026-12-02T18:39:04.616Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-1793613824388-01gj",
@@ -1321,7 +1351,8 @@
       "paymentStatus": "unpaid",
       "balanceAfter": -13500,
       "_updatedAt": "2026-12-02T18:39:04.616Z",
-      "updatedAt": "2026-11-02T09:03:26.187Z"
+      "updatedAt": "2026-11-02T09:03:26.187Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-1793613460905-jvye",
@@ -1344,7 +1375,8 @@
       "paymentStatus": "pending",
       "balanceAfter": -13500,
       "updatedAt": "2026-11-02T08:57:22.807Z",
-      "_updatedAt": "2026-12-02T18:39:04.616Z"
+      "_updatedAt": "2026-12-02T18:39:04.616Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-1793612898749-ujkj",
@@ -1367,7 +1399,8 @@
       "paymentStatus": "pending",
       "balanceAfter": -13500,
       "_updatedAt": "2026-12-02T18:39:04.616Z",
-      "updatedAt": "2026-11-02T08:48:00.530Z"
+      "updatedAt": "2026-11-02T08:48:00.530Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-1793612813834-jh6i",
@@ -1390,7 +1423,8 @@
       "paymentStatus": "unpaid",
       "balanceAfter": -13500,
       "_updatedAt": "2026-12-02T18:39:04.616Z",
-      "updatedAt": "2026-11-02T08:46:35.624Z"
+      "updatedAt": "2026-11-02T08:46:35.624Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     },
     {
       "id": "op-camp-cc-1793610808346-ed4u",
@@ -1413,7 +1447,8 @@
       "paymentStatus": "pending",
       "balanceAfter": -13500,
       "_updatedAt": "2026-12-02T18:39:04.616Z",
-      "updatedAt": "2026-11-02T09:13:28.346Z"
+      "updatedAt": "2026-11-02T09:13:28.346Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
     }
   ],
   "registrationFields": [
@@ -2096,5 +2131,5 @@
   "adCampaigns": [],
   "deletedOperationIds": [],
   "deletedContributionIds": [],
-  "updatedAt": "2026-12-12T12:06:31.343Z"
+  "updatedAt": "2026-12-15T15:30:27.972Z"
 }

@@ -889,6 +889,7 @@ export async function handleSettingsApi(
         passwordUpdated: isPasswordChanged,
         ...(refreshedAuthToken ? { authToken: refreshedAuthToken } : {}),
         cloudSynced: Boolean(settingsSavedOk && tenantSavedOk),
+        cloudPersisted: Boolean(settingsSavedOk && tenantSavedOk),
         lastUpdated: targetDb.lastUpdated,
       }, req);
       return true;

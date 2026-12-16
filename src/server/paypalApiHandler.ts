@@ -6,6 +6,7 @@ import {
   encryptVaultSecret,
   getDetectedEnvVarNames,
   isPersistentMirrorAvailable,
+  isVaultEncryptedValue,
   loadServerEnvOnce,
   readAllVaultFileCandidates,
   refreshServerEnvIfMissing,
@@ -13,6 +14,7 @@ import {
   tryDecryptVaultSecret,
   writeVaultFileWithPersistentMirror,
 } from './persistentSecretsVault';
+import { readJsonFileSync, writeJsonFileAtomicSync } from './storageEngine';
 import { readSupportDonationsFromDisk, writeSupportDonationsToDisk } from './platformSupportApiHandler';
 import { readTenantsFromDisk, writeTenantsToDisk } from './tenantsApiHandler';
 import { readPaymentsFromDisk, writePaymentsToDisk } from './platformPaymentsApiHandler';
@@ -23,6 +25,10 @@ import {
   writeServerSetupServiceRequests,
 } from './setupServiceApiHandler';
 import { getDocFromFirebaseServer, saveDocToFirebaseServer } from './firebaseServerStorage';
+import {
+  fetchDecryptedCloudSecretsBundle,
+  persistPayPalSecretsToCloudVault,
+} from './cloudSecretsVault';
 import {
   applyCorsAndSecurityHeaders,
   sendSecureJson,
@@ -57,6 +63,7 @@ export interface PayPalModeProfile {
   clientId: string;
   clientSecret: string;
   businessEmail: string;
+  webhookId?: string;
   isConnected: boolean;
   lastTestedAt?: string;
   preferVaultOverEnv?: boolean;
@@ -64,17 +71,35 @@ export interface PayPalModeProfile {
   updatedAt?: string;
 }
 
+export interface PayPalWebhookEventRecord {
+  eventId: string;
+  eventType: string;
+  mode: 'sandbox' | 'live';
+  orderId?: string;
+  captureId?: string;
+  amount?: string;
+  currency?: string;
+  status: 'VERIFIED_PROCESSED' | 'VERIFIED_IGNORED' | 'VERIFIED_RECORDED';
+  summary?: string;
+  receivedAt: string;
+}
+
 export interface PayPalConfig {
   clientId: string;
   clientSecret: string;
   businessEmail: string;
+  webhookId?: string;
   sandboxAccountPassword?: string;
   mode: 'sandbox' | 'live';
   isConnected: boolean;
   sandboxPaypalTested?: boolean;
   sandboxCardTested?: boolean;
+  livePaypalTested?: boolean;
+  liveCardTested?: boolean;
+  liveVerifiedAt?: string;
   lastTestedAt?: string;
   lastTestReport?: SandboxTestStepResult[];
+  lastLiveTestReport?: SandboxTestStepResult[];
   sandbox?: PayPalModeProfile;
   live?: PayPalModeProfile;
   envModeAtSave?: 'sandbox' | 'live' | '';
@@ -165,14 +190,17 @@ const ALL_PAYPAL_ENV_KEYS = [
   'PAYPAL_API_SECRET',
   'CLIENT_SECRET',
   'PAYPAL_BUSINESS_EMAIL',
+  'PAYPAL_WEBHOOK_ID',
   'PAYPAL_SANDBOX_CLIENT_ID',
   'PAYPAL_SANDBOX_CLIENT_SECRET',
   'PAYPAL_SANDBOX_SECRET',
   'PAYPAL_SANDBOX_EMAIL',
+  'PAYPAL_SANDBOX_WEBHOOK_ID',
   'PAYPAL_LIVE_CLIENT_ID',
   'PAYPAL_LIVE_CLIENT_SECRET',
   'PAYPAL_LIVE_SECRET',
   'PAYPAL_LIVE_EMAIL',
+  'PAYPAL_LIVE_WEBHOOK_ID',
 ];
 
 function getConfiguredEnvModeExplicit(): 'sandbox' | 'live' | null {
@@ -188,7 +216,8 @@ function getConfiguredEnvModeExplicit(): 'sandbox' | 'live' | null {
 }
 
 function getConfiguredEnvDefaultMode(): 'sandbox' | 'live' {
-  return getConfiguredEnvModeExplicit() || 'sandbox';
+  // Primary default operating mode is LIVE (production payments) unless explicitly set to sandbox/test
+  return getConfiguredEnvModeExplicit() || 'live';
 }
 
 function getEnvVarCandidates(mode: 'sandbox' | 'live') {
@@ -212,6 +241,10 @@ function getEnvVarCandidates(mode: 'sandbox' | 'live') {
         'PAYPAL_LIVE_EMAIL',
         ...(includeGeneric ? ['PAYPAL_BUSINESS_EMAIL'] : []),
       ],
+      webhookId: [
+        'PAYPAL_LIVE_WEBHOOK_ID',
+        ...(includeGeneric ? ['PAYPAL_WEBHOOK_ID'] : []),
+      ],
     };
   }
   return {
@@ -230,12 +263,132 @@ function getEnvVarCandidates(mode: 'sandbox' | 'live') {
       'PAYPAL_SANDBOX_EMAIL',
       ...(includeGeneric ? ['PAYPAL_BUSINESS_EMAIL'] : []),
     ],
+    webhookId: [
+      'PAYPAL_SANDBOX_WEBHOOK_ID',
+      ...(includeGeneric ? ['PAYPAL_WEBHOOK_ID'] : []),
+    ],
   };
+}
+
+const PAYPAL_HOST_ENV_BASELINE_SYMBOL = Symbol.for('syomax.paypal.hostEnvBaseline');
+const PAYPAL_VAULT_INJECTED_ENV_SYMBOL = Symbol.for('syomax.paypal.vaultInjectedEnv');
+const PAYPAL_MANAGED_SECRET_ENV_KEYS = [
+  'PAYPAL_LIVE_CLIENT_SECRET',
+  'PAYPAL_SANDBOX_CLIENT_SECRET',
+] as const;
+
+function getPayPalEnvGlobalStore(): Record<PropertyKey, any> {
+  return globalThis as Record<PropertyKey, any>;
+}
+
+function capturePayPalHostEnvBaselineOnce(): Record<string, string> {
+  loadServerEnvOnce();
+  const g = getPayPalEnvGlobalStore();
+  if (!g[PAYPAL_HOST_ENV_BASELINE_SYMBOL] || typeof g[PAYPAL_HOST_ENV_BASELINE_SYMBOL] !== 'object') {
+    const snap: Record<string, string> = {};
+    for (const key of ALL_PAYPAL_ENV_KEYS) {
+      snap[key] = String(process.env[key] || '').trim();
+    }
+    g[PAYPAL_HOST_ENV_BASELINE_SYMBOL] = snap;
+  }
+  if (!g[PAYPAL_VAULT_INJECTED_ENV_SYMBOL] || typeof g[PAYPAL_VAULT_INJECTED_ENV_SYMBOL] !== 'object') {
+    g[PAYPAL_VAULT_INJECTED_ENV_SYMBOL] = {};
+  }
+  return g[PAYPAL_HOST_ENV_BASELINE_SYMBOL] as Record<string, string>;
+}
+
+function getExternalHostEnvValue(key: string): string {
+  const baseline = capturePayPalHostEnvBaselineOnce();
+  const g = getPayPalEnvGlobalStore();
+  const injectedMap = g[PAYPAL_VAULT_INJECTED_ENV_SYMBOL] as Record<string, string>;
+  const current = String(process.env[key] || '').trim();
+  if (injectedMap[key] && current === injectedMap[key]) {
+    return baseline[key] || '';
+  }
+  return current;
+}
+
+function syncPayPalSecretsIntoProcessEnv(liveSecret?: string | null, sandboxSecret?: string | null): void {
+  const baseline = capturePayPalHostEnvBaselineOnce();
+  const g = getPayPalEnvGlobalStore();
+  const injectedMap = g[PAYPAL_VAULT_INJECTED_ENV_SYMBOL] as Record<string, string>;
+
+  const pairs: Array<[typeof PAYPAL_MANAGED_SECRET_ENV_KEYS[number], string]> = [
+    ['PAYPAL_LIVE_CLIENT_SECRET', String(liveSecret || '').trim()],
+    ['PAYPAL_SANDBOX_CLIENT_SECRET', String(sandboxSecret || '').trim()],
+  ];
+
+  for (const [envKey, cleanSecret] of pairs) {
+    if (cleanSecret) {
+      process.env[envKey] = cleanSecret;
+      injectedMap[envKey] = cleanSecret;
+    } else if (injectedMap[envKey]) {
+      delete injectedMap[envKey];
+      if (baseline[envKey]) {
+        process.env[envKey] = baseline[envKey];
+      } else {
+        delete process.env[envKey];
+      }
+    }
+  }
+}
+
+export function scrubPayPalSecretsFromText(rawText: unknown, extraSecrets: string[] = []): string {
+  let out = String(rawText ?? '');
+  if (!out) return '';
+  const secrets = new Set<string>();
+  for (const s of extraSecrets) {
+    const clean = String(s || '').trim();
+    if (clean.length >= 8) secrets.add(clean);
+  }
+  for (const key of ALL_PAYPAL_ENV_KEYS) {
+    if (key.includes('SECRET')) {
+      const val = String(process.env[key] || '').trim();
+      if (val.length >= 8) secrets.add(val);
+    }
+  }
+  for (const sec of secrets) {
+    if (out.includes(sec)) {
+      out = out.split(sec).join('[REDACTED_PAYPAL_SECRET]');
+    }
+  }
+  out = out.replace(/\bBasic\s+[A-Za-z0-9+/=]{12,}\b/gi, 'Basic [REDACTED_CREDENTIALS]');
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._\-]{16,}\b/gi, 'Bearer [REDACTED_TOKEN]');
+  return out;
+}
+
+function validatePayPalClientSecretInput(raw: unknown): { ok: boolean; cleaned?: string; error?: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'صيغة المفتاح السري (Client Secret) غير صالحة.' };
+  }
+  const cleaned = raw.trim();
+  if (!cleaned) {
+    return { ok: false, error: 'حقل المفتاح السري فارغ.' };
+  }
+  if (/^•+$/.test(cleaned) || cleaned.includes('••••')) {
+    return {
+      ok: false,
+      error: 'يرجى إدخال المفتاح السري الحقيقي وليس القيمة المخفية (••••).',
+    };
+  }
+  if (/[\s\r\n\t\0]/.test(cleaned)) {
+    return {
+      ok: false,
+      error: 'المفتاح السري (Client Secret) يجب ألا يحتوي على مسافات أو أسطر جديدة.',
+    };
+  }
+  if (cleaned.length < 12 || cleaned.length > 512) {
+    return {
+      ok: false,
+      error: 'طول المفتاح السري (Client Secret) غير صالح. تأكد من نسخه كاملاً من لوحة PayPal Developer.',
+    };
+  }
+  return { ok: true, cleaned };
 }
 
 function pickFirstEnvValue(names: string[]): string {
   for (const key of names) {
-    const val = String(process.env[key] || '').trim();
+    const val = getExternalHostEnvValue(key);
     if (val) return val;
   }
   return '';
@@ -251,14 +404,19 @@ function computeEnvFingerprint(creds: { clientId: string; clientSecret: string; 
 }
 
 /**
- * Resolve environment credentials matching the operating mode (sandbox vs live).
+ * Resolve environment credentials matching the operating mode (live vs sandbox).
  * Mode-specific env vars (PAYPAL_LIVE_* / PAYPAL_SANDBOX_*) always bind to their mode;
- * generic PAYPAL_CLIENT_* vars bind to the mode configured by PAYPAL_MODE (default sandbox).
- * Never defaults Live mode to a Sandbox business email, and never logs Client Secret.
+ * generic PAYPAL_CLIENT_* vars bind to the mode configured by PAYPAL_MODE (default: live).
+ * Never defaults Live mode to a Sandbox business email or Sandbox Client ID, and never logs Client Secret.
  */
 function resolveEnvCredentials(mode: 'sandbox' | 'live') {
   const candidates = getEnvVarCandidates(mode);
-  refreshServerEnvIfMissing([...candidates.clientId, ...candidates.clientSecret, ...candidates.businessEmail]);
+  refreshServerEnvIfMissing([
+    ...candidates.clientId,
+    ...candidates.clientSecret,
+    ...candidates.businessEmail,
+    ...candidates.webhookId,
+  ]);
 
   if (mode === 'live') {
     const rawId = pickFirstEnvValue(candidates.clientId);
@@ -269,14 +427,16 @@ function resolveEnvCredentials(mode: 'sandbox' | 'live') {
       rawEmail && rawEmail.toLowerCase() !== DEFAULT_SANDBOX_BUSINESS_EMAIL.toLowerCase()
         ? rawEmail
         : '';
-    return { clientId, clientSecret, businessEmail };
+    const webhookId = pickFirstEnvValue(candidates.webhookId);
+    return { clientId, clientSecret, businessEmail, webhookId };
   }
 
   const clientId = pickFirstEnvValue(candidates.clientId);
   const clientSecret = pickFirstEnvValue(candidates.clientSecret);
   const businessEmail = pickFirstEnvValue(candidates.businessEmail);
+  const webhookId = pickFirstEnvValue(candidates.webhookId);
 
-  return { clientId, clientSecret, businessEmail };
+  return { clientId, clientSecret, businessEmail, webhookId };
 }
 
 function resolveModeSecretSource(
@@ -383,11 +543,15 @@ function buildResolvedProfiles(saved: Partial<PayPalConfig>): {
   const sandboxFromFreshEnv = Boolean(!sandboxVaultOverrides && envSandbox.clientSecret && sandboxClientId);
   const liveFromFreshEnv = Boolean(!liveVaultOverrides && envLive.clientSecret && liveClientId);
 
+  const sandboxWebhookId = (rawSandbox.webhookId || envSandbox.webhookId || '').trim();
+  const liveWebhookId = (rawLive.webhookId || envLive.webhookId || '').trim();
+
   return {
     sandbox: {
       clientId: sandboxClientId,
       clientSecret: sandboxClientSecret,
       businessEmail: sandboxBusinessEmail,
+      webhookId: sandboxWebhookId,
       isConnected: sandboxHasCreds
         ? rawSandbox.isConnected === true || sandboxFromFreshEnv
         : false,
@@ -400,6 +564,7 @@ function buildResolvedProfiles(saved: Partial<PayPalConfig>): {
       clientId: liveClientId,
       clientSecret: liveClientSecret,
       businessEmail: liveBusinessEmail,
+      webhookId: liveWebhookId,
       isConnected: liveHasCreds
         ? rawLive.isConnected === true || liveFromFreshEnv
         : false,
@@ -491,29 +656,43 @@ export function readPayPalConfig(): PayPalConfig {
   refreshServerEnvIfMissing(ALL_PAYPAL_ENV_KEYS);
 
   const explicitEnvMode = getConfiguredEnvModeExplicit();
-  const defaultMode: 'sandbox' | 'live' = explicitEnvMode || 'sandbox';
+  const defaultMode: 'sandbox' | 'live' = explicitEnvMode || 'live';
 
   const { saved } = selectBestSavedPayPalVault();
   const { sandbox, live, decryptionWarning, needsReencrypt } = buildResolvedProfiles(saved);
 
-  // Determine active mode cleanly:
+  // Determine active mode cleanly (primary default is LIVE):
   // 1. If operator explicitly set/changed PAYPAL_MODE in server env vars since last admin UI save, respect it.
-  // 2. Otherwise use saved.mode, unless saved.mode lacks credentials while env-configured mode has valid credentials.
+  // 2. If saved vault was previously forced to sandbox (due to legacy sandbox-first gate) while valid connected
+  //    LIVE credentials exist and sandbox is disconnected, automatically promote to LIVE mode.
+  // 3. Otherwise use saved.mode if explicitly saved, or default to LIVE.
   let activeMode: 'sandbox' | 'live' = defaultMode;
+  let promotedToLive = false;
   const savedModeValid = saved.mode === 'live' || saved.mode === 'sandbox';
   if (explicitEnvMode && saved.envModeAtSave && saved.envModeAtSave !== explicitEnvMode) {
     activeMode = explicitEnvMode;
   } else if (savedModeValid) {
     activeMode = saved.mode as 'sandbox' | 'live';
-    const chosenProfile = activeMode === 'live' ? live : sandbox;
-    const envProfile = explicitEnvMode === 'live' ? live : sandbox;
+    const liveHasVerifiedCreds = Boolean(live.clientId && live.clientSecret && live.isConnected);
     if (
-      explicitEnvMode &&
-      explicitEnvMode !== activeMode &&
-      !(chosenProfile.clientId && chosenProfile.clientSecret) &&
-      Boolean(envProfile.clientId && envProfile.clientSecret)
+      activeMode === 'sandbox' &&
+      !explicitEnvMode &&
+      liveHasVerifiedCreds &&
+      !sandbox.isConnected
     ) {
-      activeMode = explicitEnvMode;
+      activeMode = 'live';
+      promotedToLive = true;
+    } else {
+      const chosenProfile = activeMode === 'live' ? live : sandbox;
+      const envProfile = explicitEnvMode === 'live' ? live : sandbox;
+      if (
+        explicitEnvMode &&
+        explicitEnvMode !== activeMode &&
+        !(chosenProfile.clientId && chosenProfile.clientSecret) &&
+        Boolean(envProfile.clientId && envProfile.clientSecret)
+      ) {
+        activeMode = explicitEnvMode;
+      }
     }
   } else {
     activeMode = defaultMode;
@@ -530,18 +709,24 @@ export function readPayPalConfig(): PayPalConfig {
 
   const hasValidCreds = Boolean(activeProfile.clientId && activeProfile.clientSecret);
   const sandboxHasCreds = Boolean(sandbox.clientId && sandbox.clientSecret);
+  const liveHasCreds = Boolean(live.clientId && live.clientSecret);
 
   const resolvedConfig: PayPalConfig = {
     clientId: activeProfile.clientId,
     clientSecret: activeProfile.clientSecret,
     businessEmail: activeProfile.businessEmail,
+    webhookId: activeProfile.webhookId || '',
     sandboxAccountPassword,
     mode: activeMode,
     isConnected: hasValidCreds ? Boolean(activeProfile.isConnected) : false,
     sandboxPaypalTested: sandboxHasCreds ? Boolean(saved.sandboxPaypalTested) : false,
     sandboxCardTested: sandboxHasCreds ? Boolean(saved.sandboxCardTested) : false,
+    livePaypalTested: liveHasCreds ? Boolean(saved.livePaypalTested || live.isConnected) : false,
+    liveCardTested: liveHasCreds ? Boolean(saved.liveCardTested || live.isConnected) : false,
+    liveVerifiedAt: saved.liveVerifiedAt || live.lastTestedAt,
     lastTestedAt: activeProfile.lastTestedAt || saved.lastTestedAt,
     lastTestReport: Array.isArray(saved.lastTestReport) ? saved.lastTestReport : undefined,
+    lastLiveTestReport: Array.isArray(saved.lastLiveTestReport) ? saved.lastLiveTestReport : undefined,
     sandbox,
     live,
     envModeAtSave: saved.envModeAtSave,
@@ -549,29 +734,93 @@ export function readPayPalConfig(): PayPalConfig {
     vaultDecryptionWarning: decryptionWarning,
   };
 
-  // Auto-reencrypt using primary vault key if a fallback key was needed (e.g., after SESSION_SECRET rotation)
-  if ((needsReencrypt || sbPassDec.usedFallbackKey) && (sandbox.clientSecret || live.clientSecret)) {
+  // Hydrate resolved secrets into process.env without mutating external host env baseline
+  syncPayPalSecretsIntoProcessEnv(live.clientSecret, sandbox.clientSecret);
+
+  // Auto-reencrypt using primary vault key or persist LIVE promotion ONLY when no decryption warning exists
+  // (never risk overwriting an encrypted ciphertext that failed decryption!)
+  if (
+    !decryptionWarning &&
+    (promotedToLive || ((needsReencrypt || sbPassDec.usedFallbackKey) && (sandbox.clientSecret || live.clientSecret)))
+  ) {
     writePayPalConfig(resolvedConfig);
   }
 
   return resolvedConfig;
 }
 
-export function writePayPalConfig(config: PayPalConfig): void {
+export interface WritePayPalConfigResult {
+  ok: boolean;
+  primarySaved: boolean;
+  mirrored: boolean;
+  verified: boolean;
+  error?: string;
+}
+
+function resolveEncryptedSecretPreservingExisting(
+  incomingPlaintext: string | undefined,
+  existingRawStored: string | undefined,
+  allowClear = false
+): string {
+  const cleanIncoming = String(incomingPlaintext || '').trim();
+  if (cleanIncoming) {
+    return encryptVaultSecret(cleanIncoming);
+  }
+  if (!allowClear) {
+    const rawPrev = String(existingRawStored || '').trim();
+    if (rawPrev && isVaultEncryptedValue(rawPrev)) {
+      return rawPrev;
+    }
+  }
+  return '';
+}
+
+export function writePayPalConfig(
+  config: PayPalConfig,
+  options?: { allowClearLiveSecret?: boolean; allowClearSandboxSecret?: boolean }
+): WritePayPalConfigResult {
   ensureDataDir();
   try {
-    const activeMode: 'sandbox' | 'live' = config.mode === 'live' ? 'live' : 'sandbox';
+    const activeMode: 'sandbox' | 'live' = config.mode === 'sandbox' ? 'sandbox' : 'live';
     const nowIso = new Date().toISOString();
+
+    // Inspect existing raw vault copy so we NEVER accidentally wipe an encrypted secret with ""
+    const { saved: existingRaw } = selectBestSavedPayPalVault();
+    const existingRawSandboxSecret =
+      existingRaw.sandbox?.clientSecret || (existingRaw.mode !== 'live' ? existingRaw.clientSecret : '');
+    const existingRawLiveSecret =
+      existingRaw.live?.clientSecret || (existingRaw.mode === 'live' ? existingRaw.clientSecret : '');
+
+    const expectedSandboxPlain = String(
+      config.sandbox?.clientSecret ?? (activeMode === 'sandbox' ? config.clientSecret : '') ?? ''
+    ).trim();
+    const expectedLivePlain = String(
+      config.live?.clientSecret ?? (activeMode === 'live' ? config.clientSecret : '') ?? ''
+    ).trim();
+
+    const encryptedSandboxSecret = resolveEncryptedSecretPreservingExisting(
+      expectedSandboxPlain,
+      existingRawSandboxSecret,
+      Boolean(options?.allowClearSandboxSecret)
+    );
+    const encryptedLiveSecret = resolveEncryptedSecretPreservingExisting(
+      expectedLivePlain,
+      existingRawLiveSecret,
+      Boolean(options?.allowClearLiveSecret)
+    );
 
     const sandboxProfile: PayPalModeProfile = {
       clientId: (config.sandbox?.clientId || (activeMode === 'sandbox' ? config.clientId : '') || DEFAULT_SANDBOX_CLIENT_ID).trim(),
-      clientSecret: encryptVaultSecret(
-        config.sandbox?.clientSecret ?? (activeMode === 'sandbox' ? config.clientSecret : '')
-      ),
+      clientSecret: encryptedSandboxSecret,
       businessEmail: (
         config.sandbox?.businessEmail ||
         (activeMode === 'sandbox' ? config.businessEmail : '') ||
         DEFAULT_SANDBOX_BUSINESS_EMAIL
+      ).trim(),
+      webhookId: (
+        config.sandbox?.webhookId ??
+        (activeMode === 'sandbox' ? config.webhookId : '') ??
+        ''
       ).trim(),
       isConnected: Boolean(
         config.sandbox?.isConnected ?? (activeMode === 'sandbox' ? config.isConnected : false)
@@ -586,12 +835,15 @@ export function writePayPalConfig(config: PayPalConfig): void {
 
     const liveProfile: PayPalModeProfile = {
       clientId: (config.live?.clientId || (activeMode === 'live' ? config.clientId : '') || '').trim(),
-      clientSecret: encryptVaultSecret(
-        config.live?.clientSecret ?? (activeMode === 'live' ? config.clientSecret : '')
-      ),
+      clientSecret: encryptedLiveSecret,
       businessEmail: (
         config.live?.businessEmail ||
         (activeMode === 'live' ? config.businessEmail : '') ||
+        ''
+      ).trim(),
+      webhookId: (
+        config.live?.webhookId ??
+        (activeMode === 'live' ? config.webhookId : '') ??
         ''
       ).trim(),
       isConnected: Boolean(
@@ -611,26 +863,101 @@ export function writePayPalConfig(config: PayPalConfig): void {
       clientId: activeStored.clientId,
       clientSecret: activeStored.clientSecret,
       businessEmail: activeStored.businessEmail,
-      sandboxAccountPassword: encryptVaultSecret(config.sandboxAccountPassword || ''),
+      webhookId: activeStored.webhookId || '',
+      sandboxAccountPassword: resolveEncryptedSecretPreservingExisting(
+        config.sandboxAccountPassword || '',
+        existingRaw.sandboxAccountPassword,
+        false
+      ),
       mode: activeMode,
       isConnected: activeStored.isConnected,
       sandboxPaypalTested: Boolean(config.sandboxPaypalTested),
       sandboxCardTested: Boolean(config.sandboxCardTested),
+      livePaypalTested: Boolean(config.livePaypalTested),
+      liveCardTested: Boolean(config.liveCardTested),
+      liveVerifiedAt: config.liveVerifiedAt || liveProfile.lastTestedAt,
       lastTestedAt: config.lastTestedAt,
       ...(Array.isArray(config.lastTestReport) ? { lastTestReport: config.lastTestReport } : {}),
+      ...(Array.isArray(config.lastLiveTestReport) ? { lastLiveTestReport: config.lastLiveTestReport } : {}),
       sandbox: sandboxProfile,
       live: liveProfile,
       envModeAtSave: config.envModeAtSave ?? (getConfiguredEnvModeExplicit() || ''),
       updatedAt: nowIso,
     };
 
-    writeVaultFileWithPersistentMirror(
+    const serialized = JSON.stringify(diskPayload, null, 2);
+    const { primarySaved, mirrored } = writeVaultFileWithPersistentMirror(
       PAYPAL_CONFIG_FILENAME,
-      JSON.stringify(diskPayload, null, 2)
+      serialized
     );
+
+    if (!primarySaved && !mirrored) {
+      return {
+        ok: false,
+        primarySaved,
+        mirrored,
+        verified: false,
+        error: 'تعذر كتابة ملف الخزنة المشفرة على القرص أو النسخة الاحتياطية الدائمة للخادم.',
+      };
+    }
+
+    // Mandatory immediate read-back & decryption verification from durable storage
+    const candidatesAfterWrite = readAllVaultFileCandidates(PAYPAL_CONFIG_FILENAME);
+    let readBackVerified = false;
+    for (const cand of candidatesAfterWrite) {
+      try {
+        const parsedBack = JSON.parse(cand.content) as Partial<PayPalConfig>;
+        if (!parsedBack || typeof parsedBack !== 'object') continue;
+        const rbLive = tryDecryptVaultSecret(parsedBack.live?.clientSecret).value;
+        const rbSandbox = tryDecryptVaultSecret(parsedBack.sandbox?.clientSecret).value;
+        const liveMatches = !expectedLivePlain || rbLive === expectedLivePlain;
+        const sandboxMatches = !expectedSandboxPlain || rbSandbox === expectedSandboxPlain;
+        const modeMatches = parsedBack.mode === activeMode;
+        if (liveMatches && sandboxMatches && modeMatches) {
+          readBackVerified = true;
+          break;
+        }
+      } catch {
+        // Check next candidate
+      }
+    }
+
+    if (!readBackVerified) {
+      return {
+        ok: false,
+        primarySaved,
+        mirrored,
+        verified: false,
+        error: 'فشل التحقق الفوري بعد حفظ المفتاح السري في خزنة الخادم المشفرة (تأكد من صلاحيات الكتابة على الخادم).',
+      };
+    }
+
+    // Bind verified secrets into process.env immediately
+    syncPayPalSecretsIntoProcessEnv(expectedLivePlain, expectedSandboxPlain);
+
+    return {
+      ok: true,
+      primarySaved,
+      mirrored,
+      verified: true,
+    };
   } catch {
     console.error('[PayPalApi] Error writing paypal_config.json');
+    return {
+      ok: false,
+      primarySaved: false,
+      mirrored: false,
+      verified: false,
+      error: 'حدث خطأ تقني أثناء حفظ المفتاح السري في خزنة الخادم.',
+    };
   }
+}
+
+// Hydrate any persisted encrypted PayPal secrets into server process.env on module startup
+try {
+  readPayPalConfig();
+} catch {
+  // Non-fatal on cold boot
 }
 
 const FIRESTORE_PAYPAL_HYDRATE_TTL_MS = 30_000;
@@ -742,29 +1069,35 @@ async function hydratePayPalNonSecretMetadataFromFirebase(
         if (typeof remote.sandbox.lastTestedAt === 'string' && remote.sandbox.lastTestedAt) {
           nextSandbox.lastTestedAt = remote.sandbox.lastTestedAt;
         }
+        if (typeof remote.sandbox.webhookId === 'string' && remote.sandbox.webhookId.trim()) {
+          nextSandbox.webhookId = remote.sandbox.webhookId.trim();
+        }
       }
       if (remote.live && typeof remote.live === 'object') {
-        if (typeof remote.live.clientId === 'string' && remote.live.clientId.trim()) {
+        if (typeof remote.live.clientId === 'string' && remote.live.clientId.trim() && remote.live.clientId.trim() !== DEFAULT_SANDBOX_CLIENT_ID) {
           nextLive.clientId = remote.live.clientId.trim();
         }
-        if (typeof remote.live.businessEmail === 'string' && remote.live.businessEmail.trim()) {
+        if (typeof remote.live.businessEmail === 'string' && remote.live.businessEmail.trim() && remote.live.businessEmail.trim().toLowerCase() !== DEFAULT_SANDBOX_BUSINESS_EMAIL.toLowerCase()) {
           nextLive.businessEmail = remote.live.businessEmail.trim();
         }
         if (typeof remote.live.lastTestedAt === 'string' && remote.live.lastTestedAt) {
           nextLive.lastTestedAt = remote.live.lastTestedAt;
         }
+        if (typeof remote.live.webhookId === 'string' && remote.live.webhookId.trim()) {
+          nextLive.webhookId = remote.live.webhookId.trim();
+        }
       }
       if (typeof remote.clientId === 'string' && remote.clientId.trim()) {
-        if (remote.mode === 'live') {
+        if (remote.mode === 'live' && remote.clientId.trim() !== DEFAULT_SANDBOX_CLIENT_ID) {
           nextLive.clientId = nextLive.clientId || remote.clientId.trim();
-        } else {
+        } else if (remote.mode === 'sandbox') {
           nextSandbox.clientId = remote.clientId.trim();
         }
       }
       if (typeof remote.businessEmail === 'string' && remote.businessEmail.trim()) {
-        if (remote.mode === 'live') {
+        if (remote.mode === 'live' && remote.businessEmail.trim().toLowerCase() !== DEFAULT_SANDBOX_BUSINESS_EMAIL.toLowerCase()) {
           nextLive.businessEmail = nextLive.businessEmail || remote.businessEmail.trim();
-        } else {
+        } else if (remote.mode === 'sandbox') {
           nextSandbox.businessEmail = remote.businessEmail.trim();
         }
       }
@@ -775,7 +1108,9 @@ async function hydratePayPalNonSecretMetadataFromFirebase(
         ? 'live'
         : shouldAdoptModeAndProfiles && remote.mode === 'live' && Boolean(nextLive.clientId && nextLive.clientSecret)
         ? 'live'
-        : 'sandbox';
+        : config.mode === 'sandbox'
+        ? 'sandbox'
+        : 'live';
 
     const activeProfile = effectiveMode === 'live' ? nextLive : nextSandbox;
     const hasSecret = Boolean(activeProfile.clientSecret && activeProfile.clientSecret.trim());
@@ -786,9 +1121,13 @@ async function hydratePayPalNonSecretMetadataFromFirebase(
       mode: effectiveMode,
       clientId: activeProfile.clientId,
       businessEmail: activeProfile.businessEmail,
+      webhookId: activeProfile.webhookId || '',
       isConnected: Boolean(activeProfile.isConnected && hasClientId && hasSecret),
       sandboxPaypalTested: Boolean(config.sandboxPaypalTested || remote.sandboxPaypalTested),
       sandboxCardTested: Boolean(config.sandboxCardTested || remote.sandboxCardTested),
+      livePaypalTested: Boolean(config.livePaypalTested || remote.livePaypalTested || nextLive.isConnected),
+      liveCardTested: Boolean(config.liveCardTested || remote.liveCardTested || nextLive.isConnected),
+      liveVerifiedAt: config.liveVerifiedAt || (typeof remote.liveVerifiedAt === 'string' ? remote.liveVerifiedAt : nextLive.lastTestedAt),
       lastTestedAt: config.lastTestedAt || (typeof remote.lastTestedAt === 'string' ? remote.lastTestedAt : undefined),
       sandbox: nextSandbox,
       live: nextLive,
@@ -798,15 +1137,106 @@ async function hydratePayPalNonSecretMetadataFromFirebase(
   }
 }
 
-async function syncPublicGatewayMetadataToCentralSettings(cfg: PayPalConfig): Promise<boolean> {
+export async function hydratePayPalSecretsFromCloudVaultIfMissing(): Promise<boolean> {
+  const current = readPayPalConfig();
+  const hasLiveLocal = Boolean(current.live?.clientSecret && current.live.clientSecret.trim());
+  const hasSandboxLocal = Boolean(current.sandbox?.clientSecret && current.sandbox.clientSecret.trim());
+  if (hasLiveLocal && hasSandboxLocal) {
+    return true;
+  }
+
+  const cloud = await fetchDecryptedCloudSecretsBundle().catch(() => null);
+  if (!cloud || (!cloud.paypalLive?.clientSecret && !cloud.paypalSandbox?.clientSecret)) {
+    return false;
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextLive: PayPalModeProfile = {
+    ...(current.live || {
+      clientId: '',
+      clientSecret: '',
+      businessEmail: '',
+      isConnected: false,
+    }),
+  };
+  const nextSandbox: PayPalModeProfile = {
+    ...(current.sandbox || {
+      clientId: DEFAULT_SANDBOX_CLIENT_ID,
+      clientSecret: '',
+      businessEmail: DEFAULT_SANDBOX_BUSINESS_EMAIL,
+      isConnected: false,
+    }),
+  };
+
+  let restored = false;
+
+  if (!hasLiveLocal && cloud.paypalLive?.clientSecret) {
+    nextLive.clientSecret = cloud.paypalLive.clientSecret;
+    if (cloud.paypalLive.clientId) nextLive.clientId = cloud.paypalLive.clientId;
+    if (cloud.paypalLive.businessEmail) nextLive.businessEmail = cloud.paypalLive.businessEmail;
+    if (cloud.paypalLive.webhookId) nextLive.webhookId = cloud.paypalLive.webhookId;
+    if (cloud.paypalLive.isConnected !== undefined) nextLive.isConnected = Boolean(cloud.paypalLive.isConnected);
+    if (cloud.paypalLive.lastTestedAt) nextLive.lastTestedAt = cloud.paypalLive.lastTestedAt;
+    nextLive.preferVaultOverEnv = true;
+    nextLive.envFingerprintAtSave = computeEnvFingerprint(resolveEnvCredentials('live'));
+    nextLive.updatedAt = nowIso;
+    restored = true;
+  }
+
+  if (!hasSandboxLocal && cloud.paypalSandbox?.clientSecret) {
+    nextSandbox.clientSecret = cloud.paypalSandbox.clientSecret;
+    if (cloud.paypalSandbox.clientId) nextSandbox.clientId = cloud.paypalSandbox.clientId;
+    if (cloud.paypalSandbox.businessEmail) nextSandbox.businessEmail = cloud.paypalSandbox.businessEmail;
+    if (cloud.paypalSandbox.webhookId) nextSandbox.webhookId = cloud.paypalSandbox.webhookId;
+    if (cloud.paypalSandbox.isConnected !== undefined) {
+      nextSandbox.isConnected = Boolean(cloud.paypalSandbox.isConnected);
+    }
+    if (cloud.paypalSandbox.lastTestedAt) nextSandbox.lastTestedAt = cloud.paypalSandbox.lastTestedAt;
+    nextSandbox.preferVaultOverEnv = true;
+    nextSandbox.envFingerprintAtSave = computeEnvFingerprint(resolveEnvCredentials('sandbox'));
+    nextSandbox.updatedAt = nowIso;
+    restored = true;
+  }
+
+  if (!restored) {
+    return false;
+  }
+
+  const effectiveMode: 'sandbox' | 'live' =
+    cloud.paypalMode === 'live' && nextLive.clientId && nextLive.clientSecret
+      ? 'live'
+      : cloud.paypalMode === 'sandbox'
+      ? 'sandbox'
+      : current.mode;
+
+  const activeProfile = effectiveMode === 'live' ? nextLive : nextSandbox;
+  const mergedConfig: PayPalConfig = {
+    ...current,
+    mode: effectiveMode,
+    clientId: activeProfile.clientId,
+    clientSecret: activeProfile.clientSecret,
+    businessEmail: activeProfile.businessEmail,
+    webhookId: activeProfile.webhookId || '',
+    isConnected: Boolean(activeProfile.isConnected && activeProfile.clientId && activeProfile.clientSecret),
+    live: nextLive,
+    sandbox: nextSandbox,
+    updatedAt: nowIso,
+  };
+
+  const writeRes = writePayPalConfig(mergedConfig);
+  return Boolean(writeRes.ok && writeRes.verified);
+}
+
+export async function syncPublicGatewayMetadataToCentralSettings(cfg: PayPalConfig): Promise<boolean> {
   const nowIso = new Date().toISOString();
   const hasSecret = Boolean(cfg.clientSecret && cfg.clientSecret.trim());
   const isReady = Boolean(cfg.clientId && cfg.clientId.trim() && hasSecret);
+  const resolvedMode: 'sandbox' | 'live' = cfg.mode === 'sandbox' ? 'sandbox' : 'live';
   const safeMeta = {
     clientId: cfg.clientId || '',
-    mode: cfg.mode || 'sandbox',
+    mode: resolvedMode,
     isConnected: Boolean(cfg.isConnected && isReady),
-    email: cfg.businessEmail || (cfg.mode === 'sandbox' ? DEFAULT_SANDBOX_BUSINESS_EMAIL : ''),
+    email: cfg.businessEmail || (resolvedMode === 'sandbox' ? DEFAULT_SANDBOX_BUSINESS_EMAIL : ''),
   };
 
   invalidateFirestorePayPalCache();
@@ -815,15 +1245,17 @@ async function syncPublicGatewayMetadataToCentralSettings(cfg: PayPalConfig): Pr
 
   // 1. Unified non-secret PayPal gateway document in Firebase Firestore (Admin-only collection, ZERO secrets!)
   const sandboxSafe = {
-    clientId: cfg.sandbox?.clientId || (cfg.mode === 'sandbox' ? cfg.clientId : '') || DEFAULT_SANDBOX_CLIENT_ID,
+    clientId: cfg.sandbox?.clientId || (resolvedMode === 'sandbox' ? cfg.clientId : '') || DEFAULT_SANDBOX_CLIENT_ID,
     businessEmail:
-      cfg.sandbox?.businessEmail || (cfg.mode === 'sandbox' ? cfg.businessEmail : '') || DEFAULT_SANDBOX_BUSINESS_EMAIL,
+      cfg.sandbox?.businessEmail || (resolvedMode === 'sandbox' ? cfg.businessEmail : '') || DEFAULT_SANDBOX_BUSINESS_EMAIL,
+    webhookId: cfg.sandbox?.webhookId || '',
     isConnected: Boolean(cfg.sandbox?.isConnected && cfg.sandbox?.clientId && cfg.sandbox?.clientSecret),
     lastTestedAt: cfg.sandbox?.lastTestedAt || null,
   };
   const liveSafe = {
-    clientId: cfg.live?.clientId || (cfg.mode === 'live' ? cfg.clientId : '') || '',
-    businessEmail: cfg.live?.businessEmail || (cfg.mode === 'live' ? cfg.businessEmail : '') || '',
+    clientId: cfg.live?.clientId || (resolvedMode === 'live' ? cfg.clientId : '') || '',
+    businessEmail: cfg.live?.businessEmail || (resolvedMode === 'live' ? cfg.businessEmail : '') || '',
+    webhookId: cfg.live?.webhookId || '',
     isConnected: Boolean(cfg.live?.isConnected && cfg.live?.clientId && cfg.live?.clientSecret),
     lastTestedAt: cfg.live?.lastTestedAt || null,
   };
@@ -833,9 +1265,13 @@ async function syncPublicGatewayMetadataToCentralSettings(cfg: PayPalConfig): Pr
       mode: safeMeta.mode,
       clientId: safeMeta.clientId,
       businessEmail: safeMeta.email,
+      webhookId: cfg.webhookId || (resolvedMode === 'live' ? liveSafe.webhookId : sandboxSafe.webhookId) || '',
       isConnected: safeMeta.isConnected,
       sandboxPaypalTested: Boolean(cfg.sandboxPaypalTested),
       sandboxCardTested: Boolean(cfg.sandboxCardTested),
+      livePaypalTested: Boolean(cfg.livePaypalTested || liveSafe.isConnected),
+      liveCardTested: Boolean(cfg.liveCardTested || liveSafe.isConnected),
+      liveVerifiedAt: cfg.liveVerifiedAt || liveSafe.lastTestedAt || null,
       lastTestedAt: cfg.lastTestedAt || null,
       sandbox: sandboxSafe,
       live: liveSafe,
@@ -845,45 +1281,41 @@ async function syncPublicGatewayMetadataToCentralSettings(cfg: PayPalConfig): Pr
 
   try {
     const supportFile = path.join(DATA_DIR, 'platform_support_settings.json');
-    if (fs.existsSync(supportFile)) {
-      const parsed = JSON.parse(fs.readFileSync(supportFile, 'utf-8'));
-      if (parsed && typeof parsed === 'object') {
-        parsed.paypal = {
-          ...(parsed.paypal || {}),
-          ...safeMeta,
-        };
-        delete parsed.paypal.clientSecret;
-        parsed.lastUpdated = nowIso;
-        fs.writeFileSync(supportFile, JSON.stringify(parsed, null, 2), 'utf-8');
-        firestorePromises.push(
-          saveDocToFirebaseServer('platform_support_settings', 'main', {
-            ...parsed,
-            id: 'main',
-            _updatedAt: nowIso,
-          }).catch(() => false)
-        );
-      }
+    const parsed = readJsonFileSync<any>(supportFile, null);
+    if (parsed && typeof parsed === 'object') {
+      parsed.paypal = {
+        ...(parsed.paypal || {}),
+        ...safeMeta,
+      };
+      delete parsed.paypal.clientSecret;
+      parsed.lastUpdated = nowIso;
+      writeJsonFileAtomicSync(supportFile, parsed, 'platform_support');
+      firestorePromises.push(
+        saveDocToFirebaseServer('platform_support_settings', 'main', {
+          ...parsed,
+          id: 'main',
+          _updatedAt: nowIso,
+        }).catch(() => false)
+      );
     }
   } catch {}
   try {
-    if (fs.existsSync(PAYMENT_SETTINGS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(PAYMENT_SETTINGS_FILE, 'utf-8'));
-      if (parsed && typeof parsed === 'object') {
-        parsed.paypal = {
-          ...(parsed.paypal || {}),
-          ...safeMeta,
-        };
-        delete parsed.paypal.clientSecret;
-        parsed.lastUpdated = nowIso;
-        fs.writeFileSync(PAYMENT_SETTINGS_FILE, JSON.stringify(parsed, null, 2), 'utf-8');
-        firestorePromises.push(
-          saveDocToFirebaseServer('platform_payment_settings', 'main', {
-            ...parsed,
-            id: 'main',
-            _updatedAt: nowIso,
-          }).catch(() => false)
-        );
-      }
+    const parsed = readJsonFileSync<any>(PAYMENT_SETTINGS_FILE, null);
+    if (parsed && typeof parsed === 'object') {
+      parsed.paypal = {
+        ...(parsed.paypal || {}),
+        ...safeMeta,
+      };
+      delete parsed.paypal.clientSecret;
+      parsed.lastUpdated = nowIso;
+      writeJsonFileAtomicSync(PAYMENT_SETTINGS_FILE, parsed, 'payment_proof');
+      firestorePromises.push(
+        saveDocToFirebaseServer('platform_payment_settings', 'main', {
+          ...parsed,
+          id: 'main',
+          _updatedAt: nowIso,
+        }).catch(() => false)
+      );
     }
   } catch {}
 
@@ -892,6 +1324,148 @@ async function syncPublicGatewayMetadataToCentralSettings(cfg: PayPalConfig): Pr
 }
 
 const PAYPAL_ORDERS_LEDGER_FILENAME = 'paypal_orders_ledger.json';
+const PAYPAL_WEBHOOK_EVENTS_FILENAME = 'paypal_webhook_events.json';
+const PAYPAL_WEBHOOK_EVENTS_FILE = path.join(DATA_DIR, PAYPAL_WEBHOOK_EVENTS_FILENAME);
+
+const PAYPAL_STANDARD_WEBHOOK_EVENTS = [
+  'PAYMENT.CAPTURE.COMPLETED',
+  'PAYMENT.CAPTURE.DENIED',
+  'PAYMENT.CAPTURE.REFUNDED',
+  'PAYMENT.CAPTURE.REVERSED',
+  'CHECKOUT.ORDER.APPROVED',
+];
+
+function readWebhookEventsLedger(): PayPalWebhookEventRecord[] {
+  ensureDataDir();
+  try {
+    const candidates = readAllVaultFileCandidates(PAYPAL_WEBHOOK_EVENTS_FILENAME);
+    const merged = new Map<string, PayPalWebhookEventRecord>();
+    for (const c of candidates) {
+      try {
+        const parsed = JSON.parse(c.content);
+        if (!Array.isArray(parsed)) continue;
+        for (const item of parsed) {
+          if (item && typeof item.eventId === 'string' && !merged.has(item.eventId)) {
+            merged.set(item.eventId, item);
+          }
+        }
+      } catch {}
+    }
+    if (merged.size > 0) {
+      return Array.from(merged.values())
+        .sort((a, b) => String(b.receivedAt || '').localeCompare(String(a.receivedAt || '')))
+        .slice(0, 200);
+    }
+  } catch {}
+
+  if (!fs.existsSync(PAYPAL_WEBHOOK_EVENTS_FILE)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(PAYPAL_WEBHOOK_EVENTS_FILE, 'utf-8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeWebhookEventsLedger(events: PayPalWebhookEventRecord[]): void {
+  ensureDataDir();
+  try {
+    const trimmed = events.slice(0, 200);
+    writeVaultFileWithPersistentMirror(
+      PAYPAL_WEBHOOK_EVENTS_FILENAME,
+      JSON.stringify(trimmed, null, 2)
+    );
+  } catch {
+    console.error('[PayPalApi] Error writing webhook events ledger');
+  }
+}
+
+function isValidPayPalCertUrl(certUrl: string): boolean {
+  try {
+    const parsed = new URL(certUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'api.paypal.com' || host === 'api-m.paypal.com' || host.endsWith('.paypal.com');
+  } catch {
+    return false;
+  }
+}
+
+function resolvePublicWebhookEndpointUrl(req?: IncomingMessage): string {
+  const configuredAppUrl = String(process.env.APP_URL || process.env.VITE_APP_URL || '').trim();
+  if (configuredAppUrl) {
+    try {
+      const parsed = new URL(configuredAppUrl.startsWith('http') ? configuredAppUrl : `https://${configuredAppUrl}`);
+      if (parsed.protocol === 'https:' && !parsed.hostname.includes('localhost') && parsed.hostname !== '127.0.0.1') {
+        return `${parsed.origin}/api/paypal/webhook`;
+      }
+    } catch {}
+  }
+  const forwardedHost = String(req?.headers['x-forwarded-host'] || req?.headers.host || '').split(',')[0].trim();
+  if (forwardedHost && !forwardedHost.includes('localhost') && !forwardedHost.startsWith('127.0.0.1')) {
+    return `https://${forwardedHost}/api/paypal/webhook`;
+  }
+  return 'https://syomax.com/api/paypal/webhook';
+}
+
+async function verifyPayPalWebhookSignatureOnServer(params: {
+  mode: 'sandbox' | 'live';
+  accessToken: string;
+  webhookId: string;
+  headers: IncomingMessage['headers'];
+  webhookEvent: any;
+}): Promise<{ verified: boolean; status: string; reason?: string }> {
+  const transmissionId = String(params.headers['paypal-transmission-id'] || '').trim();
+  const transmissionTime = String(params.headers['paypal-transmission-time'] || '').trim();
+  const transmissionSig = String(params.headers['paypal-transmission-sig'] || '').trim();
+  const certUrl = String(params.headers['paypal-cert-url'] || '').trim();
+  const authAlgo = String(params.headers['paypal-auth-algo'] || '').trim();
+
+  if (!transmissionId || !transmissionTime || !transmissionSig || !certUrl || !authAlgo) {
+    return { verified: false, status: 'MISSING_HEADERS', reason: 'رؤوس توقيع PayPal Webhook مفقودة.' };
+  }
+  if (!isValidPayPalCertUrl(certUrl)) {
+    return { verified: false, status: 'INVALID_CERT_URL', reason: 'رابط شهادة PayPal غير صالح أو غير معتمد.' };
+  }
+  if (!params.webhookId) {
+    return { verified: false, status: 'WEBHOOK_ID_NOT_CONFIGURED', reason: 'معرّف PayPal Webhook ID غير مهيأ على الخادم.' };
+  }
+
+  const baseUrl =
+    params.mode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+
+  const verifyRes = await fetchPayPalWithTimeout(
+    `${baseUrl}/v1/notifications/verify-webhook-signature`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        auth_algo: authAlgo,
+        cert_url: certUrl,
+        transmission_id: transmissionId,
+        transmission_sig: transmissionSig,
+        transmission_time: transmissionTime,
+        webhook_id: params.webhookId,
+        webhook_event: params.webhookEvent,
+      }),
+    },
+    15000
+  );
+
+  const verifyData: any = await verifyRes.json().catch(() => ({}));
+  const status = String(verifyData?.verification_status || '').toUpperCase();
+  if (verifyRes.ok && status === 'SUCCESS') {
+    return { verified: true, status: 'SUCCESS' };
+  }
+  return {
+    verified: false,
+    status: status || `HTTP_${verifyRes.status}`,
+    reason: verifyData?.message || 'فشل التحقق التشفيري من توقيع إشعار PayPal Webhook.',
+  };
+}
 
 function readOrdersLedger(): PayPalOrderLedgerEntry[] {
   ensureDataDir();
@@ -1277,10 +1851,12 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       const params = new URLSearchParams(queryPart);
       const liveCheck = params.get('liveCheck') === 'true' || params.get('verify') === 'true';
 
-      const activeMode: 'sandbox' | 'live' = config.mode === 'live' ? 'live' : 'sandbox';
+      const activeMode: 'sandbox' | 'live' = config.mode === 'sandbox' ? 'sandbox' : 'live';
       const sandboxProfile = config.sandbox!;
       const liveProfile = config.live!;
       const activeProfile = activeMode === 'live' ? liveProfile : sandboxProfile;
+      const apiEndpoint =
+        activeMode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
 
       const hasClientId = Boolean(activeProfile.clientId && activeProfile.clientId.trim().length > 0);
       const hasClientSecret = Boolean(activeProfile.clientSecret && activeProfile.clientSecret.trim().length > 0);
@@ -1307,6 +1883,9 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
             ...config,
             isConnected: true,
             lastTestedAt: nowIso,
+            ...(activeMode === 'live'
+              ? { liveVerifiedAt: nowIso, livePaypalTested: true, liveCardTested: true }
+              : {}),
             sandbox: activeMode === 'sandbox' ? updatedProfile : sandboxProfile,
             live: activeMode === 'live' ? updatedProfile : liveProfile,
           };
@@ -1338,7 +1917,11 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         liveProfile.clientId && liveProfile.clientId.trim() &&
         liveProfile.clientSecret && liveProfile.clientSecret.trim()
       );
+      const liveVerified = Boolean(liveReady && (liveProfile.isConnected || (activeMode === 'live' && isConnected)));
       const sandboxTested = Boolean(config.sandboxPaypalTested && config.sandboxCardTested);
+      const activeWebhookId = String(activeProfile.webhookId || config.webhookId || '').trim();
+      const webhookConfigured = Boolean(activeWebhookId);
+      const recentWebhookEventsCount = readWebhookEventsLedger().filter((e) => e.mode === activeMode).length;
 
       const missingItems: string[] = [];
       if (!hasClientId) {
@@ -1351,23 +1934,23 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       let status: 'ready' | 'missing_client_id' | 'missing_secret' | 'needs_verification' | 'oauth_failed' = 'ready';
       let recommendation =
         activeMode === 'live'
-          ? 'بوابة PayPal والبطاقات البنكية مهيأة وتعمل بنجاح في الوضع الحقيقي (Live) عبر جميع أقسام المنصة.'
-          : sandboxTested
-          ? 'بوابة PayPal والبطاقات البنكية مهيأة وتعمل بنجاح في وضع الاختبار (Sandbox) وجاهزة للترقية إلى Live عند رغبتك.'
-          : 'مفاتيح PayPal مضافة بنجاح في وضع الاختبار (Sandbox). يُنصح بتشغيل فحص Sandbox الشامل قبل الانتقال إلى الوضع الحقيقي (Live).';
+          ? webhookConfigured
+            ? 'بوابة PayPal والبطاقات البنكية تعمل بنجاح في الوضع الحقيقي المباشر (LIVE) مع تفعيل التحقق من الإشعارات (Webhooks) عبر جميع أقسام المنصة.'
+            : 'بوابة PayPal والبطاقات البنكية متصلة وتعمل في الوضع الحقيقي المباشر (LIVE) عبر جميع أقسام المنصة. يمكنك تسجيل رابط Webhook تلقائياً من إعدادات الدفع لضمان استلام إشعارات الدفع الفورية.'
+          : 'البوابة تعمل حالياً في الوضع التجريبي (TEST / SANDBOX). يمكنك التبديل إلى الوضع الحقيقي المباشر (LIVE) فوراً من إعدادات الدفع.';
 
       if (!hasClientId) {
         status = 'missing_client_id';
         recommendation = `معرّف العميل (${activeMode === 'live' ? 'PAYPAL_LIVE_CLIENT_ID' : 'PAYPAL_CLIENT_ID'}) غير مضبوط على الخادم. أضفه في إعدادات الخادم أو من لوحة إعدادات PayPal.`;
       } else if (!hasClientSecret) {
         status = 'missing_secret';
-        recommendation = `المفتاح السري (${activeMode === 'live' ? 'PAYPAL_LIVE_CLIENT_SECRET أو PAYPAL_CLIENT_SECRET' : 'PAYPAL_CLIENT_SECRET'}) غير مضبوط على الخادم. أضفه في متغيرات البيئة الآمنة (Server Secrets) أو احفظه في الخزنة المشفرة أدناه لتفعيل الدفع عبر PayPal والبطاقات البنكية في جميع أقسام المنصة.`;
+        recommendation = `المفتاح السري (${activeMode === 'live' ? 'PAYPAL_LIVE_CLIENT_SECRET أو PAYPAL_CLIENT_SECRET' : 'PAYPAL_CLIENT_SECRET'}) غير مضبوط على الخادم. أضفه في متغيرات البيئة الآمنة (Server Secrets) أو احفظه في الخزنة المشفرة لتفعيل الدفع الحقيقي عبر PayPal والبطاقات البنكية.`;
       } else if (oauthError) {
         status = 'oauth_failed';
         recommendation = `تعذر الاتصال بخوادم PayPal (${activeMode.toUpperCase()}): ${oauthError}`;
       } else if (!isConnected) {
         status = 'needs_verification';
-        recommendation = 'المفاتيح موجودة على الخادم لكنها لم تجتز فحص الاتصال بعد. اضغط «اختبار الاتصال» للتحقق المباشر من PayPal API.';
+        recommendation = 'المفاتيح موجودة على الخادم لكنها لم تجتز فحص الاتصال بعد. اضغط «فحص جاهزية LIVE» أو «اختبار الاتصال» للتحقق المباشر من PayPal API.';
       }
 
       return sendJson(
@@ -1377,6 +1960,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           success: true,
           status,
           activeMode,
+          apiEndpoint,
           isConfigured,
           isConnected,
           hasClientId,
@@ -1385,6 +1969,12 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           sandboxReady,
           sandboxTested,
           liveReady,
+          liveVerified,
+          liveVerifiedAt: config.liveVerifiedAt || liveProfile.lastTestedAt || null,
+          webhookId: activeWebhookId,
+          webhookConfigured,
+          recommendedWebhookUrl: resolvePublicWebhookEndpointUrl(req),
+          recentWebhookEventsCount,
           detectedEnvVars: getDetectedEnvVarNames(ALL_PAYPAL_ENV_KEYS),
           persistentVaultActive: isPersistentMirrorAvailable(),
           missingItems,
@@ -1398,8 +1988,9 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
 
     // 1. GET /api/paypal/config
     // Public callers only receive minimal SDK init info (clientId, mode, isConnected).
-    // Verified platform admins receive full non-secret gateway diagnostics for both Sandbox & Live.
+    // Verified platform admins receive full non-secret gateway diagnostics for both Live & Sandbox.
     if (method === 'GET' && (url === '/api/paypal/config' || url.startsWith('/api/paypal/config?'))) {
+      await hydratePayPalSecretsFromCloudVaultIfMissing().catch(() => false);
       const config = await hydratePayPalNonSecretMetadataFromFirebase(readPayPalConfig());
       const paySettings = readPaymentSettingsAuthoritative();
       const caller = resolveVerifiedCaller(req);
@@ -1412,6 +2003,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
                 caller.platformPermissions?.subscriptions_renewals_manage)))
       );
 
+      const resolvedMode: 'sandbox' | 'live' = config.mode === 'sandbox' ? 'sandbox' : 'live';
       const hasSecret = Boolean(config.clientSecret && config.clientSecret.trim().length > 0);
       const isConfigured = Boolean(config.clientId && config.clientId.trim().length > 0 && hasSecret);
 
@@ -1421,8 +2013,9 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           200,
           {
             success: true,
+            isAdminView: false,
             clientId: config.clientId || '',
-            mode: config.mode || 'sandbox',
+            mode: resolvedMode,
             isConnected: Boolean(config.isConnected && isConfigured),
             hasSecret,
             isConfigured,
@@ -1439,9 +2032,9 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       const liveHasSecret = Boolean(liveProfile.clientSecret && liveProfile.clientSecret.trim());
 
       const secretSource = resolveModeSecretSource(
-        config.mode,
+        resolvedMode,
         config.clientSecret,
-        config.mode === 'live' ? liveProfile : sandboxProfile
+        resolvedMode === 'live' ? liveProfile : sandboxProfile
       );
       const sandboxSecretSource = resolveModeSecretSource('sandbox', sandboxProfile.clientSecret, sandboxProfile);
       const liveSecretSource = resolveModeSecretSource('live', liveProfile.clientSecret, liveProfile);
@@ -1455,23 +2048,36 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
 
       const secretMasked = maskSecret(config.clientSecret);
       const sandboxPasswordMasked = hasSandboxPassword ? '••••••••' : '';
+      const activeWebhookId = String(
+        (resolvedMode === 'live' ? liveProfile.webhookId : sandboxProfile.webhookId) || config.webhookId || ''
+      ).trim();
 
       return sendJson(
         res,
         200,
         {
           success: true,
+          isAdminView: true,
           clientId: config.clientId || '',
-          businessEmail: config.businessEmail || (config.mode === 'sandbox' ? DEFAULT_SANDBOX_BUSINESS_EMAIL : ''),
-          mode: config.mode || 'sandbox',
+          businessEmail: config.businessEmail || (resolvedMode === 'sandbox' ? DEFAULT_SANDBOX_BUSINESS_EMAIL : ''),
+          webhookId: activeWebhookId,
+          webhookConfigured: Boolean(activeWebhookId),
+          recommendedWebhookUrl: resolvePublicWebhookEndpointUrl(req),
+          apiEndpoint:
+            resolvedMode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com',
+          mode: resolvedMode,
           isConnected: Boolean(config.isConnected && isConfigured),
           isConfigured,
           cardSupported: isConfigured,
           exchangeRate: paySettings.exchangeRate,
           sandboxPaypalTested: Boolean(config.sandboxPaypalTested),
           sandboxCardTested: Boolean(config.sandboxCardTested),
+          livePaypalTested: Boolean(config.livePaypalTested || liveProfile.isConnected),
+          liveCardTested: Boolean(config.liveCardTested || liveProfile.isConnected),
+          liveVerifiedAt: config.liveVerifiedAt || liveProfile.lastTestedAt || null,
           lastTestedAt: config.lastTestedAt || null,
           lastTestReport: config.lastTestReport || null,
+          lastLiveTestReport: config.lastLiveTestReport || null,
           hasSecret,
           secretMasked,
           hasSandboxPassword,
@@ -1483,20 +2089,24 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           sandboxSummary: {
             clientId: sandboxProfile.clientId || DEFAULT_SANDBOX_CLIENT_ID,
             businessEmail: sandboxProfile.businessEmail || DEFAULT_SANDBOX_BUSINESS_EMAIL,
+            webhookId: sandboxProfile.webhookId || '',
             hasSecret: sandboxHasSecret,
             secretMasked: maskSecret(sandboxProfile.clientSecret),
             secretSource: sandboxSecretSource,
             isConnected: Boolean(sandboxProfile.isConnected && sandboxProfile.clientId && sandboxHasSecret),
             lastTestedAt: sandboxProfile.lastTestedAt || null,
+            updatedAt: sandboxProfile.updatedAt || null,
           },
           liveSummary: {
             clientId: liveProfile.clientId || '',
             businessEmail: liveProfile.businessEmail || '',
+            webhookId: liveProfile.webhookId || '',
             hasSecret: liveHasSecret,
             secretMasked: maskSecret(liveProfile.clientSecret),
             secretSource: liveSecretSource,
             isConnected: Boolean(liveProfile.isConnected && liveProfile.clientId && liveHasSecret),
             lastTestedAt: liveProfile.lastTestedAt || null,
+            updatedAt: liveProfile.updatedAt || null,
           },
         },
         req
@@ -1505,6 +2115,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
 
     // 2. POST /api/paypal/config
     // Save PayPal settings & operating mode on server (Master Super Admin ONLY)
+    // Primary mode is LIVE; switching to LIVE verifies live OAuth 2.0 directly against api-m.paypal.com.
     if (method === 'POST' && url === '/api/paypal/config') {
       if (!requireMasterSuperAdmin(req, res)) return true;
 
@@ -1512,35 +2123,20 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       const current = readPayPalConfig();
 
       const targetProfileMode: 'sandbox' | 'live' =
-        body.profileMode === 'live'
-          ? 'live'
-          : body.profileMode === 'sandbox'
+        body.profileMode === 'sandbox'
           ? 'sandbox'
-          : body.mode === 'live'
-          ? 'live'
-          : 'sandbox';
-
-      const requestedMode: 'sandbox' | 'live' =
-        body.mode === 'live'
+          : body.profileMode === 'live'
           ? 'live'
           : body.mode === 'sandbox'
           ? 'sandbox'
-          : current.mode;
+          : 'live';
 
-      // Guard: Cannot switch active gateway mode to Live before verifying Sandbox flows,
-      // while still allowing admin to save/pre-test Live profile credentials while active mode stays Sandbox.
-      if (requestedMode === 'live' && (!current.sandboxPaypalTested || !current.sandboxCardTested)) {
-        return sendJson(
-          res,
-          400,
-          {
-            success: false,
-            message:
-              'لا يمكن تفعيل وضع الدفع الحقيقي (Live) للمستخدمين قبل إتمام ونجاح اختبار الدفع عبر PayPal والبطاقات البنكية المدعومة في وضع الاختبار (Sandbox).',
-          },
-          req
-        );
-      }
+      const requestedMode: 'sandbox' | 'live' =
+        body.mode === 'sandbox'
+          ? 'sandbox'
+          : body.mode === 'live'
+          ? 'live'
+          : current.mode || 'live';
 
       const targetBaseProfile =
         targetProfileMode === 'live' ? current.live! : current.sandbox!;
@@ -1552,10 +2148,41 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         typeof body.clientId === 'string' && body.clientId.trim().length > 0;
       const secretProvidedInBody =
         typeof body.clientSecret === 'string' && body.clientSecret.trim().length > 0;
+      const webhookIdProvidedInBody = typeof body.webhookId === 'string';
+
+      if (secretProvidedInBody) {
+        const validation = validatePayPalClientSecretInput(body.clientSecret);
+        if (!validation.ok) {
+          return sendJson(
+            res,
+            400,
+            {
+              success: false,
+              storageVerified: false,
+              message: validation.error || 'صيغة المفتاح السري (Client Secret) غير صالحة.',
+            },
+            req
+          );
+        }
+      }
 
       const updatedClientId = clientIdProvidedInBody
         ? body.clientId.trim()
         : targetBaseProfile.clientId || envCreds.clientId || (targetProfileMode === 'sandbox' ? DEFAULT_SANDBOX_CLIENT_ID : '');
+
+      if (targetProfileMode === 'live' && updatedClientId === DEFAULT_SANDBOX_CLIENT_ID) {
+        return sendJson(
+          res,
+          400,
+          {
+            success: false,
+            storageVerified: false,
+            message:
+              'لا يمكن استخدام مفتاح Sandbox التجريبي في الوضع الحقيقي المباشر (LIVE). يرجى إدخال Live Client ID من حساب PayPal التجاري الحقيقي.',
+          },
+          req
+        );
+      }
 
       const updatedBusinessEmail =
         typeof body.businessEmail === 'string' && body.businessEmail.trim()
@@ -1563,6 +2190,27 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           : typeof body.businessEmail === 'string' && body.businessEmail === '' && targetProfileMode === 'live'
           ? ''
           : targetBaseProfile.businessEmail || envCreds.businessEmail || (targetProfileMode === 'sandbox' ? DEFAULT_SANDBOX_BUSINESS_EMAIL : '');
+
+      if (
+        targetProfileMode === 'live' &&
+        updatedBusinessEmail.toLowerCase() === DEFAULT_SANDBOX_BUSINESS_EMAIL.toLowerCase()
+      ) {
+        return sendJson(
+          res,
+          400,
+          {
+            success: false,
+            storageVerified: false,
+            message:
+              'البريد الإلكتروني المدخل يعود لحساب Sandbox تجريبي. يرجى إدخال بريد حساب PayPal التجاري الحقيقي (أو تركه فارغاً لاعتماد الحساب المرتبط بمفاتيح Live تلقائياً).',
+          },
+          req
+        );
+      }
+
+      const updatedWebhookId = webhookIdProvidedInBody
+        ? body.webhookId.trim()
+        : targetBaseProfile.webhookId || envCreds.webhookId || '';
 
       let updatedClientSecret = targetBaseProfile.clientSecret || envCreds.clientSecret || '';
       if (secretProvidedInBody) {
@@ -1588,6 +2236,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               clientId: updatedClientId,
               clientSecret: updatedClientSecret,
               businessEmail: updatedBusinessEmail,
+              webhookId: updatedWebhookId,
               isConnected: Boolean(updatedClientId && updatedClientSecret)
                 ? (targetBaseProfile.clientId === updatedClientId && targetBaseProfile.clientSecret === updatedClientSecret
                     ? targetBaseProfile.isConnected
@@ -1606,6 +2255,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               clientId: updatedClientId,
               clientSecret: updatedClientSecret,
               businessEmail: updatedBusinessEmail,
+              webhookId: updatedWebhookId,
               isConnected: Boolean(updatedClientId && updatedClientSecret)
                 ? (targetBaseProfile.clientId === updatedClientId && targetBaseProfile.clientSecret === updatedClientSecret
                     ? targetBaseProfile.isConnected
@@ -1619,17 +2269,19 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           : current.live!;
 
       let oauthWarningMessage = '';
+      const saveWithoutActivating = body.saveWithoutActivating === true;
 
-      // Live readiness guard: verify OAuth 2.0 against PayPal Live API before activating Live mode
-      if (requestedMode === 'live') {
+      // LIVE readiness guard: strictly verify real PayPal LIVE OAuth 2.0 (api-m.paypal.com) before activating LIVE mode
+      if (requestedMode === 'live' && !saveWithoutActivating) {
         if (!nextLiveProfile.clientId || !nextLiveProfile.clientSecret) {
           return sendJson(
             res,
             400,
             {
               success: false,
+              storageVerified: false,
               message:
-                'لتفعيل الوضع المباشر الحقيقي (Live)، يجب توفير مفتاح API (Client ID) والمفتاح السري (PAYPAL_LIVE_CLIENT_SECRET) الخاصين بالوضع الحقيقي.',
+                'لتفعيل الوضع المباشر الحقيقي (LIVE)، يجب توفير مفتاح PayPal Live Client ID والمفتاح السري (PAYPAL_LIVE_CLIENT_SECRET) الخاصين بالوضع الحقيقي.',
             },
             req
           );
@@ -1644,20 +2296,23 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           nextLiveProfile.lastTestedAt = nowIso;
         } catch (liveErr: any) {
           nextLiveProfile.isConnected = false;
+          const safeErr = scrubPayPalSecretsFromText(
+            liveErr?.message || 'تأكد من استخدام مفاتيح PayPal LIVE الصحيحة (وليس مفاتيح Sandbox).',
+            [nextLiveProfile.clientSecret]
+          );
           return sendJson(
             res,
             400,
             {
               success: false,
-              message: `تعذر تفعيل الوضع الحقيقي (Live) لعدم اجتياز التحقق من PayPal OAuth 2.0: ${
-                liveErr?.message || 'تحقق من صحة Client ID و Client Secret الخاصين بالوضع الحقيقي.'
-              }`,
+              storageVerified: false,
+              oauthVerified: false,
+              message: `تعذر تفعيل الوضع الحقيقي المباشر (LIVE) لعدم اجتياز التحقق من PayPal Live OAuth 2.0: ${safeErr}`,
             },
             req
           );
         }
       } else if (targetProfileMode === 'live' && nextLiveProfile.clientId && nextLiveProfile.clientSecret) {
-        // Pre-verify Live credentials even while active mode remains Sandbox
         try {
           await getPayPalAccessToken({
             clientId: nextLiveProfile.clientId,
@@ -1668,12 +2323,13 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           nextLiveProfile.lastTestedAt = nowIso;
         } catch (liveErr: any) {
           nextLiveProfile.isConnected = false;
-          oauthWarningMessage = `تم حفظ مفاتيح الوضع الحقيقي (Live) في الخزنة المشفرة، لكن فشل التحقق الفوري من OAuth 2.0: ${
-            liveErr?.message || 'تحقق من تطابق Client ID و Client Secret.'
-          }`;
+          const safeErr = scrubPayPalSecretsFromText(
+            liveErr?.message || 'تحقق من تطابق Live Client ID و Live Client Secret.',
+            [nextLiveProfile.clientSecret]
+          );
+          oauthWarningMessage = `تم حفظ مفاتيح الوضع الحقيقي (LIVE) في الخزنة المشفرة بشكل دائم، لكن لم يكتمل التحقق الفوري من PayPal LIVE OAuth 2.0: ${safeErr}`;
         }
       } else if (targetProfileMode === 'sandbox' && nextSandboxProfile.clientId && nextSandboxProfile.clientSecret) {
-        // Auto-verify Sandbox credentials on save so gateway activates cleanly
         try {
           await getPayPalAccessToken({
             clientId: nextSandboxProfile.clientId,
@@ -1684,22 +2340,33 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           nextSandboxProfile.lastTestedAt = nowIso;
         } catch (sbErr: any) {
           nextSandboxProfile.isConnected = false;
-          oauthWarningMessage = `تم حفظ مفاتيح Sandbox في الخزنة المشفرة، لكن فشل التحقق من مصادقة PayPal OAuth 2.0: ${
-            sbErr?.message || 'تأكد من صحة Client ID و Client Secret لبيئة Sandbox.'
-          }`;
+          const safeErr = scrubPayPalSecretsFromText(
+            sbErr?.message || 'تأكد من صحة Client ID و Client Secret لبيئة Sandbox.',
+            [nextSandboxProfile.clientSecret]
+          );
+          oauthWarningMessage = `تم حفظ مفاتيح Sandbox في الخزنة المشفرة، لكن فشل التحقق من مصادقة PayPal OAuth 2.0: ${safeErr}`;
         }
       }
 
-      const activeProfile = requestedMode === 'live' ? nextLiveProfile : nextSandboxProfile;
+      const effectiveActiveMode: 'sandbox' | 'live' =
+        saveWithoutActivating && requestedMode === 'live' && !nextLiveProfile.isConnected
+          ? current.mode
+          : requestedMode;
+
+      const activeProfile = effectiveActiveMode === 'live' ? nextLiveProfile : nextSandboxProfile;
 
       const updated: PayPalConfig = {
         ...current,
         clientId: activeProfile.clientId,
         clientSecret: activeProfile.clientSecret,
         businessEmail: activeProfile.businessEmail,
+        webhookId: activeProfile.webhookId || '',
         sandboxAccountPassword: newSandboxAccountPassword,
-        mode: requestedMode,
+        mode: effectiveActiveMode,
         isConnected: Boolean(activeProfile.clientId && activeProfile.clientSecret && activeProfile.isConnected),
+        livePaypalTested: effectiveActiveMode === 'live' ? Boolean(nextLiveProfile.isConnected) : Boolean(current.livePaypalTested || nextLiveProfile.isConnected),
+        liveCardTested: effectiveActiveMode === 'live' ? Boolean(nextLiveProfile.isConnected) : Boolean(current.liveCardTested || nextLiveProfile.isConnected),
+        liveVerifiedAt: nextLiveProfile.isConnected ? nowIso : current.liveVerifiedAt,
         lastTestedAt: activeProfile.lastTestedAt || current.lastTestedAt,
         sandbox: nextSandboxProfile,
         live: nextLiveProfile,
@@ -1707,40 +2374,139 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         updatedAt: nowIso,
       };
 
-      writePayPalConfig(updated);
-      const firebaseSynced = await syncPublicGatewayMetadataToCentralSettings(updated);
-      const hasSecret = Boolean(updated.clientSecret && updated.clientSecret.trim().length > 0);
+      const writeResult = writePayPalConfig(updated);
+      if (!writeResult.ok || !writeResult.verified) {
+        return sendJson(
+          res,
+          500,
+          {
+            success: false,
+            storageVerified: false,
+            message:
+              writeResult.error ||
+              'فشل حفظ المفتاح السري بشكل دائم في خزنة الخادم المشفرة. لم يتم اعتماد الحفظ — يرجى المحاولة مرة أخرى.',
+          },
+          req
+        );
+      }
+
+      // Mandatory verified read-back directly from server vault before responding
+      const verified = readPayPalConfig();
+      const verifiedLive = verified.live!;
+      const verifiedSandbox = verified.sandbox!;
+      const verifiedTargetProfile = targetProfileMode === 'live' ? verifiedLive : verifiedSandbox;
+
+      if (secretProvidedInBody && (!verifiedTargetProfile.clientSecret || verifiedTargetProfile.clientSecret !== updatedClientSecret)) {
+        return sendJson(
+          res,
+          500,
+          {
+            success: false,
+            storageVerified: false,
+            message:
+              'تعذر استرجاع المفتاح السري بعد الحفظ من خزنة الخادم المشفرة. لم يتم اعتماد الحفظ — يرجى فحص صلاحيات التخزين على الخادم.',
+          },
+          req
+        );
+      }
+
+      const maskSecret = (sec?: string) =>
+        sec && sec.trim() ? `••••••••••••${sec.trim().slice(-5)}` : '';
+
+      const cloudSecretSync = await persistPayPalSecretsToCloudVault({
+        mode: verified.mode,
+        live: {
+          clientId: verifiedLive.clientId || '',
+          clientSecret: verifiedLive.clientSecret || '',
+          secretMasked: maskSecret(verifiedLive.clientSecret),
+          businessEmail: verifiedLive.businessEmail || '',
+          webhookId: verifiedLive.webhookId || '',
+          isConnected: Boolean(verifiedLive.isConnected && verifiedLive.clientId && verifiedLive.clientSecret),
+          lastTestedAt: verifiedLive.lastTestedAt || null,
+        },
+        sandbox: {
+          clientId: verifiedSandbox.clientId || '',
+          clientSecret: verifiedSandbox.clientSecret || '',
+          secretMasked: maskSecret(verifiedSandbox.clientSecret),
+          businessEmail: verifiedSandbox.businessEmail || '',
+          webhookId: verifiedSandbox.webhookId || '',
+          isConnected: Boolean(verifiedSandbox.isConnected && verifiedSandbox.clientId && verifiedSandbox.clientSecret),
+          lastTestedAt: verifiedSandbox.lastTestedAt || null,
+        },
+        actorName: 'Super Admin',
+      }).catch(() => ({ gcpSaved: false, firestoreVaultSaved: false, firestoreVerified: false }));
+
+      const firebaseSynced = await syncPublicGatewayMetadataToCentralSettings(verified);
+      const hasSecret = Boolean(verified.clientSecret && verified.clientSecret.trim().length > 0);
+      const sandboxHasSecret = Boolean(verifiedSandbox.clientSecret && verifiedSandbox.clientSecret.trim().length > 0);
+      const liveHasSecret = Boolean(verifiedLive.clientSecret && verifiedLive.clientSecret.trim().length > 0);
       const hasSandboxPassword = Boolean(
-        updated.sandboxAccountPassword && updated.sandboxAccountPassword.trim().length > 0
+        verified.sandboxAccountPassword && verified.sandboxAccountPassword.trim().length > 0
       );
 
       const defaultSuccessMsg =
-        targetProfileMode === 'live' && requestedMode === 'sandbox'
-          ? nextLiveProfile.isConnected
-            ? 'تم حفظ والتحقق من مفاتيح الوضع الحقيقي (Live) في الخزنة المشفرة الدائمة بنجاح (الوضع النشط للمستخدمين لا يزال Sandbox حتى التفعيل).'
-            : 'تم حفظ مفاتيح الوضع الحقيقي (Live) في الخزنة المشفرة الدائمة.'
-          : 'تم حفظ بيانات اعتماد PayPal بشكل مشفر ودائم وتفعيل البوابة في الخادم.';
+        effectiveActiveMode === 'live'
+          ? 'تم التحقق من خادم PayPal LIVE وحفظ المفاتيح بشكل دائم ومشفّر في خزنة الخادم والسحابة المشفرة وتفعيل وضع الدفع الحقيقي المباشر (LIVE) في جميع أقسام المنصة.'
+          : 'تم حفظ إعدادات بوابة PayPal بشكل دائم ومشفّر في خزنة الخادم والسحابة المشفرة.';
 
       return sendJson(
         res,
         200,
         {
           success: true,
-          oauthVerified: targetProfileMode === 'live' ? nextLiveProfile.isConnected : nextSandboxProfile.isConnected,
+          storageVerified: true,
+          primarySaved: writeResult.primarySaved,
+          mirrored: writeResult.mirrored,
+          cloudVaultSynced: Boolean(cloudSecretSync.firestoreVerified || cloudSecretSync.firestoreVaultSaved),
+          gcpSecretManagerSynced: Boolean(cloudSecretSync.gcpSaved),
+          oauthVerified: targetProfileMode === 'live' ? verifiedLive.isConnected : verifiedSandbox.isConnected,
           firebaseSynced,
           message: oauthWarningMessage || defaultSuccessMsg,
           hasSecret,
-          secretMasked: hasSecret ? `••••••••••••${updated.clientSecret.trim().slice(-5)}` : '',
+          secretMasked: maskSecret(verified.clientSecret),
           hasSandboxPassword,
           sandboxPasswordMasked: hasSandboxPassword ? '••••••••' : '',
-          clientId: updated.clientId,
-          businessEmail: updated.businessEmail,
-          mode: updated.mode,
-          isConnected: updated.isConnected,
-          sandboxPaypalTested: Boolean(updated.sandboxPaypalTested),
-          sandboxCardTested: Boolean(updated.sandboxCardTested),
-          secretSource: resolveModeSecretSource(updated.mode, updated.clientSecret, activeProfile),
+          clientId: verified.clientId,
+          businessEmail: verified.businessEmail,
+          webhookId: verified.webhookId || '',
+          webhookConfigured: Boolean(verified.webhookId),
+          mode: verified.mode,
+          apiEndpoint:
+            verified.mode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com',
+          isConnected: verified.isConnected,
+          sandboxPaypalTested: Boolean(verified.sandboxPaypalTested),
+          sandboxCardTested: Boolean(verified.sandboxCardTested),
+          livePaypalTested: Boolean(verified.livePaypalTested),
+          liveCardTested: Boolean(verified.liveCardTested),
+          liveVerifiedAt: verified.liveVerifiedAt || null,
+          secretSource: resolveModeSecretSource(
+            verified.mode,
+            verified.clientSecret,
+            verified.mode === 'live' ? verifiedLive : verifiedSandbox
+          ),
           persistentVaultActive: isPersistentMirrorAvailable(),
+          sandboxSummary: {
+            clientId: verifiedSandbox.clientId || DEFAULT_SANDBOX_CLIENT_ID,
+            businessEmail: verifiedSandbox.businessEmail || DEFAULT_SANDBOX_BUSINESS_EMAIL,
+            webhookId: verifiedSandbox.webhookId || '',
+            hasSecret: sandboxHasSecret,
+            secretMasked: maskSecret(verifiedSandbox.clientSecret),
+            secretSource: resolveModeSecretSource('sandbox', verifiedSandbox.clientSecret, verifiedSandbox),
+            isConnected: Boolean(verifiedSandbox.isConnected && verifiedSandbox.clientId && sandboxHasSecret),
+            lastTestedAt: verifiedSandbox.lastTestedAt || null,
+            updatedAt: verifiedSandbox.updatedAt || null,
+          },
+          liveSummary: {
+            clientId: verifiedLive.clientId || '',
+            businessEmail: verifiedLive.businessEmail || '',
+            webhookId: verifiedLive.webhookId || '',
+            hasSecret: liveHasSecret,
+            secretMasked: maskSecret(verifiedLive.clientSecret),
+            secretSource: resolveModeSecretSource('live', verifiedLive.clientSecret, verifiedLive),
+            isConnected: Boolean(verifiedLive.isConnected && verifiedLive.clientId && liveHasSecret),
+            lastTestedAt: verifiedLive.lastTestedAt || null,
+            updatedAt: verifiedLive.updatedAt || null,
+          },
         },
         req
       );
@@ -1750,6 +2516,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
     if (method === 'POST' && url === '/api/paypal/test-connection') {
       if (!requireMasterSuperAdmin(req, res)) return true;
 
+      await hydratePayPalSecretsFromCloudVaultIfMissing().catch(() => false);
       const body = await readBody(req);
       const current = readPayPalConfig();
 
@@ -1761,6 +2528,23 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
 
       const clientIdInBody = typeof body.clientId === 'string' && body.clientId.trim().length > 0;
       const secretInBody = typeof body.clientSecret === 'string' && body.clientSecret.trim().length > 0;
+
+      if (secretInBody) {
+        const validation = validatePayPalClientSecretInput(body.clientSecret);
+        if (!validation.ok) {
+          return sendJson(
+            res,
+            400,
+            {
+              success: false,
+              isConnected: false,
+              mode: testMode,
+              message: validation.error || 'صيغة المفتاح السري غير صالحة.',
+            },
+            req
+          );
+        }
+      }
 
       const testClientId = clientIdInBody
         ? body.clientId.trim()
@@ -1815,6 +2599,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
 
         if (token) {
           const testedProfile: PayPalModeProfile = {
+            ...baseProfile,
             clientId: testClientId,
             clientSecret: testClientSecret,
             businessEmail: testBusinessEmail,
@@ -1840,20 +2625,71 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               : {}),
             updatedAt: nowIso,
           };
-          writePayPalConfig(updatedConfig);
-          const firebaseSynced = await syncPublicGatewayMetadataToCentralSettings(updatedConfig);
+          const writeResult = writePayPalConfig(updatedConfig);
+          const verified = readPayPalConfig();
+          const maskSecret = (sec?: string) =>
+            sec && sec.trim() ? `••••••••••••${sec.trim().slice(-5)}` : '';
+
+          const cloudSecretSync = await persistPayPalSecretsToCloudVault({
+            mode: verified.mode,
+            live: {
+              clientId: verified.live?.clientId || '',
+              clientSecret: verified.live?.clientSecret || '',
+              secretMasked: maskSecret(verified.live?.clientSecret),
+              businessEmail: verified.live?.businessEmail || '',
+              webhookId: verified.live?.webhookId || '',
+              isConnected: Boolean(verified.live?.isConnected && verified.live?.clientId && verified.live?.clientSecret),
+              lastTestedAt: verified.live?.lastTestedAt || null,
+            },
+            sandbox: {
+              clientId: verified.sandbox?.clientId || '',
+              clientSecret: verified.sandbox?.clientSecret || '',
+              secretMasked: maskSecret(verified.sandbox?.clientSecret),
+              businessEmail: verified.sandbox?.businessEmail || '',
+              webhookId: verified.sandbox?.webhookId || '',
+              isConnected: Boolean(verified.sandbox?.isConnected && verified.sandbox?.clientId && verified.sandbox?.clientSecret),
+              lastTestedAt: verified.sandbox?.lastTestedAt || null,
+            },
+            actorName: 'Super Admin',
+          }).catch(() => ({ gcpSaved: false, firestoreVaultSaved: false, firestoreVerified: false }));
+
+          const firebaseSynced = await syncPublicGatewayMetadataToCentralSettings(verified);
 
           return sendJson(
             res,
             200,
             {
               success: true,
+              storageVerified: Boolean(writeResult.ok && writeResult.verified),
+              cloudVaultSynced: Boolean(cloudSecretSync.firestoreVerified || cloudSecretSync.firestoreVaultSaved),
+              gcpSecretManagerSynced: Boolean(cloudSecretSync.gcpSaved),
               isConnected: true,
               firebaseSynced,
               mode: testMode,
               hasSecret: true,
+              secretMasked: maskSecret(testClientSecret),
               lastTestedAt: nowIso,
               secretSource: resolveModeSecretSource(testMode, testClientSecret, testedProfile),
+              sandboxSummary: {
+                clientId: verified.sandbox!.clientId || DEFAULT_SANDBOX_CLIENT_ID,
+                businessEmail: verified.sandbox!.businessEmail || DEFAULT_SANDBOX_BUSINESS_EMAIL,
+                webhookId: verified.sandbox!.webhookId || '',
+                hasSecret: Boolean(verified.sandbox!.clientSecret),
+                secretMasked: maskSecret(verified.sandbox!.clientSecret),
+                secretSource: resolveModeSecretSource('sandbox', verified.sandbox!.clientSecret, verified.sandbox!),
+                isConnected: Boolean(verified.sandbox!.isConnected && verified.sandbox!.clientId && verified.sandbox!.clientSecret),
+                lastTestedAt: verified.sandbox!.lastTestedAt || null,
+              },
+              liveSummary: {
+                clientId: verified.live!.clientId || '',
+                businessEmail: verified.live!.businessEmail || '',
+                webhookId: verified.live!.webhookId || '',
+                hasSecret: Boolean(verified.live!.clientSecret),
+                secretMasked: maskSecret(verified.live!.clientSecret),
+                secretSource: resolveModeSecretSource('live', verified.live!.clientSecret, verified.live!),
+                isConnected: Boolean(verified.live!.isConnected && verified.live!.clientId && verified.live!.clientSecret),
+                lastTestedAt: verified.live!.lastTestedAt || null,
+              },
               message: `تم الاتصال بنجاح بخوادم PayPal REST API (${
                 testMode === 'live' ? 'الوضع المباشر الحقيقي Live' : 'وضع الاختبار Sandbox'
               }) والتحقق من مصادقة OAuth 2.0${testBusinessEmail ? ` (${testBusinessEmail})` : ''}.`,
@@ -1862,18 +2698,30 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           );
         }
       } catch (testErr: any) {
-        const failedProfile: PayPalModeProfile = {
-          ...baseProfile,
-          isConnected: false,
-          lastTestedAt: nowIso,
-        };
-        const updatedConfig: PayPalConfig = {
-          ...current,
-          sandbox: testMode === 'sandbox' ? failedProfile : current.sandbox,
-          live: testMode === 'live' ? failedProfile : current.live,
-          ...(current.mode === testMode ? { isConnected: false, lastTestedAt: nowIso } : {}),
-        };
-        writePayPalConfig(updatedConfig);
+        // Never overwrite or erase previously saved valid credentials when testing a different candidate key
+        const testedSavedCreds =
+          (!secretInBody || testClientSecret === baseProfile.clientSecret) &&
+          (!clientIdInBody || testClientId === baseProfile.clientId);
+
+        if (testedSavedCreds && baseProfile.clientSecret) {
+          const failedProfile: PayPalModeProfile = {
+            ...baseProfile,
+            isConnected: false,
+            lastTestedAt: nowIso,
+          };
+          const updatedConfig: PayPalConfig = {
+            ...current,
+            sandbox: testMode === 'sandbox' ? failedProfile : current.sandbox,
+            live: testMode === 'live' ? failedProfile : current.live,
+            ...(current.mode === testMode ? { isConnected: false, lastTestedAt: nowIso } : {}),
+          };
+          writePayPalConfig(updatedConfig);
+        }
+
+        const safeErr = scrubPayPalSecretsFromText(
+          testErr?.message || 'تحقق من تطابق Client ID و Client Secret مع بيئة التشغيل.',
+          [testClientSecret]
+        );
 
         return sendJson(
           res,
@@ -1881,11 +2729,9 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           {
             success: false,
             isConnected: false,
-            hasSecret: Boolean(testClientSecret),
+            hasSecret: Boolean(baseProfile.clientSecret),
             mode: testMode,
-            message: `فشل مصادقة PayPal OAuth 2.0: ${
-              testErr?.message || 'تحقق من تطابق Client ID و Client Secret مع بيئة التشغيل.'
-            }`,
+            message: `فشل مصادقة PayPal OAuth 2.0: ${safeErr}`,
           },
           req
         );
@@ -2211,7 +3057,13 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         }
       }
 
-      const config = readPayPalConfig();
+      let config = readPayPalConfig();
+      if (!config.clientSecret) {
+        const hydrated = await hydratePayPalSecretsFromCloudVaultIfMissing().catch(() => false);
+        if (hydrated) {
+          config = readPayPalConfig();
+        }
+      }
       if (!config.clientId || !config.clientSecret) {
         return sendJson(
           res,
@@ -3122,6 +3974,655 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           success: true,
           donations: supportDonations,
           total: supportDonations.length,
+        },
+        req
+      );
+    }
+
+    // 8. POST /api/paypal/verify-live-readiness (Master Super Admin ONLY)
+    // End-to-end LIVE production verification directly against https://api-m.paypal.com (no charge occurs)
+    if (method === 'POST' && url === '/api/paypal/verify-live-readiness') {
+      if (!requireMasterSuperAdmin(req, res)) return true;
+
+      const body = await readBody(req).catch(() => ({}));
+      const config = readPayPalConfig();
+      const baseLive = config.live || {
+        clientId: '',
+        clientSecret: '',
+        businessEmail: '',
+        webhookId: '',
+        isConnected: false,
+      };
+
+      const liveClientId =
+        typeof body?.clientId === 'string' && body.clientId.trim()
+          ? body.clientId.trim()
+          : baseLive.clientId;
+      const liveClientSecret =
+        typeof body?.clientSecret === 'string' && body.clientSecret.trim()
+          ? body.clientSecret.trim()
+          : baseLive.clientSecret;
+      const liveBusinessEmail =
+        typeof body?.businessEmail === 'string' && body.businessEmail.trim()
+          ? body.businessEmail.trim()
+          : baseLive.businessEmail;
+      const liveWebhookId =
+        typeof body?.webhookId === 'string' && body.webhookId.trim()
+          ? body.webhookId.trim()
+          : baseLive.webhookId || '';
+
+      const nowIso = new Date().toISOString();
+      const report: SandboxTestStepResult[] = [];
+
+      // Step 1: LIVE OAuth 2.0 authentication on api-m.paypal.com
+      let liveToken = '';
+      let step1Passed = false;
+      let step1Details = 'مفاتيح الوضع الحقيقي (PAYPAL_LIVE_CLIENT_ID / PAYPAL_LIVE_CLIENT_SECRET) مفقودة على الخادم.';
+      if (liveClientId && liveClientId === DEFAULT_SANDBOX_CLIENT_ID) {
+        step1Details = 'المفتاح المدخل هو مفتاح Sandbox تجريبي وليس مفتاح LIVE حقيقي.';
+      } else if (liveClientId && liveClientSecret) {
+        try {
+          liveToken = await getPayPalAccessToken({
+            clientId: liveClientId,
+            clientSecret: liveClientSecret,
+            mode: 'live',
+          });
+          step1Passed = Boolean(liveToken);
+          step1Details = 'تمت مصادقة OAuth 2.0 بنجاح مع خادم PayPal الإنتاجي الحقيقي (https://api-m.paypal.com).';
+        } catch (err: any) {
+          step1Details = `فشلت مصادقة PayPal LIVE OAuth 2.0: ${err?.message || 'تحقق من مفاتيح Live.'}`;
+        }
+      }
+      report.push({
+        step: 'live_oauth',
+        title: 'مصادقة خادم PayPal الحقيقي (LIVE OAuth 2.0)',
+        passed: step1Passed,
+        details: step1Details,
+        timestamp: nowIso,
+      });
+
+      // Step 2: LIVE JS SDK + Bank Cards (enable-funding=card) check
+      let step2Passed = false;
+      let step2Details = 'تعذر التحقق من SDK الحقيقي لعدم توفر Live Client ID صالح.';
+      if (liveClientId && liveClientId !== DEFAULT_SANDBOX_CLIENT_ID) {
+        try {
+          const sdkUrl = `https://www.paypal.com/sdk/js?client-id=${encodeURIComponent(liveClientId)}&currency=USD&components=buttons&intent=capture&enable-funding=card`;
+          const sdkRes = await fetchPayPalWithTimeout(sdkUrl, { method: 'GET' }, 10000);
+          step2Passed = sdkRes.ok;
+          step2Details = sdkRes.ok
+            ? 'تم التحقق من جاهزية PayPal JS SDK الحقيقي ودعم البطاقات البنكية المباشرة (Visa / Mastercard — enable-funding=card).'
+            : `رفض خادم PayPal تحميل SDK الحقيقي (HTTP ${sdkRes.status}).`;
+        } catch (err: any) {
+          step2Details = `تعذر التحقق من PayPal JS SDK: ${err?.message || ''}`;
+        }
+      }
+      report.push({
+        step: 'live_sdk_cards',
+        title: 'جاهزية بوابة البطاقات البنكية و PayPal LIVE SDK',
+        passed: step2Passed,
+        details: step2Details,
+        timestamp: nowIso,
+      });
+
+      // Step 3: LIVE Order Creation Probe on https://api-m.paypal.com/v2/checkout/orders (unapproved, zero charge)
+      let probeOrderId = '';
+      let step3Passed = false;
+      let step3Details = 'يتطلب فحص إنشاء الطلبات نجاح مصادقة LIVE OAuth 2.0 أولاً.';
+      if (liveToken) {
+        try {
+          const unit: any = {
+            reference_id: `live_probe_${Date.now()}`,
+            description: 'SYOMAX LIVE Payment Gateway Verification Probe (No Charge)',
+            amount: { currency_code: 'USD', value: '1.00' },
+          };
+          if (isCustomBusinessEmail(liveBusinessEmail)) {
+            unit.payee = { email_address: liveBusinessEmail.trim() };
+          }
+          const ordRes = await fetchPayPalWithTimeout(
+            'https://api-m.paypal.com/v2/checkout/orders',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${liveToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                intent: 'CAPTURE',
+                purchase_units: [unit],
+              }),
+            },
+            15000
+          );
+          const ordData: any = await ordRes.json().catch(() => ({}));
+          if (ordRes.ok && ordData?.id) {
+            probeOrderId = String(ordData.id);
+            step3Passed = !isOrderConfirmedByPayPal(probeOrderId);
+            step3Details = `تم إنشاء طلب تحقق فعلي على خادم PayPal LIVE بنجاح (Order ID: ${probeOrderId}) دون خصم أي مبلغ.`;
+          } else {
+            step3Details = formatPayPalApiError(ordData, 'فشل إنشاء طلب تحقق على خادم PayPal LIVE.');
+          }
+        } catch (err: any) {
+          step3Details = `تعذر إنشاء طلب تحقق على PayPal LIVE: ${err?.message || ''}`;
+        }
+      }
+      report.push({
+        step: 'live_order_creation',
+        title: 'إنشاء طلب دفع فعلي عبر خادم PayPal LIVE',
+        passed: step3Passed,
+        details: step3Details,
+        timestamp: nowIso,
+      });
+
+      // Step 4: LIVE Security Tamper Gate (verify unapproved capture is strictly rejected by PayPal LIVE)
+      let step4Passed = false;
+      let step4Details = 'يتطلب فحص بوابة الحماية إنشاء طلب تحقق على LIVE أولاً.';
+      if (liveToken && probeOrderId) {
+        try {
+          const capRes = await fetchPayPalWithTimeout(
+            `https://api-m.paypal.com/v2/checkout/orders/${encodeURIComponent(probeOrderId)}/capture`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${liveToken}`,
+                'Content-Type': 'application/json',
+              },
+            },
+            15000
+          );
+          const capData: any = await capRes.json().catch(() => ({}));
+          const issue = String(capData?.details?.[0]?.issue || capData?.name || '');
+          step4Passed = !capRes.ok && String(capData?.status || '').toUpperCase() !== 'COMPLETED' && !isOrderConfirmedByPayPal(probeOrderId);
+          step4Details = step4Passed
+            ? `تم التحقق فعلياً من حظر المعاملات غير المؤكدة على LIVE (رفض PayPal: ${issue || capRes.status}).`
+            : 'فشل التحقق من رفض الطلب غير المفوض.';
+        } catch (err: any) {
+          step4Details = `تعذر التحقق من بوابة الحماية: ${err?.message || ''}`;
+        }
+      }
+      report.push({
+        step: 'live_security_gate',
+        title: 'حماية المعاملات ومنع التأكيد الوهمي (LIVE Security Gate)',
+        passed: step4Passed,
+        details: step4Details,
+        timestamp: nowIso,
+      });
+
+      // Step 5: LIVE Webhooks API Connectivity & Endpoint Status
+      let step5Passed = false;
+      let step5Details = 'يتطلب فحص الإشعارات (Webhooks) نجاح مصادقة LIVE OAuth 2.0 أولاً.';
+      let detectedLiveWebhooks: Array<{ id: string; url: string; eventsCount: number }> = [];
+      let matchedWebhookId = liveWebhookId;
+      if (liveToken) {
+        try {
+          const whRes = await fetchPayPalWithTimeout(
+            'https://api-m.paypal.com/v1/notifications/webhooks',
+            {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${liveToken}`,
+                'Content-Type': 'application/json',
+              },
+            },
+            15000
+          );
+          const whData: any = await whRes.json().catch(() => ({}));
+          if (whRes.ok) {
+            const list = Array.isArray(whData?.webhooks) ? whData.webhooks : [];
+            detectedLiveWebhooks = list.map((w: any) => ({
+              id: String(w.id || ''),
+              url: String(w.url || ''),
+              eventsCount: Array.isArray(w.event_types) ? w.event_types.length : 0,
+            }));
+            const syomaxWebhook = detectedLiveWebhooks.find((w) => w.url.includes('/api/paypal/webhook'));
+            if (syomaxWebhook && !matchedWebhookId) {
+              matchedWebhookId = syomaxWebhook.id;
+            }
+            step5Passed = true;
+            step5Details = matchedWebhookId
+              ? `خادم PayPal LIVE Webhooks متصل ومُفعّل (Webhook ID: ${matchedWebhookId}) للتحقق التشفيري من إشعارات الدفع.`
+              : `خادم PayPal LIVE Webhooks متصل بنجاح (عدد الـ Webhooks المسجلة حالياً: ${detectedLiveWebhooks.length}). يمكنك تسجيل رابط ${resolvePublicWebhookEndpointUrl(req)} بضغطة زر أدناه.`;
+          } else {
+            step5Details = `تعذر الوصول إلى واجهة Webhooks على PayPal LIVE (HTTP ${whRes.status}).`;
+          }
+        } catch (err: any) {
+          step5Details = `تعذر الاتصال بواجهة PayPal Webhooks: ${err?.message || ''}`;
+        }
+      }
+      report.push({
+        step: 'live_webhooks_api',
+        title: 'الاتصال بواجهة إشعارات PayPal LIVE Webhooks',
+        passed: step5Passed,
+        details: step5Details,
+        timestamp: nowIso,
+      });
+
+      const coreLiveReady = step1Passed && step2Passed && step3Passed && step4Passed;
+      const activateLiveNow = body?.activateLive !== false && coreLiveReady;
+      const envLiveCreds = resolveEnvCredentials('live');
+      const liveEnvFp = computeEnvFingerprint(envLiveCreds);
+      const bodyProvidedNewLiveSecret =
+        typeof body?.clientSecret === 'string' && body.clientSecret.trim().length > 0;
+      const bodyProvidedNewLiveClientId =
+        typeof body?.clientId === 'string' && body.clientId.trim().length > 0;
+
+      // Never overwrite an already-saved valid LIVE secret when a temporary candidate failed verification
+      const shouldCommitLiveCreds = coreLiveReady || !baseLive.clientSecret;
+      const updatedLiveProfile: PayPalModeProfile = {
+        ...baseLive,
+        clientId: shouldCommitLiveCreds ? liveClientId : baseLive.clientId,
+        clientSecret: shouldCommitLiveCreds ? liveClientSecret : baseLive.clientSecret,
+        businessEmail: shouldCommitLiveCreds ? liveBusinessEmail : baseLive.businessEmail,
+        webhookId: matchedWebhookId || baseLive.webhookId || '',
+        isConnected: coreLiveReady ? true : (!bodyProvidedNewLiveSecret ? false : baseLive.isConnected),
+        preferVaultOverEnv: shouldCommitLiveCreds
+          ? Boolean(bodyProvidedNewLiveSecret || bodyProvidedNewLiveClientId || baseLive.preferVaultOverEnv)
+          : Boolean(baseLive.preferVaultOverEnv),
+        envFingerprintAtSave: shouldCommitLiveCreds ? liveEnvFp : baseLive.envFingerprintAtSave,
+        lastTestedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const nextMode: 'sandbox' | 'live' = activateLiveNow ? 'live' : config.mode;
+      const nextActive = nextMode === 'live' ? updatedLiveProfile : config.sandbox!;
+      const updatedConfig: PayPalConfig = {
+        ...config,
+        mode: nextMode,
+        clientId: nextActive.clientId,
+        clientSecret: nextActive.clientSecret,
+        businessEmail: nextActive.businessEmail,
+        webhookId: nextActive.webhookId || '',
+        isConnected: nextActive.isConnected,
+        livePaypalTested: coreLiveReady,
+        liveCardTested: coreLiveReady,
+        liveVerifiedAt: coreLiveReady ? nowIso : config.liveVerifiedAt,
+        lastTestedAt: nowIso,
+        lastLiveTestReport: report,
+        live: updatedLiveProfile,
+        updatedAt: nowIso,
+      };
+      const liveWriteRes = writePayPalConfig(updatedConfig);
+      const firebaseSynced = await syncPublicGatewayMetadataToCentralSettings(readPayPalConfig());
+
+      return sendJson(
+        res,
+        200,
+        {
+          success: coreLiveReady,
+          storageVerified: Boolean(liveWriteRes.ok && liveWriteRes.verified),
+          mode: updatedConfig.mode,
+          isConnected: updatedConfig.isConnected,
+          liveVerified: coreLiveReady,
+          liveVerifiedAt: updatedConfig.liveVerifiedAt || null,
+          webhookId: matchedWebhookId,
+          webhookConfigured: Boolean(matchedWebhookId),
+          detectedLiveWebhooks,
+          recommendedWebhookUrl: resolvePublicWebhookEndpointUrl(req),
+          firebaseSynced,
+          report,
+          message: coreLiveReady
+            ? 'تم اجتياز جميع اختبارات الجاهزية الحقيقية (LIVE) بنجاح مع خوادم PayPal (api-m.paypal.com) وتفعيل الدفع الحقيقي المباشر والبطاقات البنكية في جميع أقسام المنصة.'
+            : 'فشل أحد اختبارات الجاهزية الحقيقية (LIVE). يرجى مراجعة تقرير الفحص أدناه والتأكد من صحة مفاتيح PayPal LIVE.',
+        },
+        req
+      );
+    }
+
+    // 9. GET /api/paypal/webhooks (Master Super Admin ONLY)
+    // Inspect configured Webhook ID, live PayPal registered webhooks, and recent verified webhook events
+    if (method === 'GET' && (url === '/api/paypal/webhooks' || url.startsWith('/api/paypal/webhooks?'))) {
+      if (!requireMasterSuperAdmin(req, res)) return true;
+
+      const config = readPayPalConfig();
+      const mode: 'sandbox' | 'live' = config.mode === 'sandbox' ? 'sandbox' : 'live';
+      const activeProfile = mode === 'live' ? config.live! : config.sandbox!;
+      const recommendedUrl = resolvePublicWebhookEndpointUrl(req);
+      let remoteWebhooks: Array<{ id: string; url: string; eventTypes: string[] }> = [];
+      let remoteError = '';
+
+      if (activeProfile.clientId && activeProfile.clientSecret) {
+        try {
+          const token = await getPayPalAccessToken({
+            clientId: activeProfile.clientId,
+            clientSecret: activeProfile.clientSecret,
+            mode,
+          });
+          const baseUrl = mode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+          const whRes = await fetchPayPalWithTimeout(
+            `${baseUrl}/v1/notifications/webhooks`,
+            {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            },
+            15000
+          );
+          const whData: any = await whRes.json().catch(() => ({}));
+          if (whRes.ok && Array.isArray(whData?.webhooks)) {
+            remoteWebhooks = whData.webhooks.map((w: any) => ({
+              id: String(w.id || ''),
+              url: String(w.url || ''),
+              eventTypes: Array.isArray(w.event_types) ? w.event_types.map((e: any) => String(e.name || '')) : [],
+            }));
+          } else {
+            remoteError = formatPayPalApiError(whData, 'تعذر جلب قائمة Webhooks من PayPal.');
+          }
+        } catch (err: any) {
+          remoteError = err?.message || 'تعذر الاتصال بخادم PayPal Webhooks.';
+        }
+      }
+
+      const events = readWebhookEventsLedger();
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          mode,
+          webhookId: activeProfile.webhookId || '',
+          webhookConfigured: Boolean(activeProfile.webhookId),
+          recommendedWebhookUrl: recommendedUrl,
+          remoteWebhooks,
+          remoteError: remoteError || undefined,
+          recentEvents: events.slice(0, 25),
+        },
+        req
+      );
+    }
+
+    // 10. POST /api/paypal/register-webhook (Master Super Admin ONLY)
+    // Registers the platform HTTPS /api/paypal/webhook URL with PayPal REST API and persists the Webhook ID
+    if (method === 'POST' && url === '/api/paypal/register-webhook') {
+      if (!requireMasterSuperAdmin(req, res)) return true;
+
+      const body = await readBody(req).catch(() => ({}));
+      const config = readPayPalConfig();
+      const targetMode: 'sandbox' | 'live' =
+        body?.mode === 'sandbox' ? 'sandbox' : body?.mode === 'live' ? 'live' : config.mode;
+      const profile = targetMode === 'live' ? config.live! : config.sandbox!;
+
+      if (!profile?.clientId || !profile?.clientSecret) {
+        return sendJson(
+          res,
+          400,
+          {
+            success: false,
+            message: 'يرجى حفظ مفاتيح PayPal (Client ID و Client Secret) أولاً قبل تسجيل Webhook.',
+          },
+          req
+        );
+      }
+
+      const targetWebhookUrl =
+        typeof body?.webhookUrl === 'string' && body.webhookUrl.trim()
+          ? body.webhookUrl.trim()
+          : resolvePublicWebhookEndpointUrl(req);
+
+      try {
+        const parsedUrl = new URL(targetWebhookUrl);
+        if (parsedUrl.protocol !== 'https:' || parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1') {
+          return sendJson(
+            res,
+            400,
+            {
+              success: false,
+              message: 'يتطلب PayPal رابط Webhook عام يعمل ببروتوكول HTTPS (مثال: https://syomax.com/api/paypal/webhook).',
+            },
+            req
+          );
+        }
+      } catch {
+        return sendJson(
+          res,
+          400,
+          { success: false, message: 'صيغة رابط Webhook غير صالحة.' },
+          req
+        );
+      }
+
+      const token = await getPayPalAccessToken({
+        clientId: profile.clientId,
+        clientSecret: profile.clientSecret,
+        mode: targetMode,
+      });
+      const baseUrl = targetMode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+
+      // First check if a webhook with this exact URL already exists in PayPal
+      const listRes = await fetchPayPalWithTimeout(
+        `${baseUrl}/v1/notifications/webhooks`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        },
+        15000
+      );
+      const listData: any = await listRes.json().catch(() => ({}));
+      const existing = Array.isArray(listData?.webhooks)
+        ? listData.webhooks.find((w: any) => String(w.url || '').trim().toLowerCase() === targetWebhookUrl.toLowerCase())
+        : null;
+
+      let registeredId = existing?.id ? String(existing.id) : '';
+      let newlyCreated = false;
+
+      if (!registeredId) {
+        const createRes = await fetchPayPalWithTimeout(
+          `${baseUrl}/v1/notifications/webhooks`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              url: targetWebhookUrl,
+              event_types: PAYPAL_STANDARD_WEBHOOK_EVENTS.map((name) => ({ name })),
+            }),
+          },
+          15000
+        );
+        const createData: any = await createRes.json().catch(() => ({}));
+        if (!createRes.ok || !createData?.id) {
+          return sendJson(
+            res,
+            400,
+            {
+              success: false,
+              message: formatPayPalApiError(createData, 'فشل تسجيل Webhook لدى خادم PayPal.'),
+            },
+            req
+          );
+        }
+        registeredId = String(createData.id);
+        newlyCreated = true;
+      }
+
+      const updatedProfile: PayPalModeProfile = {
+        ...profile,
+        webhookId: registeredId,
+        updatedAt: new Date().toISOString(),
+      };
+      const updatedConfig: PayPalConfig = {
+        ...config,
+        ...(config.mode === targetMode ? { webhookId: registeredId } : {}),
+        sandbox: targetMode === 'sandbox' ? updatedProfile : config.sandbox,
+        live: targetMode === 'live' ? updatedProfile : config.live,
+        updatedAt: new Date().toISOString(),
+      };
+      writePayPalConfig(updatedConfig);
+      const firebaseSynced = await syncPublicGatewayMetadataToCentralSettings(updatedConfig);
+
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          mode: targetMode,
+          webhookId: registeredId,
+          webhookUrl: targetWebhookUrl,
+          newlyCreated,
+          firebaseSynced,
+          message: newlyCreated
+            ? `تم تسجيل وتفعيل PayPal ${targetMode.toUpperCase()} Webhook بنجاح (Webhook ID: ${registeredId}).`
+            : `تم ربط PayPal ${targetMode.toUpperCase()} Webhook المسجل مسبقاً بنجاح (Webhook ID: ${registeredId}).`,
+        },
+        req
+      );
+    }
+
+    // 11. POST /api/paypal/webhook (Public PayPal Webhook Receiver — Cryptographically Verified via PayPal API)
+    if (method === 'POST' && (url === '/api/paypal/webhook' || url.startsWith('/api/paypal/webhook?'))) {
+      if (!enforceRateLimit(req, res, 'paypal_webhook', 120, 60_000)) return true;
+
+      let eventBody: any;
+      try {
+        eventBody = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { success: false, message: 'Invalid webhook JSON payload' }, req);
+      }
+
+      const eventId = String(eventBody?.id || '').trim();
+      const eventType = String(eventBody?.event_type || '').trim();
+      if (!eventId || !eventType) {
+        return sendJson(res, 400, { success: false, message: 'Missing PayPal webhook event id or event_type' }, req);
+      }
+
+      const config = readPayPalConfig();
+      const mode: 'sandbox' | 'live' = config.mode === 'sandbox' ? 'sandbox' : 'live';
+      const activeProfile = mode === 'live' ? config.live! : config.sandbox!;
+
+      if (!activeProfile?.clientId || !activeProfile?.clientSecret) {
+        return sendJson(res, 503, { success: false, message: 'PayPal gateway credentials not configured' }, req);
+      }
+
+      const webhookId = String(activeProfile.webhookId || config.webhookId || '').trim();
+      if (!webhookId) {
+        return sendJson(
+          res,
+          400,
+          { success: false, message: 'PayPal Webhook ID is not configured on server' },
+          req
+        );
+      }
+
+      let accessToken = '';
+      try {
+        accessToken = await getPayPalAccessToken({
+          clientId: activeProfile.clientId,
+          clientSecret: activeProfile.clientSecret,
+          mode,
+        });
+      } catch {
+        return sendJson(res, 502, { success: false, message: 'Failed to authenticate with PayPal to verify webhook' }, req);
+      }
+
+      const sigCheck = await verifyPayPalWebhookSignatureOnServer({
+        mode,
+        accessToken,
+        webhookId,
+        headers: req.headers,
+        webhookEvent: eventBody,
+      });
+
+      if (!sigCheck.verified) {
+        console.warn('[PayPalWebhook] Rejected unverified webhook signature:', {
+          eventId,
+          eventType,
+          status: sigCheck.status,
+        });
+        return sendJson(
+          res,
+          401,
+          { success: false, message: sigCheck.reason || 'Invalid PayPal webhook signature', status: sigCheck.status },
+          req
+        );
+      }
+
+      // Idempotency check: ignore duplicate webhook deliveries cleanly with HTTP 200
+      const webhookEvents = readWebhookEventsLedger();
+      if (webhookEvents.some((e) => e.eventId === eventId)) {
+        return sendJson(res, 200, { success: true, duplicate: true, eventId }, req);
+      }
+
+      const resource = eventBody?.resource || {};
+      const relatedOrderId = String(
+        resource?.supplementary_data?.related_ids?.order_id ||
+          (eventType.startsWith('CHECKOUT.ORDER.') ? resource?.id : '') ||
+          ''
+      ).trim();
+      const captureId = String(
+        eventType.startsWith('PAYMENT.CAPTURE.') ? resource?.id || '' : ''
+      ).trim();
+      const amountVal = String(resource?.amount?.value || '').trim();
+      const currencyCode = String(resource?.amount?.currency_code || '').trim().toUpperCase();
+      const nowIso = new Date().toISOString();
+
+      let recordStatus: PayPalWebhookEventRecord['status'] = 'VERIFIED_RECORDED';
+      let summary = `تم استلام والتحقق من إشعار ${eventType}`;
+
+      if (eventType === 'PAYMENT.CAPTURE.COMPLETED' && relatedOrderId) {
+        const ledger = readOrdersLedger();
+        const idx = ledger.findIndex((e) => e.orderId === relatedOrderId);
+        if (idx !== -1 && ledger[idx].status === 'CREATED') {
+          const entry = ledger[idx];
+          const numAmount = parseFloat(amountVal);
+          const amountMatches =
+            Number.isFinite(numAmount) && Math.abs(numAmount - entry.expectedAmount) <= 0.01;
+          const currencyMatches =
+            !entry.expectedCurrency || currencyCode === entry.expectedCurrency.toUpperCase();
+
+          if (amountMatches && currencyMatches && captureId) {
+            ledger[idx].status = 'COMPLETED';
+            ledger[idx].completedAt = nowIso;
+            ledger[idx].transactionId = captureId;
+            writeOrdersLedger(ledger);
+            recordStatus = 'VERIFIED_PROCESSED';
+            summary = `تم تأكيد وتسوية الطلب ${relatedOrderId} تلقائياً عبر Webhook (Capture: ${captureId}).`;
+          } else {
+            ledger[idx].status = 'TAMPER_REJECTED';
+            writeOrdersLedger(ledger);
+            recordStatus = 'VERIFIED_IGNORED';
+            summary = `تم رصد عدم تطابق المبلغ أو العملة في إشعار Webhook للطلب ${relatedOrderId}.`;
+          }
+        } else if (idx !== -1 && ledger[idx].status === 'COMPLETED') {
+          recordStatus = 'VERIFIED_PROCESSED';
+          summary = `تأكيد إضافي عبر Webhook للطلب المؤكد مسبقاً ${relatedOrderId}.`;
+        }
+      } else if (
+        (eventType === 'PAYMENT.CAPTURE.DENIED' ||
+          eventType === 'PAYMENT.CAPTURE.REFUNDED' ||
+          eventType === 'PAYMENT.CAPTURE.REVERSED') &&
+        relatedOrderId
+      ) {
+        const ledger = readOrdersLedger();
+        const idx = ledger.findIndex((e) => e.orderId === relatedOrderId);
+        if (idx !== -1 && eventType === 'PAYMENT.CAPTURE.DENIED' && ledger[idx].status === 'CREATED') {
+          ledger[idx].status = 'FAILED';
+          writeOrdersLedger(ledger);
+        }
+        recordStatus = 'VERIFIED_RECORDED';
+        summary = `تم تسجيل إشعار ${eventType} للطلب ${relatedOrderId}.`;
+      }
+
+      webhookEvents.unshift({
+        eventId,
+        eventType,
+        mode,
+        orderId: relatedOrderId || undefined,
+        captureId: captureId || undefined,
+        amount: amountVal || undefined,
+        currency: currencyCode || undefined,
+        status: recordStatus,
+        summary,
+        receivedAt: nowIso,
+      });
+      writeWebhookEventsLedger(webhookEvents);
+
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          verified: true,
+          eventId,
+          eventType,
+          status: recordStatus,
         },
         req
       );

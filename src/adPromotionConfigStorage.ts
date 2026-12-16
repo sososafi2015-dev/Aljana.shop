@@ -21,8 +21,12 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   handleFirestoreError,
   FirestoreOperationType,
+  getFreshDocSnap,
+  getFreshQuerySnap,
+  getFirebaseIdTokenHeader,
 } from './firebase';
 import { getMasterAuthToken } from './authSessionClient';
+import { dedupeInFlight, registerCacheResetter } from './utils/cacheSyncManager';
 import {
   getPlatformPaymentSettings,
   savePlatformPaymentSettings,
@@ -80,6 +84,10 @@ export const DEFAULT_AD_PROMOTION_CONFIG: AdPromotionConfig = {
 };
 
 let memoryConfigCache: AdPromotionConfig | null = null;
+
+registerCacheResetter(() => {
+  memoryConfigCache = null;
+});
 
 function normalizeTimestampValue(val: any, fallback: string): string {
   if (!val) return fallback;
@@ -251,68 +259,71 @@ export function applyRealtimeAdPromotionConfig(incoming: unknown): void {
 }
 
 export async function fetchAdPromotionConfigFromServer(): Promise<AdPromotionConfig> {
-  let serverConfig: AdPromotionConfig | null = null;
-  let firestoreConfig: AdPromotionConfig | null = null;
+  return dedupeInFlight('ad_promotion_config', async () => {
+    let serverConfig: AdPromotionConfig | null = null;
+    let firestoreConfig: AdPromotionConfig | null = null;
 
-  try {
-    const res = await fetch(`/api/ad-promotion/config?_t=${Date.now()}`, {
-      method: 'GET',
-      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
-      cache: 'no-store',
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.success && data?.config) {
-        serverConfig = sanitizeAdPromotionConfig(data.config);
+    await Promise.all([
+      fetch(`/api/ad-promotion/config?_t=${Date.now()}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+        cache: 'no-store',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.success && data?.config) {
+            serverConfig = sanitizeAdPromotionConfig(data.config);
+          }
+        })
+        .catch((err) => {
+          console.warn('[adPromotionConfigStorage] API fetch warning:', err);
+        }),
+      getFreshDocSnap(doc(db, 'platform_ad_promotion', 'config'))
+        .then((snap) => {
+          if (snap.exists()) {
+            firestoreConfig = sanitizeAdPromotionConfig(snap.data());
+          }
+        })
+        .catch((fsErr) => {
+          console.warn('[adPromotionConfigStorage] Firestore fetch notice:', fsErr);
+        }),
+    ]);
+
+    let authoritative: AdPromotionConfig | null = null;
+    if (serverConfig && firestoreConfig) {
+      const serverTime = Date.parse((serverConfig as AdPromotionConfig).updatedAt || '') || 0;
+      const fsTime = Date.parse((firestoreConfig as AdPromotionConfig).updatedAt || '') || 0;
+      if (fsTime >= serverTime || (fsTime === serverTime && (firestoreConfig as AdPromotionConfig).version >= (serverConfig as AdPromotionConfig).version)) {
+        authoritative = firestoreConfig;
+      } else {
+        authoritative = serverConfig;
       }
-    }
-  } catch (err) {
-    console.warn('[adPromotionConfigStorage] API fetch warning:', err);
-  }
-
-  try {
-    const snap = await getDoc(doc(db, 'platform_ad_promotion', 'config'));
-    if (snap.exists()) {
-      firestoreConfig = sanitizeAdPromotionConfig(snap.data());
-    }
-  } catch (fsErr) {
-    console.warn('[adPromotionConfigStorage] Firestore fetch notice:', fsErr);
-  }
-
-  let authoritative: AdPromotionConfig | null = null;
-  if (serverConfig && firestoreConfig) {
-    const serverTime = Date.parse(serverConfig.updatedAt || '') || 0;
-    const fsTime = Date.parse(firestoreConfig.updatedAt || '') || 0;
-    if (fsTime > serverTime || (fsTime === serverTime && firestoreConfig.version > serverConfig.version)) {
-      authoritative = firestoreConfig;
     } else {
-      authoritative = serverConfig;
+      authoritative = firestoreConfig || serverConfig;
     }
-  } else {
-    authoritative = firestoreConfig || serverConfig;
-  }
 
-  if (authoritative) {
-    // Reconcile if PlatformAdCreationFeeAdmin updated payment settings more recently
-    try {
-      const ps = getPlatformPaymentSettings();
-      const psTime = Date.parse(ps.lastUpdated || '') || 0;
-      const cfgTime = Date.parse(authoritative.updatedAt || '') || 0;
-      if (psTime > cfgTime + 2000 && Number(ps.adCreationFeeMad) > 0) {
-        authoritative = sanitizeAdPromotionConfig({
-          ...authoritative,
-          adCreationFeeMad: ps.adCreationFeeMad,
-          adCreationFeeUsd: ps.adCreationFeeUsd || authoritative.adCreationFeeUsd,
-          exchangeRate: ps.exchangeRate || authoritative.exchangeRate,
-        });
-      }
-    } catch {}
+    if (authoritative) {
+      // Reconcile if PlatformAdCreationFeeAdmin updated payment settings more recently
+      try {
+        const ps = getPlatformPaymentSettings();
+        const psTime = Date.parse(ps.lastUpdated || '') || 0;
+        const cfgTime = Date.parse(authoritative.updatedAt || '') || 0;
+        if (psTime > cfgTime + 2000 && Number(ps.adCreationFeeMad) > 0) {
+          authoritative = sanitizeAdPromotionConfig({
+            ...authoritative,
+            adCreationFeeMad: ps.adCreationFeeMad,
+            adCreationFeeUsd: ps.adCreationFeeUsd || authoritative.adCreationFeeUsd,
+            exchangeRate: ps.exchangeRate || authoritative.exchangeRate,
+          });
+        }
+      } catch {}
 
-    saveCacheAndBroadcast(authoritative);
-    return authoritative;
-  }
+      saveCacheAndBroadcast(authoritative);
+      return authoritative;
+    }
 
-  return getAdPromotionConfigSync();
+    return getAdPromotionConfigSync();
+  });
 }
 
 function isVerifiedFirebaseAdmin(): boolean {
@@ -432,12 +443,14 @@ export async function saveAdPromotionConfigPermanent(
   let serverAuditEntry: AdPromotionAuditLogEntry | null = null;
 
   try {
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const res = await fetch('/api/ad-promotion/config', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         Authorization: `Bearer ${masterToken}`,
+        ...fbHeaders,
       },
       body: JSON.stringify({
         config: candidate,
@@ -471,7 +484,7 @@ export async function saveAdPromotionConfigPermanent(
   if (isVerifiedFirebaseAdmin()) {
     const docRef = doc(db, 'platform_ad_promotion', 'config');
     try {
-      const existingSnap = await getDoc(docRef);
+      const existingSnap = await getFreshDocSnap(docRef);
       const existingCreatedAt = existingSnap.exists() ? existingSnap.data()?.createdAt : null;
       const fsPayload = buildFirestoreAdPromotionPayload(serverSavedConfig, existingCreatedAt);
       await setDoc(docRef, fsPayload);
@@ -586,7 +599,7 @@ export async function fetchAdPromotionAuditLogs(
         orderBy('createdAt', 'desc'),
         limit(limitCount)
       );
-      const snap = await getDocs(q);
+      const snap = await getFreshQuerySnap(q);
       snap.forEach((d) => {
         const raw = d.data() as any;
         const id = raw.id || d.id;

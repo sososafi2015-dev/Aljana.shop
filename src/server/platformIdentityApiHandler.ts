@@ -366,11 +366,7 @@ async function reconcilePlatformIdentityWithCloud(
           localDb.updatedBy = cloudDoc.updatedBy || localDb.updatedBy || 'Super Admin';
           savePlatformIdentityDatabase(localDb);
         }
-      } else if (!isColdLocal && localTs > cloudTs) {
-        await syncPlatformIdentityToCloud(localDb);
       }
-    } else if (!isColdLocal) {
-      await syncPlatformIdentityToCloud(localDb);
     }
   } catch (err) {
     console.warn('[PlatformIdentityDB] Cloud reconcile notice:', err);
@@ -1074,13 +1070,18 @@ export async function handlePlatformIdentityApi(
         details: logo ? `تم رفع وحفظ شعار جديد للمنصة بنجاح (${logo})` : 'تمت إزالة شعار المنصة والعودة للرمز الافتراضي',
       });
 
+      const cloudPersisted = Boolean(cloudIdentitySaved && cloudPortalSaved);
+
       sendJson(res, 200, {
         success: true,
         logo: db.platformLogo,
         updatedAt: nowIso,
-        cloudSynced: cloudIdentitySaved && cloudPortalSaved,
+        cloudSynced: cloudPersisted,
+        cloudPersisted,
         message: logo
-          ? 'تم حفظ وتحديث شعار المنصة بنجاح في قاعدة البيانات السحابية ✅'
+          ? cloudPersisted
+            ? 'تم حفظ وتحديث شعار المنصة بنجاح في قاعدة البيانات السحابية ✅'
+            : 'تم حفظ شعار المنصة في الخادم الدائم (بانتظار ربط حساب Firebase للمزامنة السحابية)'
           : 'تمت إزالة شعار المنصة والعودة للشعار الافتراضي بنجاح ✅',
       }, req);
       return true;
@@ -1109,8 +1110,9 @@ export async function handlePlatformIdentityApi(
 
       savePlatformIdentityDatabase(db);
       lastCloudReconcileAt = Date.now();
-      await syncPlatformIdentityToCloud(db);
+      const cloudIdentitySaved = await syncPlatformIdentityToCloud(db);
 
+      let cloudPortalSaved = true;
       try {
         const portalSettings = loadPortalSettingsDatabase(true);
         portalSettings.texts.headerBrandName = newName;
@@ -1118,11 +1120,12 @@ export async function handlePlatformIdentityApi(
         portalSettings.lastUpdated = nowIso;
         portalSettings.updatedBy = auth.adminName;
         savePortalSettingsDatabase(portalSettings);
-        await saveDocToFirebaseServer('portal_settings', 'main', {
+        cloudPortalSaved = await saveDocToFirebaseServer('portal_settings', 'main', {
           ...portalSettings,
           _updatedAt: nowIso,
         });
       } catch (syncErr) {
+        cloudPortalSaved = false;
         console.warn('[PlatformIdentityDB] Could not sync to portal settings:', syncErr);
       }
 
@@ -1137,11 +1140,17 @@ export async function handlePlatformIdentityApi(
         details: `قام ${auth.adminName} بتحديث اسم المنصة إلى «${newName}» وحفظه في قاعدة البيانات`,
       });
 
+      const cloudPersisted = Boolean(cloudIdentitySaved && cloudPortalSaved);
+
       sendJson(res, 200, {
         success: true,
         platformName: db.platformName,
         updatedAt: nowIso,
-        message: 'تم حفظ تعديل اسم المنصة بنجاح ✅',
+        cloudSynced: cloudPersisted,
+        cloudPersisted,
+        message: cloudPersisted
+          ? 'تم حفظ تعديل اسم المنصة بنجاح في قاعدة البيانات السحابية ✅'
+          : 'تم حفظ تعديل اسم المنصة في الخادم الدائم (بانتظار ربط حساب Firebase للمزامنة السحابية)',
       }, req);
       return true;
     } catch (err: any) {
@@ -1178,7 +1187,7 @@ export async function handlePlatformIdentityApi(
 
       savePlatformIdentityDatabase(db);
       lastCloudReconcileAt = Date.now();
-      await syncPlatformIdentityToCloud(db);
+      const cloudPersisted = await syncPlatformIdentityToCloud(db);
 
       appendPlatformAuditLog({
         adminId: 'super_admin',
@@ -1195,7 +1204,12 @@ export async function handlePlatformIdentityApi(
         success: true,
         whatsapp: db.whatsapp,
         associationsWhatsapp: db.associationsWhatsapp,
-        message: 'تم حفظ وتحديث رقم واتساب إدارة المنصة بنجاح ✅',
+        updatedAt: db.updatedAt,
+        cloudSynced: cloudPersisted,
+        cloudPersisted,
+        message: cloudPersisted
+          ? 'تم حفظ وتحديث رقم واتساب إدارة المنصة بنجاح في قاعدة البيانات السحابية ✅'
+          : 'تم حفظ رقم واتساب إدارة المنصة في الخادم الدائم (بانتظار ربط حساب Firebase للمزامنة السحابية)',
       }, req);
       return true;
     } catch (err: any) {
@@ -1229,7 +1243,7 @@ export async function handlePlatformIdentityApi(
 
       savePlatformIdentityDatabase(db);
       lastCloudReconcileAt = Date.now();
-      await syncPlatformIdentityToCloud(db);
+      const cloudPersisted = await syncPlatformIdentityToCloud(db);
 
       appendPlatformAuditLog({
         adminId: 'super_admin',
@@ -1246,7 +1260,12 @@ export async function handlePlatformIdentityApi(
         success: true,
         associationsWhatsapp: db.associationsWhatsapp,
         whatsapp: db.whatsapp,
-        message: 'تم حفظ وتحديث رقم واتساب الجمعيات بنجاح ✅',
+        updatedAt: db.updatedAt,
+        cloudSynced: cloudPersisted,
+        cloudPersisted,
+        message: cloudPersisted
+          ? 'تم حفظ وتحديث رقم واتساب الجمعيات بنجاح في قاعدة البيانات السحابية ✅'
+          : 'تم حفظ رقم واتساب الجمعيات في الخادم الدائم (بانتظار ربط حساب Firebase للمزامنة السحابية)',
       }, req);
       return true;
     } catch (err: any) {

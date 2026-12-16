@@ -1,6 +1,39 @@
 {
   "polls": [
     {
+      "id": "poll-2025-02",
+      "title": "إحداث ورشة تطوعية أسبوعية لتشجير وتزيين الفضاءات العامة",
+      "description": "مشروع بيئي تشاركي لغرس 300 شجرة زيتون وخروب وتأهيل المساحات المحاذية للمسجد والمدرسة بدعم من منخرطي وشباب الجمعية.",
+      "createdAt": "2025-01-25T12:00:00.000Z",
+      "status": "active",
+      "isVisibleInApp": true,
+      "allowVoteChange": false,
+      "votes": [
+        {
+          "memberId": "m1",
+          "memberCode": "ACH-001",
+          "memberName": "محمد بن عبد الله الشايفي",
+          "choice": "for",
+          "votedAt": "2025-01-26T10:00:00.000Z"
+        },
+        {
+          "memberId": "m2",
+          "memberCode": "ACH-002",
+          "memberName": "فاطمة الزهراء الإدريسي",
+          "choice": "for",
+          "votedAt": "2025-01-26T11:20:00.000Z"
+        },
+        {
+          "memberId": "m4",
+          "memberCode": "ACH-004",
+          "memberName": "سعاد البقالي",
+          "choice": "for",
+          "votedAt": "2025-01-26T15:10:00.000Z"
+        }
+      ],
+      "createdBy": "لجنة البيئة والتنمية المستدامة"
+    },
+    {
       "id": "poll-medical-caravan",
       "title": "المصادقة على برنامج القافلة الطبية الشاملة",
       "description": "المصادقة الرسمية للمكتب المسير والجمع العام على تنظيم القافلة الطبية الشاملة وتقديم الفحوصات والاستشارات الطبية المتخصصة وتوزيع الأدوية المجانية لفائدة ساكنة المنطقة والأسر المستفيدة.",
@@ -79,41 +112,8 @@
         }
       ],
       "createdBy": "المكتب التنفيذي للجمعية"
-    },
-    {
-      "id": "poll-2025-02",
-      "title": "إحداث ورشة تطوعية أسبوعية لتشجير وتزيين الفضاءات العامة",
-      "description": "مشروع بيئي تشاركي لغرس 300 شجرة زيتون وخروب وتأهيل المساحات المحاذية للمسجد والمدرسة بدعم من منخرطي وشباب الجمعية.",
-      "createdAt": "2025-01-25T12:00:00.000Z",
-      "status": "active",
-      "isVisibleInApp": true,
-      "allowVoteChange": false,
-      "votes": [
-        {
-          "memberId": "m1",
-          "memberCode": "ACH-001",
-          "memberName": "محمد بن عبد الله الشايفي",
-          "choice": "for",
-          "votedAt": "2025-01-26T10:00:00.000Z"
-        },
-        {
-          "memberId": "m2",
-          "memberCode": "ACH-002",
-          "memberName": "فاطمة الزهراء الإدريسي",
-          "choice": "for",
-          "votedAt": "2025-01-26T11:20:00.000Z"
-        },
-        {
-          "memberId": "m4",
-          "memberCode": "ACH-004",
-          "memberName": "سعاد البقالي",
-          "choice": "for",
-          "votedAt": "2025-01-26T15:10:00.000Z"
-        }
-      ],
-      "createdBy": "لجنة البيئة والتنمية المستدامة"
     }
   ],
-  "lastUpdated": "1970-01-01T00:00:00.000Z",
+  "lastUpdated": "2026-12-02T17:38:48.976Z",
   "initializedFromMaster": true
 }

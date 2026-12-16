@@ -517,7 +517,11 @@ export const ManageUIElements: React.FC<ManageUIElementsProps> = ({
 
   // Filter elements
   const filteredElements = elements.filter((el) => {
-    if (el.id === 'gateway_financials' || el.id === 'pillars_section') {
+    if (
+      el.id === 'gateway_financials' ||
+      el.id === 'pillars_section' ||
+      el.id === 'proof_document_preview'
+    ) {
       return false;
     }
     if (selectedCategory !== 'all' && el.category !== selectedCategory) {

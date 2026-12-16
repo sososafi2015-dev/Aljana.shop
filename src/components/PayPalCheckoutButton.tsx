@@ -169,7 +169,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
             setConfig({
               clientId: data.clientId || '',
               businessEmail: data.businessEmail || '',
-              mode: data.mode === 'live' ? 'live' : 'sandbox',
+              mode: data.mode === 'sandbox' ? 'sandbox' : 'live',
               isConnected: Boolean(data.isConnected && isConfigured),
               hasSecret,
               isConfigured,
@@ -670,7 +670,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
               : 'bg-amber-100 text-amber-900 border border-amber-200'
           }`}
         >
-          {config.mode === 'live' ? tr('وضع حقيقي (Live)', lang) : tr('وضع تجريبي (Sandbox)', lang)}
+          {config.mode === 'live' ? tr('وضع الدفع الحقيقي (LIVE)', lang) : tr('وضع تجريبي (TEST / SANDBOX)', lang)}
         </span>
       </div>
 

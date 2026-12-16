@@ -6,9 +6,10 @@ import type {
   SetupServiceExecutionStatus,
 } from './types';
 import { ensurePermanentImageUrl } from './api/imageApi';
-import { collection, getDocs } from 'firebase/firestore';
-import { db, auth } from './firebase';
+import { collection } from 'firebase/firestore';
+import { db, auth, getFirebaseIdTokenHeader, getFreshQuerySnap } from './firebase';
 import { getEffectiveAuthTokenForTenant, getMasterAuthToken } from './authSessionClient';
+import { dedupeInFlight, registerCacheResetter } from './utils/cacheSyncManager';
 import {
   extractSettingsEpochMs,
   fetchFirestoreSetupServiceConfigDoc,
@@ -33,7 +34,7 @@ async function saveDocToFirestore(collectionName: string, docId: string, data: a
 }
 
 async function listDocsFromFirestore<T = any>(collectionName: string): Promise<T[]> {
-  const snap = await getDocs(collection(db, collectionName));
+  const snap = await getFreshQuerySnap(collection(db, collectionName));
   const items: T[] = [];
   snap.forEach((d) => items.push(d.data() as T));
   return items;
@@ -105,6 +106,11 @@ export const DEFAULT_SETUP_SERVICE_CONFIG: PlatformSetupServiceConfig = {
 let memoryConfigCache: PlatformSetupServiceConfig | null = null;
 let memoryRequestsCache: PlatformSetupServiceRequest[] | null = null;
 let attemptedLegacyCloudUpgrade = false;
+
+registerCacheResetter(() => {
+  memoryConfigCache = null;
+  memoryRequestsCache = null;
+});
 
 export function isLegacyUntouchedDefaultSetupConfig(raw: any): boolean {
   if (!raw || typeof raw !== 'object') return false;
@@ -251,74 +257,78 @@ export function getSetupServiceConfigSync(): PlatformSetupServiceConfig {
 }
 
 export async function fetchSetupServiceConfigFromServer(): Promise<PlatformSetupServiceConfig> {
-  let serverConfig: PlatformSetupServiceConfig | null = null;
-  let firestoreConfig: PlatformSetupServiceConfig | null = null;
-  let rawFirestoreDoc: Record<string, any> | null = null;
+  return dedupeInFlight('setup_service_config', async () => {
+    let serverConfig: PlatformSetupServiceConfig | null = null;
+    let firestoreConfig: PlatformSetupServiceConfig | null = null;
+    let rawFirestoreDoc: Record<string, any> | null = null;
 
-  try {
-    const res = await fetch(`/api/setup-service/config?_t=${Date.now()}`, {
-      method: 'GET',
-      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
-      cache: 'no-store',
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.config) {
-        serverConfig = sanitizeClientSetupConfig(data.config);
-      }
-    }
-  } catch (err) {
-    console.warn('Failed to fetch setup service config from API, trying Firestore:', err);
-  }
-
-  try {
-    rawFirestoreDoc = await fetchFirestoreSetupServiceConfigDoc(true);
-    if (rawFirestoreDoc && typeof rawFirestoreDoc.serviceFeeMad === 'number' && rawFirestoreDoc.serviceFeeMad > 0) {
-      firestoreConfig = sanitizeClientSetupConfig(rawFirestoreDoc);
-    }
-  } catch (err) {
-    console.warn('Failed to fetch setup service config from Firestore:', err);
-  }
-
-  let authoritative: PlatformSetupServiceConfig | null = null;
-  if (serverConfig && firestoreConfig) {
-    const serverTime = Date.parse(serverConfig.updatedAt || '') || 0;
-    const fsTime = Date.parse(firestoreConfig.updatedAt || '') || 0;
-    if (
-      fsTime > serverTime ||
-      (fsTime === serverTime && firestoreConfig.version > serverConfig.version)
-    ) {
-      authoritative = firestoreConfig;
-    } else {
-      authoritative = serverConfig;
-    }
-  } else {
-    authoritative = firestoreConfig || serverConfig;
-  }
-
-  // If a verified Firebase Admin is signed in and Firestore still holds the legacy 150 MAD doc,
-  // upgrade Firestore in the background so future loads/deploys read 100 MAD directly from Firestore.
-  if (
-    !attemptedLegacyCloudUpgrade &&
-    rawFirestoreDoc &&
-    isLegacyUntouchedDefaultSetupConfig(rawFirestoreDoc)
-  ) {
-    attemptedLegacyCloudUpgrade = true;
-    verifyFirebaseAdminSession()
-      .then(async (adminCheck) => {
-        if (!adminCheck.authorized) return;
-        const target = authoritative || DEFAULT_SETUP_SERVICE_CONFIG;
-        await writeSetupServiceConfigToFirestoreAndVerify(target, target.updatedBy || 'النظام الرئيسي');
+    await Promise.all([
+      fetch(`/api/setup-service/config?_t=${Date.now()}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+        cache: 'no-store',
       })
-      .catch(() => {});
-  }
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && data.config) {
+            serverConfig = sanitizeClientSetupConfig(data.config);
+          }
+        })
+        .catch((err) => {
+          console.warn('Failed to fetch setup service config from API, trying Firestore:', err);
+        }),
+      fetchFirestoreSetupServiceConfigDoc(true)
+        .then((docData) => {
+          rawFirestoreDoc = docData;
+          if (rawFirestoreDoc && typeof rawFirestoreDoc.serviceFeeMad === 'number' && rawFirestoreDoc.serviceFeeMad > 0) {
+            firestoreConfig = sanitizeClientSetupConfig(rawFirestoreDoc);
+          }
+        })
+        .catch((err) => {
+          console.warn('Failed to fetch setup service config from Firestore:', err);
+        }),
+    ]);
 
-  if (authoritative) {
-    saveConfigCacheAndBroadcast(authoritative);
-    return authoritative;
-  }
+    let authoritative: PlatformSetupServiceConfig | null = null;
+    if (serverConfig && firestoreConfig) {
+      const serverTime = Date.parse((serverConfig as PlatformSetupServiceConfig).updatedAt || '') || 0;
+      const fsTime = Date.parse((firestoreConfig as PlatformSetupServiceConfig).updatedAt || '') || 0;
+      if (
+        fsTime >= serverTime ||
+        (fsTime === serverTime && (firestoreConfig as PlatformSetupServiceConfig).version >= (serverConfig as PlatformSetupServiceConfig).version)
+      ) {
+        authoritative = firestoreConfig;
+      } else {
+        authoritative = serverConfig;
+      }
+    } else {
+      authoritative = firestoreConfig || serverConfig;
+    }
 
-  return getSetupServiceConfigSync();
+    // If a verified Firebase Admin is signed in and Firestore still holds the legacy 150 MAD doc,
+    // upgrade Firestore in the background so future loads/deploys read 100 MAD directly from Firestore.
+    if (
+      !attemptedLegacyCloudUpgrade &&
+      rawFirestoreDoc &&
+      isLegacyUntouchedDefaultSetupConfig(rawFirestoreDoc)
+    ) {
+      attemptedLegacyCloudUpgrade = true;
+      verifyFirebaseAdminSession()
+        .then(async (adminCheck) => {
+          if (!adminCheck.authorized) return;
+          const target = authoritative || DEFAULT_SETUP_SERVICE_CONFIG;
+          await writeSetupServiceConfigToFirestoreAndVerify(target, target.updatedBy || 'النظام الرئيسي');
+        })
+        .catch(() => {});
+    }
+
+    if (authoritative) {
+      saveConfigCacheAndBroadcast(authoritative);
+      return authoritative;
+    }
+
+    return getSetupServiceConfigSync();
+  });
 }
 
 export async function saveSetupServiceConfigPermanent(
@@ -357,11 +367,13 @@ export async function saveSetupServiceConfigPermanent(
 
   try {
     const masterToken = getMasterAuthToken();
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const res = await fetch('/api/setup-service/config', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+        ...fbHeaders,
       },
       body: JSON.stringify({ config: payload, updatedBy }),
     });
@@ -451,48 +463,53 @@ export async function fetchSetupServiceRequestsFromServer(
   if (!token) {
     return getSetupServiceRequestsSync(tenantId);
   }
-  try {
-    const query = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
-    const res = await fetch(`/api/setup-service/requests${query}`, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-        ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
-      },
-      cache: 'no-store',
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data && Array.isArray(data.requests)) {
-        if (!tenantId) {
-          memoryRequestsCache = data.requests;
-          try {
-            localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(data.requests));
-          } catch {}
+  return dedupeInFlight(`setup_service_requests:${tenantId || 'all'}`, async () => {
+    try {
+      const params = new URLSearchParams();
+      if (tenantId) params.set('tenantId', tenantId);
+      params.set('_t', String(Date.now()));
+      const res = await fetch(`/api/setup-service/requests?${params.toString()}`, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'Cache-Control': 'no-cache',
+          Authorization: `Bearer ${token}`,
+          ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+        },
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && Array.isArray(data.requests)) {
+          if (!tenantId) {
+            memoryRequestsCache = data.requests;
+            try {
+              localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(data.requests));
+            } catch {}
+          }
+          return data.requests;
         }
-        return data.requests;
       }
+    } catch (err) {
+      console.warn('Failed to fetch setup service requests from server:', err);
     }
-  } catch (err) {
-    console.warn('Failed to fetch setup service requests from server:', err);
-  }
 
-  try {
-    const cloudDocs = await listDocsFromFirestore<PlatformSetupServiceRequest>('setup_service_requests');
-    if (Array.isArray(cloudDocs) && cloudDocs.length > 0) {
-      const sorted = cloudDocs.sort(
-        (a, b) => new Date(b.submittedAt || b.createdAt).getTime() - new Date(a.submittedAt || a.createdAt).getTime()
-      );
-      memoryRequestsCache = sorted;
-      try {
-        localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(sorted));
-      } catch {}
-      return tenantId ? sorted.filter((r) => r.tenantId === tenantId) : sorted;
-    }
-  } catch {}
+    try {
+      const cloudDocs = await listDocsFromFirestore<PlatformSetupServiceRequest>('setup_service_requests');
+      if (Array.isArray(cloudDocs) && cloudDocs.length > 0) {
+        const sorted = cloudDocs.sort(
+          (a, b) => new Date(b.submittedAt || b.createdAt).getTime() - new Date(a.submittedAt || a.createdAt).getTime()
+        );
+        memoryRequestsCache = sorted;
+        try {
+          localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(sorted));
+        } catch {}
+        return tenantId ? sorted.filter((r) => r.tenantId === tenantId) : sorted;
+      }
+    } catch {}
 
-  return getSetupServiceRequestsSync(tenantId);
+    return getSetupServiceRequestsSync(tenantId);
+  });
 }
 
 export async function submitSetupServicePaymentRequest(input: {
@@ -520,12 +537,14 @@ export async function submitSetupServicePaymentRequest(input: {
     }
 
     const token = getEffectiveAuthTokenForTenant(input.tenantId) || getMasterAuthToken();
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const res = await fetch('/api/setup-service/requests', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-tenant-id': input.tenantId,
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...fbHeaders,
       },
       body: JSON.stringify({
         request: {
@@ -580,11 +599,13 @@ export async function updateSetupServiceRequestStatus(input: {
 }): Promise<{ ok: boolean; request?: PlatformSetupServiceRequest; error?: string }> {
   try {
     const masterToken = getMasterAuthToken();
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const res = await fetch('/api/setup-service/requests/status', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+        ...fbHeaders,
       },
       body: JSON.stringify(input),
     });

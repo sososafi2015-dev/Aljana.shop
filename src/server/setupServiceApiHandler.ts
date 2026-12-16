@@ -8,7 +8,11 @@ import type {
   SetupServicePaymentStatus,
   SetupServiceExecutionStatus,
 } from '../types';
-import { offloadBase64ToDisk } from './storageEngine';
+import {
+  offloadBase64ToDisk,
+  readJsonFileSync,
+  writeJsonFileAtomicSync,
+} from './storageEngine';
 import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
@@ -159,32 +163,21 @@ export function sanitizeSetupServiceConfig(raw: any, fallbackVersion = DEFAULT_S
 
 export function readServerSetupServiceConfig(): PlatformSetupServiceConfig {
   const filePath = getConfigFilePath();
-  if (!fs.existsSync(filePath)) {
-    const initial = { ...DEFAULT_SETUP_SERVICE_CONFIG };
-    try {
-      fs.writeFileSync(filePath, JSON.stringify(initial, null, 2), 'utf-8');
-    } catch (err) {
-      console.error('Failed to write initial setup service config:', err);
-    }
-    return initial;
-  }
-
   try {
-    const raw = fs.readFileSync(filePath, 'utf-8');
-    const parsed = JSON.parse(raw);
-    const sanitized = sanitizeSetupServiceConfig(parsed);
-    if (isLegacyUntouchedDefaultSetupConfig(parsed)) {
-      try {
-        const tempPath = `${filePath}.tmp`;
-        fs.writeFileSync(tempPath, JSON.stringify(sanitized, null, 2), 'utf-8');
-        fs.renameSync(tempPath, filePath);
-      } catch {}
+    const parsed = readJsonFileSync<any>(filePath, null);
+    if (parsed && typeof parsed === 'object') {
+      const sanitized = sanitizeSetupServiceConfig(parsed);
+      if (isLegacyUntouchedDefaultSetupConfig(parsed)) {
+        try {
+          writeJsonFileAtomicSync(filePath, sanitized, 'setup_service');
+        } catch {}
+      }
+      return sanitized;
     }
-    return sanitized;
   } catch (err) {
     console.error('Failed to read setup service config:', err);
-    return { ...DEFAULT_SETUP_SERVICE_CONFIG };
   }
+  return { ...DEFAULT_SETUP_SERVICE_CONFIG };
 }
 
 export function writeServerSetupServiceConfig(
@@ -209,25 +202,14 @@ export function writeServerSetupServiceConfig(
   );
 
   const filePath = getConfigFilePath();
-  const tempPath = `${filePath}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(merged, null, 2), 'utf-8');
-  fs.renameSync(tempPath, filePath);
-
+  writeJsonFileAtomicSync(filePath, merged, 'setup_service');
   return readServerSetupServiceConfig();
 }
 
 export function readServerSetupServiceRequests(): PlatformSetupServiceRequest[] {
   const filePath = getRequestsFilePath();
-  if (!fs.existsSync(filePath)) {
-    try {
-      fs.writeFileSync(filePath, JSON.stringify([], null, 2), 'utf-8');
-    } catch {}
-    return [];
-  }
-
   try {
-    const raw = fs.readFileSync(filePath, 'utf-8');
-    const parsed = JSON.parse(raw);
+    const parsed = readJsonFileSync<any>(filePath, () => []);
     return Array.isArray(parsed) ? parsed : [];
   } catch (err) {
     console.error('Failed to read setup service requests:', err);
@@ -237,10 +219,8 @@ export function readServerSetupServiceRequests(): PlatformSetupServiceRequest[] 
 
 export function writeServerSetupServiceRequests(requests: PlatformSetupServiceRequest[]): PlatformSetupServiceRequest[] {
   const filePath = getRequestsFilePath();
-  const tempPath = `${filePath}.tmp`;
   const clean = Array.isArray(requests) ? requests : [];
-  fs.writeFileSync(tempPath, JSON.stringify(clean, null, 2), 'utf-8');
-  fs.renameSync(tempPath, filePath);
+  writeJsonFileAtomicSync(filePath, clean, 'setup_service');
   return clean;
 }
 
@@ -337,8 +317,9 @@ export async function handleSetupServiceApi(
 
       const saved = writeServerSetupServiceConfig(rawConfig, caller.displayName || 'الإدارة العامة للمنصة');
 
+      let cloudPersisted = false;
       try {
-        await saveDocToFirebaseServer('platform_setup_service', 'config', saved);
+        cloudPersisted = await saveDocToFirebaseServer('platform_setup_service', 'config', saved);
       } catch (cloudErr) {
         console.warn('[SetupServiceAPI] Cloud Firestore save warning:', cloudErr);
       }
@@ -346,6 +327,7 @@ export async function handleSetupServiceApi(
       const verified = readServerSetupServiceConfig();
       sendJson(res, 200, {
         ok: true,
+        cloudPersisted,
         config: verified,
         message: 'تم حفظ التعديلات بنجاح',
       }, req);

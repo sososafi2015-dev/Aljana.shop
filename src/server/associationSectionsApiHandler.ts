@@ -7,6 +7,15 @@ import type {
   AssociationSectionsVisibilityMap,
 } from '../types';
 import {
+  COLD_EPOCH_ISO,
+  readJsonFileSync,
+  writeJsonFileAtomicSync,
+} from './storageEngine';
+import {
+  getDocFromFirebaseServer,
+  saveDocToFirebaseServer,
+} from './firebaseServerStorage';
+import {
   sendSecureJson,
   requirePlatformAdmin,
   stripSecretsDeep,
@@ -55,7 +64,7 @@ export const DEFAULT_SERVER_ASSOCIATION_SECTIONS_CONFIG: AssociationSectionsConf
     donationsBenefit: 'SYOMAX',
   },
   hideBoardMembersPublicContact: true,
-  lastUpdated: new Date().toISOString(),
+  lastUpdated: COLD_EPOCH_ISO,
   updatedBy: 'الإدارة العامة للمنصة',
   version: 1,
 };
@@ -64,9 +73,36 @@ const DB_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DB_DIR, 'association_sections_database.json');
 
 let inMemorySectionsConfig: AssociationSectionsConfig | null = null;
+let sectionsCloudReconcileLastTs = 0;
 
-export async function syncFromFirestoreIfNeeded(): Promise<void> {
-  // Persistence is handled via data/association_sections_database.json on disk.
+export async function syncFromFirestoreIfNeeded(force = false): Promise<AssociationSectionsConfig> {
+  const localCfg = loadAssociationSectionsDatabase(true);
+  const isColdLocal = !localCfg.lastUpdated || localCfg.lastUpdated === COLD_EPOCH_ISO;
+  if (!force && !isColdLocal && Date.now() - sectionsCloudReconcileLastTs < 3000) {
+    return localCfg;
+  }
+  sectionsCloudReconcileLastTs = Date.now();
+  try {
+    const cloudDoc = await getDocFromFirebaseServer<any>('portal_settings', 'association_sections_config');
+    if (cloudDoc && cloudDoc.sectionsVisibility && typeof cloudDoc.sectionsVisibility === 'object') {
+      const cloudTs = Math.max(
+        Date.parse(String(cloudDoc.lastUpdated || '')) || 0,
+        Date.parse(String(cloudDoc._updatedAt || '')) || 0,
+        Date.parse(String(cloudDoc.updatedAt || '')) || 0
+      );
+      const localTs = isColdLocal ? 0 : Date.parse(String(localCfg.lastUpdated || '')) || 0;
+      if (isColdLocal || cloudTs > localTs) {
+        return saveAssociationSectionsDatabase({
+          ...localCfg,
+          ...cloudDoc,
+          lastUpdated: cloudDoc.lastUpdated || cloudDoc._updatedAt || cloudDoc.updatedAt || new Date().toISOString(),
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[AssociationSectionsDB] Cloud Firestore reconcile notice:', err);
+  }
+  return localCfg;
 }
 
 export function loadAssociationSectionsDatabase(forceFresh = false): AssociationSectionsConfig {
@@ -79,31 +115,28 @@ export function loadAssociationSectionsDatabase(forceFresh = false): Association
       fs.mkdirSync(DB_DIR, { recursive: true });
     }
 
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        const mergedVisibility: AssociationSectionsVisibilityMap = {
-          ...getDefaultServerSectionsVisibilityMap(),
-          ...(parsed.sectionsVisibility || {}),
-        };
-        inMemorySectionsConfig = {
-          sectionsVisibility: mergedVisibility,
-          sectionTitles: {
-            ...(parsed.sectionTitles || {}),
-            donationsBenefit: 'اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية',
-          },
-          sectionBrandNames: {
-            ...(parsed.sectionBrandNames || {}),
-            donationsBenefit: 'SYOMAX',
-          },
-          hideBoardMembersPublicContact: true,
-          lastUpdated: parsed.lastUpdated || new Date().toISOString(),
-          updatedBy: parsed.updatedBy || 'الإدارة العامة للمنصة',
-          version: typeof parsed.version === 'number' ? parsed.version : 1,
-        };
-        return inMemorySectionsConfig;
-      }
+    const parsed = readJsonFileSync<any>(DB_FILE, null);
+    if (parsed && typeof parsed === 'object') {
+      const mergedVisibility: AssociationSectionsVisibilityMap = {
+        ...getDefaultServerSectionsVisibilityMap(),
+        ...(parsed.sectionsVisibility || {}),
+      };
+      inMemorySectionsConfig = {
+        sectionsVisibility: mergedVisibility,
+        sectionTitles: {
+          ...(parsed.sectionTitles || {}),
+          donationsBenefit: 'اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية',
+        },
+        sectionBrandNames: {
+          ...(parsed.sectionBrandNames || {}),
+          donationsBenefit: 'SYOMAX',
+        },
+        hideBoardMembersPublicContact: true,
+        lastUpdated: parsed.lastUpdated || COLD_EPOCH_ISO,
+        updatedBy: parsed.updatedBy || 'الإدارة العامة للمنصة',
+        version: typeof parsed.version === 'number' ? parsed.version : 1,
+      };
+      return inMemorySectionsConfig;
     }
   } catch (err) {
     console.error('[AssociationSectionsDB] Error loading database:', err);
@@ -119,8 +152,8 @@ export function loadAssociationSectionsDatabase(forceFresh = false): Association
       donationsBenefit: 'SYOMAX',
     },
     hideBoardMembersPublicContact: true,
+    lastUpdated: COLD_EPOCH_ISO,
   };
-  saveAssociationSectionsDatabase(inMemorySectionsConfig);
   return inMemorySectionsConfig;
 }
 
@@ -148,7 +181,7 @@ export function saveAssociationSectionsDatabase(config: AssociationSectionsConfi
       updatedBy: config.updatedBy || 'الإدارة العامة للمنصة',
       version: typeof config.version === 'number' ? config.version : 1,
     };
-    fs.writeFileSync(DB_FILE, JSON.stringify(normalized, null, 2), 'utf-8');
+    writeJsonFileAtomicSync(DB_FILE, normalized, 'association_sections');
     inMemorySectionsConfig = normalized;
 
     return normalized;
@@ -249,12 +282,13 @@ export async function handleAssociationSectionsApi(
 
   // 2. GET /api/association-sections - retrieve global sections configuration (Public)
   if (req.method === 'GET') {
+    const syncedConfig = await syncFromFirestoreIfNeeded(url.includes('force=true'));
     sendJson(
       res,
       200,
       {
         success: true,
-        config: currentConfig,
+        config: syncedConfig,
       },
       req
     );
@@ -274,11 +308,17 @@ export async function handleAssociationSectionsApi(
         version: (currentConfig.version || 1) + 1,
       };
       const saved = saveAssociationSectionsDatabase(resetConfig);
+      const cloudPersisted = await saveDocToFirebaseServer('portal_settings', 'association_sections_config', {
+        ...saved,
+        id: 'association_sections_config',
+        _updatedAt: saved.lastUpdated,
+      }).catch(() => false);
       sendJson(
         res,
         200,
         {
           success: true,
+          cloudPersisted,
           message: 'تمت إعادة تفعيل جميع أقسام الجمعيات بنجاح في قاعدة البيانات الدائمة',
           config: saved,
         },
@@ -321,11 +361,17 @@ export async function handleAssociationSectionsApi(
       };
 
       const saved = saveAssociationSectionsDatabase(nextConfig);
+      const cloudPersisted = await saveDocToFirebaseServer('portal_settings', 'association_sections_config', {
+        ...saved,
+        id: 'association_sections_config',
+        _updatedAt: saved.lastUpdated,
+      }).catch(() => false);
       sendJson(
         res,
         200,
         {
           success: true,
+          cloudPersisted,
           message: 'تم حفظ حالة تفعيل أقسام الجمعيات بشكل دائم وتعميمها على جميع الجمعيات',
           config: saved,
         },

@@ -7,6 +7,8 @@ import {
   AssociationSectionsVisibilityMap 
 } from './types';
 import { getMasterAuthToken } from './authSessionClient';
+import { getFirebaseIdTokenHeader } from './firebase';
+import { registerCacheResetter } from './utils/cacheSyncManager';
 
 export const ASSOCIATION_SECTIONS_STORAGE_KEY = 'chayef_assoc_sections_central_config_v1';
 export const ASSOCIATION_SECTIONS_CHANGED_EVENT = 'association-sections-changed';
@@ -379,7 +381,7 @@ export const defaultAssociationSectionsConfig: AssociationSectionsConfig = {
   sectionBrandNames: {
     donationsBenefit: 'SYOMAX',
   },
-  lastUpdated: new Date().toISOString(),
+  lastUpdated: '1970-01-01T00:00:00.000Z',
   updatedBy: 'الإدارة العامة للمنصة',
   version: 1,
 };
@@ -426,8 +428,14 @@ let lastLocalMutationTime = 0;
 let lastServerSyncTime = 0;
 let inFlightSyncPromise: Promise<AssociationSectionsConfig> | null = null;
 
+registerCacheResetter(() => {
+  lastLocalMutationTime = 0;
+  lastServerSyncTime = 0;
+  inFlightSyncPromise = null;
+});
+
 /**
- * Synchronizes the central sections configuration between browser storage and the permanent server database
+ * Synchronizes the central sections configuration strictly from the authoritative server & Firebase database
  */
 export async function syncAssociationSectionsFromServer(force = false): Promise<AssociationSectionsConfig> {
   if (typeof window === 'undefined') {
@@ -444,9 +452,13 @@ export async function syncAssociationSectionsFromServer(force = false): Promise<
   const requestStartTime = now;
   inFlightSyncPromise = (async () => {
     try {
-      const res = await fetch('/api/association-sections', {
+      const res = await fetch(`/api/association-sections?_t=${Date.now()}`, {
         method: 'GET',
-        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/json',
+          'Cache-Control': 'no-cache',
+        },
       });
       if (!res.ok) {
         return getAssociationSectionsConfig();
@@ -461,26 +473,8 @@ export async function syncAssociationSectionsFromServer(force = false): Promise<
 
       if (data && data.success && data.config && data.config.sectionsVisibility) {
         const serverConfig: AssociationSectionsConfig = data.config;
-        const localRaw = localStorage.getItem(ASSOCIATION_SECTIONS_STORAGE_KEY);
-        const localConfig = getAssociationSectionsConfig();
 
-        // If local had unsynced local mutations with higher version, push to server
-        const localVersion = localConfig.version || 1;
-        const serverVersion = serverConfig.version || 1;
-
-        const masterToken = getMasterAuthToken();
-        if (masterToken && localRaw && localVersion > serverVersion) {
-          await fetch('/api/association-sections', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${masterToken}`,
-            },
-            body: JSON.stringify({ config: localConfig, updatedBy: localConfig.updatedBy }),
-          }).catch(() => {});
-          return localConfig;
-        }
-
+        // Authoritative server/Firebase config always wins over local cache
         const merged: AssociationSectionsConfig = {
           ...defaultAssociationSectionsConfig,
           ...serverConfig,
@@ -557,20 +551,22 @@ export async function saveAssociationSectionsConfig(
       })
     );
 
-    try {
-      const masterToken = getMasterAuthToken();
-      await fetch('/api/association-sections', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
-        },
-        body: JSON.stringify({ config: payload, updatedBy }),
-      });
-      lastServerSyncTime = Date.now();
-    } catch (err) {
-      console.warn('[AssociationSections] Failed to sync to server database:', err);
+    const masterToken = getMasterAuthToken();
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+    const res = await fetch('/api/association-sections', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+        ...fbHeaders,
+      },
+      body: JSON.stringify({ config: payload, updatedBy }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(errData?.error || `تعذر حفظ إعدادات أقسام الجمعيات في الخادم (${res.status})`);
     }
+    lastServerSyncTime = Date.now();
   }
 
   return payload;
@@ -624,11 +620,13 @@ export async function resetAssociationSectionsConfig(updatedBy: string = 'الإ
 
     try {
       const masterToken = getMasterAuthToken();
+      const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
       await fetch('/api/association-sections/reset', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+          ...fbHeaders,
         },
         body: JSON.stringify({ updatedBy }),
       });

@@ -49,6 +49,12 @@ import {
   formatFileSize,
 } from '../utils/receiptPicker';
 import {
+  optimizeImageToWebP,
+  isRasterImageMimeOrName,
+  isOversizedImageError,
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+} from '../utils/webpImageOptimizer';
+import {
   isPaymentMethodAllowedInCountry,
 } from '../data/countriesData';
 import { useCurrency } from '../context/CurrencyContext';
@@ -326,6 +332,34 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
 
     const normalizedName = normalizeReceiptFileName(file);
     setErrorMessage(null);
+
+    if (isRasterImageMimeOrName(file.type, normalizedName)) {
+      (async () => {
+        try {
+          const optimized = await optimizeImageToWebP(file, {
+            category: 'platform_support',
+            fileName: normalizedName,
+            includeDataUrl: true,
+          });
+          setProofFileName(optimized.fileName);
+          setProofFileSize(formatFileSize(optimized.compressedSize));
+          setProofRawFile(optimized.file);
+          setProofDocumentUrl(optimized.dataUrl || '');
+        } catch (err: any) {
+          setProofFileName('');
+          setProofFileSize('');
+          setProofRawFile(null);
+          setProofDocumentUrl('');
+          setErrorMessage(
+            isOversizedImageError(err)
+              ? tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang)
+              : tr(err?.message || 'تعذر قراءة ملف الوصل من جهازك.', lang)
+          );
+        }
+      })();
+      return;
+    }
+
     setProofFileName(normalizedName);
     setProofFileSize(formatFileSize(file.size));
     setProofRawFile(file);

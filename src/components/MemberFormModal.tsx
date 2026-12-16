@@ -41,6 +41,12 @@ import { Member, MemberStatus, Language, MemberRegistrationField, PaymentMethodT
 import { translations } from '../translations';
 import { getStoredSettings, getStoredRegistrationFields, ensureMandatoryPasswordFields, resolveEffectiveBankSettings } from '../storage';
 import {
+  optimizeImageFileToWebPDataUrl,
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+  MAX_RAW_IMAGE_INPUT_BYTES,
+  isOversizedImageError,
+} from '../utils/webpImageOptimizer';
+import {
   generateSalt,
   hashPasswordWithSalt,
   validateMemberUsernameFormat,
@@ -75,60 +81,20 @@ export interface MemberFormModalProps {
  * 3. Sharp visual fidelity for ID cards, receipts, and member tables
  */
 const compressAvatarImage = (
-  file: File, 
-  maxWidth = 480, 
-  maxHeight = 480, 
+  file: File,
+  maxWidth = 480,
+  maxHeight = 480,
   quality = 0.85
 ): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    if (!file.type.startsWith('image/')) {
-      return reject(new Error('الملف المختار ليس صورة صالحة (يرجى اختيار JPG, PNG, WebP)'));
-    }
-
-    if (file.size > 15 * 1024 * 1024) {
-      return reject(new Error('حجم ملف الصورة كبير جدًا (الحد الأقصى 15 ميجابايت)'));
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-
-        if (width > height) {
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
-        } else {
-          if (height > maxHeight) {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          return reject(new Error('تعذر إنشاء سياق معالجة الصورة'));
-        }
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const outputFormat = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        const dataUrl = canvas.toDataURL(outputFormat, quality);
-        resolve(dataUrl);
-      };
-      img.onerror = () => reject(new Error('تعذر قراءة بيانات ملف الصورة'));
-      img.src = e.target?.result as string;
-    };
-    reader.onerror = () => reject(new Error('خطأ أثناء قراءة الملف من الهاتف'));
-    reader.readAsDataURL(file);
+  if (!file.type.startsWith('image/')) {
+    return Promise.reject(new Error('الملف المختار ليس صورة صالحة (يرجى اختيار JPG, PNG, WebP)'));
+  }
+  return optimizeImageFileToWebPDataUrl(file, {
+    category: 'avatars',
+    maxWidth,
+    maxHeight,
+    initialQuality: quality,
+    fileName: file.name,
   });
 };
 
@@ -308,26 +274,23 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
 
     if (file.type.startsWith('image/')) {
       try {
-        const compressed = await compressAvatarImage(file, 800, 800, 0.82);
-        const permanentUrl = await ensurePermanentImageUrl(compressed);
+        const compressed = await compressAvatarImage(file, 800, 800, 0.84);
+        const permanentUrl = await ensurePermanentImageUrl(compressed, {
+          category: fieldId === 'avatarUrl' ? 'avatars' : 'images',
+          fileName: file.name || `${fieldId}.webp`,
+          contentType: 'image/webp',
+        });
         if (fieldId === 'avatarUrl') {
           setAvatarUrl(permanentUrl);
         } else {
           setCustomFieldValues((prev) => ({ ...prev, [fieldId]: permanentUrl }));
         }
-      } catch {
-        const reader = new FileReader();
-        reader.onload = async () => {
-          if (typeof reader.result === 'string') {
-            const permanentUrl = await ensurePermanentImageUrl(reader.result);
-            if (fieldId === 'avatarUrl') {
-              setAvatarUrl(permanentUrl);
-            } else {
-              setCustomFieldValues((prev) => ({ ...prev, [fieldId]: permanentUrl }));
-            }
-          }
-        };
-        reader.readAsDataURL(file);
+      } catch (err: any) {
+        setValidationError(
+          isOversizedImageError(err)
+            ? tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang)
+            : err?.message || tr('تعذر رفع الصورة، يرجى المحاولة مرة أخرى.', lang)
+        );
       }
     } else {
       const reader = new FileReader();
@@ -413,8 +376,8 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
       return;
     }
 
-    if (file.size > 20 * 1024 * 1024) {
-      setValidationError(tr('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميجابايت.', lang));
+    if (file.size > MAX_RAW_IMAGE_INPUT_BYTES) {
+      setValidationError(tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang));
       if (e.target) e.target.value = '';
       return;
     }
@@ -422,16 +385,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
     setValidationError(null);
     setMembershipProofFileName(file.name);
 
-    // Immediate local preview via FileReader
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setMembershipProofImagePreview(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-
-    // Upload permanently to Firebase Storage / server disk
+    // Upload permanently to Firebase Storage / server disk as optimized WebP
     const currentAssociationSettings: AssociationSettings = propSettings || getStoredSettings();
     const targetTenantId = (currentAssociationSettings as any)?.id || (currentAssociationSettings as any)?.tenantId || 'tenant_nour';
     setIsUploadingMembershipProof(true);
@@ -440,7 +394,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
       const permanentUrl = await ensurePermanentImageUrl(file, {
         category: 'membership_proofs',
         tenantId: targetTenantId,
-        fileName: file.name || 'member-bank-transfer-proof.jpg',
+        fileName: file.name || 'member-bank-transfer-proof.webp',
         recordId: editingMember?.id || memberCode,
         onProgress: (pct) => setMembershipProofUploadProgress(pct),
       });
@@ -448,6 +402,14 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
       setMembershipProofImagePreview(permanentUrl);
     } catch (err: any) {
       console.warn('[MemberFormModal] Proof image upload warning:', err);
+      setMembershipProofImageUrl('');
+      setMembershipProofImagePreview('');
+      setMembershipProofFileName('');
+      setValidationError(
+        isOversizedImageError(err)
+          ? tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang)
+          : err?.message || tr('تعذر رفع الصورة، يرجى المحاولة مرة أخرى.', lang)
+      );
     } finally {
       setIsUploadingMembershipProof(false);
       setMembershipProofUploadProgress(null);

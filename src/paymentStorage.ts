@@ -11,9 +11,10 @@ import {
   submitPlatformSupportDonation,
   confirmPlatformSupportDonation,
 } from './platformSupportStorage';
-import { db } from './firebase';
+import { db, getFirebaseIdTokenHeader, getFreshQuerySnap } from './firebase';
 import { doc, getDoc, setDoc, collection, getDocs, deleteDoc } from 'firebase/firestore';
 import { getMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
+import { dedupeInFlight } from './utils/cacheSyncManager';
 import {
   extractSettingsEpochMs,
   fetchFirestorePaymentSettingsDoc,
@@ -59,10 +60,10 @@ export const defaultPlatformPaymentSettings: PlatformPaymentSettings = {
   },
   paypal: {
     enabled: true,
-    email: 'sb-onuud40741552@business.example.com',
+    email: '',
     instructions: 'إتمام عملية الدفع الآمن عبر حساب PayPal أو البطاقات الدولية المعتمدة من أي دولة حول العالم.',
-    clientId: 'AaJbsftKG9QmDMZmcWCiJEGXISIeDhuWL7z7qSYDHT48-QcsJ6QhY_gMEWuvOuvFnhFRHZ4HwiOpjtZT',
-    mode: 'sandbox',
+    clientId: '',
+    mode: 'live',
   },
   lastUpdated: '1970-01-01T00:00:00.000Z',
   updatedBy: 'الإدارة العامة',
@@ -136,7 +137,7 @@ export function normalizePlatformPaymentSettings(raw: any): PlatformPaymentSetti
       paymentUrl: typeof srcPaypal.paymentUrl === 'string' ? srcPaypal.paymentUrl : '',
       instructions: pickStr(srcPaypal.instructions, def.paypal.instructions),
       clientId: typeof srcPaypal.clientId === 'string' ? srcPaypal.clientId : '',
-      mode: srcPaypal.mode === 'live' ? 'live' : 'sandbox',
+      mode: srcPaypal.mode === 'sandbox' ? 'sandbox' : 'live',
       isConnected: typeof srcPaypal.isConnected === 'boolean' ? srcPaypal.isConnected : undefined,
       countriesMode: srcPaypal.countriesMode === 'specific' ? 'specific' : 'all',
       allowedCountries: Array.isArray(srcPaypal.allowedCountries) ? srcPaypal.allowedCountries : [],
@@ -211,7 +212,7 @@ export function getPlatformPaymentSettings(): PlatformPaymentSettings {
       email: loaded.paypal?.email || supportSettings.paypal?.email,
       paymentUrl: (loaded.paypal as any)?.paymentUrl || supportSettings.paypal?.paymentUrl || '',
       clientId: (loaded.paypal as any)?.clientId || supportSettings.paypal?.clientId || '',
-      mode: (loaded.paypal as any)?.mode || supportSettings.paypal?.mode || 'sandbox',
+      mode: (loaded.paypal as any)?.mode || supportSettings.paypal?.mode || 'live',
       isConnected: (loaded.paypal as any)?.isConnected ?? supportSettings.paypal?.isConnected,
       countriesMode: (loaded.paypal as any)?.countriesMode || supportSettings.paypal?.countriesMode || 'all',
       allowedCountries: Array.isArray((loaded.paypal as any)?.allowedCountries) && (loaded.paypal as any).allowedCountries.length > 0
@@ -398,11 +399,13 @@ export async function savePlatformPaymentSettingsPermanent(
   const masterToken = getMasterAuthToken();
   if (masterToken) {
     try {
+      const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
       await fetch('/api/platform-payments/settings', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${masterToken}`,
+          ...fbHeaders,
         },
         body: JSON.stringify({ ...confirmed, _feeMigratedV2: true }),
       });
@@ -451,12 +454,16 @@ export function savePlatformPaymentSettings(settings: PlatformPaymentSettings): 
 export async function syncPlatformPaymentSettingsFromBackend(
   forceServer = true
 ): Promise<PlatformPaymentSettings> {
+  return dedupeInFlight(`platform_payment_settings:${forceServer ? 'server' : 'default'}`, async () => {
   let backendSettings: any = null;
   let firestorePayment: any = null;
   let firestoreSupport: any = null;
 
   await Promise.all([
-    fetch(`/api/platform-payments/settings?_t=${Date.now()}`, { cache: 'no-store' })
+    fetch(`/api/platform-payments/settings?_t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && data.success && data.settings) {
@@ -518,7 +525,7 @@ export async function syncPlatformPaymentSettingsFromBackend(
         ...(centralGateway.paypal || {}),
         ...(fsSupTs > chosenTs ? (firestoreSupport?.paypal || {}) : (merged.paypal || {})),
         clientId: backendSettings?.paypal?.clientId || (merged.paypal as any)?.clientId || firestoreSupport?.paypal?.clientId || '',
-        mode: backendSettings?.paypal?.mode || (merged.paypal as any)?.mode || firestoreSupport?.paypal?.mode || 'sandbox',
+        mode: backendSettings?.paypal?.mode || (merged.paypal as any)?.mode || firestoreSupport?.paypal?.mode || 'live',
         isConnected: backendSettings?.paypal?.isConnected ?? (merged.paypal as any)?.isConnected ?? firestoreSupport?.paypal?.isConnected,
         countriesMode: (merged.paypal as any)?.countriesMode || centralGateway.paypal?.countriesMode || 'all',
         allowedCountries: (merged.paypal as any)?.allowedCountries?.length
@@ -561,7 +568,7 @@ export async function syncPlatformPaymentSettingsFromBackend(
       paypal: {
         ...merged.paypal,
         clientId: srvPp.clientId || (merged.paypal as any)?.clientId,
-        mode: srvPp.mode === 'live' ? 'live' : 'sandbox',
+        mode: srvPp.mode === 'sandbox' ? 'sandbox' : 'live',
         isConnected: Boolean(srvPp.isConnected),
         email: (srvPp.isConnected && srvPp.email) ? srvPp.email : (merged.paypal.email || srvPp.email),
       },
@@ -573,6 +580,7 @@ export async function syncPlatformPaymentSettingsFromBackend(
     window.dispatchEvent(new CustomEvent('platform-payment-settings-updated', { detail: merged }));
   }
   return merged;
+  });
 }
 
 /**
@@ -603,11 +611,13 @@ export async function updatePlatformActivationNoticeText(
   savePlatformPaymentSettings(updated);
   const masterToken = getMasterAuthToken();
   if (masterToken) {
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     await fetch('/api/platform-payments/settings', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${masterToken}`,
+        ...fbHeaders,
       },
       body: JSON.stringify(updated),
     });
@@ -648,11 +658,13 @@ export async function updatePlatformActivationFee(
   savePlatformPaymentSettings(updated);
   const masterToken = getMasterAuthToken();
   if (masterToken) {
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     await fetch('/api/platform-payments/settings', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${masterToken}`,
+        ...fbHeaders,
       },
       body: JSON.stringify(updated),
     });
@@ -699,12 +711,14 @@ export async function updateAdCreationFee(
 
   const masterToken = getMasterAuthToken();
   if (masterToken) {
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     try {
       await fetch('/api/platform-payments/settings', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${masterToken}`,
+          ...fbHeaders,
         },
         body: JSON.stringify(updated),
       });
@@ -718,6 +732,7 @@ export async function updateAdCreationFee(
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${masterToken}`,
+          ...fbHeaders,
         },
         body: JSON.stringify(updated),
       });
@@ -805,102 +820,133 @@ export function saveAllTenantPayments(payments: TenantPaymentRecord[]): void {
   // Sync with backend API asynchronously (Master Admin only)
   const masterToken = getMasterAuthToken();
   if (masterToken) {
-    fetch('/api/platform-payments/sync', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${masterToken}`,
-      },
-      body: JSON.stringify({ payments: optimized }),
-    }).catch(() => {});
+    getFirebaseIdTokenHeader()
+      .catch(() => ({}))
+      .then((fbHeaders) =>
+        fetch('/api/platform-payments/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${masterToken}`,
+            ...fbHeaders,
+          },
+          body: JSON.stringify({ payments: optimized }),
+        })
+      )
+      .catch(() => {});
   }
 }
 
 /**
  * Fetches all platform payments directly from backend database & Cloud Firestore (`tenant_payments`)
+ * treating remote Firebase/server records as authoritative.
  */
 export async function syncPaymentsFromBackend(force = false): Promise<TenantPaymentRecord[]> {
-  const map = new Map<string, TenantPaymentRecord>();
-  const statusPriority: Record<string, number> = { confirmed: 4, rejected: 3, verified: 2, pending: 1 };
+  return dedupeInFlight(`tenant_payments:${force ? 'force' : 'normal'}`, async () => {
+    const remoteMap = new Map<string, TenantPaymentRecord>();
+    const statusPriority: Record<string, number> = { confirmed: 4, rejected: 3, verified: 2, pending: 1 };
 
-  const upsertRecord = (p: any, authoritative: boolean) => {
-    if (!isValidClientTenantPayment(p)) return;
-    const existing = map.get(p.id);
-    if (!existing) {
-      map.set(p.id, p);
-      return;
-    }
-    const incTs = new Date((p as any)._updatedAt || p.reviewedAt || p.paymentVerifiedAt || p.submittedAt || p.createdAt || 0).getTime();
-    const prevTs = new Date((existing as any)._updatedAt || existing.reviewedAt || existing.paymentVerifiedAt || existing.submittedAt || existing.createdAt || 0).getTime();
-    const incPri = statusPriority[p.status] || 0;
-    const prevPri = statusPriority[existing.status] || 0;
-    if (authoritative ? (incTs >= prevTs || incPri > prevPri) : incTs > prevTs) {
-      map.set(p.id, {
-        ...existing,
-        ...p,
-        status: p.status || existing.status,
-        proofDocumentUrl: p.proofDocumentUrl || existing.proofDocumentUrl,
-      });
-    }
-  };
-
-  // Seed with local valid cache first
-  for (const p of getAllTenantPayments()) {
-    upsertRecord(p, false);
-  }
-
-  // 1. Fetch from server backend when authenticated (Master Admin or active tenant)
-  try {
-    const activeTenant = getActiveTenantId();
-    const authToken = getMasterAuthToken() || getEffectiveAuthTokenForTenant(activeTenant);
-    if (authToken) {
-      const queryStr = force ? `?force=true&_t=${Date.now()}` : `?_t=${Date.now()}`;
-      const fetchHeaders: Record<string, string> = {
-        'Authorization': `Bearer ${authToken}`,
-      };
-      if (activeTenant && activeTenant !== 'portal') {
-        fetchHeaders['x-tenant-id'] = activeTenant;
+    const upsertRemote = (p: any) => {
+      if (!isValidClientTenantPayment(p)) return;
+      const existing = remoteMap.get(p.id);
+      if (!existing) {
+        remoteMap.set(p.id, p);
+        return;
       }
-      const res = await fetch(`/api/platform-payments${queryStr}`, {
-        cache: 'no-store',
-        headers: fetchHeaders,
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && Array.isArray(data.payments)) {
-          for (const p of data.payments) {
-            upsertRecord(p, true);
+      const incTs = new Date((p as any)._updatedAt || p.reviewedAt || p.paymentVerifiedAt || p.submittedAt || p.createdAt || 0).getTime();
+      const prevTs = new Date((existing as any)._updatedAt || existing.reviewedAt || existing.paymentVerifiedAt || existing.submittedAt || existing.createdAt || 0).getTime();
+      const incPri = statusPriority[p.status] || 0;
+      const prevPri = statusPriority[existing.status] || 0;
+      if (incTs >= prevTs || incPri > prevPri) {
+        remoteMap.set(p.id, {
+          ...existing,
+          ...p,
+          status: p.status || existing.status,
+          proofDocumentUrl: p.proofDocumentUrl || existing.proofDocumentUrl,
+        });
+      }
+    };
+
+    let serverResponded = false;
+    let firestoreResponded = false;
+
+    // 1. Fetch from server backend when authenticated (Master Admin or active tenant)
+    try {
+      const activeTenant = getActiveTenantId();
+      const authToken = getMasterAuthToken() || getEffectiveAuthTokenForTenant(activeTenant);
+      if (authToken) {
+        const queryStr = force ? `?force=true&_t=${Date.now()}` : `?_t=${Date.now()}`;
+        const fetchHeaders: Record<string, string> = {
+          'Authorization': `Bearer ${authToken}`,
+          'Cache-Control': 'no-cache',
+        };
+        if (activeTenant && activeTenant !== 'portal') {
+          fetchHeaders['x-tenant-id'] = activeTenant;
+        }
+        const res = await fetch(`/api/platform-payments${queryStr}`, {
+          cache: 'no-store',
+          headers: fetchHeaders,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.payments)) {
+            serverResponded = true;
+            for (const p of data.payments) {
+              upsertRemote(p);
+            }
           }
         }
       }
+    } catch (e) {
+      console.warn('[paymentStorage] syncPaymentsFromBackend API failed:', e);
     }
-  } catch (e) {
-    console.warn('[paymentStorage] syncPaymentsFromBackend API failed:', e);
-  }
 
-  // 2. Also read directly from Cloud Firestore `tenant_payments` collection for guaranteed freshness
-  try {
-    const snap = await getDocs(collection(db, 'tenant_payments'));
-    snap.forEach((docSnap) => {
-      const data = docSnap.data() as TenantPaymentRecord;
-      upsertRecord({ ...data, id: data.id || docSnap.id }, true);
-    });
-  } catch (fsErr) {
-    console.warn('[paymentStorage] Firestore tenant_payments direct sync warning:', fsErr);
-  }
-
-  const merged = Array.from(map.values()).sort(
-    (a, b) => new Date(b.submittedAt || b.createdAt || 0).getTime() - new Date(a.submittedAt || a.createdAt || 0).getTime()
-  );
-
-  const currentAll = getAllTenantPayments();
-  if (JSON.stringify(currentAll) !== JSON.stringify(merged)) {
-    saveData(PAYMENT_STORAGE_KEYS.PAYMENTS, merged);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('chayef-payments-changed', { detail: merged }));
+    // 2. Read directly from Cloud Firestore `tenant_payments` server-first for guaranteed freshness
+    try {
+      const snap = await getFreshQuerySnap(collection(db, 'tenant_payments'));
+      firestoreResponded = true;
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as TenantPaymentRecord;
+        upsertRemote({ ...data, id: data.id || docSnap.id });
+      });
+    } catch (fsErr) {
+      console.warn('[paymentStorage] Firestore tenant_payments direct sync warning:', fsErr);
     }
-  }
-  return merged;
+
+    const currentAll = getAllTenantPayments();
+    if (!serverResponded && !firestoreResponded) {
+      return currentAll;
+    }
+
+    // Preserve only brand-new in-flight local payments (<15s old) or local proof URL fallback
+    const nowMs = Date.now();
+    for (const localP of currentAll) {
+      if (!isValidClientTenantPayment(localP)) continue;
+      if (!remoteMap.has(localP.id)) {
+        const createdMs = new Date(localP.submittedAt || localP.createdAt || 0).getTime();
+        if (createdMs > 0 && nowMs - createdMs < 15_000) {
+          remoteMap.set(localP.id, localP);
+        }
+      } else {
+        const remoteP = remoteMap.get(localP.id)!;
+        if (!remoteP.proofDocumentUrl && localP.proofDocumentUrl) {
+          remoteMap.set(localP.id, { ...remoteP, proofDocumentUrl: localP.proofDocumentUrl });
+        }
+      }
+    }
+
+    const merged = Array.from(remoteMap.values()).sort(
+      (a, b) => new Date(b.submittedAt || b.createdAt || 0).getTime() - new Date(a.submittedAt || a.createdAt || 0).getTime()
+    );
+
+    if (JSON.stringify(currentAll) !== JSON.stringify(merged)) {
+      saveData(PAYMENT_STORAGE_KEYS.PAYMENTS, merged);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('chayef-payments-changed', { detail: merged }));
+      }
+    }
+    return merged;
+  });
 }
 
 export function getPaymentsByTenantId(tenantId: string): TenantPaymentRecord[] {

@@ -151,7 +151,10 @@ export function inspectAndExtractVideoThumbnail(file: File): Promise<VideoInspec
         let thumbnailDataUrl = '';
         if (ctx) {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          thumbnailDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          const webpUrl = canvas.toDataURL('image/webp', 0.85);
+          thumbnailDataUrl = webpUrl.startsWith('data:image/webp')
+            ? webpUrl
+            : canvas.toDataURL('image/jpeg', 0.85);
         }
 
         let resolutionLabel = '720p HD';
@@ -333,6 +336,9 @@ export async function uploadVideoToObjectStorage(
   let finalThumbnailUrl = inspection.thumbnailDataUrl || '';
 
   if (inspection.thumbnailDataUrl) {
+    const isThumbWebp = inspection.thumbnailDataUrl.startsWith('data:image/webp');
+    const thumbExt = isThumbWebp ? '.webp' : '.jpg';
+    const thumbMime = isThumbWebp ? 'image/webp' : 'image/jpeg';
     try {
       const fbThumbUrl = await uploadToFirebaseStorage(
         inspection.thumbnailDataUrl,
@@ -341,8 +347,8 @@ export async function uploadVideoToObjectStorage(
           tenantId: activeTenantId,
           category: 'video_thumbnails',
           recordId: activityId || videoId,
-          fileName: `${videoId}_thumb.jpg`,
-          contentType: 'image/jpeg',
+          fileName: `${videoId}_thumb${thumbExt}`,
+          contentType: thumbMime,
         }
       );
       if (fbThumbUrl && (fbThumbUrl.startsWith('http') || fbThumbUrl.startsWith('/api/'))) {
@@ -382,9 +388,9 @@ export async function uploadVideoToObjectStorage(
           try {
             const converted = dataUrlToBlob(inspection.thumbnailDataUrl);
             await persistBlobToFirestoreChunks(converted.blob, {
-              fileId: `${videoId}.jpg`,
-              originalName: `${videoId}_thumb.jpg`,
-              mimeType: converted.mimeType || 'image/jpeg',
+              fileId: thumbJson?.thumbnailFileName || `${videoId}.webp`,
+              originalName: `${videoId}_thumb.webp`,
+              mimeType: converted.mimeType || 'image/webp',
               tenantId: activeTenantId,
               category: 'thumbnails',
               url: `/api/videos/thumbnail/${videoId}`,

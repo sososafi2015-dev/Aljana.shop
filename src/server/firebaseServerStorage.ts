@@ -169,6 +169,58 @@ const SECRET_FIELD_KEYS = new Set([
 
 const pendingOffloadBackups = new Set<Promise<void>>();
 
+const PLATFORM_ADMIN_ONLY_COLLECTIONS = new Set([
+  'platform_settings',
+  'platform_payment_settings',
+  'platform_support_settings',
+  'platform_identity',
+  'portal_settings',
+  'platform_setup_service',
+  'platform_ad_promotion',
+  'platform_ad_promotion_logs',
+  'platform_domains',
+  'domain_audit_logs',
+  'tutorials',
+  'ad_campaigns',
+]);
+
+// Circuit breaker when Firestore free-tier daily write quota (HTTP 429 RESOURCE_EXHAUSTED) is hit
+const FIRESTORE_QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+let firestoreWriteQuotaExhaustedUntilMs = 0;
+let lastQuotaWarningLoggedAtMs = 0;
+
+export function isFirestoreWriteQuotaCoolingDown(): boolean {
+  return Date.now() < firestoreWriteQuotaExhaustedUntilMs;
+}
+
+function summarizeFirestoreRestError(rawText: string): {
+  code?: number;
+  status?: string;
+  message: string;
+  isQuotaExceeded: boolean;
+} {
+  const cleanRaw = String(rawText || '').trim();
+  try {
+    const parsed = JSON.parse(cleanRaw);
+    const errObj = parsed?.error || parsed;
+    const code = typeof errObj?.code === 'number' ? errObj.code : undefined;
+    const status = typeof errObj?.status === 'string' ? errObj.status : undefined;
+    const message = String(errObj?.message || cleanRaw || 'Unknown Firestore error')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260);
+    const isQuotaExceeded =
+      code === 429 ||
+      status === 'RESOURCE_EXHAUSTED' ||
+      /quota\s+(limit\s+)?exceeded/i.test(message);
+    return { code, status, message, isQuotaExceeded };
+  } catch {
+    const collapsed = cleanRaw.replace(/\s+/g, ' ').trim().slice(0, 260);
+    const isQuotaExceeded = /RESOURCE_EXHAUSTED|quota\s+(limit\s+)?exceeded/i.test(collapsed);
+    return { message: collapsed || 'Unknown Firestore error', isQuotaExceeded };
+  }
+}
+
 export function isPublicMediaCategory(category?: string, filename?: string): boolean {
   const cleanCat = String(category || 'images').trim().toLowerCase();
   const cleanFile = String(filename || '').trim().toLowerCase();
@@ -501,6 +553,9 @@ async function fetchRawFirestoreDoc(
 
 async function commitFirestoreWrites(writes: any[], allowSignedInMedia = false): Promise<boolean> {
   if (!PROJECT_ID || writes.length === 0) return false;
+  if (isFirestoreWriteQuotaCoolingDown()) {
+    return false;
+  }
   const ctx = getActiveFirebaseAuthContext();
   if (!ctx.firebaseIdToken || !ctx.uid || (!allowSignedInMedia && !ctx.emailVerified)) {
     return false;
@@ -515,12 +570,28 @@ async function commitFirestoreWrites(writes: any[], allowSignedInMedia = false):
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      console.warn(`[FirebaseServerStorage] Firestore commit rejected (${res.status}):`, errText.slice(0, 400));
+      const summary = summarizeFirestoreRestError(errText);
+      const now = Date.now();
+      if (res.status === 429 || summary.isQuotaExceeded) {
+        firestoreWriteQuotaExhaustedUntilMs = now + FIRESTORE_QUOTA_COOLDOWN_MS;
+        if (now - lastQuotaWarningLoggedAtMs > FIRESTORE_QUOTA_COOLDOWN_MS) {
+          lastQuotaWarningLoggedAtMs = now;
+          console.warn(
+            `[FirebaseServerStorage] Firestore daily write quota reached (HTTP ${res.status} ${summary.status || 'RESOURCE_EXHAUSTED'}); pausing cloud writes for 5m while local persistent storage remains active.`
+          );
+        }
+      } else {
+        console.warn(
+          `[FirebaseServerStorage] Firestore commit rejected (HTTP ${res.status} ${summary.status || ''}): ${summary.message}`
+        );
+      }
       return false;
     }
+    firestoreWriteQuotaExhaustedUntilMs = 0;
     return true;
-  } catch (err) {
-    console.warn('[FirebaseServerStorage] Firestore commit error:', err);
+  } catch (err: any) {
+    const msg = String(err?.message || err || 'Network error').replace(/\s+/g, ' ').slice(0, 200);
+    console.warn(`[FirebaseServerStorage] Firestore commit failed: ${msg}`);
     return false;
   }
 }
@@ -574,6 +645,9 @@ export async function persistFileToCloudFirestore(
     if (!buffer || buffer.length === 0 || buffer.length > MAX_CLOUD_FILE_BYTES) {
       return false;
     }
+    if (isFirestoreWriteQuotaCoolingDown()) {
+      return false;
+    }
     const ctx = getActiveFirebaseAuthContext();
     if (!ctx.firebaseIdToken || !ctx.uid) {
       // No Firebase Auth token on this request; browser client SDK will persist chunks if signed in
@@ -589,6 +663,17 @@ export async function persistFileToCloudFirestore(
     const totalChunks = Math.max(1, Math.ceil(buffer.length / CLOUD_CHUNK_RAW_BYTES));
     if (totalChunks > MAX_CLOUD_CHUNKS) {
       return false;
+    }
+
+    // Deduplicate: skip re-writing identical media chunks already stored in Firestore
+    const existingMetaCheck = await fetchRawFirestoreDoc('media_files', fileId);
+    if (
+      existingMetaCheck.exists &&
+      existingMetaCheck.data &&
+      Number(existingMetaCheck.data.size) === buffer.length &&
+      Number(existingMetaCheck.data.totalChunks) === totalChunks
+    ) {
+      return true;
     }
 
     // Write chunks in batches of 4 (~2.7 MB per HTTP commit)
@@ -707,7 +792,7 @@ export async function restoreFileFromCloudFirestore(
       }
     }
 
-    // 2. Check persistent mirror directories
+    // 2. Check persistent mirror directories (both legacy `<subFolder>` and `vault_media/<subFolder>`)
     const subFolder =
       targetDir === VIDEOS_DIR
         ? 'videos'
@@ -715,16 +800,20 @@ export async function restoreFileFromCloudFirestore(
         ? 'thumbnails'
         : 'images';
     for (const baseDir of getPersistentMirrorDirs()) {
-      try {
-        const mirrorPath = path.join(baseDir, subFolder, safeFilename);
-        if (fs.existsSync(mirrorPath)) {
-          const buf = fs.readFileSync(mirrorPath);
-          if (buf.length > 0) {
-            writeBufferAtomically(filePath, buf);
-            return buf;
+      for (const mirrorPath of [
+        path.join(baseDir, 'vault_media', subFolder, safeFilename),
+        path.join(baseDir, subFolder, safeFilename),
+      ]) {
+        try {
+          if (fs.existsSync(mirrorPath)) {
+            const buf = fs.readFileSync(mirrorPath);
+            if (buf.length > 0) {
+              writeBufferAtomically(filePath, buf);
+              return buf;
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
     }
 
     // 3. Authoritative cloud recovery from Cloud Firestore (`media_files` + `storage_chunks`)
@@ -785,8 +874,134 @@ export async function restoreFileFromCloudFirestore(
   }
 }
 
+/**
+ * Permanently removes a deleted media file from persistent vault mirrors AND Cloud Firestore
+ * (`media_files/{fileId}` + all `storage_chunks/{fileId}_chunk_{i}`) so deleted images/videos
+ * never resurrect after container restarts or cache recovery.
+ */
+export async function deleteMediaFileFromCloudFirestore(
+  filename: string,
+  subFolders: Array<'images' | 'videos' | 'thumbnails'> = ['images', 'videos', 'thumbnails']
+): Promise<{ cloudDeleted: boolean; mirrorDeleted: boolean }> {
+  let mirrorDeleted = false;
+  let cloudDeleted = false;
+
+  try {
+    const safeFilename = path.basename(String(filename || '').trim());
+    if (!safeFilename || safeFilename.includes('..')) {
+      return { cloudDeleted: false, mirrorDeleted: false };
+    }
+
+    // 1. Clean up persistent mirror copies so vault recovery never resurrects deleted files
+    for (const baseDir of getPersistentMirrorDirs()) {
+      for (const sub of subFolders) {
+        for (const mirrorPath of [
+          path.join(baseDir, 'vault_media', sub, safeFilename),
+          path.join(baseDir, sub, safeFilename),
+        ]) {
+          try {
+            if (fs.existsSync(mirrorPath)) {
+              fs.unlinkSync(mirrorPath);
+              mirrorDeleted = true;
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+    }
+
+    // 2. Delete Cloud Firestore media_files metadata and all associated storage_chunks
+    const fileId = sanitizeFileId(safeFilename);
+    if (!fileId) return { cloudDeleted: false, mirrorDeleted };
+
+    const ctx = getActiveFirebaseAuthContext();
+    if (!ctx.firebaseIdToken || !ctx.uid || isFirestoreWriteQuotaCoolingDown()) {
+      return { cloudDeleted: false, mirrorDeleted };
+    }
+
+    const metaLookup = await fetchRawFirestoreDoc('media_files', fileId);
+    const totalChunks = Math.min(
+      MAX_CLOUD_CHUNKS,
+      Math.max(0, Number(metaLookup.data?.totalChunks || 0))
+    );
+
+    const deleteWrites: Array<{ delete: string }> = [];
+    for (let i = 0; i < totalChunks; i++) {
+      const chunkId = `${fileId}_chunk_${i}`.slice(0, 160);
+      deleteWrites.push({
+        delete: `${FIRESTORE_DB_ROOT}/storage_chunks/${chunkId}`,
+      });
+    }
+    if (metaLookup.exists) {
+      deleteWrites.push({
+        delete: `${FIRESTORE_DB_ROOT}/media_files/${fileId}`,
+      });
+    }
+
+    if (deleteWrites.length === 0) {
+      return { cloudDeleted: true, mirrorDeleted };
+    }
+
+    const BATCH_SIZE = 20;
+    let allOk = true;
+    for (let i = 0; i < deleteWrites.length; i += BATCH_SIZE) {
+      const batch = deleteWrites.slice(i, i + BATCH_SIZE);
+      const ok = await commitFirestoreWrites(batch, true);
+      if (!ok) allOk = false;
+    }
+    cloudDeleted = allOk;
+    if (cloudDeleted) {
+      console.log(`[FirebaseServerStorage] Deleted ${fileId} (${totalChunks} chunks) from Cloud Firestore.`);
+    }
+  } catch (err) {
+    console.warn('[FirebaseServerStorage] deleteMediaFileFromCloudFirestore error:', err);
+  }
+
+  return { cloudDeleted, mirrorDeleted };
+}
+
 export function syncLocalMediaToCloudInBackground(): void {
   // Cloud sync happens deterministically during authenticated uploads using the caller's Firebase ID token.
+}
+
+/**
+ * Exposes whether the active HTTP request carries a verified Firebase Auth ID token
+ * capable of committing documents to Cloud Firestore.
+ */
+export function getFirebaseAuthStatusForCurrentRequest(): {
+  hasToken: boolean;
+  emailVerified: boolean;
+  uid?: string;
+} {
+  const ctx = getActiveFirebaseAuthContext();
+  return {
+    hasToken: Boolean(ctx.firebaseIdToken && ctx.uid),
+    emailVerified: Boolean(ctx.firebaseIdToken && ctx.uid && ctx.emailVerified),
+    uid: ctx.uid,
+  };
+}
+
+function deriveTenantIdFromSettingsDocId(docId: string): string {
+  const knownSuffixes = [
+    '_visibility',
+    '_member_card',
+    '_registration_fields',
+    '_records_meta',
+    '_polls_meta',
+    '_activities_meta',
+    '_campaigns_meta',
+  ];
+  for (const suffix of knownSuffixes) {
+    if (docId.endsWith(suffix)) {
+      const stripped = docId.slice(0, -suffix.length);
+      if (stripped) return sanitizeTenantId(stripped);
+    }
+  }
+  if (docId.startsWith('tenant_')) {
+    return sanitizeTenantId(docId);
+  }
+  return sanitizeTenantId(docId || 'tenant_nour');
 }
 
 // ============================================================================
@@ -805,8 +1020,14 @@ export async function saveDocToFirebaseServer(
   docId: string,
   data: Record<string, any>
 ): Promise<boolean> {
+  if (isFirestoreWriteQuotaCoolingDown()) {
+    return false;
+  }
   const ctx = getActiveFirebaseAuthContext();
   if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified) {
+    return false;
+  }
+  if (PLATFORM_ADMIN_ONLY_COLLECTIONS.has(collectionName) && ctx.verifiedAdminRole !== 'master_super_admin') {
     return false;
   }
   const existing = await fetchRawFirestoreDoc(collectionName, docId);
@@ -815,10 +1036,32 @@ export async function saveDocToFirebaseServer(
     id: data.id || docId,
   };
   if (collectionName === 'settings' && !payload.tenantId) {
-    payload.tenantId = sanitizeTenantId(docId.split('_')[0] || 'tenant_nour');
+    payload.tenantId = deriveTenantIdFromSettingsDocId(docId);
   }
-  if ((collectionName === 'activities' || collectionName === 'campaigns') && !payload.ownerUid) {
+  if (collectionName === 'ui_elements') {
+    if (!payload.tenantId) payload.tenantId = sanitizeTenantId(docId);
+    if (!payload.ownerUid) payload.ownerUid = existing.data?.ownerUid || ctx.uid;
+  }
+  if (collectionName === 'ad_campaigns' && payload.isActive === undefined) {
+    payload.isActive = payload.enabled !== false;
+  }
+  if (collectionName === 'tutorials') {
+    if (typeof payload.title !== 'string') payload.title = '';
+    if (typeof payload.videoUrl !== 'string') payload.videoUrl = '';
+    if (typeof payload.order !== 'number') payload.order = Number(payload.order) || 0;
+  }
+  if (
+    (collectionName === 'activities' ||
+      collectionName === 'campaigns' ||
+      collectionName === 'tenant_payments' ||
+      collectionName === 'setup_service_requests' ||
+      collectionName === 'ad_campaign_requests') &&
+    !payload.ownerUid
+  ) {
     payload.ownerUid = existing.data?.ownerUid || ctx.uid;
+  }
+  if (collectionName === 'platform_support_donations' && !payload.donorUid) {
+    payload.donorUid = existing.data?.donorUid || ctx.uid;
   }
   const write = buildUpsertWrite({
     collectionName,
@@ -835,6 +1078,7 @@ export async function listCollectionFromFirebaseServer<T = any>(
   if (!PROJECT_ID) return [];
   const results: T[] = [];
   let pageToken = '';
+  let restListFailed = false;
   try {
     for (let page = 0; page < 10; page++) {
       const url = `${FIRESTORE_DOC_BASE}/${encodeURIComponent(collectionName)}?pageSize=200${
@@ -845,7 +1089,10 @@ export async function listCollectionFromFirebaseServer<T = any>(
         headers: buildRestHeaders(true),
         signal: AbortSignal.timeout(10000),
       });
-      if (!res.ok) break;
+      if (!res.ok) {
+        if (page === 0) restListFailed = true;
+        break;
+      }
       const json = await res.json();
       const docs = Array.isArray(json.documents) ? json.documents : [];
       for (const d of docs) {
@@ -856,8 +1103,41 @@ export async function listCollectionFromFirebaseServer<T = any>(
       pageToken = String(json.nextPageToken);
     }
   } catch {
-    // Non-fatal fallback to disk
+    restListFailed = true;
   }
+
+  // Fallback to Firestore structuredQuery (:runQuery), which succeeds reliably on named databases
+  // where REST GET collection list returns 403 even when allow list is permitted.
+  if (restListFailed && results.length === 0) {
+    try {
+      const queryUrl = `${FIRESTORE_DOC_BASE}:runQuery`;
+      const qRes = await fetch(queryUrl, {
+        method: 'POST',
+        headers: buildRestHeaders(true),
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: collectionName }],
+            limit: 500,
+          },
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (qRes.ok) {
+        const rows = await qRes.json();
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            if (row?.document) {
+              const parsed = fromFirestoreDocument(row.document);
+              if (parsed) results.push(parsed as T);
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal fallback to disk/vault
+    }
+  }
+
   return results;
 }
 
@@ -865,8 +1145,14 @@ export async function deleteDocFromFirebaseServer(
   collectionName: string,
   docId: string
 ): Promise<boolean> {
+  if (isFirestoreWriteQuotaCoolingDown()) {
+    return false;
+  }
   const ctx = getActiveFirebaseAuthContext();
   if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified) {
+    return false;
+  }
+  if (PLATFORM_ADMIN_ONLY_COLLECTIONS.has(collectionName) && ctx.verifiedAdminRole !== 'master_super_admin') {
     return false;
   }
   return commitFirestoreWrites([
@@ -883,6 +1169,9 @@ export async function saveSingleTenantDocToFirebaseServer(
   timestamp?: string,
   _merge: boolean = true
 ): Promise<boolean> {
+  if (isFirestoreWriteQuotaCoolingDown()) {
+    return false;
+  }
   const ctx = getActiveFirebaseAuthContext();
   if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified || !item?.id) {
     return false;
@@ -899,11 +1188,52 @@ export async function saveSingleTenantDocToFirebaseServer(
     ...safeItem,
     id: String(item.id),
     tenantId: cleanTenant,
-    ownerUid: existing.data?.ownerUid || safeItem.ownerUid || ctx.uid,
+    ownerUid: existing.data?.ownerUid || ctx.uid,
     _updatedAt: timestamp || new Date().toISOString(),
   };
-  if (collectionName === 'activities' && payload.isActive === undefined) {
-    payload.isActive = true;
+  if (collectionName === 'activities') {
+    if (payload.isActive === undefined) payload.isActive = true;
+    if (typeof payload.title !== 'string') payload.title = '';
+    if (typeof payload.date !== 'string') payload.date = new Date().toISOString().slice(0, 10);
+  }
+  if (collectionName === 'campaigns') {
+    if (typeof payload.title !== 'string') payload.title = '';
+    payload.targetAmount = Number(payload.targetAmount) || 0;
+    payload.collectedAmount = Number(payload.collectedAmount) || 0;
+    if (!['active', 'completed', 'paused'].includes(payload.status)) {
+      payload.status = 'active';
+    }
+  }
+  if (collectionName === 'campaign_contributions') {
+    payload.donorUid = existing.data?.donorUid || ctx.uid;
+    if (typeof payload.campaignId !== 'string') payload.campaignId = String(safeItem.campaignId || '');
+    payload.amount = Math.max(1, Number(payload.amount) || 1);
+    if (typeof payload.status !== 'string') payload.status = 'confirmed';
+  }
+  if (collectionName === 'polls') {
+    if (typeof payload.question !== 'string') payload.question = String(payload.title || '');
+    if (!Array.isArray(payload.options)) payload.options = ['for', 'against'];
+    if (typeof payload.status !== 'string') payload.status = 'active';
+  }
+  if (collectionName === 'operations') {
+    payload.amount = Math.max(0, Number(payload.amount) || 0);
+    if (typeof payload.type !== 'string') payload.type = 'income';
+  }
+  if (collectionName === 'contributions') {
+    payload.amount = Math.max(0, Number(payload.amount) || 0);
+    if (typeof payload.status !== 'string') payload.status = 'completed';
+  }
+  if (collectionName === 'members') {
+    if (typeof payload.fullName !== 'string') payload.fullName = '';
+    if (typeof payload.status !== 'string') payload.status = 'active';
+  }
+  if (collectionName === 'board_members') {
+    if (typeof payload.fullName !== 'string') payload.fullName = '';
+    if (typeof payload.position !== 'string') payload.position = String(payload.role || '');
+  }
+  if (collectionName === 'sub_admins') {
+    if (typeof payload.fullName !== 'string') payload.fullName = String(payload.name || '');
+    if (!payload.permissions || typeof payload.permissions !== 'object') payload.permissions = {};
   }
   const write = buildUpsertWrite({
     collectionName,
@@ -918,6 +1248,7 @@ export async function saveSingleTenantDocToFirebaseServer(
  * Syncs tenant items to Cloud Firestore safely:
  * - Upserts provided items with server timestamps & preserved ownerUid/createdAt
  * - ONLY deletes IDs explicitly listed in `removedItemIds` (NEVER blind-deletes existing records!)
+ * Returns true if all requested Firestore operations succeeded.
  */
 export async function syncTenantCollectionToFirebaseServer(
   collectionName: string,
@@ -925,24 +1256,32 @@ export async function syncTenantCollectionToFirebaseServer(
   items: any[],
   removedItemIds: string[] = [],
   _options?: { reconcileDeletions?: boolean }
-): Promise<void> {
+): Promise<boolean> {
+  if (isFirestoreWriteQuotaCoolingDown()) {
+    return false;
+  }
   const ctx = getActiveFirebaseAuthContext();
   if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified) {
-    return;
+    return false;
   }
   const cleanTenant = sanitizeTenantId(tenantId);
   const nowIso = new Date().toISOString();
   const removedSet = new Set((removedItemIds || []).filter(Boolean));
+  let allSucceeded = true;
 
   for (const item of items || []) {
     if (!item || !item.id || removedSet.has(String(item.id))) continue;
-    await saveSingleTenantDocToFirebaseServer(collectionName, cleanTenant, item, nowIso, true).catch(() => {});
+    const ok = await saveSingleTenantDocToFirebaseServer(collectionName, cleanTenant, item, nowIso, true).catch(() => false);
+    if (!ok) allSucceeded = false;
   }
 
   for (const remId of removedSet) {
     const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-    await deleteDocFromFirebaseServer(collectionName, docId).catch(() => {});
+    const ok = await deleteDocFromFirebaseServer(collectionName, docId).catch(() => false);
+    if (!ok) allSucceeded = false;
   }
+
+  return allSucceeded;
 }
 
 export async function fetchTenantCollectionFromFirebaseServer<T = any>(

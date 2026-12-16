@@ -27,6 +27,7 @@ import { AssociationSettings, Language } from '../types';
 import { translations } from '../translations';
 import { initialSettings } from '../initialData';
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import { optimizeImageFileToWebPDataUrl } from '../utils/webpImageOptimizer';
 
 interface ManageBrandingProps {
   settings: AssociationSettings;
@@ -42,66 +43,23 @@ interface ManageBrandingProps {
  * 2. Instant phone upload & preview support across iPhone/Android/Desktop
  * 3. Prevention of browser memory bloat while preserving sharp visual quality
  */
+
 const compressImageFile = (
-  file: File, 
-  maxWidth: number, 
-  maxHeight: number, 
-  quality: number = 0.82
+  file: File,
+  maxWidth: number,
+  maxHeight: number,
+  quality: number = 0.84
 ): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    // Validate file type
-    if (!file.type.startsWith('image/')) {
-      return reject(new Error('الملف المختار ليس صورة صالحة (JPG, PNG, WebP)'));
-    }
-
-    // Validate raw file size (under 15MB before compression)
-    if (file.size > 15 * 1024 * 1024) {
-      return reject(new Error('حجم ملف الصورة كبير جدًا (أقصى حد مسموح 15 ميجابايت)'));
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-
-        // Calculate aspect-ratio preserved dimensions
-        if (width > height) {
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
-        } else {
-          if (height > maxHeight) {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          return reject(new Error('تعذر معالجة بيانات الصورة على هذا الجهاز'));
-        }
-
-        // High quality rendering
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, width, height);
-
-        // Convert to webp or jpeg
-        const outputFormat = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        const dataUrl = canvas.toDataURL(outputFormat, quality);
-        resolve(dataUrl);
-      };
-      img.onerror = () => reject(new Error('تعذر قراءة ملف الصورة'));
-      img.src = e.target?.result as string;
-    };
-    reader.onerror = () => reject(new Error('خطأ أثناء قراءة الملف من الهاتف'));
-    reader.readAsDataURL(file);
+  if (!file.type.startsWith('image/')) {
+    return Promise.reject(new Error('الملف المختار ليس صورة صالحة (JPG, PNG, WebP)'));
+  }
+  const category = maxWidth <= 800 ? 'branding' : 'banners';
+  return optimizeImageFileToWebPDataUrl(file, {
+    category,
+    maxWidth,
+    maxHeight,
+    initialQuality: quality,
+    fileName: file.name,
   });
 };
 
@@ -166,7 +124,7 @@ export const ManageBranding: React.FC<ManageBrandingProps> = ({
       // Immediately convert to permanent Firebase Storage / server image URL
       const permanentUrl = await ensurePermanentImageUrl(compressedData, {
         category: 'logos',
-        fileName: file.name || 'logo.jpg',
+        fileName: file.name || 'logo.webp',
       });
       setLogoPreview(permanentUrl);
     } catch (err: any) {
@@ -193,7 +151,7 @@ export const ManageBranding: React.FC<ManageBrandingProps> = ({
       // Immediately convert to permanent Firebase Storage / server image URL
       const permanentUrl = await ensurePermanentImageUrl(compressedData, {
         category: 'banners',
-        fileName: file.name || 'banner.jpg',
+        fileName: file.name || 'banner.webp',
       });
       setBannerPreview(permanentUrl);
     } catch (err: any) {
@@ -267,13 +225,13 @@ export const ManageBranding: React.FC<ManageBrandingProps> = ({
     if (finalLogo && finalLogo.startsWith('data:')) {
       finalLogo = await ensurePermanentImageUrl(finalLogo, {
         category: 'logos',
-        fileName: 'logo.jpg',
+        fileName: 'logo.webp',
       });
     }
     if (finalBanner && finalBanner.startsWith('data:')) {
       finalBanner = await ensurePermanentImageUrl(finalBanner, {
         category: 'banners',
-        fileName: 'banner.jpg',
+        fileName: 'banner.webp',
       });
     }
 

@@ -1,12 +1,16 @@
 import { UIElementConfig } from '../types';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
+import { dedupeInFlight } from '../utils/cacheSyncManager';
 
 /**
  * Client API for UI Elements management with database persistence
  */
-function getUIElementAuthHeaders(tenantId?: string, includeContentType = true): Record<string, string> {
+async function getUIElementAuthHeaders(tenantId?: string, includeContentType = true): Promise<Record<string, string>> {
+  const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
   const headers: Record<string, string> = {
     'x-tenant-id': tenantId || '',
+    ...fbHeaders,
   };
   if (includeContentType) {
     headers['Content-Type'] = 'application/json';
@@ -19,33 +23,36 @@ function getUIElementAuthHeaders(tenantId?: string, includeContentType = true): 
 }
 
 export async function fetchUIElementsApi(tenantId?: string): Promise<UIElementConfig[] | null> {
-  try {
-    const params = new URLSearchParams();
-    if (tenantId) params.set('tenantId', tenantId);
-    params.set('_t', Date.now().toString());
+  const key = `ui_elements:${tenantId || 'default'}`;
+  return dedupeInFlight(key, async () => {
+    try {
+      const params = new URLSearchParams();
+      if (tenantId) params.set('tenantId', tenantId);
+      params.set('_t', Date.now().toString());
 
-    const res = await fetch(`/api/ui-elements?${params.toString()}`, {
-      cache: 'no-store',
-      headers: {
-        'x-tenant-id': tenantId || '',
-        'Cache-Control': 'no-cache',
-      },
-    });
+      const res = await fetch(`/api/ui-elements?${params.toString()}`, {
+        cache: 'no-store',
+        headers: {
+          'x-tenant-id': tenantId || '',
+          'Cache-Control': 'no-cache',
+        },
+      });
 
-    if (!res.ok) {
-      console.warn('[UIElementsApi] Failed to fetch UI elements, status:', res.status);
+      if (!res.ok) {
+        console.warn('[UIElementsApi] Failed to fetch UI elements, status:', res.status);
+        return null;
+      }
+
+      const data = await res.json();
+      if (data && Array.isArray(data.elements)) {
+        return data.elements;
+      }
+      return null;
+    } catch (err) {
+      console.warn('[UIElementsApi] Error fetching UI elements:', err);
       return null;
     }
-
-    const data = await res.json();
-    if (data && Array.isArray(data.elements)) {
-      return data.elements;
-    }
-    return null;
-  } catch (err) {
-    console.warn('[UIElementsApi] Error fetching UI elements:', err);
-    return null;
-  }
+  });
 }
 
 export async function saveUIElementsListApi(
@@ -59,7 +66,7 @@ export async function saveUIElementsListApi(
 
     const res = await fetch(`/api/ui-elements?${params.toString()}`, {
       method: 'POST',
-      headers: getUIElementAuthHeaders(tenantId),
+      headers: await getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({
         elements,
         performedBy: performedBy || 'الأدمن الرئيسي',
@@ -97,7 +104,7 @@ export async function createUIElementApi(
 
     const res = await fetch(`/api/ui-elements?${params.toString()}`, {
       method: 'POST',
-      headers: getUIElementAuthHeaders(tenantId),
+      headers: await getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({
         element: cleanElement,
       }),
@@ -128,7 +135,7 @@ export async function updateUIElementApi(
 
     const res = await fetch(`/api/ui-elements/${encodeURIComponent(cleanId)}?${params.toString()}`, {
       method: 'PUT',
-      headers: getUIElementAuthHeaders(tenantId),
+      headers: await getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({
         element: cleanElement,
       }),
@@ -154,7 +161,7 @@ export async function toggleUIElementApi(
 
     const res = await fetch(`/api/ui-elements/${encodeURIComponent(cleanId)}/toggle?${params.toString()}`, {
       method: 'PATCH',
-      headers: getUIElementAuthHeaders(tenantId),
+      headers: await getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({ enabled }),
     });
 
@@ -178,7 +185,7 @@ export async function toggleUIElementVisibilityApi(
 
     const res = await fetch(`/api/ui-elements/${encodeURIComponent(cleanId)}/visibility?${params.toString()}`, {
       method: 'PATCH',
-      headers: getUIElementAuthHeaders(tenantId),
+      headers: await getUIElementAuthHeaders(tenantId),
       body: JSON.stringify({ visibleToNonMembers }),
     });
 
@@ -201,7 +208,7 @@ export async function deleteUIElementApi(
 
     const res = await fetch(`/api/ui-elements/${encodeURIComponent(cleanId)}?${params.toString()}`, {
       method: 'DELETE',
-      headers: getUIElementAuthHeaders(tenantId, false),
+      headers: await getUIElementAuthHeaders(tenantId, false),
     });
 
     const data = await res.json();
@@ -221,7 +228,7 @@ export async function resetUIElementsApi(
 
     const res = await fetch(`/api/ui-elements/reset?${params.toString()}`, {
       method: 'POST',
-      headers: getUIElementAuthHeaders(tenantId, false),
+      headers: await getUIElementAuthHeaders(tenantId, false),
     });
 
     const data = await res.json();

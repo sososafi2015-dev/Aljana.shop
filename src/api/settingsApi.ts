@@ -3,6 +3,7 @@ import { firestoreSyncService } from '../services/firestoreSyncService';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 import { getFirebaseIdTokenHeader } from '../firebase';
+import { dedupeInFlight, extractAuthoritativeTimestampMs } from '../utils/cacheSyncManager';
 
 export interface SettingsApiResponse {
   success: boolean;
@@ -18,91 +19,98 @@ export interface SettingsWithMeta {
 
 export async function apiFetchSettingsWithMeta(tenantId?: string): Promise<SettingsWithMeta | null> {
   const activeTenant = tenantId || 'tenant_nour';
-  try {
-    const [res, firestoreSettings] = await Promise.all([
-      fetch(`/api/settings?tenantId=${encodeURIComponent(activeTenant)}&force=true&ts=${Date.now()}`, {
-        headers: {
-          'Accept': 'application/json',
-          'x-tenant-id': activeTenant,
-        },
-        cache: 'no-store',
-      }).catch(() => null),
-      firestoreSyncService.fetchSettingsFromFirestore(activeTenant).catch(() => null),
-    ]);
+  return dedupeInFlight(`settings:${activeTenant}`, async () => {
+    try {
+      const [res, firestoreSettings] = await Promise.all([
+        fetch(`/api/settings?tenantId=${encodeURIComponent(activeTenant)}&force=true&ts=${Date.now()}`, {
+          headers: {
+            'Accept': 'application/json',
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            'x-tenant-id': activeTenant,
+          },
+          cache: 'no-store',
+        }).catch(() => null),
+        firestoreSyncService.fetchSettingsFromFirestore(activeTenant).catch(() => null),
+      ]);
 
-    if (res && res.ok) {
-      const data = await res.json();
-      if (data.success && data.settings) {
-        const serverTs = data.lastUpdated ? new Date(data.lastUpdated).getTime() : 0;
-        const fbTs = (firestoreSettings as any)?._updatedAt
-          ? new Date((firestoreSettings as any)._updatedAt).getTime()
-          : 0;
-
-        if (firestoreSettings && fbTs > serverTs) {
-          const merged = { ...data.settings, ...firestoreSettings };
-          merged.ribBank =
-            (firestoreSettings.ribBank && String(firestoreSettings.ribBank).trim()) ||
-            (data.settings.ribBank && String(data.settings.ribBank).trim()) ||
-            '011 780 0000 123456789012 45';
-          merged.bankName =
-            (firestoreSettings.bankName && String(firestoreSettings.bankName).trim()) ||
-            (data.settings.bankName && String(data.settings.bankName).trim()) ||
-            'التجاري وفا بنك / Attijariwafa Bank';
-          merged.adminUsername =
-            (firestoreSettings.adminUsername && String(firestoreSettings.adminUsername).trim()) ||
-            (data.settings.adminUsername && String(data.settings.adminUsername).trim()) ||
-            '';
-          merged.associationDomains = normalizeAssociationDomains(
-            firestoreSettings.associationDomains ?? data.settings.associationDomains
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data.success && data.settings) {
+          const serverTs = Math.max(
+            extractAuthoritativeTimestampMs(data.lastUpdated),
+            extractAuthoritativeTimestampMs(data.settings)
           );
+          const fbTs = extractAuthoritativeTimestampMs(firestoreSettings);
+
+          if (firestoreSettings && fbTs > 0 && fbTs >= serverTs) {
+            const merged = { ...data.settings, ...firestoreSettings };
+            merged.ribBank =
+              (firestoreSettings.ribBank && String(firestoreSettings.ribBank).trim()) ||
+              (data.settings.ribBank && String(data.settings.ribBank).trim()) ||
+              '011 780 0000 123456789012 45';
+            merged.bankName =
+              (firestoreSettings.bankName && String(firestoreSettings.bankName).trim()) ||
+              (data.settings.bankName && String(data.settings.bankName).trim()) ||
+              'التجاري وفا بنك / Attijariwafa Bank';
+            merged.adminUsername =
+              (firestoreSettings.adminUsername && String(firestoreSettings.adminUsername).trim()) ||
+              (data.settings.adminUsername && String(data.settings.adminUsername).trim()) ||
+              '';
+            merged.associationDomains = normalizeAssociationDomains(
+              firestoreSettings.associationDomains ?? data.settings.associationDomains
+            );
+            return {
+              settings: merged,
+              lastUpdated:
+                (firestoreSettings as any)._updatedAt ||
+                (fbTs > 0 ? new Date(fbTs).toISOString() : data.lastUpdated),
+            };
+          }
+
+          const safeServerSettings = {
+            ...data.settings,
+            ribBank:
+              (data.settings.ribBank && String(data.settings.ribBank).trim()) ||
+              (firestoreSettings?.ribBank && String(firestoreSettings.ribBank).trim()) ||
+              '011 780 0000 123456789012 45',
+            bankName:
+              (data.settings.bankName && String(data.settings.bankName).trim()) ||
+              (firestoreSettings?.bankName && String(firestoreSettings.bankName).trim()) ||
+              'التجاري وفا بنك / Attijariwafa Bank',
+            adminUsername:
+              (data.settings.adminUsername && String(data.settings.adminUsername).trim()) ||
+              (firestoreSettings?.adminUsername && String(firestoreSettings.adminUsername).trim()) ||
+              '',
+            associationDomains: normalizeAssociationDomains(
+              data.settings.associationDomains ?? firestoreSettings?.associationDomains
+            ),
+          };
           return {
-            settings: merged,
-            lastUpdated: (firestoreSettings as any)._updatedAt,
+            settings: safeServerSettings,
+            lastUpdated: data.lastUpdated,
           };
         }
+      }
 
-        const safeServerSettings = {
-          ...data.settings,
-          ribBank:
-            (data.settings.ribBank && String(data.settings.ribBank).trim()) ||
-            (firestoreSettings?.ribBank && String(firestoreSettings.ribBank).trim()) ||
-            '011 780 0000 123456789012 45',
-          bankName:
-            (data.settings.bankName && String(data.settings.bankName).trim()) ||
-            (firestoreSettings?.bankName && String(firestoreSettings.bankName).trim()) ||
-            'التجاري وفا بنك / Attijariwafa Bank',
-          adminUsername:
-            (data.settings.adminUsername && String(data.settings.adminUsername).trim()) ||
-            (firestoreSettings?.adminUsername && String(firestoreSettings.adminUsername).trim()) ||
-            '',
-          associationDomains: normalizeAssociationDomains(
-            data.settings.associationDomains ?? firestoreSettings?.associationDomains
-          ),
-        };
+      if (firestoreSettings) {
+        const fbTs = extractAuthoritativeTimestampMs(firestoreSettings);
         return {
-          settings: safeServerSettings,
-          lastUpdated: data.lastUpdated,
+          settings: {
+            ...firestoreSettings,
+            ribBank: (firestoreSettings.ribBank && String(firestoreSettings.ribBank).trim()) || '011 780 0000 123456789012 45',
+            bankName: (firestoreSettings.bankName && String(firestoreSettings.bankName).trim()) || 'التجاري وفا بنك / Attijariwafa Bank',
+            associationDomains: normalizeAssociationDomains(firestoreSettings.associationDomains),
+          },
+          lastUpdated: (firestoreSettings as any)._updatedAt || (fbTs > 0 ? new Date(fbTs).toISOString() : undefined),
         };
       }
-    }
 
-    if (firestoreSettings) {
-      return {
-        settings: {
-          ...firestoreSettings,
-          ribBank: (firestoreSettings.ribBank && String(firestoreSettings.ribBank).trim()) || '011 780 0000 123456789012 45',
-          bankName: (firestoreSettings.bankName && String(firestoreSettings.bankName).trim()) || 'التجاري وفا بنك / Attijariwafa Bank',
-          associationDomains: normalizeAssociationDomains(firestoreSettings.associationDomains),
-        },
-        lastUpdated: (firestoreSettings as any)._updatedAt,
-      };
+      return null;
+    } catch (err) {
+      console.warn('[SettingsApi] Could not fetch settings from server, relying on local storage fallback:', err);
+      return null;
     }
-
-    return null;
-  } catch (err) {
-    console.warn('[SettingsApi] Could not fetch settings from server, relying on local storage fallback:', err);
-    return null;
-  }
+  });
 }
 
 export async function apiFetchSettings(tenantId?: string): Promise<AssociationSettings | null> {

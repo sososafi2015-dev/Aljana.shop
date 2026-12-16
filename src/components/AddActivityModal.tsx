@@ -39,7 +39,7 @@ import {
   Zap,
   Settings
 } from 'lucide-react';
-import { ActivityItem, ActivityProofAttachment, ActivityVideoMetadata, ExpenseCategory, Language, AssociationSettings } from '../types';
+import { ActivityItem, ActivityVideoMetadata, ExpenseCategory, Language, AssociationSettings } from '../types';
 import { translations } from '../translations';
 import { parseVideoUrl, validateVideoUrl, VideoPlayer, getActivityVideoUrls } from '../utils/videoUtils';
 import { VideoUrlInput } from './VideoUrlInput';
@@ -56,10 +56,9 @@ import {
   apiAddGalleryPhotos,
   apiDeleteSingleGalleryPhoto,
   apiDeleteAllGalleryPhotos,
-  fetchAuthorizedActivityProofBlob,
-  downloadAuthorizedActivityProof,
 } from '../api/activitiesApi';
-import { ensurePermanentImageUrl, uploadBase64ImageToServer } from '../api/imageApi';
+import { ensurePermanentImageUrl } from '../api/imageApi';
+import { optimizeImageFileToWebPDataUrl } from '../utils/webpImageOptimizer';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency, getCurrencyLabel } from '../utils/currencyEngine';
 
@@ -85,143 +84,20 @@ interface AddActivityModalProps {
  */
 const compressActivityImage = (
   file: File,
-  maxWidth = 1200,
-  maxHeight = 800,
-  quality = 0.85
+  maxWidth = 1600,
+  maxHeight = 1600,
+  quality = 0.84
 ): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    if (!file.type.startsWith('image/')) {
-      return reject(new Error('الملف المختار ليس صورة صالحة (يرجى اختيار JPG, JPEG, PNG, WebP)'));
-    }
-
-    if (file.size > 20 * 1024 * 1024) {
-      return reject(new Error('حجم ملف الصورة كبير جدًا (الحد الأقصى 20 ميجابايت)'));
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-
-        if (width > height) {
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
-        } else {
-          if (height > maxHeight) {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          return reject(new Error('تعذر معالجة بيانات الصورة'));
-        }
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const outputFormat = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        const dataUrl = canvas.toDataURL(outputFormat, quality);
-        resolve(dataUrl);
-      };
-      img.onerror = () => reject(new Error('تعذر قراءة ملف الصورة'));
-      img.src = e.target?.result as string;
-    };
-    reader.onerror = () => reject(new Error('خطأ أثناء قراءة الملف من الهاتف'));
-    reader.readAsDataURL(file);
+  if (!file.type.startsWith('image/')) {
+    return Promise.reject(new Error('الملف المختار ليس صورة صالحة (يرجى اختيار JPG, JPEG, PNG, WebP)'));
+  }
+  return optimizeImageFileToWebPDataUrl(file, {
+    category: 'activities',
+    maxWidth,
+    maxHeight,
+    initialQuality: quality,
+    fileName: file.name,
   });
-};
-
-/**
- * Process proof document/invoice from phone or computer.
- * Supports:
- * - Images: JPG, JPEG, PNG, WEBP (auto-compressed for lightweight persistence)
- * - PDF: application/pdf
- * - Word documents: DOC, DOCX
- * Maximum file size: 10MB
- */
-const processProofFile = async (
-  file: File,
-  tenantId?: string
-): Promise<ActivityProofAttachment> => {
-  const fileName = file.name || 'document';
-  const lowerName = fileName.toLowerCase();
-
-  const isImage = file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif)$/i.test(lowerName);
-  const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
-  const isWord =
-    file.type === 'application/msword' ||
-    file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-    /\.(doc|docx)$/i.test(lowerName);
-
-  if (!isImage && !isPdf && !isWord) {
-    throw new Error('نوع الملف غير مدعوم. يرجى اختيار صورة (JPG, PNG, WEBP) أو ملف PDF أو مستند Word (DOC, DOCX).');
-  }
-
-  const MAX_SIZE = 10 * 1024 * 1024; // 10MB
-  if (file.size > MAX_SIZE) {
-    const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
-    throw new Error(`حجم الملف كبير جدًا (${sizeMb} ميجابايت). الحد الأقصى المسموح به هو 10 ميجابايت.`);
-  }
-
-  if (isImage) {
-    const compressedUrl = await compressActivityImage(file, 1400, 1000, 0.85);
-    const permanentUrl = await uploadBase64ImageToServer(compressedUrl, file.name, {
-      category: 'activity_proof',
-      tenantId,
-      fileName: file.name,
-    });
-    return {
-      name: file.name,
-      size: file.size,
-      type: 'image',
-      mimeType: file.type || 'image/jpeg',
-      url: permanentUrl,
-      uploadedAt: new Date().toISOString(),
-    };
-  }
-
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const rawDataUrl = reader.result as string;
-        const permanentUrl = await uploadBase64ImageToServer(rawDataUrl, file.name, {
-          category: 'activity_proof',
-          tenantId,
-          fileName: file.name,
-        });
-        resolve({
-          name: file.name,
-          size: file.size,
-          type: isPdf ? 'pdf' : 'word',
-          mimeType: file.type || (isPdf ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
-          url: permanentUrl,
-          uploadedAt: new Date().toISOString(),
-        });
-      } catch (err) {
-        reject(err);
-      }
-    };
-    reader.onerror = () => reject(new Error('حدث خطأ أثناء قراءة الملف من الجهاز'));
-    reader.readAsDataURL(file);
-  });
-};
-
-const formatFileSize = (bytes: number): string => {
-  if (!bytes || bytes === 0) return '0 ك.ب';
-  if (bytes < 1024) return `${bytes} بايت`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} ك.ب`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
 };
 
 export const AddActivityModal: React.FC<AddActivityModalProps> = ({
@@ -259,20 +135,12 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
   const [isConfirmingDeleteAll, setIsConfirmingDeleteAll] = useState(false);
   const [isDeletingImage, setIsDeletingImage] = useState(false);
   
-  // Video & Documents (Multiple Video URLs + Direct Video Upload)
+  // Video (Multiple Video URLs + Direct Video Upload)
   const [videoUrls, setVideoUrls] = useState<string[]>(['']);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [uploadedVideoMetadata, setUploadedVideoMetadata] = useState<ActivityVideoMetadata | undefined>(undefined);
   const [isUploadingVideoFile, setIsUploadingVideoFile] = useState(false);
   const [videoUploadProgress, setVideoUploadProgress] = useState<number>(0);
-
-  const [proofDocumentUrl, setProofDocumentUrl] = useState('');
-  const [proofMode, setProofMode] = useState<'upload' | 'url'>('upload');
-  const [proofAttachment, setProofAttachment] = useState<ActivityProofAttachment | null>(null);
-  const [proofPreviewThumbUrl, setProofPreviewThumbUrl] = useState<string>('');
-  const [isProcessingProof, setIsProcessingProof] = useState(false);
-  const [proofError, setProofError] = useState<string | null>(null);
-  const [proofSuccess, setProofSuccess] = useState(false);
 
   const [isFeatured, setIsFeatured] = useState(true);
   const [isActive, setIsActive] = useState(true);
@@ -290,7 +158,6 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
   // Native input refs
   const coverInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
-  const proofFileInputRef = useRef<HTMLInputElement>(null);
   const videoFileInputRef = useRef<HTMLInputElement>(null);
 
   // Preset fallback options
@@ -324,35 +191,6 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
           setVideoUrls(['']);
         }
         setUploadedVideoMetadata(editingActivity.videoMetadata);
-        
-        // Handle proof attachment and proof document url
-        if (editingActivity.proofAttachment) {
-          setProofAttachment(editingActivity.proofAttachment);
-          setProofDocumentUrl(editingActivity.proofAttachment.url || '');
-          setProofMode('upload');
-        } else if (editingActivity.proofDocumentUrl) {
-          setProofDocumentUrl(editingActivity.proofDocumentUrl);
-          if (editingActivity.proofDocumentUrl.startsWith('data:')) {
-            const isImg = editingActivity.proofDocumentUrl.startsWith('data:image/');
-            const isPdf = editingActivity.proofDocumentUrl.startsWith('data:application/pdf');
-            setProofAttachment({
-              name: isImg ? 'وثيقة_صورة_إثبات' : isPdf ? 'وثيقة_إثبات.pdf' : 'مستند_إثبات.docx',
-              size: Math.round((editingActivity.proofDocumentUrl.length * 3) / 4),
-              type: isImg ? 'image' : isPdf ? 'pdf' : 'word',
-              mimeType: isImg ? 'image/jpeg' : isPdf ? 'application/pdf' : 'application/msword',
-              url: editingActivity.proofDocumentUrl,
-            });
-            setProofMode('upload');
-          } else {
-            setProofMode('url');
-            setProofAttachment(null);
-          }
-        } else {
-          setProofAttachment(null);
-          setProofDocumentUrl('');
-          setProofMode('upload');
-        }
-
         setIsFeatured(editingActivity.isFeatured ?? true);
         setIsActive(editingActivity.isActive ?? true);
       } else {
@@ -367,9 +205,6 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
         setGalleryImages([]);
         setVideoUrls(['']);
         setUploadedVideoMetadata(undefined);
-        setProofDocumentUrl('');
-        setProofAttachment(null);
-        setProofMode('upload');
         setIsFeatured(true);
         setIsActive(true);
       }
@@ -377,10 +212,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
       setCoverSuccess(false);
       setGalleryError(null);
       setGallerySuccess(false);
-      setProofError(null);
-      setProofSuccess(false);
       setVideoError(null);
-      setIsProcessingProof(false);
       setIsUploadingVideoFile(false);
       setVideoUploadProgress(0);
       setIsSubmitting(false);
@@ -584,43 +416,6 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
     setTimeout(() => setCoverSuccess(false), 2500);
   };
 
-  // Handle Proof Document Selection from Phone / Device / Computer
-  const handleProofFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setIsProcessingProof(true);
-    setProofError(null);
-    setProofSuccess(false);
-
-    try {
-      const attachment = await processProofFile(file, activeTenantId);
-      setProofAttachment(attachment);
-      setProofDocumentUrl(attachment.url);
-      setProofSuccess(true);
-      setTimeout(() => setProofSuccess(false), 3500);
-    } catch (err: any) {
-      console.error('Error uploading proof document:', err);
-      setProofError(err.message || 'حدث خطأ أثناء رفع ومعالجة ملف الإثبات');
-    } finally {
-      setIsProcessingProof(false);
-      if (proofFileInputRef.current) {
-        proofFileInputRef.current.value = '';
-      }
-    }
-  };
-
-  const handleRemoveProofFile = () => {
-    setProofAttachment(null);
-    setProofDocumentUrl('');
-    setProofError(null);
-    setProofSuccess(false);
-  };
-
-  const handleReplaceProofFile = () => {
-    proofFileInputRef.current?.click();
-  };
-
   // Direct Video File Upload Handler from Phone or Computer
   const handleVideoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -776,19 +571,6 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
         );
       }
 
-      // Compute effective proof document URL and attachment
-      let effectiveProofUrl = proofMode === 'upload'
-        ? (proofAttachment?.url || '')
-        : proofDocumentUrl.trim();
-
-      if (effectiveProofUrl && effectiveProofUrl.startsWith('data:')) {
-        effectiveProofUrl = await uploadBase64ImageToServer(effectiveProofUrl);
-      }
-
-      const effectiveProofAttachment = proofMode === 'upload' && proofAttachment
-        ? { ...proofAttachment, url: effectiveProofUrl || proofAttachment.url }
-        : undefined;
-
       const saveResult = await onSave({
         title: title.trim(),
         description: description.trim(),
@@ -802,8 +584,8 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
         videoUrl: primaryVideoUrl,
         videoUrls: cleanedVideoUrls,
         videoMetadata: effectiveVideoMetadata,
-        proofDocumentUrl: effectiveProofUrl || undefined,
-        proofAttachment: effectiveProofAttachment,
+        proofDocumentUrl: editingActivity?.proofDocumentUrl,
+        proofAttachment: editingActivity?.proofAttachment,
         isFeatured,
         isActive,
       });
@@ -1302,12 +1084,12 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
             )}
           </div>
 
-          {/* Section 4: Activity Video & Invoices / Proof Document */}
+          {/* Section 4: Activity Video */}
           <div className="space-y-4">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-slate-200 pb-1.5 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Video className="w-3.5 h-3.5 text-emerald-600" />
-                <span>فيديو النشاط ووثائق الإثبات (اختياري)</span>
+                <span>فيديو النشاط (اختياري)</span>
               </span>
               <span className="text-[10px] text-slate-400 font-normal">
                 يدعم الرفع المباشر من الهاتف والكمبيوتر
@@ -1486,323 +1268,6 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
                   </div>
                 )}
               </div>
-
-              {/* Proof Documents & Invoices */}
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3.5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <div>
-                    <label className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                      <FileText className="w-4 h-4 text-emerald-600" />
-                      <span>وثائق وفواتير الإثبات (فواتير، وصولات، محاضر رسمية)</span>
-                    </label>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      ارفع فاتورة أو وصل معتمد من هاتفك أو جهازك لتوثيق شفافية ومصداقية النشاط.
-                    </p>
-                  </div>
-
-                  {/* Mode Selector Tabs */}
-                  <div className="flex items-center bg-white p-1 rounded-xl border border-slate-200 text-xs font-bold shrink-0 shadow-2xs">
-                    <button
-                      type="button"
-                      onClick={() => setProofMode('upload')}
-                      className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                        proofMode === 'upload'
-                          ? 'bg-emerald-600 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>رفع من الجهاز</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setProofMode('url')}
-                      className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                        proofMode === 'url'
-                          ? 'bg-emerald-600 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      <span>رابط خارجي</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Hidden Native File Input for Proof Document */}
-                <input
-                  type="file"
-                  ref={proofFileInputRef}
-                  accept=".jpg,.jpeg,.png,.webp,.pdf,.doc,.docx,image/jpeg,image/png,image/webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                  onChange={handleProofFileSelect}
-                  className="hidden"
-                  id="activity-proof-file-input"
-                />
-
-                {/* Method 1: DIRECT FILE UPLOAD FROM PHONE OR COMPUTER */}
-                {proofMode === 'upload' && (
-                  <div className="space-y-3">
-                    {!proofAttachment ? (
-                      /* Empty State Upload Box */
-                      <div
-                        onClick={() => !isProcessingProof && proofFileInputRef.current?.click()}
-                        className={`p-5 sm:p-6 rounded-xl border-2 border-dashed transition-all cursor-pointer text-center group ${
-                          isProcessingProof
-                            ? 'bg-emerald-50/50 border-emerald-300 pointer-events-none'
-                            : 'bg-white hover:bg-emerald-50/40 border-slate-300 hover:border-emerald-500 shadow-xs'
-                        }`}
-                      >
-                        <div className="flex flex-col items-center justify-center gap-2.5">
-                          <div className="w-12 h-12 rounded-full bg-emerald-100/80 text-emerald-700 flex items-center justify-center group-hover:scale-110 transition-transform">
-                            {isProcessingProof ? (
-                              <div className="w-6 h-6 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
-                            ) : (
-                              <UploadCloud className="w-6 h-6" />
-                            )}
-                          </div>
-
-                          <div>
-                            <h5 className="text-xs sm:text-sm font-bold text-slate-800 group-hover:text-emerald-700 transition-colors">
-                              {isProcessingProof
-                                ? 'جارٍ معالجة وتشفير الملف المختار من الجهاز...'
-                                : 'اضغط لاختيار ورفع وثيقة أو فاتورة إثبات'}
-                            </h5>
-                            <p className="text-[11px] text-slate-500 mt-1">
-                              يدعم الصور عالية الوضوح، مستندات PDF المعتمدة، وملفات Word
-                            </p>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              proofFileInputRef.current?.click();
-                            }}
-                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>رفع وثيقة أو فاتورة إثبات</span>
-                          </button>
-
-                          {/* Supported file types and limits */}
-                          <div className="flex flex-wrap items-center justify-center gap-2 pt-1.5 text-[10px] text-slate-500">
-                            <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 font-medium">
-                              🖼️ صور: JPG / JPEG / PNG / WEBP
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 font-medium">
-                              📄 ملفات PDF
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-700 font-medium">
-                              📝 ملفات Word: DOC / DOCX
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 font-bold text-slate-700">
-                              الحد الأقصى: 10 ميجابايت
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      /* File Selected Card with Metadata & Full Controls */
-                      <div className="p-4 rounded-xl bg-white border border-emerald-200 shadow-xs space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            {/* Icon or Image Preview */}
-                            {proofAttachment.type === 'image' ? (
-                              <div className="w-13 h-13 rounded-xl overflow-hidden border border-slate-200 bg-slate-900 shrink-0 shadow-xs">
-                                <img
-                                  src={proofPreviewThumbUrl || (proofAttachment.url.startsWith('/api/') ? '' : proofAttachment.url)}
-                                  alt="وثيقة الإثبات"
-                                  className="w-full h-full object-cover"
-                                />
-                              </div>
-                            ) : (
-                              <div
-                                className={`w-13 h-13 rounded-xl flex items-center justify-center shrink-0 shadow-xs ${
-                                  proofAttachment.type === 'pdf'
-                                    ? 'bg-rose-100 text-rose-700'
-                                    : proofAttachment.type === 'word'
-                                    ? 'bg-blue-100 text-blue-700'
-                                    : 'bg-emerald-100 text-emerald-700'
-                                }`}
-                              >
-                                <FileText className="w-6 h-6" />
-                              </div>
-                            )}
-
-                            {/* Metadata */}
-                            <div className="space-y-1 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <h5 className="font-bold text-slate-900 text-xs sm:text-sm truncate max-w-[200px] sm:max-w-xs md:max-w-sm">
-                                  {proofAttachment.name}
-                                </h5>
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    proofAttachment.type === 'pdf'
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : proofAttachment.type === 'word'
-                                      ? 'bg-blue-100 text-blue-800'
-                                      : 'bg-emerald-100 text-emerald-800'
-                                  }`}
-                                >
-                                  {proofAttachment.type === 'pdf'
-                                    ? 'مستند PDF'
-                                    : proofAttachment.type === 'word'
-                                    ? 'ملف Word'
-                                    : 'صورة وثيقة'}
-                                </span>
-                              </div>
-
-                              <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                                <span className="font-mono">الحجم: {formatFileSize(proofAttachment.size)}</span>
-                                <span>•</span>
-                                <span className="text-emerald-700 font-bold flex items-center gap-1">
-                                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                                  <span>ملف جاهز ومحفوظ بالنشاط</span>
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Quick File Action Buttons */}
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {/* Preview / Open */}
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await fetchAuthorizedActivityProofBlob({
-                                  activityId: editingActivity?.id,
-                                  proofUrl: proofAttachment.url,
-                                  tenantId: activeTenantId,
-                                  download: false,
-                                });
-                                if (!res.ok) {
-                                  setProofError(res.error || 'تعذر فتح وثيقة الإثبات.');
-                                  return;
-                                }
-                                const targetHref = res.blobUrl || res.externalUrl;
-                                if (targetHref) {
-                                  const link = document.createElement('a');
-                                  link.href = targetHref;
-                                  link.target = '_blank';
-                                  link.rel = 'noopener noreferrer';
-                                  document.body.appendChild(link);
-                                  link.click();
-                                  document.body.removeChild(link);
-                                  if (res.blobUrl) {
-                                    window.setTimeout(() => {
-                                      try {
-                                        URL.revokeObjectURL(res.blobUrl!);
-                                      } catch {}
-                                    }, 15000);
-                                  }
-                                }
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                              title="معاينة أو فتح الوثيقة في نافذة جديدة"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>معاينة / فتح</span>
-                            </button>
-
-                            {/* Direct Download */}
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await downloadAuthorizedActivityProof({
-                                  activityId: editingActivity?.id,
-                                  proofUrl: proofAttachment.url,
-                                  tenantId: activeTenantId,
-                                  fileName: proofAttachment.name,
-                                });
-                                if (!res.ok && res.error) {
-                                  setProofError(res.error);
-                                }
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                              title="تحميل الملف مباشرة إلى جهازك"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>تحميل</span>
-                            </button>
-
-                            {/* Replace */}
-                            <button
-                              type="button"
-                              onClick={handleReplaceProofFile}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-emerald-100 hover:text-emerald-800 text-slate-700 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                              title="استبدال الملف بملف آخر من الجهاز"
-                            >
-                              <RefreshCw className="w-3.5 h-3.5" />
-                              <span>استبدال</span>
-                            </button>
-
-                            {/* Delete */}
-                            <button
-                              type="button"
-                              onClick={handleRemoveProofFile}
-                              className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                              title="حذف هذا الملف"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>حذف</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Method 2: EXTERNAL URL */}
-                {proofMode === 'url' && (
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-slate-700">
-                      رابط خارجي للوثيقة أو الفاتورة (Google Drive، رابط سحابي، أو موقع إلكتروني)
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <div className="relative flex-1">
-                        <Link2 className="w-4 h-4 text-slate-400 absolute top-3.5 right-3 rtl:right-3 ltr:left-3" />
-                        <input
-                          type="url"
-                          value={proofDocumentUrl}
-                          onChange={(e) => setProofDocumentUrl(e.target.value)}
-                          placeholder="https://drive.google.com/... أو https://..."
-                          className="w-full bg-white border border-slate-300 rounded-xl p-3 pr-9 rtl:pr-9 ltr:pl-9 text-xs sm:text-sm focus:border-emerald-600 outline-hidden transition-all"
-                        />
-                      </div>
-                      {proofDocumentUrl && (
-                        <a
-                          href={proofDocumentUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-3.5 py-3 rounded-xl bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-800 text-xs font-bold flex items-center gap-1 shrink-0 transition-colors"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>تجربة الرابط</span>
-                        </a>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      يمكنك استخدام روابط المشاركة العامة لمستندات Google Drive أو الفواتير المخزنة على الويب.
-                    </p>
-                  </div>
-                )}
-
-                {/* Proof Error & Success Notifications */}
-                {proofError && (
-                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{proofError}</span>
-                  </div>
-                )}
-
-                {proofSuccess && (
-                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>تم حفظ وربط وثيقة الإثبات بالنشاط بنجاح.</span>
-                  </div>
-                )}
-              </div>
             </div>
           </div>
 
@@ -1846,7 +1311,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isProcessingCover || isProcessingGallery || isProcessingProof || isUploadingVideoFile || isSubmitting}
+              disabled={isProcessingCover || isProcessingGallery || isUploadingVideoFile || isSubmitting}
               className="px-7 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md shadow-emerald-600/20 transition-colors disabled:opacity-50 cursor-pointer flex items-center gap-2"
             >
               {isSubmitting ? (

@@ -2,6 +2,8 @@ import { PlatformAdCampaign, AdCampaignStatus, AssociationTenant, AdCampaignRequ
 import { getAllTenants, MASTER_TEMPLATE_TENANT_ID, getActiveTenantId } from './tenantStorage';
 import { getAllTenantPayments, saveAllTenantPayments, getAdCreationFeeForCountry } from './paymentStorage';
 import { getMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
+import { getFirebaseIdTokenHeader } from './firebase';
+import { dedupeInFlight, registerCacheResetter } from './utils/cacheSyncManager';
 
 export const AD_CAMPAIGNS_STORAGE_KEY = 'chayef_ad_campaigns_v1';
 export const AD_CAMPAIGNS_EVENT = 'chayef-ad-campaigns-changed';
@@ -141,6 +143,10 @@ export const defaultAdCampaigns: PlatformAdCampaign[] = [
 
 let inMemoryCampaigns: PlatformAdCampaign[] | null = null;
 
+registerCacheResetter(() => {
+  inMemoryCampaigns = null;
+});
+
 function broadcastCampaignsChange(campaigns: PlatformAdCampaign[]): void {
   inMemoryCampaigns = campaigns;
   try {
@@ -193,19 +199,24 @@ export function getAllAdCampaigns(): PlatformAdCampaign[] {
  * Fetch ad campaigns asynchronously from server API and update cache
  */
 export async function fetchAdCampaignsFromServer(): Promise<PlatformAdCampaign[]> {
-  try {
-    const res = await fetch('/api/ad-campaigns');
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && Array.isArray(data.campaigns)) {
-        broadcastCampaignsChange(data.campaigns);
-        return data.campaigns;
+  return dedupeInFlight('ad_campaigns', async () => {
+    try {
+      const res = await fetch(`/api/ad-campaigns?_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.campaigns)) {
+          broadcastCampaignsChange(data.campaigns);
+          return data.campaigns;
+        }
       }
+    } catch (err) {
+      console.warn('[AdCampaignStorage] Server fetch failed, using local cache:', err);
     }
-  } catch (err) {
-    console.warn('[AdCampaignStorage] Server fetch failed, using local cache:', err);
-  }
-  return getAllAdCampaigns();
+    return getAllAdCampaigns();
+  });
 }
 
 /**
@@ -296,14 +307,20 @@ export function saveAdCampaign(
   try {
     const masterToken = getMasterAuthToken();
     if (masterToken) {
-      fetch('/api/ad-campaigns', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${masterToken}`,
-        },
-        body: JSON.stringify({ campaign: targetCampaign }),
-      }).catch((e) => console.warn('[AdCampaignStorage] Background server sync warning:', e));
+      getFirebaseIdTokenHeader()
+        .catch(() => ({}))
+        .then((fbHeaders) =>
+          fetch('/api/ad-campaigns', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${masterToken}`,
+              ...fbHeaders,
+            },
+            body: JSON.stringify({ campaign: targetCampaign }),
+          })
+        )
+        .catch((e) => console.warn('[AdCampaignStorage] Background server sync warning:', e));
     }
   } catch {}
 
@@ -322,10 +339,15 @@ export function deleteAdCampaign(id: string): boolean {
     try {
       const masterToken = getMasterAuthToken();
       if (masterToken) {
-        fetch(`/api/ad-campaigns/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${masterToken}` },
-        }).catch((e) => console.warn('[AdCampaignStorage] Background delete warning:', e));
+        getFirebaseIdTokenHeader()
+          .catch(() => ({}))
+          .then((fbHeaders) =>
+            fetch(`/api/ad-campaigns/${encodeURIComponent(id)}`, {
+              method: 'DELETE',
+              headers: { 'Authorization': `Bearer ${masterToken}`, ...fbHeaders },
+            })
+          )
+          .catch((e) => console.warn('[AdCampaignStorage] Background delete warning:', e));
       }
     } catch {}
 
@@ -352,14 +374,20 @@ export function toggleAdCampaignStatus(id: string, newEnabledState?: boolean): P
     try {
       const masterToken = getMasterAuthToken();
       if (masterToken) {
-        fetch(`/api/ad-campaigns/${encodeURIComponent(id)}/toggle`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${masterToken}`,
-          },
-          body: JSON.stringify({ enabled: updated.enabled }),
-        }).catch((e) => console.warn('[AdCampaignStorage] Background toggle warning:', e));
+        getFirebaseIdTokenHeader()
+          .catch(() => ({}))
+          .then((fbHeaders) =>
+            fetch(`/api/ad-campaigns/${encodeURIComponent(id)}/toggle`, {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${masterToken}`,
+                ...fbHeaders,
+              },
+              body: JSON.stringify({ enabled: updated.enabled }),
+            })
+          )
+          .catch((e) => console.warn('[AdCampaignStorage] Background toggle warning:', e));
       }
     } catch {}
 
@@ -576,6 +604,10 @@ export const defaultAdCampaignRequests: AdCampaignRequest[] = [
 
 let inMemoryCampaignRequests: AdCampaignRequest[] | null = null;
 
+registerCacheResetter(() => {
+  inMemoryCampaignRequests = null;
+});
+
 function broadcastCampaignRequestsChange(requests: AdCampaignRequest[]): void {
   inMemoryCampaignRequests = requests;
   try {
@@ -623,30 +655,36 @@ export function getAllAdCampaignRequests(): AdCampaignRequest[] {
  * Fetch ad campaign requests asynchronously from server API and update cache
  */
 export async function fetchAdCampaignRequestsFromServer(): Promise<AdCampaignRequest[]> {
-  try {
-    const activeTenant = getActiveTenantId();
-    const tok = getMasterAuthToken() || getEffectiveAuthTokenForTenant(activeTenant);
-    if (!tok) {
-      return getAllAdCampaignRequests();
-    }
-    const headers: Record<string, string> = {
-      'Authorization': `Bearer ${tok}`,
-    };
-    if (activeTenant && activeTenant !== 'portal') {
-      headers['x-tenant-id'] = activeTenant;
-    }
-    const res = await fetch('/api/ad-campaign-requests', { headers });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && Array.isArray(data.requests)) {
-        broadcastCampaignRequestsChange(data.requests);
-        return data.requests;
+  return dedupeInFlight('ad_campaign_requests', async () => {
+    try {
+      const activeTenant = getActiveTenantId();
+      const tok = getMasterAuthToken() || getEffectiveAuthTokenForTenant(activeTenant);
+      if (!tok) {
+        return getAllAdCampaignRequests();
       }
+      const headers: Record<string, string> = {
+        'Authorization': `Bearer ${tok}`,
+        'Cache-Control': 'no-cache',
+      };
+      if (activeTenant && activeTenant !== 'portal') {
+        headers['x-tenant-id'] = activeTenant;
+      }
+      const res = await fetch(`/api/ad-campaign-requests?_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.requests)) {
+          broadcastCampaignRequestsChange(data.requests);
+          return data.requests;
+        }
+      }
+    } catch (err) {
+      console.warn('[AdCampaignStorage] Server fetch for requests failed, using local cache:', err);
     }
-  } catch (err) {
-    console.warn('[AdCampaignStorage] Server fetch for requests failed, using local cache:', err);
-  }
-  return getAllAdCampaignRequests();
+    return getAllAdCampaignRequests();
+  });
 }
 
 /**

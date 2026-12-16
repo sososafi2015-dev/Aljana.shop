@@ -26,6 +26,11 @@ import type { DonationCampaign, ContributionTypeConfig, AssociationSettings, Cam
 import { DEFAULT_DONATION_PRESETS } from '../types';
 import { apiSubmitDonationContribution } from '../api/campaignsApi';
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import {
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+  MAX_RAW_IMAGE_INPUT_BYTES,
+  isOversizedImageError,
+} from '../utils/webpImageOptimizer';
 import { VideoPlayer } from '../utils/videoUtils';
 import { resolveEffectiveBankSettings } from '../storage';
 import {
@@ -361,24 +366,15 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
       return;
     }
 
-    if (file.size > 20 * 1024 * 1024) {
-      addToast('error', tr('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من 20 ميجابايت.', lang));
+    if (file.size > MAX_RAW_IMAGE_INPUT_BYTES) {
+      addToast('error', tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang));
       if (e.target) e.target.value = '';
       return;
     }
 
     setProofFileName(file.name);
 
-    // Show immediate local preview via FileReader
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setProofImagePreview(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-
-    // Upload permanently to Firebase Storage / server disk
+    // Upload permanently to Firebase Storage / server disk as optimized WebP
     const targetAssociationId = campaign?.tenantId || campaign?.associationId || associationId || 'tenant_nour';
     setIsUploadingProof(true);
     setProofUploadProgress(15);
@@ -386,16 +382,24 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
       const permanentUrl = await ensurePermanentImageUrl(file, {
         category: 'donation_proofs',
         tenantId: targetAssociationId,
-        fileName: file.name || 'bank-transfer-proof.jpg',
+        fileName: file.name || 'bank-transfer-proof.webp',
         recordId: campaign?.id,
         onProgress: (pct) => setProofUploadProgress(pct),
       });
       setProofImageUrl(permanentUrl);
       setProofImagePreview(permanentUrl);
-      addToast('success', tr('تم إرفاق وحفظ صورة إثبات الدفع بنجاح.', lang));
+      addToast('success', tr('تم إرفاق وحفظ صورة إثبات الدفع بصيغة WebP بنجاح.', lang));
     } catch (err: any) {
       console.warn('[CampaignDonationModal] Proof image upload warning:', err);
-      addToast('error', err?.message || tr('تعذر رفع الصورة، يرجى المحاولة مرة أخرى.', lang));
+      setProofImageUrl('');
+      setProofImagePreview('');
+      setProofFileName('');
+      addToast(
+        'error',
+        isOversizedImageError(err)
+          ? tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang)
+          : err?.message || tr('تعذر رفع الصورة، يرجى المحاولة مرة أخرى.', lang)
+      );
     } finally {
       setIsUploadingProof(false);
       setProofUploadProgress(null);

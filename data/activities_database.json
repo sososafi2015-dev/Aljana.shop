@@ -28,7 +28,6 @@
         "thumbnailUrl": "https://img.youtube.com/vi/GOwj7BwyMUw/hqdefault.jpg"
       },
       "videoUrl": "https://youtu.be/GOwj7BwyMUw",
-      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?auto=format&fit=crop&w=600&q=80",
       "spentAmount": 0,
       "coverImage": "https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=1000&q=80",
       "tenantId": "tenant_nour",
@@ -39,13 +38,14 @@
       "isFeatured": true,
       "associationId": "tenant_nour",
       "galleryImages": [
-        "https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=800&q=80",
         "https://images.unsplash.com/photo-1509062522246-3755977927d7?auto=format&fit=crop&w=800&q=80",
-        "/api/images/img-7cbeab66690e8d15.jpg?rv=v4-nour-master",
-        "/api/images/img-bd8ef05ebc51f4b3.jpg?rv=v4-nour-master"
+        "/api/images/img-7cbeab66690e8d15.jpg"
       ],
-      "updatedAt": "2026-11-15T11:50:59.692Z",
-      "_updatedAt": "2026-12-01T21:14:12.269Z"
+      "_updatedAt": "2026-12-12T17:06:14.429Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-12-12T18:05:11.650Z",
+      "updatedAt": "2026-12-12T18:06:30.580Z",
+      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?auto=format&fit=crop&w=600&q=80"
     },
     {
       "date": "2024-06-02",
@@ -53,7 +53,6 @@
       "isActive": false,
       "title": "اقتناء معدات وتجهيزات صوتية وأدوات ميدانية للجمعية",
       "videoUrls": [],
-      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80",
       "spentAmount": 0,
       "coverImage": "/api/images/img-b61edb8373abcc0f.jpg",
       "tenantId": "tenant_nour",
@@ -64,8 +63,11 @@
       "isFeatured": false,
       "associationId": "tenant_nour",
       "galleryImages": [],
-      "updatedAt": "2026-11-25T18:21:09.630Z",
-      "_updatedAt": "2026-12-01T21:14:12.269Z"
+      "_updatedAt": "2026-12-12T17:06:14.429Z",
+      "createdAt": "2026-12-12T18:05:11.958Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "updatedAt": "2026-12-12T18:06:31.128Z",
+      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80"
     },
     {
       "date": "2024-05-10",
@@ -76,26 +78,25 @@
         "https://youtu.be/CUlwyO6rTQQ"
       ],
       "videoMetadata": {
-        "cdnUrl": "https://youtu.be/CUlwyO6rTQQ",
-        "mimeType": "video/mp4",
         "durationFormatted": "فيديو توثيقي",
-        "resolution": "HD",
-        "storageKey": "https://youtu.be/CUlwyO6rTQQ",
-        "duration": 0,
-        "fileSizeFormatted": "رابط خارجي",
-        "originalName": "فيديو توثيقي",
-        "activityId": "act_tenant_1795258190139_2bwc_12",
+        "cdnUrl": "https://youtu.be/CUlwyO6rTQQ",
         "isUploadedDirectly": false,
-        "processingStatus": "ready",
+        "thumbnailUrl": "https://img.youtube.com/vi/CUlwyO6rTQQ/hqdefault.jpg",
+        "duration": 0,
+        "id": "ext-1793352680107",
+        "uploadedAt": "2026-10-30T09:31:20.107Z",
         "fileSize": 0,
         "width": 1280,
-        "uploadedAt": "2026-10-30T09:31:20.107Z",
-        "id": "ext-1793352680107",
+        "fileSizeFormatted": "رابط خارجي",
+        "storageKey": "https://youtu.be/CUlwyO6rTQQ",
+        "mimeType": "video/mp4",
+        "resolution": "HD",
+        "activityId": "act_tenant_1795258190139_2bwc_12",
         "height": 720,
-        "thumbnailUrl": "https://img.youtube.com/vi/CUlwyO6rTQQ/hqdefault.jpg"
+        "processingStatus": "ready",
+        "originalName": "فيديو توثيقي"
       },
       "videoUrl": "https://youtu.be/CUlwyO6rTQQ",
-      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80",
       "spentAmount": 0,
       "coverImage": "https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1000&q=80",
       "tenantId": "tenant_nour",
@@ -111,12 +112,15 @@
         "/api/images/img-c0c9d7dbc649347b.jpg?rv=v4-nour-master",
         "/api/images/img-a3c9abe97c1efd4c.jpg?rv=v4-nour-master"
       ],
-      "updatedAt": "2026-11-15T11:50:59.691Z",
-      "_updatedAt": "2026-12-01T21:14:12.269Z"
+      "_updatedAt": "2026-12-12T17:06:14.429Z",
+      "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "createdAt": "2026-12-12T18:05:12.272Z",
+      "updatedAt": "2026-12-12T18:06:31.727Z",
+      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80"
     }
   ],
   "referenceVersionId": "v1.0.0",
   "referencePublishedAt": "2026-12-09T11:10:07.181Z",
   "referencePublishedBy": "إدارة جمعية النور للتنمية والتضامن (النموذج المعتمد)",
-  "lastUpdated": "2026-12-01T21:14:12.269Z"
+  "lastUpdated": "2026-12-12T18:06:24.476Z"
 }

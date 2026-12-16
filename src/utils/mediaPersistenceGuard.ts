@@ -7,10 +7,47 @@
  */
 
 import { deleteFromFirebaseStorage } from '../firebase';
+import { registerCacheResetter } from './cacheSyncManager';
 
 const GUARD_STORAGE_PREFIX = 'syomax_mutation_guard_v1:';
-const inMemoryMutationTs = new Map<string, number>();
+/**
+ * Maximum window during which a local write guard can suppress an immediately
+ * stale in-flight echo from server/cache. After this window expires, authoritative
+ * Firebase/server snapshots are ALWAYS accepted so cross-device updates, reloads,
+ * and clock skew can never be blocked by old localStorage timestamps.
+ */
+const LOCAL_MUTATION_GUARD_TTL_MS = 20_000;
+
+interface MutationGuardEntry {
+  ts: number;
+  recordedAt: number;
+}
+
+const inMemoryMutationGuard = new Map<string, MutationGuardEntry>();
 const inFlightMutationSeq = new Map<string, number>();
+
+export function clearAllLocalMutationGuards(): void {
+  inMemoryMutationGuard.clear();
+  inFlightMutationSeq.clear();
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(GUARD_STORAGE_PREFIX)) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        try {
+          localStorage.removeItem(key);
+        } catch {}
+      }
+    } catch {}
+  }
+}
+
+registerCacheResetter(clearAllLocalMutationGuards);
 
 const PROTECTED_DEFAULT_PATTERNS = [
   '/syomax-logo',
@@ -23,7 +60,7 @@ const PROTECTED_DEFAULT_PATTERNS = [
 export function parseTimestampMs(value: unknown): number {
   if (value === null || value === undefined) return 0;
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return value > 0 ? value : 0;
+    return value > 86_400_000 ? value : 0;
   }
   if (typeof value === 'string') {
     const trimmed = value.trim();
@@ -31,7 +68,7 @@ export function parseTimestampMs(value: unknown): number {
     const numeric = Number(trimmed);
     if (Number.isFinite(numeric) && numeric > 1_000_000_000_000) return numeric;
     const parsed = Date.parse(trimmed);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    return Number.isFinite(parsed) && parsed > 86_400_000 ? parsed : 0;
   }
   if (typeof value === 'object') {
     const obj = value as any;
@@ -45,6 +82,9 @@ export function parseTimestampMs(value: unknown): number {
     }
     if (typeof obj.seconds === 'number') {
       return obj.seconds * 1000 + Math.floor((Number(obj.nanoseconds) || 0) / 1_000_000);
+    }
+    if (typeof obj._seconds === 'number') {
+      return obj._seconds * 1000 + Math.floor((Number(obj._nanoseconds) || 0) / 1_000_000);
     }
   }
   return 0;
@@ -60,35 +100,83 @@ export function extractRecordTimestampMs(record: any): number {
   );
 }
 
+function isGuardEntryActive(entry: MutationGuardEntry | undefined): boolean {
+  if (!entry || !Number.isFinite(entry.ts) || entry.ts <= 0) return false;
+  const ageMs = Date.now() - entry.recordedAt;
+  // Expire if older than TTL or if local clock jumped backwards significantly
+  return ageMs >= -5_000 && ageMs <= LOCAL_MUTATION_GUARD_TTL_MS;
+}
+
 export function getLocalMutationTimestamp(scopeKey: string): number {
   const cleanKey = String(scopeKey || '').trim();
   if (!cleanKey) return 0;
-  let ts = inMemoryMutationTs.get(cleanKey) || 0;
+
+  let activeEntry = inMemoryMutationGuard.get(cleanKey);
+  if (activeEntry && !isGuardEntryActive(activeEntry)) {
+    inMemoryMutationGuard.delete(cleanKey);
+    activeEntry = undefined;
+  }
+
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    const storageKey = `${GUARD_STORAGE_PREFIX}${cleanKey}`;
     try {
-      const stored = Number(localStorage.getItem(`${GUARD_STORAGE_PREFIX}${cleanKey}`) || '0');
-      if (Number.isFinite(stored) && stored > ts) {
-        ts = stored;
-        inMemoryMutationTs.set(cleanKey, ts);
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        let parsedEntry: MutationGuardEntry | null = null;
+        if (raw.startsWith('{')) {
+          const obj = JSON.parse(raw);
+          if (obj && typeof obj.ts === 'number' && typeof obj.recordedAt === 'number') {
+            parsedEntry = { ts: obj.ts, recordedAt: obj.recordedAt };
+          }
+        } else {
+          const legacyNum = Number(raw);
+          if (Number.isFinite(legacyNum) && legacyNum > 0) {
+            parsedEntry = { ts: legacyNum, recordedAt: legacyNum };
+          }
+        }
+
+        if (parsedEntry && isGuardEntryActive(parsedEntry)) {
+          if (!activeEntry || parsedEntry.ts > activeEntry.ts) {
+            activeEntry = parsedEntry;
+            inMemoryMutationGuard.set(cleanKey, parsedEntry);
+          }
+        } else {
+          // Prune expired legacy/stale guard so it never accumulates or blocks future syncs
+          localStorage.removeItem(storageKey);
+        }
       }
     } catch {}
   }
-  return ts;
+
+  return activeEntry ? activeEntry.ts : 0;
 }
 
 export function recordLocalMutationTimestamp(scopeKey: string, tsMs?: number | string): number {
   const cleanKey = String(scopeKey || '').trim();
-  if (!cleanKey) return Date.now();
-  const parsed = tsMs !== undefined ? parseTimestampMs(tsMs) : Date.now();
+  const now = Date.now();
+  if (!cleanKey) return now;
+  const parsed = tsMs !== undefined ? parseTimestampMs(tsMs) : now;
   const prev = getLocalMutationTimestamp(cleanKey);
-  const next = Math.max(prev, parsed || Date.now());
-  inMemoryMutationTs.set(cleanKey, next);
+  const next = Math.max(prev, parsed || now);
+  const entry: MutationGuardEntry = { ts: next, recordedAt: now };
+  inMemoryMutationGuard.set(cleanKey, entry);
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
-      localStorage.setItem(`${GUARD_STORAGE_PREFIX}${cleanKey}`, String(next));
+      localStorage.setItem(`${GUARD_STORAGE_PREFIX}${cleanKey}`, JSON.stringify(entry));
     } catch {}
   }
   return next;
+}
+
+export function clearLocalMutationTimestamp(scopeKey: string): void {
+  const cleanKey = String(scopeKey || '').trim();
+  if (!cleanKey) return;
+  inMemoryMutationGuard.delete(cleanKey);
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(`${GUARD_STORAGE_PREFIX}${cleanKey}`);
+    } catch {}
+  }
 }
 
 export function beginMutationSequence(scopeKey: string): number {
@@ -104,10 +192,12 @@ export function isLatestMutationSequence(scopeKey: string, seq: number): boolean
 }
 
 /**
- * Returns true if an incoming snapshot/fetch payload is strictly older than our
- * recorded local mutation timestamp or current in-memory timestamp.
- * Uses a small 500ms tolerance for equal-millisecond server/client round-trips,
- * while strictly rejecting any snapshot older than a completed local write.
+ * Returns true ONLY if an incoming snapshot/fetch payload is strictly older than an active
+ * recent local mutation (within LOCAL_MUTATION_GUARD_TTL_MS) or strictly older than a
+ * timestamped in-memory record.
+ *
+ * Once the short post-write grace window expires, authoritative Firebase/server snapshots
+ * are never blocked by localStorage.
  */
 export function isIncomingSnapshotStale(
   scopeKey: string,
@@ -116,15 +206,20 @@ export function isIncomingSnapshotStale(
 ): boolean {
   const localGuardTs = getLocalMutationTimestamp(scopeKey);
   const currentTs = parseTimestampMs(currentInMemoryTs);
-  const baselineTs = Math.max(localGuardTs, currentTs);
-  if (baselineTs <= 0) return false;
-
   const incomingMs = parseTimestampMs(incomingTs);
-  // If we have a real local/current timestamp and the incoming payload has NO timestamp at all,
-  // treat it as stale so an untimestamped seed/legacy snapshot cannot overwrite fresh data.
-  if (incomingMs <= 0) return true;
 
-  return incomingMs + 500 < baselineTs;
+  // During the short post-write grace window, protect against stale or untimestamped echoes
+  if (localGuardTs > 0) {
+    if (incomingMs <= 0) return true;
+    if (incomingMs + 500 < localGuardTs) return true;
+  }
+
+  // Outside the grace window, only reject if BOTH payloads carry valid timestamps and incoming is older
+  if (currentTs > 0 && incomingMs > 0 && incomingMs + 500 < currentTs) {
+    return true;
+  }
+
+  return false;
 }
 
 export function isPermanentMediaUrl(url?: string | null): boolean {

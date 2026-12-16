@@ -1,6 +1,8 @@
 import { ContributionTypeConfig, DonationPresetConfig, DEFAULT_DONATION_PRESETS } from './types';
 import { initialContributionTypes } from './initialData';
 import { getMasterAuthToken } from './authSessionClient';
+import { getFirebaseIdTokenHeader } from './firebase';
+import { dedupeInFlight } from './utils/cacheSyncManager';
 
 export const GLOBAL_CONTRIBUTION_TYPES_KEY = 'chayef_global_contribution_types_v1';
 export const GLOBAL_DONATION_PRESETS_KEY = 'chayef_global_donation_presets_v1';
@@ -296,28 +298,30 @@ export function saveGlobalContributionTypes(types: ContributionTypeConfig[]): vo
  * Fetch latest global contribution types from backend database
  */
 export async function fetchGlobalContributionTypesFromServer(includeAll = false): Promise<ContributionTypeConfig[]> {
-  try {
-    const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost:3000';
-    const url = `${origin}/api/contribution-types?includeAll=${includeAll ? 'true' : 'false'}&_t=${Date.now()}`;
-    const response = await fetch(url, {
-      credentials: 'omit',
-      cache: 'no-store',
-      headers: {
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'Pragma': 'no-cache',
-      },
-    });
-    if (response.ok) {
-      const data = await response.json();
-      if (data.success && Array.isArray(data.types) && data.types.length > 0) {
-        saveGlobalContributionTypes(data.types);
-        return data.types;
+  return dedupeInFlight(`global_contrib_types:${includeAll ? 'all' : 'active'}`, async () => {
+    try {
+      const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost:3000';
+      const url = `${origin}/api/contribution-types?includeAll=${includeAll ? 'true' : 'false'}&_t=${Date.now()}`;
+      const response = await fetch(url, {
+        credentials: 'omit',
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'Pragma': 'no-cache',
+        },
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (data.success && Array.isArray(data.types) && data.types.length > 0) {
+          saveGlobalContributionTypes(data.types);
+          return data.types;
+        }
       }
+    } catch (err) {
+      console.warn('[ContributionTypesStorage] Network sync notice:', err);
     }
-  } catch (err) {
-    console.warn('[ContributionTypesStorage] Network sync notice:', err);
-  }
-  return getGlobalContributionTypes();
+    return getGlobalContributionTypes();
+  });
 }
 
 // Automatically initiate asynchronous fetch from authoritative server database on module load in browser
@@ -339,10 +343,12 @@ export async function saveGlobalContributionTypesToServer(
   try {
     // 2. Transmit to server API
     const masterToken = getMasterAuthToken();
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const response = await fetch('/api/contribution-types', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
+        ...fbHeaders,
         ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
       },
       body: JSON.stringify({ types }),
@@ -360,7 +366,10 @@ export async function saveGlobalContributionTypesToServer(
     // 3. Verify directly with a follow-up query to confirm persistent database storage
     let verified = false;
     try {
-      const verifyRes = await fetch('/api/contribution-types?includeAll=true');
+      const verifyRes = await fetch(`/api/contribution-types?includeAll=true&_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
       if (verifyRes.ok) {
         const verifyData = await verifyRes.json();
         if (verifyData.success && Array.isArray(verifyData.types)) {

@@ -1,12 +1,17 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import confetti from 'canvas-confetti';
 import {
+  clearAllLocalMutationGuards,
   extractRecordTimestampMs,
   getLocalMutationTimestamp,
   isIncomingSnapshotStale,
   recordLocalMutationTimestamp,
   safeDeleteOldStorageFileIfReplaced,
 } from './utils/mediaPersistenceGuard';
+import {
+  dispatchAuthoritativeResyncEvent,
+  resetAllClientCachesOnAuthChange,
+} from './utils/cacheSyncManager';
 import { 
   getStoredMembers, 
   saveMembers, 
@@ -858,23 +863,18 @@ export default function App() {
         }
         if (remoteCampaigns && Array.isArray(remoteCampaigns)) {
           const deletedSet = new Set(getDeletedCampaignIds(currentActive));
-          let nextCamps = remoteCampaigns.filter((c) => c && c.id && !deletedSet.has(c.id));
-          if (nextCamps.length === 0 && deletedSet.size === 0) {
-            nextCamps = getStoredCampaigns(currentActive);
-          }
-          if (nextCamps.length > 0 || deletedSet.size > 0) {
-            const contribsToApply =
-              Array.isArray(remoteCampaignContribs) && remoteCampaignContribs.length > 0
-                ? remoteCampaignContribs
-                : getStoredCampaignContributions(currentActive);
-            const recalculated = recalculateCampaignsFromContributions(
-              nextCamps,
-              contribsToApply,
-              Array.isArray(remoteCampaignContribs)
-            );
-            saveCampaigns(recalculated, currentActive, false);
-            setCampaigns(recalculated);
-          }
+          const nextCamps = remoteCampaigns.filter((c) => c && c.id && !deletedSet.has(c.id));
+          const contribsToApply =
+            Array.isArray(remoteCampaignContribs)
+              ? remoteCampaignContribs
+              : getStoredCampaignContributions(currentActive);
+          const recalculated = recalculateCampaignsFromContributions(
+            nextCamps,
+            contribsToApply,
+            Array.isArray(remoteCampaignContribs)
+          );
+          saveCampaigns(recalculated, currentActive, false);
+          setCampaigns(recalculated);
         }
       });
     };
@@ -893,14 +893,11 @@ export default function App() {
     async function loadElementsAndVisibility() {
       try {
         const currentActive = (!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
-        const localElements = getStoredUIElements(currentActive);
         const backendElements = await fetchUIElementsApi(currentActive);
         if (backendElements && Array.isArray(backendElements) && backendElements.length > 0) {
           const normalized = normalizeUIElementsGatewayMembers(backendElements);
           setUIElements(normalized);
           saveUIElements(normalized, currentActive, false);
-        } else if (localElements.length > 0) {
-          saveUIElementsListApi(localElements, currentActive, 'الأدمن (تهيئة سحابية)').catch(console.warn);
         }
       } catch (err) {
         console.warn('UI elements server sync fallback to local storage:', err);
@@ -979,17 +976,10 @@ export default function App() {
           if (syncedRecords.memberCardSettings) {
             setMemberCardSettings(syncedRecords.memberCardSettings);
           }
-          if (Array.isArray((syncedRecords as any).subAdmins) && (syncedRecords as any).subAdmins.length > 0) {
-            const localSubs = getStoredSubAdmins(currentActive);
-            const map = new Map<string, SubAdmin>();
-            for (const s of [...(syncedRecords as any).subAdmins, ...localSubs]) {
-              if (s && s.id) {
-                map.set(s.id, { ...(map.get(s.id) || {}), ...s });
-              }
-            }
-            const mergedSubs = Array.from(map.values());
-            setSubAdmins(mergedSubs);
-            saveSubAdmins(mergedSubs, false, currentActive);
+          if (Array.isArray((syncedRecords as any).subAdmins)) {
+            const authoritativeSubs = (syncedRecords as any).subAdmins as SubAdmin[];
+            setSubAdmins(authoritativeSubs);
+            saveSubAdmins(authoritativeSubs, false, currentActive);
           }
         }
 
@@ -1019,25 +1009,32 @@ export default function App() {
         const localActivities = getStoredActivities(currentActive);
 
         let baseList = localActivities;
-        if (remoteResult && Array.isArray(remoteResult.activities) && remoteResult.activities.length > 0) {
+        if (remoteResult && Array.isArray(remoteResult.activities)) {
           const remoteTs = remoteResult.lastUpdated ? new Date(remoteResult.lastUpdated).getTime() : 0;
-          const localTs = getActivitiesTimestamp(currentActive);
           const deletedIds = getDeletedActivityIds(currentActive);
           const serverClean = remoteResult.activities.filter((a) => !deletedIds.includes(a.id));
+          const activeGuardTs = getLocalMutationTimestamp(`tenant:${currentActive}:activities`);
 
-          if (localTs > remoteTs + 2000 && localActivities.length > 0) {
-            baseList = localActivities;
-            apiSyncActivities(localActivities, currentAdminSession, currentActive).catch(console.warn);
-          } else {
-            baseList = serverClean;
-            setActivities(serverClean);
-            saveActivities(serverClean, false, currentActive);
-            if (remoteTs > 0) {
-              setActivitiesTimestamp(remoteTs, currentActive);
+          // Trust authoritative Firebase/server data; only keep freshly created local items within active 20s write guard
+          const reconciled = [...serverClean];
+          if (activeGuardTs > 0) {
+            const remoteIds = new Set(serverClean.map((a) => a.id));
+            for (const localAct of localActivities) {
+              if (localAct?.id && !remoteIds.has(localAct.id) && !deletedIds.includes(localAct.id)) {
+                const actTs = extractRecordTimestampMs(localAct);
+                if (actTs >= activeGuardTs - 500) {
+                  reconciled.push(localAct);
+                }
+              }
             }
           }
-        } else if (localActivities.length > 0) {
-          apiSyncActivities(localActivities, currentAdminSession, currentActive).catch(console.warn);
+
+          baseList = reconciled;
+          setActivities(reconciled);
+          saveActivities(reconciled, false, currentActive);
+          if (remoteTs > 0) {
+            setActivitiesTimestamp(remoteTs, currentActive);
+          }
         }
 
         // Auto-rescue any legacy videos stored only in local IndexedDB with old blob URLs
@@ -1176,26 +1173,36 @@ export default function App() {
         ]);
         if (!isMounted) return;
 
-        const localSubs = getStoredSubAdmins(currentActive);
         const remoteSubs =
           remoteResult && Array.isArray(remoteResult.subAdmins)
             ? remoteResult.subAdmins.filter(
                 (s) => !s.tenantId || s.tenantId === currentActive || (currentActive === MASTER_TEMPLATE_TENANT_ID && !s.tenantId)
               )
-            : [];
+            : null;
+        const hasFirestore = Array.isArray(firestoreSubs) && firestoreSubs.length > 0;
+        const hasRemote = Array.isArray(remoteSubs);
 
-        const map = new Map<string, SubAdmin>();
-        for (const item of [...localSubs, ...firestoreSubs, ...remoteSubs]) {
-          if (item && item.id) {
-            const prev = map.get(item.id);
-            map.set(item.id, prev ? { ...prev, ...item } : item);
+        if (hasFirestore || hasRemote) {
+          // Reconcile strictly between authoritative remote sources (Firebase preferred on tie); never resurrect localStorage
+          const map = new Map<string, SubAdmin>();
+          for (const item of remoteSubs || []) {
+            if (item && item.id) map.set(item.id, item);
           }
-        }
-        const mergedSubs = Array.from(map.values());
-        if (mergedSubs.length > 0) {
-          setSubAdmins(mergedSubs);
-          saveSubAdmins(mergedSubs, false, currentActive);
-          apiSyncSubAdmins(mergedSubs, currentAdminSession).catch(() => {});
+          for (const item of firestoreSubs || []) {
+            if (item && item.id) {
+              const existing = map.get(item.id);
+              if (!existing) {
+                map.set(item.id, item);
+              } else {
+                const fbTs = extractRecordTimestampMs(item);
+                const srvTs = extractRecordTimestampMs(existing);
+                map.set(item.id, fbTs >= srvTs ? { ...existing, ...item } : { ...item, ...existing });
+              }
+            }
+          }
+          const authoritativeSubs = Array.from(map.values());
+          setSubAdmins(authoritativeSubs);
+          saveSubAdmins(authoritativeSubs, false, currentActive);
         }
       } catch (err) {
         console.warn('Sub-admins server sync fallback to local storage:', err);
@@ -1540,10 +1547,12 @@ export default function App() {
     clearMasterAuthToken();
     setBoardMembers([]);
     clearStoredBoardMembersCache(effectiveTenantId);
+    resetAllClientCachesOnAuthChange({ clearLocalDataCache: true, preserveLanguage: true });
     saveData(KEYS.ROLE, 'member');
     setCurrentAdminSession(null);
     setRole('member');
     setActiveTab('home');
+    dispatchAuthoritativeResyncEvent('admin_logout');
 
     if (typeof window !== 'undefined') {
       try {
@@ -1678,12 +1687,10 @@ export default function App() {
     setActivities(localActs);
     apiFetchActivitiesWithMeta(newTenantId).then((remote) => {
       const deletedIds = getDeletedActivityIds(newTenantId);
-      if (remote && Array.isArray(remote.activities) && remote.activities.length > 0) {
+      if (remote && Array.isArray(remote.activities)) {
         const cleanRemote = remote.activities.filter((a) => !deletedIds.includes(a.id));
         setActivities(cleanRemote);
         saveActivities(cleanRemote, false, newTenantId);
-      } else if (localActs.length > 0) {
-        apiSyncActivities(localActs, undefined, newTenantId).catch(console.warn);
       }
     }).catch(console.warn);
     setAuditLogs(getStoredAuditLogs(newTenantId));
@@ -2118,6 +2125,7 @@ export default function App() {
       return;
     }
 
+    clearAllLocalMutationGuards();
     saveData(KEYS.ROLE, 'admin');
     applyAssociationDefaultLanguageIfAuto(freshTenant.defaultLanguage, freshTenant.country);
     switchTenant(freshTenant.id, false, freshTenant);
@@ -2133,6 +2141,7 @@ export default function App() {
     setRole('admin');
     setCurrentAdminSession(scopedSession);
     setActiveTab('admin');
+    dispatchAuthoritativeResyncEvent('association_admin_login');
     addToast('success', `مرحباً بك يا ${scopedSession.fullName}! تم توجيهك إلى لوحة إدارة منصة «${freshTenant.name}» بنجاح.`);
   };
 
@@ -2439,6 +2448,84 @@ export default function App() {
     };
   }, []);
 
+  // Authoritative Resync on Network Reconnect (`online`) or Auth State Transitions
+  // Ensures offline/re-login sessions always reconcile from Firebase/server and never overwrite newer cloud data with stale cache.
+  useEffect(() => {
+    const performAuthoritativeRefresh = () => {
+      clearAllLocalMutationGuards();
+      const rawActive = getActiveTenantId();
+      const currentActive = !rawActive || rawActive === 'portal' ? MASTER_TEMPLATE_TENANT_ID : rawActive;
+      Promise.all([
+        syncTenantsFromBackend(true).catch(() => null),
+        fetchPortalSettings().catch(() => null),
+        apiFetchSettingsWithMeta(currentActive).catch(() => null),
+        apiFetchActivitiesWithMeta(currentActive).catch(() => null),
+        campaignsApi.getCampaigns(currentActive).catch(() => null),
+        syncTenantRecordsFromBackend(currentActive).catch(() => null),
+        apiFetchPolls(currentActive).catch(() => null),
+      ]).then(([, , remoteSettings, remoteActs, remoteCamps, syncedRecords, pollsRes]) => {
+        setTenantsVersion((v) => v + 1);
+        if (remoteSettings?.settings) {
+          setSettings((prev) => {
+            const resolvedBank = resolveEffectiveBankSettings(remoteSettings.settings, prev);
+            const next: AssociationSettings = {
+              ...prev,
+              ...remoteSettings.settings,
+              ribBank: resolvedBank.ribBank,
+              bankName: resolvedBank.bankName,
+              associationDomains: normalizeAssociationDomains(
+                remoteSettings.settings.associationDomains ?? prev.associationDomains
+              ),
+            };
+            saveSettings(next, false, currentActive);
+            applyStoreTheme(next.themeColors);
+            return next;
+          });
+        }
+        if (remoteActs && Array.isArray(remoteActs.activities)) {
+          const deletedIds = getDeletedActivityIds(currentActive);
+          const cleanActs = remoteActs.activities.filter((a) => !deletedIds.includes(a.id));
+          setActivities(cleanActs);
+          saveActivities(cleanActs, false, currentActive);
+        }
+        if (Array.isArray(remoteCamps)) {
+          const deletedCampIds = new Set(getDeletedCampaignIds(currentActive));
+          const cleanCamps = remoteCamps.filter((c) => c && c.id && !deletedCampIds.has(c.id));
+          const contribs = getStoredCampaignContributions(currentActive);
+          const recalculated = recalculateCampaignsFromContributions(cleanCamps, contribs, false);
+          setCampaigns(recalculated);
+          saveCampaigns(recalculated, currentActive, false);
+        }
+        if (syncedRecords) {
+          if (Array.isArray(syncedRecords.members)) setMembers(syncedRecords.members);
+          if (Array.isArray(syncedRecords.contributions)) setContributions(syncedRecords.contributions);
+          if (Array.isArray(syncedRecords.operations)) {
+            setOperations(calculateFinancials(syncedRecords.operations).processedOperations);
+          }
+          if (Array.isArray((syncedRecords as any).subAdmins)) {
+            setSubAdmins((syncedRecords as any).subAdmins);
+          }
+          if (hasAuthorizedBoardAccessInClient(currentActive) && Array.isArray(syncedRecords.boardMembers)) {
+            setBoardMembers(syncedRecords.boardMembers);
+          }
+        }
+        if (pollsRes?.success && Array.isArray(pollsRes.polls)) {
+          setPolls(pollsRes.polls);
+        }
+      }).catch(() => {});
+    };
+
+    const handleOnline = () => performAuthoritativeRefresh();
+    const handleResyncEvent = () => performAuthoritativeRefresh();
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('syomax:authoritative-resync', handleResyncEvent);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('syomax:authoritative-resync', handleResyncEvent);
+    };
+  }, [activeTenantId]);
+
   // Genuine Real-Time Per-Tenant Auto-Publishing via Cloud Firestore `onSnapshot`
   // Strictly isolated per `activeTenantId` — instantly pushes settings/logo/banner, activities & gallery photos,
   // donation campaigns, member profiles, board members, ledger operations, contributions, polls & UI visibility.
@@ -2526,7 +2613,6 @@ export default function App() {
       onCampaigns: (liveCampaigns) => {
         const deletedIds = new Set(getDeletedCampaignIds(cleanTenant));
         const filtered = (liveCampaigns || []).filter((c) => c && c.id && !deletedIds.has(c.id));
-        if (filtered.length === 0 && deletedIds.size === 0) return;
         setCampaigns((prev) => {
           const merged = mergeRealtimeItemsByTimestamp(prev, filtered, `tenant:${cleanTenant}:campaigns`);
           const contribs = getStoredCampaignContributions(cleanTenant);
@@ -3904,6 +3990,7 @@ export default function App() {
     const updatedMembers = members.some((m) => m.id === scopedMember.id)
       ? members.map((m) => (m.id === scopedMember.id ? scopedMember : m))
       : [scopedMember, ...members];
+    clearAllLocalMutationGuards();
     saveMembers(updatedMembers, targetTenantId, false);
     saveLoggedInMemberId(scopedMember.id, targetTenantId);
     setMembers(updatedMembers);
@@ -3911,6 +3998,7 @@ export default function App() {
     setIsMemberAuthOpen(false);
     // Direct the member to the general public interface of the association they belong to
     setActiveTab('home');
+    dispatchAuthoritativeResyncEvent('member_login');
 
     const updatedLogs = addAuditLog(
       'login',
@@ -4074,9 +4162,11 @@ export default function App() {
     clearTenantAuthToken(cleanTenant);
     setBoardMembers([]);
     clearStoredBoardMembersCache(cleanTenant);
+    resetAllClientCachesOnAuthChange({ clearLocalDataCache: true, preserveLanguage: true });
     if (activeTab === 'my-account') {
       setActiveTab('home');
     }
+    dispatchAuthoritativeResyncEvent('member_logout');
     addToast('info', 'تم تسجيل الخروج من فضاء المنخرطين بنجاح.');
   };
 

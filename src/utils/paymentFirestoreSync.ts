@@ -925,19 +925,25 @@ export interface PayPalGatewayFirestoreMetadata {
   mode: 'sandbox' | 'live';
   clientId: string;
   businessEmail: string;
+  webhookId?: string;
   isConnected: boolean;
   sandboxPaypalTested?: boolean;
   sandboxCardTested?: boolean;
+  livePaypalTested?: boolean;
+  liveCardTested?: boolean;
+  liveVerifiedAt?: string | null;
   lastTestedAt?: string | null;
   sandbox?: {
     clientId: string;
     businessEmail: string;
+    webhookId?: string;
     isConnected: boolean;
     lastTestedAt?: string | null;
   };
   live?: {
     clientId: string;
     businessEmail: string;
+    webhookId?: string;
     isConnected: boolean;
     lastTestedAt?: string | null;
   };
@@ -958,17 +964,22 @@ export async function fetchFirestorePayPalGatewayDoc(
     if (gatewaySnap && gatewaySnap.exists()) {
       const raw = gatewaySnap.data();
       return {
-        mode: raw.mode === 'live' ? 'live' : 'sandbox',
+        mode: raw.mode === 'sandbox' ? 'sandbox' : 'live',
         clientId: clampStr(raw.clientId || '', 300),
         businessEmail: clampStr(raw.businessEmail || '', 254),
+        webhookId: clampStr(raw.webhookId || '', 120),
         isConnected: Boolean(raw.isConnected),
         sandboxPaypalTested: Boolean(raw.sandboxPaypalTested),
         sandboxCardTested: Boolean(raw.sandboxCardTested),
+        livePaypalTested: Boolean(raw.livePaypalTested),
+        liveCardTested: Boolean(raw.liveCardTested),
+        liveVerifiedAt: typeof raw.liveVerifiedAt === 'string' ? raw.liveVerifiedAt : null,
         lastTestedAt: typeof raw.lastTestedAt === 'string' ? raw.lastTestedAt : null,
         sandbox: raw.sandbox && typeof raw.sandbox === 'object'
           ? {
               clientId: clampStr(raw.sandbox.clientId || '', 300),
               businessEmail: clampStr(raw.sandbox.businessEmail || '', 254),
+              webhookId: clampStr(raw.sandbox.webhookId || '', 120),
               isConnected: Boolean(raw.sandbox.isConnected),
               lastTestedAt: typeof raw.sandbox.lastTestedAt === 'string' ? raw.sandbox.lastTestedAt : null,
             }
@@ -977,6 +988,7 @@ export async function fetchFirestorePayPalGatewayDoc(
           ? {
               clientId: clampStr(raw.live.clientId || '', 300),
               businessEmail: clampStr(raw.live.businessEmail || '', 254),
+              webhookId: clampStr(raw.live.webhookId || '', 120),
               isConnected: Boolean(raw.live.isConnected),
               lastTestedAt: typeof raw.live.lastTestedAt === 'string' ? raw.live.lastTestedAt : null,
             }
@@ -999,7 +1011,7 @@ export async function fetchFirestorePayPalGatewayDoc(
   if (!chosen?.paypal || typeof chosen.paypal !== 'object') return null;
 
   return {
-    mode: chosen.paypal.mode === 'live' ? 'live' : 'sandbox',
+    mode: chosen.paypal.mode === 'sandbox' ? 'sandbox' : 'live',
     clientId: clampStr(chosen.paypal.clientId || '', 300),
     businessEmail: clampStr(chosen.paypal.email || '', 254),
     isConnected: Boolean(chosen.paypal.isConnected),
@@ -1032,9 +1044,10 @@ export async function writePayPalGatewayMetadataToFirestoreAndVerify(
   }
 
   const nowIso = new Date().toISOString();
-  const cleanMode: 'sandbox' | 'live' = meta.mode === 'live' ? 'live' : 'sandbox';
+  const cleanMode: 'sandbox' | 'live' = meta.mode === 'sandbox' ? 'sandbox' : 'live';
   const cleanClientId = clampStr(meta.clientId || '', 300).trim();
   const cleanEmail = clampStr(meta.businessEmail || '', 254).trim();
+  const cleanWebhookId = clampStr(meta.webhookId || '', 120).trim();
   const cleanConnected = Boolean(meta.isConnected);
 
   try {
@@ -1043,27 +1056,102 @@ export async function writePayPalGatewayMetadataToFirestoreAndVerify(
     const existingGw = await getDocFromServer(gwRef).catch(() => getDoc(gwRef).catch(() => null));
     const existingGwData = existingGw && existingGw.exists() ? existingGw.data() : null;
 
+    const prevSandbox =
+      existingGwData?.sandbox && typeof existingGwData.sandbox === 'object'
+        ? existingGwData.sandbox
+        : {};
+    const prevLive =
+      existingGwData?.live && typeof existingGwData.live === 'object'
+        ? existingGwData.live
+        : {};
+
+    const mergedSandbox = {
+      clientId: clampStr(
+        meta.sandbox?.clientId ??
+          (cleanMode === 'sandbox' ? cleanClientId : prevSandbox.clientId || ''),
+        300
+      ).trim(),
+      businessEmail: clampStr(
+        meta.sandbox?.businessEmail ??
+          (cleanMode === 'sandbox' ? cleanEmail : prevSandbox.businessEmail || ''),
+        254
+      ).trim(),
+      webhookId: clampStr(
+        meta.sandbox?.webhookId ??
+          (cleanMode === 'sandbox' ? cleanWebhookId : prevSandbox.webhookId || ''),
+        120
+      ).trim(),
+      isConnected: Boolean(
+        meta.sandbox?.isConnected ??
+          (cleanMode === 'sandbox' ? cleanConnected : prevSandbox.isConnected ?? false)
+      ),
+      lastTestedAt:
+        meta.sandbox?.lastTestedAt !== undefined
+          ? meta.sandbox.lastTestedAt
+            ? clampStr(meta.sandbox.lastTestedAt, 64)
+            : null
+          : cleanMode === 'sandbox' && meta.lastTestedAt
+          ? clampStr(meta.lastTestedAt, 64)
+          : typeof prevSandbox.lastTestedAt === 'string'
+          ? clampStr(prevSandbox.lastTestedAt, 64)
+          : null,
+    };
+
+    const mergedLive = {
+      clientId: clampStr(
+        meta.live?.clientId ??
+          (cleanMode === 'live' ? cleanClientId : prevLive.clientId || ''),
+        300
+      ).trim(),
+      businessEmail: clampStr(
+        meta.live?.businessEmail ??
+          (cleanMode === 'live' ? cleanEmail : prevLive.businessEmail || ''),
+        254
+      ).trim(),
+      webhookId: clampStr(
+        meta.live?.webhookId ??
+          (cleanMode === 'live' ? cleanWebhookId : prevLive.webhookId || ''),
+        120
+      ).trim(),
+      isConnected: Boolean(
+        meta.live?.isConnected ??
+          (cleanMode === 'live' ? cleanConnected : prevLive.isConnected ?? false)
+      ),
+      lastTestedAt:
+        meta.live?.lastTestedAt !== undefined
+          ? meta.live.lastTestedAt
+            ? clampStr(meta.live.lastTestedAt, 64)
+            : null
+          : cleanMode === 'live' && meta.lastTestedAt
+          ? clampStr(meta.lastTestedAt, 64)
+          : typeof prevLive.lastTestedAt === 'string'
+          ? clampStr(prevLive.lastTestedAt, 64)
+          : null,
+    };
+
     const gwPayload: Record<string, any> = {
       id: 'paypal_gateway',
       mode: cleanMode,
       clientId: cleanClientId,
       businessEmail: cleanEmail,
+      webhookId: cleanWebhookId,
       isConnected: cleanConnected,
-      sandboxPaypalTested: Boolean(meta.sandboxPaypalTested),
-      sandboxCardTested: Boolean(meta.sandboxCardTested),
-      lastTestedAt: meta.lastTestedAt ? clampStr(meta.lastTestedAt, 64) : null,
-      sandbox: {
-        clientId: clampStr(meta.sandbox?.clientId || (cleanMode === 'sandbox' ? cleanClientId : ''), 300).trim(),
-        businessEmail: clampStr(meta.sandbox?.businessEmail || (cleanMode === 'sandbox' ? cleanEmail : ''), 254).trim(),
-        isConnected: Boolean(meta.sandbox?.isConnected ?? (cleanMode === 'sandbox' ? cleanConnected : false)),
-        lastTestedAt: meta.sandbox?.lastTestedAt ? clampStr(meta.sandbox.lastTestedAt, 64) : null,
-      },
-      live: {
-        clientId: clampStr(meta.live?.clientId || (cleanMode === 'live' ? cleanClientId : ''), 300).trim(),
-        businessEmail: clampStr(meta.live?.businessEmail || (cleanMode === 'live' ? cleanEmail : ''), 254).trim(),
-        isConnected: Boolean(meta.live?.isConnected ?? (cleanMode === 'live' ? cleanConnected : false)),
-        lastTestedAt: meta.live?.lastTestedAt ? clampStr(meta.live.lastTestedAt, 64) : null,
-      },
+      sandboxPaypalTested: Boolean(meta.sandboxPaypalTested ?? existingGwData?.sandboxPaypalTested),
+      sandboxCardTested: Boolean(meta.sandboxCardTested ?? existingGwData?.sandboxCardTested),
+      livePaypalTested: Boolean(meta.livePaypalTested ?? existingGwData?.livePaypalTested),
+      liveCardTested: Boolean(meta.liveCardTested ?? existingGwData?.liveCardTested),
+      liveVerifiedAt: meta.liveVerifiedAt
+        ? clampStr(meta.liveVerifiedAt, 64)
+        : typeof existingGwData?.liveVerifiedAt === 'string'
+        ? clampStr(existingGwData.liveVerifiedAt, 64)
+        : null,
+      lastTestedAt: meta.lastTestedAt
+        ? clampStr(meta.lastTestedAt, 64)
+        : typeof existingGwData?.lastTestedAt === 'string'
+        ? clampStr(existingGwData.lastTestedAt, 64)
+        : null,
+      sandbox: mergedSandbox,
+      live: mergedLive,
       updatedBy: clampStr(actorName || adminCheck.user.displayName || 'الإدارة العامة للمنصة', 160),
       updatedByUid: cleanValidId(adminCheck.user.uid, 'admin'),
       _updatedAt: nowIso,

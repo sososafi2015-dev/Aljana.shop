@@ -12,6 +12,7 @@ import {
 import {
   persistFileToCloudFirestore,
   restoreFileFromCloudFirestore,
+  deleteMediaFileFromCloudFirestore,
   syncLocalMediaToCloudInBackground,
 } from './firebaseServerStorage';
 import {
@@ -19,6 +20,7 @@ import {
   sendSecureJson,
   resolveVerifiedCaller,
   verifyTenantProofAccessCaller,
+  hasTenantSectionPermission,
   validateSafeUploadedBuffer,
   resolveContainedPath,
   enforceRateLimit,
@@ -62,19 +64,24 @@ function mirrorImageToPersistentVault(filename: string, buffer: Buffer): void {
 function restoreImageFromPersistentVault(filename: string, destPath: string): boolean {
   const safeName = path.basename(filename);
   for (const baseDir of getPersistentMirrorDirs()) {
-    try {
-      const mirrorPath = path.join(baseDir, 'images', safeName);
-      if (fs.existsSync(mirrorPath)) {
-        const buf = fs.readFileSync(mirrorPath);
-        if (buf.length > 0) {
-          const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
-          fs.writeFileSync(tmpPath, buf);
-          fs.renameSync(tmpPath, destPath);
-          return true;
+    const mirrorCandidates = [
+      path.join(baseDir, 'images', safeName),
+      path.join(baseDir, 'vault_media', 'images', safeName),
+    ];
+    for (const mirrorPath of mirrorCandidates) {
+      try {
+        if (fs.existsSync(mirrorPath)) {
+          const buf = fs.readFileSync(mirrorPath);
+          if (buf.length > 0) {
+            const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+            fs.writeFileSync(tmpPath, buf);
+            fs.renameSync(tmpPath, destPath);
+            return true;
+          }
         }
+      } catch {
+        // Try next mirror
       }
-    } catch {
-      // Try next mirror
     }
   }
 
@@ -155,6 +162,9 @@ const PUBLIC_UPLOAD_CATEGORIES = new Set([
 ]);
 
 const FORBIDDEN_SERVE_EXT_REGEX = /\.(svg|svgz|html?|xhtml|xml|js|mjs|cjs|php\d?|phtml|exe|sh)$/i;
+const OVERSIZED_IMAGE_ERROR_MESSAGE =
+  'حجم الصورة كبير، يرجى تقليل حجم الصورة أو اختيار صورة بصيغة WebP خفيفة الحجم قبل رفعها.';
+const MAX_COMPRESSED_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB safety ceiling for raster images after WebP compression
 
 function getMimeFromExt(ext: string): string {
   const e = ext.toLowerCase();
@@ -291,6 +301,10 @@ export async function handleImageApi(
         sendJson(res, 400, { success: false, error: validation.error }, req);
         return true;
       }
+      if (validation.kind === 'image' && buffer.length > MAX_COMPRESSED_IMAGE_BYTES) {
+        sendJson(res, 413, { success: false, error: OVERSIZED_IMAGE_ERROR_MESSAGE }, req);
+        return true;
+      }
 
       const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
       const isProofCategory = category.trim().toLowerCase() === 'activity_proof';
@@ -393,6 +407,10 @@ export async function handleImageApi(
       const validation = validateSafeUploadedBuffer(rawBuf, mimeMatch[1], parsed.fileName || '', { allowVideo: false });
       if (!validation.ok) {
         sendJson(res, 400, { success: false, error: validation.error }, req);
+        return true;
+      }
+      if (validation.kind === 'image' && rawBuf.length > MAX_COMPRESSED_IMAGE_BYTES) {
+        sendJson(res, 413, { success: false, error: OVERSIZED_IMAGE_ERROR_MESSAGE }, req);
         return true;
       }
 
@@ -538,6 +556,8 @@ export async function handleImageApi(
         const restored = await restoreFileFromCloudFirestore(safeFilename, IMAGES_DIR);
         if (!restored || !fs.existsSync(filePath)) {
           res.statusCode = 404;
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.setHeader('Pragma', 'no-cache');
           res.end('Image not found');
           return true;
         }
@@ -571,6 +591,86 @@ export async function handleImageApi(
       res.end('Error reading image');
       return true;
     }
+  }
+
+  // 4. DELETE /api/images/:filename (Authenticated Admin — delete from disk, vault mirrors & Cloud Firestore)
+  if (req.method === 'DELETE' && cleanPath.startsWith('/api/images/')) {
+    const caller = resolveVerifiedCaller(req);
+    if (!caller) {
+      sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول لحذف ملفات الصور.' }, req);
+      return true;
+    }
+
+    const canDeleteImage =
+      caller.role === 'master_super_admin' ||
+      caller.role === 'admin' ||
+      (caller.role === 'platform_sub_admin' &&
+        Boolean(
+          caller.platformPermissions?.content_manage ||
+            caller.platformPermissions?.media_manage ||
+            caller.platformPermissions?.associations_manage
+        )) ||
+      (caller.role === 'sub_admin' &&
+        (hasTenantSectionPermission(caller, 'activities', 'canDelete') ||
+          hasTenantSectionPermission(caller, 'activities', 'canEdit') ||
+          hasTenantSectionPermission(caller, 'campaigns', 'canDelete') ||
+          hasTenantSectionPermission(caller, 'campaigns', 'canEdit') ||
+          hasTenantSectionPermission(caller, 'settings', 'canEdit')));
+
+    if (!canDeleteImage) {
+      sendJson(res, 403, { success: false, error: 'ممنوع: لا تملك صلاحية حذف ملفات الصور.' }, req);
+      return true;
+    }
+
+    let rawFilename = '';
+    try {
+      rawFilename = decodeURIComponent(cleanPath.replace('/api/images/', '')).trim();
+    } catch {
+      sendJson(res, 400, { success: false, error: 'اسم الملف غير صالح.' }, req);
+      return true;
+    }
+
+    const filePath = resolveContainedPath(IMAGES_DIR, rawFilename);
+    if (!filePath) {
+      sendJson(res, 400, { success: false, error: 'مسار الملف غير صالح.' }, req);
+      return true;
+    }
+
+    const safeFilename = path.basename(filePath);
+    if (
+      LEGACY_PUBLIC_ASSET_RECOVERY_MAP[safeFilename] ||
+      safeFilename === 'syomax-logo.jpg' ||
+      safeFilename === 'donations-cover.jpg'
+    ) {
+      sendJson(res, 403, { success: false, error: 'لا يمكن حذف الأصول الافتراضية المحمية للمنصة.' }, req);
+      return true;
+    }
+
+    let diskDeleted = false;
+    if (fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+        diskDeleted = true;
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const cleanup = await deleteMediaFileFromCloudFirestore(safeFilename, ['images']);
+
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        deletedFilename: safeFilename,
+        diskDeleted,
+        mirrorDeleted: cleanup.mirrorDeleted,
+        cloudDeleted: cleanup.cloudDeleted,
+      },
+      req
+    );
+    return true;
   }
 
   return false;

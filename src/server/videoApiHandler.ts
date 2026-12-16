@@ -10,10 +10,12 @@ import {
   readJsonFileSync,
   writeJsonFileAtomicSync,
   readLargeJsonBody,
+  mirrorBinaryFileToVault,
 } from './storageEngine';
 import {
   persistFileToCloudFirestore,
   restoreFileFromCloudFirestore,
+  deleteMediaFileFromCloudFirestore,
 } from './firebaseServerStorage';
 import {
   applyCorsAndSecurityHeaders,
@@ -216,13 +218,14 @@ export async function handleVideoApi(
       }
 
       const thumbBuffer = Buffer.from(base64Data, 'base64');
-      const imgCheck = validateSafeUploadedBuffer(thumbBuffer, declaredMime, `${safeVideoId}.jpg`, { allowVideo: false });
+      const imgCheck = validateSafeUploadedBuffer(thumbBuffer, declaredMime, `${safeVideoId}.webp`, { allowVideo: false });
       if (!imgCheck.ok || imgCheck.kind !== 'image') {
         sendJson(res, 400, { success: false, error: imgCheck.ok ? 'نوع الصورة المصغرة غير مدعوم.' : imgCheck.error }, req);
         return true;
       }
 
-      const thumbFileName = `${safeVideoId}.jpg`;
+      const thumbExt = imgCheck.ext || '.webp';
+      const thumbFileName = `${safeVideoId}${thumbExt}`;
       const thumbPath = resolveContainedPath(THUMBNAILS_DIR, thumbFileName);
       if (!thumbPath) {
         sendJson(res, 400, { success: false, error: 'مسار الصورة غير صالح.' }, req);
@@ -231,6 +234,7 @@ export async function handleVideoApi(
       const tmpPath = `${thumbPath}.tmp.${process.pid}.${Date.now()}`;
       fs.writeFileSync(tmpPath, thumbBuffer);
       fs.renameSync(tmpPath, thumbPath);
+      mirrorBinaryFileToVault('thumbnails', thumbFileName, thumbBuffer);
 
       const thumbnailUrl = `/api/videos/thumbnail/${safeVideoId}`;
 
@@ -452,8 +456,15 @@ export async function handleVideoApi(
       } catch {}
 
       const streamUrl = `/api/videos/stream/${videoId}`;
-      const thumbPath = resolveContainedPath(THUMBNAILS_DIR, `${videoId}.jpg`);
-      const thumbExists = hasThumb || Boolean(thumbPath && fs.existsSync(thumbPath));
+      const thumbWebpPath = resolveContainedPath(THUMBNAILS_DIR, `${videoId}.webp`);
+      const thumbJpgPath = resolveContainedPath(THUMBNAILS_DIR, `${videoId}.jpg`);
+      const existingThumbName =
+        thumbWebpPath && fs.existsSync(thumbWebpPath)
+          ? `${videoId}.webp`
+          : thumbJpgPath && fs.existsSync(thumbJpgPath)
+          ? `${videoId}.jpg`
+          : undefined;
+      const thumbExists = hasThumb || Boolean(existingThumbName);
       const thumbnailUrl = thumbExists ? `/api/videos/thumbnail/${videoId}` : '';
 
       const record: StoredVideoRecord = {
@@ -472,7 +483,7 @@ export async function handleVideoApi(
         cdnUrl: streamUrl,
         thumbnailUrl,
         fileName,
-        thumbnailFileName: thumbExists ? `${videoId}.jpg` : undefined,
+        thumbnailFileName: thumbExists ? (existingThumbName || `${videoId}.webp`) : undefined,
         processingStatus: 'ready',
         uploadedAt: new Date().toISOString(),
         isUploadedDirectly: true,
@@ -490,6 +501,7 @@ export async function handleVideoApi(
             ? fs.readFileSync(finalFilePath)
             : Buffer.alloc(0);
         if (videoBuf.length > 0) {
+          mirrorBinaryFileToVault('videos', fileName, videoBuf);
           cloudPersisted = await persistFileToCloudFirestore(videoBuf, {
             filename: fileName,
             originalName,
@@ -615,8 +627,15 @@ export async function handleVideoApi(
           fs.renameSync(tmpPath, filePath);
 
           const streamUrl = `/api/videos/stream/${videoId}`;
-          const thumbPath = resolveContainedPath(THUMBNAILS_DIR, `${videoId}.jpg`);
-          const thumbExists = hasThumb || Boolean(thumbPath && fs.existsSync(thumbPath));
+          const thumbWebpPath = resolveContainedPath(THUMBNAILS_DIR, `${videoId}.webp`);
+          const thumbJpgPath = resolveContainedPath(THUMBNAILS_DIR, `${videoId}.jpg`);
+          const existingThumbName =
+            thumbWebpPath && fs.existsSync(thumbWebpPath)
+              ? `${videoId}.webp`
+              : thumbJpgPath && fs.existsSync(thumbJpgPath)
+              ? `${videoId}.jpg`
+              : undefined;
+          const thumbExists = hasThumb || Boolean(existingThumbName);
           const thumbnailUrl = thumbExists ? `/api/videos/thumbnail/${videoId}` : '';
 
           const record: StoredVideoRecord = {
@@ -635,7 +654,7 @@ export async function handleVideoApi(
             cdnUrl: streamUrl,
             thumbnailUrl,
             fileName,
-            thumbnailFileName: thumbExists ? `${videoId}.jpg` : undefined,
+            thumbnailFileName: thumbExists ? (existingThumbName || `${videoId}.webp`) : undefined,
             processingStatus: 'ready',
             uploadedAt: new Date().toISOString(),
             isUploadedDirectly: true,
@@ -653,6 +672,7 @@ export async function handleVideoApi(
                   ? fs.readFileSync(filePath)
                   : Buffer.alloc(0);
               if (videoBuf.length === 0) return false;
+              mirrorBinaryFileToVault('videos', fileName, videoBuf);
               return await persistFileToCloudFirestore(videoBuf, {
                 filename: fileName,
                 originalName,
@@ -819,7 +839,7 @@ export async function handleVideoApi(
     return true;
   }
 
-  // 6. GET /api/videos/thumbnail/:id -> Serve Thumbnail Image safely
+  // 6. GET /api/videos/thumbnail/:id -> Serve Thumbnail Image safely (WebP & legacy JPEG/PNG)
   if (req.method === 'GET' && cleanPath.startsWith('/api/videos/thumbnail/')) {
     let rawId = '';
     try {
@@ -829,31 +849,49 @@ export async function handleVideoApi(
       res.end('Invalid id');
       return true;
     }
-    const thumbFileName = `${path.basename(rawId)}.jpg`;
-    const thumbPath = resolveContainedPath(THUMBNAILS_DIR, thumbFileName);
-    if (!thumbPath) {
-      res.statusCode = 400;
-      res.end('Invalid path');
-      return true;
+    const baseId = path.basename(rawId).replace(/\.(webp|jpe?g|png)$/i, '');
+    const candidates: Array<{ fileName: string; mime: string }> = [
+      { fileName: `${baseId}.webp`, mime: 'image/webp' },
+      { fileName: `${baseId}.jpg`, mime: 'image/jpeg' },
+      { fileName: `${baseId}.png`, mime: 'image/png' },
+    ];
+
+    let resolvedPath: string | null = null;
+    let resolvedMime = 'image/webp';
+    for (const c of candidates) {
+      const p = resolveContainedPath(THUMBNAILS_DIR, c.fileName);
+      if (p && fs.existsSync(p)) {
+        resolvedPath = p;
+        resolvedMime = c.mime;
+        break;
+      }
     }
 
-    if (!fs.existsSync(thumbPath)) {
-      await restoreFileFromCloudFirestore(thumbFileName, THUMBNAILS_DIR);
+    if (!resolvedPath) {
+      for (const c of candidates) {
+        await restoreFileFromCloudFirestore(c.fileName, THUMBNAILS_DIR);
+        const p = resolveContainedPath(THUMBNAILS_DIR, c.fileName);
+        if (p && fs.existsSync(p)) {
+          resolvedPath = p;
+          resolvedMime = c.mime;
+          break;
+        }
+      }
     }
 
-    if (!fs.existsSync(thumbPath)) {
+    if (!resolvedPath || !fs.existsSync(resolvedPath)) {
       res.statusCode = 404;
       res.end('Thumbnail not found');
       return true;
     }
 
-    const stat = fs.statSync(thumbPath);
+    const stat = fs.statSync(resolvedPath);
     res.statusCode = 200;
     applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
-    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Content-Type', resolvedMime);
     res.setHeader('Content-Length', stat.size);
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    fs.createReadStream(thumbPath).pipe(res);
+    fs.createReadStream(resolvedPath).pipe(res);
     return true;
   }
 
@@ -872,6 +910,9 @@ export async function handleVideoApi(
       const physical = findPhysicalVideoFile(videoId);
       if (physical) {
         const st = fs.statSync(physical.filePath);
+        const hasMetaThumb =
+          fs.existsSync(path.join(THUMBNAILS_DIR, `${path.basename(videoId)}.webp`)) ||
+          fs.existsSync(path.join(THUMBNAILS_DIR, `${path.basename(videoId)}.jpg`));
         sendJson(
           res,
           200,
@@ -890,9 +931,7 @@ export async function handleVideoApi(
               resolution: 'HD',
               storageKey: `videos/${physical.fileName}`,
               cdnUrl: `/api/videos/stream/${videoId}`,
-              thumbnailUrl: fs.existsSync(path.join(THUMBNAILS_DIR, `${path.basename(videoId)}.jpg`))
-                ? `/api/videos/thumbnail/${videoId}`
-                : '',
+              thumbnailUrl: hasMetaThumb ? `/api/videos/thumbnail/${videoId}` : '',
               fileName: physical.fileName,
               processingStatus: 'ready',
               uploadedAt: st.mtime.toISOString(),
@@ -931,33 +970,48 @@ export async function handleVideoApi(
     return true;
   }
 
-  // 9. DELETE /api/videos/:id -> Delete video from disk & registry (Authenticated Admin)
+  // 9. DELETE /api/videos/:id -> Delete video from disk, persistent vault, Cloud Firestore & registry (Authenticated Admin)
   if (req.method === 'DELETE' && cleanPath.startsWith('/api/videos/')) {
     const caller = requireVideoManageAuth(req, res);
     if (!caller) return true;
 
     const videoId = path.basename(decodeURIComponent(cleanPath.replace('/api/videos/', '')).trim());
+    if (!videoId || videoId.includes('..')) {
+      sendJson(res, 400, { success: false, error: 'معرف الفيديو غير صالح.' }, req);
+      return true;
+    }
     const records = loadVideosRegistry();
     const target = records.find((r) => r.id === videoId);
+    const physical = !target ? findPhysicalVideoFile(videoId) : null;
 
-    if (target) {
-      const videoFilePath = resolveContainedPath(VIDEOS_DIR, target.fileName);
-      if (videoFilePath && fs.existsSync(videoFilePath)) {
+    const videoFileName = target?.fileName || physical?.fileName || (videoId.includes('.') ? videoId : `${videoId}.mp4`);
+    const baseThumbStem = videoId.replace(/\.[^.]+$/, '');
+    const thumbCandidates = target?.thumbnailFileName
+      ? [target.thumbnailFileName]
+      : [`${baseThumbStem}.webp`, `${baseThumbStem}.jpg`];
+
+    const videoFilePath = resolveContainedPath(VIDEOS_DIR, videoFileName);
+    if (videoFilePath && fs.existsSync(videoFilePath)) {
+      try {
+        fs.unlinkSync(videoFilePath);
+      } catch {}
+    }
+
+    for (const tName of thumbCandidates) {
+      const thumbFilePath = resolveContainedPath(THUMBNAILS_DIR, tName);
+      if (thumbFilePath && fs.existsSync(thumbFilePath)) {
         try {
-          fs.unlinkSync(videoFilePath);
+          fs.unlinkSync(thumbFilePath);
         } catch {}
-      }
-      if (target.thumbnailFileName) {
-        const thumbFilePath = resolveContainedPath(THUMBNAILS_DIR, target.thumbnailFileName);
-        if (thumbFilePath && fs.existsSync(thumbFilePath)) {
-          try {
-            fs.unlinkSync(thumbFilePath);
-          } catch {}
-        }
       }
     }
 
-    const updated = records.filter((r) => r.id !== videoId);
+    const [videoCloudCleanup] = await Promise.all([
+      deleteMediaFileFromCloudFirestore(videoFileName, ['videos']),
+      ...thumbCandidates.map((tName) => deleteMediaFileFromCloudFirestore(tName, ['thumbnails'])),
+    ]);
+
+    const updated = records.filter((r) => r.id !== videoId && r.fileName !== videoId);
     saveVideosRegistry(updated);
 
     sendJson(
@@ -966,6 +1020,7 @@ export async function handleVideoApi(
       {
         success: true,
         deletedId: videoId,
+        cloudDeleted: videoCloudCleanup.cloudDeleted,
         remainingCount: updated.length,
       },
       req

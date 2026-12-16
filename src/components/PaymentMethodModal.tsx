@@ -59,6 +59,12 @@ import {
   normalizeReceiptFileName,
   formatFileSize 
 } from '../utils/receiptPicker';
+import {
+  optimizeImageToWebP,
+  isRasterImageMimeOrName,
+  isOversizedImageError,
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+} from '../utils/webpImageOptimizer';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { getLocalizedAssociationName } from '../utils/languageEngine';
@@ -240,6 +246,35 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     }
 
     const normalizedName = normalizeReceiptFileName(file);
+
+    if (isRasterImageMimeOrName(file.type, normalizedName)) {
+      (async () => {
+        try {
+          const optimized = await optimizeImageToWebP(file, {
+            category: 'payment_proofs',
+            fileName: normalizedName,
+            includeDataUrl: true,
+          });
+          updateProofFile({
+            name: optimized.fileName,
+            url: optimized.dataUrl || '',
+            size: formatFileSize(optimized.compressedSize),
+            file: optimized.file,
+          });
+          setErrorMessage('');
+          setUploadProgress(0);
+        } catch (err: any) {
+          updateProofFile(null);
+          setErrorMessage(
+            isOversizedImageError(err)
+              ? tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang)
+              : err?.message || tr('تعذر قراءة ملف الوصل المختار من جهازك.', lang)
+          );
+        }
+      })();
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = (event) => {
       const dataUrl = event.target?.result as string;

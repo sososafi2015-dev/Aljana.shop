@@ -3,6 +3,9 @@ import path from 'path';
 import crypto from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { applyCorsAndSecurityHeaders, validateSafeUploadedBuffer } from './securityMiddleware';
+import { getPersistentMirrorDirs } from './persistentSecretsVault';
+
+export const COLD_EPOCH_ISO = '1970-01-01T00:00:00.000Z';
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const IMAGES_DIR = path.join(DATA_DIR, 'images');
@@ -14,6 +17,154 @@ export function ensureStorageDirectories(): void {
   for (const dir of [DATA_DIR, IMAGES_DIR, VIDEOS_DIR, THUMBNAILS_DIR, CHUNKS_DIR]) {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+}
+
+function getRelativeDataPath(absPath: string): string | null {
+  const rel = path.relative(DATA_DIR, absPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return null;
+  }
+  return rel;
+}
+
+export function mirrorBinaryFileToVault(
+  subdir: 'images' | 'videos' | 'thumbnails',
+  filename: string,
+  buffer: Buffer
+): void {
+  if (!filename || !Buffer.isBuffer(buffer) || buffer.length === 0) return;
+  const safeName = path.basename(filename);
+  const dirs = getPersistentMirrorDirs();
+  for (const rootDir of dirs) {
+    try {
+      const targetDir = path.join(rootDir, 'vault_media', subdir);
+      if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+      }
+      const targetPath = path.join(targetDir, safeName);
+      if (fs.existsSync(targetPath)) {
+        try {
+          const st = fs.statSync(targetPath);
+          if (st.size === buffer.length) continue;
+        } catch {}
+      }
+      const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+      fs.writeFileSync(tmpPath, buffer);
+      fs.renameSync(tmpPath, targetPath);
+    } catch {
+      // Best-effort mirror to next candidate directory
+    }
+  }
+}
+
+export function readBinaryFileFromVault(
+  subdir: 'images' | 'videos' | 'thumbnails',
+  filename: string
+): Buffer | null {
+  if (!filename) return null;
+  const safeName = path.basename(filename);
+  const dirs = getPersistentMirrorDirs();
+  for (const rootDir of dirs) {
+    try {
+      const targetPath = path.join(rootDir, 'vault_media', subdir, safeName);
+      if (fs.existsSync(targetPath)) {
+        const buf = fs.readFileSync(targetPath);
+        if (buf && buf.length > 0) return buf;
+      }
+    } catch {
+      // Continue trying remaining mirror directories
+    }
+  }
+  return null;
+}
+
+export function findBinaryFilePathInVault(
+  subdir: 'images' | 'videos' | 'thumbnails',
+  filename: string
+): string | null {
+  if (!filename) return null;
+  const safeName = path.basename(filename);
+  const dirs = getPersistentMirrorDirs();
+  for (const rootDir of dirs) {
+    try {
+      const targetPath = path.join(rootDir, 'vault_media', subdir, safeName);
+      if (fs.existsSync(targetPath)) {
+        const st = fs.statSync(targetPath);
+        if (st.isFile() && st.size > 0) return targetPath;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function extractJsonSnapshotTimestampMs(parsed: any): number {
+  if (!parsed || typeof parsed !== 'object') return 0;
+  const parseTs = (val: unknown): number => {
+    if (typeof val === 'number' && Number.isFinite(val) && val > 1_000_000_000_000) return val;
+    if (typeof val === 'string' && val.trim()) {
+      const ms = Date.parse(val.trim());
+      if (Number.isFinite(ms) && ms > 0) return ms;
+    }
+    return 0;
+  };
+  let best = Math.max(
+    parseTs(parsed._updatedAt),
+    parseTs(parsed.updatedAt),
+    parseTs(parsed.lastUpdated),
+    parseTs(parsed.updated_at)
+  );
+  if (best > 0) return best;
+
+  const list = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed.activities)
+    ? parsed.activities
+    : Array.isArray(parsed.campaigns)
+    ? parsed.campaigns
+    : Array.isArray(parsed.polls)
+    ? parsed.polls
+    : Array.isArray(parsed.tutorials)
+    ? parsed.tutorials
+    : Array.isArray(parsed.tenants)
+    ? parsed.tenants
+    : Array.isArray(parsed.videos)
+    ? parsed.videos
+    : null;
+
+  if (list) {
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const ts = Math.max(
+        parseTs(item._updatedAt),
+        parseTs(item.updatedAt),
+        parseTs(item.lastUpdated),
+        parseTs(item.submittedAt),
+        parseTs(item.createdAt)
+      );
+      if (ts > best) best = ts;
+    }
+  }
+  return best;
+}
+
+function mirrorJsonToPersistentVault(absPath: string, serialized: string): void {
+  const rel = getRelativeDataPath(absPath);
+  if (!rel) return;
+  const dirs = getPersistentMirrorDirs();
+  for (const rootDir of dirs) {
+    try {
+      const targetPath = path.join(rootDir, 'vault_data', rel);
+      const targetDir = path.dirname(targetPath);
+      if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+      }
+      const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+      fs.writeFileSync(tmpPath, serialized, 'utf-8');
+      fs.renameSync(tmpPath, targetPath);
+    } catch {
+      // Best-effort mirror to next candidate directory
     }
   }
 }
@@ -45,8 +196,8 @@ export function registerOffloadCloudBackupHook(hook: OffloadCloudBackupHook): vo
 
 /**
  * Offloads a single base64 Data URL (image, PDF, document, or video) to permanent disk storage
+ * + outside-release persistent vault mirror + Cloud Firestore backup hook,
  * and returns its permanent `/api/images/...` or `/api/videos/stream/...` URL.
- * Uses SHA-256 content hashing so identical uploads reuse the existing file without duplication or data loss.
  */
 export function offloadBase64ToDisk(dataUrl: string, prefix = 'media'): string {
   if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
@@ -91,6 +242,7 @@ export function offloadBase64ToDisk(dataUrl: string, prefix = 'media'): string {
         fs.writeFileSync(tmpPath, buffer);
         fs.renameSync(tmpPath, filePath);
       }
+      mirrorBinaryFileToVault('videos', filename, buffer);
       const videoUrl = `/api/videos/stream/${videoId}`;
       try {
         offloadCloudBackupHook?.({
@@ -114,6 +266,7 @@ export function offloadBase64ToDisk(dataUrl: string, prefix = 'media'): string {
       fs.writeFileSync(tmpPath, buffer);
       fs.renameSync(tmpPath, filePath);
     }
+    mirrorBinaryFileToVault('images', filename, buffer);
 
     const imageUrl = `/api/images/${filename}`;
     try {
@@ -165,32 +318,94 @@ export function offloadEmbeddedMediaDeep<T>(input: T, keyHint = 'media'): T {
 interface DiskCacheEntry<T> {
   data: T;
   mtimeMs: number;
+  vaultCheckedAt?: number;
 }
 
 const diskCacheMap = new Map<string, DiskCacheEntry<any>>();
+const VAULT_CHECK_INTERVAL_MS = 2000;
 
 /**
- * Reads a JSON file from disk with automatic mtime verification so in-memory cache
- * is NEVER stale if the file was modified on disk by another handler or process.
+ * Reads a JSON file from disk and outside-release persistent vault mirrors,
+ * automatically selecting the newest valid copy by logical timestamp (falling back to mtimeMs)
+ * and healing the primary disk file when a redeploy replaced `./data/*` with an older snapshot.
  */
 export function readJsonFileSync<T>(filePath: string, fallbackFactory?: (() => T) | T): T {
   ensureStorageDirectories();
   const absPath = path.resolve(filePath);
+  const rel = getRelativeDataPath(absPath);
 
   try {
-    if (fs.existsSync(absPath)) {
-      const stat = fs.statSync(absPath);
-      const cached = diskCacheMap.get(absPath);
-      if (cached && cached.mtimeMs === stat.mtimeMs) {
-        return cached.data as T;
+    const primaryExists = fs.existsSync(absPath);
+    const primaryStat = primaryExists ? fs.statSync(absPath) : null;
+    const cached = diskCacheMap.get(absPath);
+
+    if (
+      cached &&
+      primaryStat &&
+      cached.mtimeMs === primaryStat.mtimeMs &&
+      cached.vaultCheckedAt &&
+      Date.now() - cached.vaultCheckedAt < VAULT_CHECK_INTERVAL_MS
+    ) {
+      return cached.data as T;
+    }
+
+    type Candidate = { path: string; data: T; logicalTs: number; mtimeMs: number; isPrimary: boolean };
+    const candidates: Candidate[] = [];
+
+    const tryLoadCandidate = (candidatePath: string, isPrimary: boolean) => {
+      try {
+        if (!fs.existsSync(candidatePath)) return;
+        const st = fs.statSync(candidatePath);
+        if (!st.isFile() || st.size === 0) return;
+        const raw = fs.readFileSync(candidatePath, 'utf-8');
+        if (!raw || !raw.trim()) return;
+        const parsed = JSON.parse(raw) as T;
+        candidates.push({
+          path: candidatePath,
+          data: parsed,
+          logicalTs: extractJsonSnapshotTimestampMs(parsed),
+          mtimeMs: st.mtimeMs,
+          isPrimary,
+        });
+      } catch {
+        // Ignore corrupted candidate and rely on surviving healthy mirrors
+      }
+    };
+
+    tryLoadCandidate(absPath, true);
+    if (rel) {
+      for (const rootDir of getPersistentMirrorDirs()) {
+        tryLoadCandidate(path.join(rootDir, 'vault_data', rel), false);
+      }
+    }
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        if (b.logicalTs !== a.logicalTs) return b.logicalTs - a.logicalTs;
+        if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+        return a.isPrimary ? -1 : 1;
+      });
+
+      const winner = candidates[0];
+
+      // Heal primary disk file if the persistent mirror had newer data (e.g. after a redeploy)
+      if (!winner.isPrimary) {
+        try {
+          const dir = path.dirname(absPath);
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          const tmpPath = `${absPath}.heal.${process.pid}.${Date.now()}`;
+          fs.writeFileSync(tmpPath, JSON.stringify(winner.data, null, 2), 'utf-8');
+          fs.renameSync(tmpPath, absPath);
+        } catch {}
       }
 
-      const raw = fs.readFileSync(absPath, 'utf-8');
-      if (raw && raw.trim()) {
-        const parsed = JSON.parse(raw) as T;
-        diskCacheMap.set(absPath, { data: parsed, mtimeMs: stat.mtimeMs });
-        return parsed;
-      }
+      const finalMtime = fs.existsSync(absPath) ? fs.statSync(absPath).mtimeMs : winner.mtimeMs;
+      diskCacheMap.set(absPath, {
+        data: winner.data,
+        mtimeMs: finalMtime,
+        vaultCheckedAt: Date.now(),
+      });
+      return winner.data;
     }
   } catch (err) {
     console.error(`[StorageEngine] Error reading ${absPath}:`, err);
@@ -205,7 +420,8 @@ export function readJsonFileSync<T>(filePath: string, fallbackFactory?: (() => T
 }
 
 /**
- * Writes a JSON file atomically to disk (offloading any embedded base64 media first)
+ * Writes a JSON file atomically to disk (offloading any embedded base64 media first),
+ * mirrors it outside the release directory for redeploy durability,
  * and updates the mtime-verified cache immediately.
  */
 export function writeJsonFileAtomicSync<T>(filePath: string, data: T, prefixHint = 'media'): T {
@@ -230,8 +446,14 @@ export function writeJsonFileAtomicSync<T>(filePath: string, data: T, prefixHint
     }
     fs.renameSync(tmpPath, absPath);
 
+    mirrorJsonToPersistentVault(absPath, serialized);
+
     const stat = fs.statSync(absPath);
-    diskCacheMap.set(absPath, { data: sanitizedData, mtimeMs: stat.mtimeMs });
+    diskCacheMap.set(absPath, {
+      data: sanitizedData,
+      mtimeMs: stat.mtimeMs,
+      vaultCheckedAt: Date.now(),
+    });
     return sanitizedData;
   } catch (err) {
     try {

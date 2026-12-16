@@ -1,0 +1,41 @@
+{
+  "logs": [
+    {
+      "adminId": "super_admin",
+      "adminName": "الإدارة العامة للمنصة",
+      "adminRole": "super_admin",
+      "action": "تحديث شعار المنصة",
+      "actionKey": "platform_identity_edit",
+      "targetItem": "شعار المنصة العام",
+      "result": "success",
+      "details": "تم رفع وحفظ شعار جديد للمنصة بنجاح (/syomax-logo.jpg)",
+      "id": "log-1797266750887-rje7w",
+      "timestamp": "2026-12-14T16:45:50.887Z"
+    },
+    {
+      "adminId": "super_admin",
+      "adminName": "الإدارة العامة للمنصة",
+      "adminRole": "super_admin",
+      "action": "تحديث شعار المنصة",
+      "actionKey": "platform_identity_edit",
+      "targetItem": "شعار المنصة العام",
+      "result": "success",
+      "details": "تم رفع وحفظ شعار جديد للمنصة بنجاح (/api/images/img-c414cd0e204de974.png)",
+      "id": "log-1797266710043-w8atz",
+      "timestamp": "2026-12-14T16:45:10.043Z"
+    },
+    {
+      "adminId": "super_admin",
+      "adminName": "الإدارة العامة للمنصة",
+      "adminRole": "super_admin",
+      "action": "تحديث شعار المنصة",
+      "actionKey": "platform_identity_edit",
+      "targetItem": "شعار المنصة العام",
+      "result": "success",
+      "details": "تم رفع وحفظ شعار جديد للمنصة بنجاح (/api/images/img-c414cd0e204de974.png)",
+      "id": "log-1797266676727-gidu1",
+      "timestamp": "2026-12-14T16:44:36.727Z"
+    }
+  ],
+  "lastUpdated": "2026-12-14T16:45:50.887Z"
+}
