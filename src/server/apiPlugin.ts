@@ -23,7 +23,10 @@ import { handleGeoApi } from './geoApiHandler';
 import { handleCurrencyApi } from './currencyApiHandler';
 import { handleTenantsApi } from './tenantsApiHandler';
 import { handlePortalSettingsApi } from './portalSettingsApiHandler';
-import { handlePlatformIdentityApi } from './platformIdentityApiHandler';
+import {
+  handlePlatformIdentityApi,
+  hydrateMasterCredentialsFromCloudIfMissing,
+} from './platformIdentityApiHandler';
 import { handlePlatformSubAdminsApi } from './platformSubAdminsApiHandler';
 import { handleUIElementsApi } from './uiElementsApiHandler';
 import { handleCardSettingsApi } from './cardSettingsApiHandler';
@@ -46,6 +49,7 @@ import {
 
 readPayPalConfig();
 void hydratePayPalSecretsFromCloudVaultIfMissing().catch(() => {});
+void hydrateMasterCredentialsFromCloudIfMissing().catch(() => {});
 import { handleDomainsApi } from './domainsApiHandler';
 import { handleAdPromotionApi } from './adPromotionApiHandler';
 import { handleAssistantApi } from './assistantApiHandler';
@@ -113,6 +117,7 @@ export function associationApiPlugin(): Plugin {
           void Promise.allSettled([
             hydrateAssistantApiKeyFromCloudVaultIfMissing(),
             hydratePayPalSecretsFromCloudVaultIfMissing(),
+            hydrateMasterCredentialsFromCloudIfMissing(),
           ]);
         }
       }

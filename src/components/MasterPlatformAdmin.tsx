@@ -133,6 +133,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isGoogleLoggingIn, setIsGoogleLoggingIn] = useState(false);
   const [showBootstrapSetup, setShowBootstrapSetup] = useState(false);
+  const [serverNeedsSetup, setServerNeedsSetup] = useState(false);
   const [bootstrapPassword, setBootstrapPassword] = useState('');
   const [bootstrapConfirm, setBootstrapConfirm] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -142,7 +143,16 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
   // Verify stored Bearer JWT session against server on mount so stale/revoked tokens never produce a broken dashboard
   useEffect(() => {
-    if (!isAuthenticated || !currentSession) return;
+    if (!isAuthenticated || !currentSession) {
+      fetchPlatformIdentity()
+        .then((fresh) => {
+          if (fresh?.needsMasterPasswordSetup) {
+            setServerNeedsSetup(true);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     let cancelled = false;
     apiVerifyMasterAdminSession()
       .then((status) => {
@@ -484,7 +494,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     const trimmed = unifiedPassword.trim();
 
     if (!trimmed) {
-      setLoginError('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.');
+      setLoginError('يرجى إدخال كلمة المرور أولاً.');
       return;
     }
 
@@ -495,6 +505,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         setMasterAdminSession(res.session);
         setCurrentSession(res.session);
         setIsAuthenticated(true);
+        setServerNeedsSetup(false);
         triggerAuthoritativeMasterRefresh();
         if (res.role === 'secondary_admin') {
           const targetTab = getFirstAllowedTab(res.session);
@@ -505,10 +516,13 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
           onShowToast('تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح (Super Admin)', 'success');
         }
       } else {
+        if (res.needsMasterPasswordSetup || res.errorCode === 'MASTER_PASSWORD_NOT_CONFIGURED') {
+          setServerNeedsSetup(true);
+        }
         setLoginError(res.error || 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.');
       }
     } catch {
-      setLoginError('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.');
+      setLoginError('تعذر الاتصال بخادم المصادقة. يرجى التحقق من الاتصال بالإنترنت والمحاولة مرة أخرى.');
     } finally {
       setIsLoggingIn(false);
     }
@@ -546,8 +560,8 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     setLoginError(null);
     const p1 = bootstrapPassword.trim();
     const p2 = bootstrapConfirm.trim();
-    if (p1.length < 4) {
-      setLoginError('يجب أن تتكون كلمة المرور من 4 خانات على الأقل.');
+    if (p1.length < 8) {
+      setLoginError('يجب أن تتكون كلمة المرور من 8 أحرف أو أرقام على الأقل.');
       return;
     }
     if (p1 !== p2) {
@@ -563,6 +577,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         setIsAuthenticated(true);
         setActiveTab('associations');
         setShowBootstrapSetup(false);
+        setServerNeedsSetup(false);
         setBootstrapPassword('');
         setBootstrapConfirm('');
         triggerAuthoritativeMasterRefresh();
@@ -1098,7 +1113,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
   // ==================== LOGIN SCREEN IF NOT AUTHENTICATED ====================
   if (!isAuthenticated) {
     const isAuthBusy = isLoggingIn || isGoogleLoggingIn;
-    const needsSetup = Boolean(platformIdentity?.needsMasterPasswordSetup);
+    const needsSetup = Boolean(serverNeedsSetup || platformIdentity?.needsMasterPasswordSetup);
     const loginLogoSrc = platformIdentity?.platformLogo || DEFAULT_PLATFORM_LOGO_URL;
 
     return (
@@ -1171,15 +1186,16 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 <input
                   type={showUnifiedPassword ? 'text' : 'password'}
                   required
-                  minLength={4}
+                  minLength={8}
                   disabled={isAuthBusy}
                   value={bootstrapPassword}
                   onChange={(e) => {
                     setBootstrapPassword(e.target.value);
                     if (loginError) setLoginError(null);
                   }}
-                  placeholder="أدخل كلمة المرور (4 خانات على الأقل)"
+                  placeholder="أدخل كلمة المرور (8 أحرف أو أرقام على الأقل)"
                   dir="ltr"
+                  autoComplete="new-password"
                   className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 outline-none text-left font-mono"
                 />
               </div>
@@ -1190,7 +1206,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 <input
                   type={showUnifiedPassword ? 'text' : 'password'}
                   required
-                  minLength={4}
+                  minLength={8}
                   disabled={isAuthBusy}
                   value={bootstrapConfirm}
                   onChange={(e) => {
@@ -1199,6 +1215,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                   }}
                   placeholder="أعد إدخال كلمة المرور للتأكيد"
                   dir="ltr"
+                  autoComplete="new-password"
                   className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 outline-none text-left font-mono"
                 />
               </div>
@@ -1250,6 +1267,8 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                     type={showUnifiedPassword ? 'text' : 'password'}
                     required
                     autoFocus
+                    autoComplete="current-password"
+                    dir="ltr"
                     disabled={isAuthBusy}
                     value={unifiedPassword}
                     onChange={(e) => {

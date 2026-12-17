@@ -144,6 +144,7 @@ export function getCachedPlatformIdentity(): PlatformIdentitySettings {
           whatsapp: parsed.whatsapp || DEFAULT_PLATFORM_IDENTITY.whatsapp,
           associationsWhatsapp: parsed.associationsWhatsapp || parsed.whatsapp || DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
           hasCustomPin: Boolean(parsed.hasCustomPin),
+          needsMasterPasswordSetup: Boolean(parsed.needsMasterPasswordSetup),
           updatedAt: parsed.updatedAt || '1970-01-01T00:00:00.000Z',
           updatedBy: parsed.updatedBy,
         };
@@ -216,6 +217,11 @@ export function applyRealtimePlatformIdentity(incoming: Partial<PlatformIdentity
       current.associationsWhatsapp ||
       DEFAULT_PLATFORM_IDENTITY.associationsWhatsapp,
     hasCustomPin: incoming.hasCustomPin !== undefined ? Boolean(incoming.hasCustomPin) : current.hasCustomPin,
+    // Preserve server-authoritative needsMasterPasswordSetup (never wiped by Firestore metadata snapshots)
+    needsMasterPasswordSetup:
+      incoming.needsMasterPasswordSetup !== undefined
+        ? Boolean(incoming.needsMasterPasswordSetup)
+        : Boolean(current.needsMasterPasswordSetup),
     updatedAt: toIsoTimestamp(incomingTs) || current.updatedAt || new Date().toISOString(),
     updatedBy: incoming.updatedBy || current.updatedBy,
   };
@@ -337,6 +343,21 @@ export async function fetchPlatformIdentity(): Promise<PlatformIdentitySettings>
       }
       const currentCached = getCachedPlatformIdentity();
       if (isIncomingSnapshotStale('platform_identity', fresh.updatedAt, currentCached.updatedAt)) {
+        if (
+          backendIdentity &&
+          currentCached.needsMasterPasswordSetup !== backendIdentity.needsMasterPasswordSetup
+        ) {
+          const syncedFlag: PlatformIdentitySettings = {
+            ...currentCached,
+            needsMasterPasswordSetup: Boolean(backendIdentity.needsMasterPasswordSetup),
+          };
+          inMemoryIdentity = syncedFlag;
+          safeSetLocalStorage(syncedFlag);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent(PLATFORM_IDENTITY_EVENT, { detail: syncedFlag }));
+          }
+          return syncedFlag;
+        }
         return currentCached;
       }
       const hasDifferences =
@@ -372,6 +393,16 @@ export interface UnifiedLoginResult {
   admin?: any;
   message?: string;
   error?: string;
+  errorCode?: string;
+  httpStatus?: number;
+  needsMasterPasswordSetup?: boolean;
+}
+
+const CLIENT_INVISIBLE_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
+export function sanitizeClientPassword(input: string): string {
+  if (!input) return '';
+  return String(input).replace(CLIENT_INVISIBLE_UNICODE_REGEX, '').trim();
 }
 
 export function normalizeArabicDigits(input: string): string {
@@ -390,26 +421,64 @@ export function normalizeArabicDigits(input: string): string {
  * Automatically identifies user role (Super Admin vs. Secondary Admin) via authoritative server verification.
  */
 export async function apiUnifiedMasterAdminLogin(password: string): Promise<UnifiedLoginResult> {
-  const trimmed = String(password || '').trim();
+  const trimmed = sanitizeClientPassword(password);
   const normalized = normalizeArabicDigits(trimmed);
   if (!trimmed) {
-    return { success: false, error: 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.' };
+    return {
+      success: false,
+      errorCode: 'EMPTY_PASSWORD',
+      error: 'يرجى إدخال كلمة المرور أولاً.',
+    };
   }
 
   try {
+    const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({} as Record<string, string>));
     const res = await fetch('/api/platform-admin/unified-login', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
+        ...firebaseHeaders,
       },
       body: JSON.stringify({ password: trimmed, normalizedPassword: normalized, pin: normalized }),
     });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      if (res.status >= 500 || !data) {
+        return {
+          success: false,
+          httpStatus: res.status,
+          errorCode: data?.errorCode || 'SERVER_ERROR',
+          needsMasterPasswordSetup: Boolean(data?.needsMasterPasswordSetup),
+          error:
+            data?.error ||
+            'حدث خلل مؤقت في خادم المصادقة. يرجى المحاولة مرة أخرى بعد قليل.',
+        };
+      }
+      if (res.status === 429) {
+        return {
+          success: false,
+          httpStatus: 429,
+          errorCode: data?.errorCode || 'TOO_MANY_ATTEMPTS',
+          error:
+            data?.error ||
+            'تم تجاوز الحد المسموح به من محاولات الدخول. يرجى الانتظار قليلاً ثم المحاولة مجدداً.',
+        };
+      }
+      if (res.status === 403) {
+        return {
+          success: false,
+          httpStatus: 403,
+          errorCode: data?.errorCode || 'ACCESS_DENIED',
+          error: data?.error || 'غير مصرح بالوصول إلى لوحة الإدارة العامة بهذا الحساب.',
+        };
+      }
       return {
         success: false,
-        error: data.error || 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.',
+        httpStatus: res.status,
+        errorCode: data?.errorCode || 'WRONG_PASSWORD',
+        needsMasterPasswordSetup: Boolean(data?.needsMasterPasswordSetup),
+        error: data?.error || 'كلمة المرور غير صحيحة، يرجى التأكد من صحتها والمحاولة مرة أخرى.',
       };
     }
 
@@ -429,6 +498,7 @@ export async function apiUnifiedMasterAdminLogin(password: string): Promise<Unif
   } catch {
     return {
       success: false,
+      errorCode: 'NETWORK_ERROR',
       error: 'تعذر الاتصال بخادم المصادقة. يرجى التحقق من الاتصال بالإنترنت والمحاولة مرة أخرى.',
     };
   }
@@ -460,10 +530,15 @@ export async function apiVerifyMasterAdminSession(): Promise<{
     if (!res.ok) {
       if (res.status === 401 || res.status === 403) {
         clearMasterAuthToken();
+        return { valid: false };
       }
-      return { valid: false };
+      // On transient 5xx server hiccup keep current session instead of falsely kicking out the admin
+      return { valid: true };
     }
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
+    if (!data) {
+      return { valid: true };
+    }
     if (data?.valid && data?.authToken) {
       setMasterAuthToken(data.authToken);
     }
@@ -547,22 +622,26 @@ export async function apiBootstrapClaimSuperAdmin(
   confirmPassword: string
 ): Promise<UnifiedLoginResult> {
   try {
+    const firebaseHeaders = await getFirebaseIdTokenHeader().catch(() => ({} as Record<string, string>));
     const res = await fetch('/api/platform-admin/bootstrap-claim', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...firebaseHeaders,
       },
       body: JSON.stringify({
-        password: String(password || '').trim(),
-        confirmPassword: String(confirmPassword || '').trim(),
+        password: sanitizeClientPassword(password),
+        confirmPassword: sanitizeClientPassword(confirmPassword),
       }),
     });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
       return {
         success: false,
-        error: data.error || 'تعذر تفعيل كلمة مرور المشرف العام.',
+        httpStatus: res.status,
+        errorCode: data?.errorCode || 'BOOTSTRAP_FAILED',
+        error: data?.error || 'تعذر تفعيل كلمة مرور المشرف العام.',
       };
     }
     const authToken = data.authToken || data.session?.token;
@@ -580,6 +659,7 @@ export async function apiBootstrapClaimSuperAdmin(
   } catch {
     return {
       success: false,
+      errorCode: 'NETWORK_ERROR',
       error: 'تعذر الاتصال بالخادم لتفعيل كلمة المرور.',
     };
   }

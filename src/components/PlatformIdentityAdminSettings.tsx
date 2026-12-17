@@ -138,8 +138,8 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
       return;
     }
 
-    if (newPin.trim().length < 4) {
-      setPinErrorMsg('يجب أن يتكون الرمز السري من 4 خانات على الأقل');
+    if (newPin.trim().length < 8) {
+      setPinErrorMsg('يجب أن تتكون كلمة المرور الرئيسية من 8 أحرف أو أرقام على الأقل');
       return;
     }
 
@@ -553,6 +553,8 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
                       value={currentPin}
                       onChange={(e) => setCurrentPin(e.target.value)}
                       placeholder="أدخل كلمة المرور الحالية"
+                      dir="ltr"
+                      autoComplete="current-password"
                       className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-amber-500 focus:ring-4 focus:ring-amber-500/10 transition-all outline-none font-mono text-left"
                       required
                     />
@@ -580,10 +582,12 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
                     type={showNewPin ? 'text' : 'password'}
                     value={newPin}
                     onChange={(e) => setNewPin(e.target.value)}
-                    placeholder="أدخل كلمة المرور الجديدة (4 أحرف/أرقام فأكثر)"
+                    placeholder="أدخل كلمة المرور الجديدة (8 أحرف/أرقام فأكثر)"
+                    dir="ltr"
+                    autoComplete="new-password"
                     className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-amber-500 focus:ring-4 focus:ring-amber-500/10 transition-all outline-none font-mono text-left"
                     required
-                    minLength={4}
+                    minLength={8}
                   />
                   <button
                     type="button"
@@ -606,9 +610,11 @@ export const PlatformIdentityAdminSettings: React.FC<Props> = ({
                     value={confirmPin}
                     onChange={(e) => setConfirmPin(e.target.value)}
                     placeholder="أعد إدخال كلمة المرور الجديدة للتأكيد"
+                    dir="ltr"
+                    autoComplete="new-password"
                     className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-amber-500 focus:ring-4 focus:ring-amber-500/10 transition-all outline-none font-mono text-left"
                     required
-                    minLength={4}
+                    minLength={8}
                   />
                   <button
                     type="button"

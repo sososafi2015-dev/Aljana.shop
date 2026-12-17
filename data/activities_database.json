@@ -9,26 +9,26 @@
         "https://youtu.be/GOwj7BwyMUw"
       ],
       "videoMetadata": {
-        "cdnUrl": "https://youtu.be/GOwj7BwyMUw",
         "mimeType": "video/mp4",
-        "durationFormatted": "فيديو توثيقي",
-        "resolution": "HD",
-        "storageKey": "https://youtu.be/GOwj7BwyMUw",
-        "duration": 0,
-        "fileSizeFormatted": "رابط خارجي",
-        "originalName": "فيديو توثيقي",
-        "activityId": "act_tenant_verify_act_1795264013926_2",
-        "isUploadedDirectly": false,
-        "processingStatus": "ready",
         "fileSize": 0,
         "width": 1280,
-        "uploadedAt": "2026-10-30T09:28:21.467Z",
+        "storageKey": "https://youtu.be/GOwj7BwyMUw",
+        "durationFormatted": "فيديو توثيقي",
         "id": "ext-1793352501467",
+        "processingStatus": "ready",
+        "fileSizeFormatted": "رابط خارجي",
+        "activityId": "act_tenant_verify_act_1795264013926_2",
+        "thumbnailUrl": "https://img.youtube.com/vi/GOwj7BwyMUw/hqdefault.jpg",
+        "duration": 0,
         "height": 720,
-        "thumbnailUrl": "https://img.youtube.com/vi/GOwj7BwyMUw/hqdefault.jpg"
+        "uploadedAt": "2026-10-30T09:28:21.467Z",
+        "resolution": "HD",
+        "originalName": "فيديو توثيقي",
+        "cdnUrl": "https://youtu.be/GOwj7BwyMUw",
+        "isUploadedDirectly": false
       },
       "videoUrl": "https://youtu.be/GOwj7BwyMUw",
-      "spentAmount": 0,
+      "spentAmount": 15000,
       "coverImage": "https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=1000&q=80",
       "tenantId": "tenant_nour",
       "location": "قاعة الأنشطة امنو",
@@ -41,11 +41,12 @@
         "https://images.unsplash.com/photo-1509062522246-3755977927d7?auto=format&fit=crop&w=800&q=80",
         "/api/images/img-7cbeab66690e8d15.jpg"
       ],
-      "_updatedAt": "2026-12-12T17:06:14.429Z",
+      "_updatedAt": "2026-12-15T17:07:36.796Z",
       "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
       "createdAt": "2026-12-12T18:05:11.650Z",
-      "updatedAt": "2026-12-12T18:06:30.580Z",
-      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?auto=format&fit=crop&w=600&q=80"
+      "updatedAt": "2026-12-15T17:07:37.545Z",
+      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?auto=format&fit=crop&w=600&q=80",
+      "financialOperationId": "op-exp-3"
     },
     {
       "date": "2024-06-02",
@@ -53,7 +54,7 @@
       "isActive": false,
       "title": "اقتناء معدات وتجهيزات صوتية وأدوات ميدانية للجمعية",
       "videoUrls": [],
-      "spentAmount": 0,
+      "spentAmount": 1000,
       "coverImage": "/api/images/img-b61edb8373abcc0f.jpg",
       "tenantId": "tenant_nour",
       "location": "مقر جمعية النور",
@@ -63,11 +64,12 @@
       "isFeatured": false,
       "associationId": "tenant_nour",
       "galleryImages": [],
-      "_updatedAt": "2026-12-12T17:06:14.429Z",
-      "createdAt": "2026-12-12T18:05:11.958Z",
+      "_updatedAt": "2026-12-15T17:07:36.796Z",
       "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
-      "updatedAt": "2026-12-12T18:06:31.128Z",
-      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80"
+      "createdAt": "2026-12-12T18:05:11.958Z",
+      "updatedAt": "2026-12-15T17:07:38.533Z",
+      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80",
+      "financialOperationId": "op-exp-2"
     },
     {
       "date": "2024-05-10",
@@ -78,26 +80,26 @@
         "https://youtu.be/CUlwyO6rTQQ"
       ],
       "videoMetadata": {
-        "durationFormatted": "فيديو توثيقي",
-        "cdnUrl": "https://youtu.be/CUlwyO6rTQQ",
-        "isUploadedDirectly": false,
-        "thumbnailUrl": "https://img.youtube.com/vi/CUlwyO6rTQQ/hqdefault.jpg",
+        "activityId": "act_tenant_1795258190139_2bwc_12",
         "duration": 0,
-        "id": "ext-1793352680107",
+        "durationFormatted": "فيديو توثيقي",
+        "isUploadedDirectly": false,
+        "resolution": "HD",
         "uploadedAt": "2026-10-30T09:31:20.107Z",
+        "id": "ext-1793352680107",
         "fileSize": 0,
         "width": 1280,
-        "fileSizeFormatted": "رابط خارجي",
-        "storageKey": "https://youtu.be/CUlwyO6rTQQ",
+        "thumbnailUrl": "https://img.youtube.com/vi/CUlwyO6rTQQ/hqdefault.jpg",
         "mimeType": "video/mp4",
-        "resolution": "HD",
-        "activityId": "act_tenant_1795258190139_2bwc_12",
-        "height": 720,
         "processingStatus": "ready",
-        "originalName": "فيديو توثيقي"
+        "cdnUrl": "https://youtu.be/CUlwyO6rTQQ",
+        "fileSizeFormatted": "رابط خارجي",
+        "originalName": "فيديو توثيقي",
+        "storageKey": "https://youtu.be/CUlwyO6rTQQ",
+        "height": 720
       },
       "videoUrl": "https://youtu.be/CUlwyO6rTQQ",
-      "spentAmount": 0,
+      "spentAmount": 7500,
       "coverImage": "https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1000&q=80",
       "tenantId": "tenant_nour",
       "location": "الساحة المركزية ومحيط مدرسة املو",
@@ -107,20 +109,20 @@
       "isFeatured": false,
       "associationId": "tenant_nour",
       "galleryImages": [
-        "/api/images/img-818d4cfe596ea37a.jpg?rv=v4-nour-master",
-        "/api/images/img-cf80ae3e1e05e30c.jpg?rv=v4-nour-master",
-        "/api/images/img-c0c9d7dbc649347b.jpg?rv=v4-nour-master",
-        "/api/images/img-a3c9abe97c1efd4c.jpg?rv=v4-nour-master"
+        "/api/images/img-818d4cfe596ea37a.jpg",
+        "/api/images/img-cf80ae3e1e05e30c.jpg",
+        "/api/images/img-c0c9d7dbc649347b.jpg"
       ],
-      "_updatedAt": "2026-12-12T17:06:14.429Z",
+      "_updatedAt": "2026-12-15T17:07:36.796Z",
       "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
       "createdAt": "2026-12-12T18:05:12.272Z",
-      "updatedAt": "2026-12-12T18:06:31.727Z",
-      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80"
+      "updatedAt": "2026-12-15T17:07:39.546Z",
+      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80",
+      "financialOperationId": "op-exp-1"
     }
   ],
   "referenceVersionId": "v1.0.0",
   "referencePublishedAt": "2026-12-09T11:10:07.181Z",
   "referencePublishedBy": "إدارة جمعية النور للتنمية والتضامن (النموذج المعتمد)",
-  "lastUpdated": "2026-12-12T18:06:24.476Z"
+  "lastUpdated": "2026-12-15T17:07:36.796Z"
 }

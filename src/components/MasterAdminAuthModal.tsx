@@ -15,6 +15,7 @@ import {
   apiUnifiedMasterAdminLogin,
   apiFirebaseSuperAdminLogin,
   apiBootstrapClaimSuperAdmin,
+  fetchPlatformIdentity,
   DEFAULT_PLATFORM_LOGO_URL,
   usePlatformIdentity,
 } from '../api/platformIdentityApi';
@@ -44,12 +45,13 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [showBootstrapSetup, setShowBootstrapSetup] = useState(false);
+  const [serverNeedsSetup, setServerNeedsSetup] = useState(false);
   const [bootstrapPassword, setBootstrapPassword] = useState('');
   const [bootstrapConfirm, setBootstrapConfirm] = useState('');
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
-  // Reset and focus when modal opens
+  // Reset, refresh authoritative server identity state, and focus when modal opens
   useEffect(() => {
     if (isOpen) {
       setPassword('');
@@ -58,8 +60,17 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
       setIsLoading(false);
       setIsGoogleLoading(false);
       setShowBootstrapSetup(false);
+      setServerNeedsSetup(false);
       setBootstrapPassword('');
       setBootstrapConfirm('');
+
+      fetchPlatformIdentity()
+        .then((fresh) => {
+          if (fresh?.needsMasterPasswordSetup) {
+            setServerNeedsSetup(true);
+          }
+        })
+        .catch(() => {});
 
       setTimeout(() => {
         passwordInputRef.current?.focus();
@@ -81,7 +92,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
   if (!isOpen) return null;
 
   const isBusy = isLoading || isGoogleLoading;
-  const needsSetup = Boolean(platformIdentity?.needsMasterPasswordSetup);
+  const needsSetup = Boolean(serverNeedsSetup || platformIdentity?.needsMasterPasswordSetup);
 
   // Unified Single Password Login Submission
   const handleSubmit = async (e: React.FormEvent) => {
@@ -90,7 +101,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
     const trimmed = password.trim();
 
     if (!trimmed) {
-      setError(tr('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.', lang));
+      setError(tr('يرجى إدخال كلمة المرور أولاً.', lang));
       return;
     }
 
@@ -106,12 +117,14 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
         onShowToast?.(welcomeMsg, 'success');
         onSuccess();
       } else {
+        if (res.needsMasterPasswordSetup || res.errorCode === 'MASTER_PASSWORD_NOT_CONFIGURED') {
+          setServerNeedsSetup(true);
+        }
         setError(tr(res.error || 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.', lang));
         passwordInputRef.current?.select();
       }
     } catch {
-      setError(tr('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.', lang));
-      passwordInputRef.current?.select();
+      setError(tr('تعذر الاتصال بخادم المصادقة. يرجى التحقق من الاتصال بالإنترنت والمحاولة مرة أخرى.', lang));
     } finally {
       setIsLoading(false);
     }
@@ -146,8 +159,8 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
     setError(null);
     const p1 = bootstrapPassword.trim();
     const p2 = bootstrapConfirm.trim();
-    if (p1.length < 4) {
-      setError(tr('يجب أن تتكون كلمة المرور من 4 خانات على الأقل.', lang));
+    if (p1.length < 8) {
+      setError(tr('يجب أن تتكون كلمة المرور من 8 أحرف أو أرقام على الأقل.', lang));
       return;
     }
     if (p1 !== p2) {
@@ -283,15 +296,16 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
               <input
                 type={showPassword ? 'text' : 'password'}
                 required
-                minLength={4}
+                minLength={8}
                 disabled={isBusy}
                 value={bootstrapPassword}
                 onChange={(e) => {
                   setBootstrapPassword(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder={tr('أدخل كلمة المرور (4 خانات على الأقل)', lang)}
+                placeholder={tr('أدخل كلمة المرور (8 أحرف أو أرقام على الأقل)', lang)}
                 dir="ltr"
+                autoComplete="new-password"
                 className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 outline-none text-left font-mono"
               />
             </div>
@@ -302,7 +316,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
               <input
                 type={showPassword ? 'text' : 'password'}
                 required
-                minLength={4}
+                minLength={8}
                 disabled={isBusy}
                 value={bootstrapConfirm}
                 onChange={(e) => {
@@ -311,6 +325,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
                 }}
                 placeholder={tr('أعد إدخال كلمة المرور للتأكيد', lang)}
                 dir="ltr"
+                autoComplete="new-password"
                 className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 outline-none text-left font-mono"
               />
             </div>
@@ -370,6 +385,7 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
                   type={showPassword ? 'text' : 'password'}
                   required
                   autoFocus
+                  autoComplete="current-password"
                   disabled={isBusy}
                   value={password}
                   onChange={(e) => {

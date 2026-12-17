@@ -8,11 +8,11 @@
     "campaigns": true,
     "members": true,
     "boardMembers": true,
-    "fields": true,
+    "fields": false,
     "branding": true,
     "memberCard": true,
-    "uiElements": true,
-    "createAd": true,
+    "uiElements": false,
+    "createAd": false,
     "polls": true,
     "settings": true,
     "subAdmins": true,
@@ -29,7 +29,7 @@
     "donationsBenefit": "SYOMAX"
   },
   "hideBoardMembersPublicContact": true,
-  "lastUpdated": "2026-12-14T16:45:50.900Z",
+  "lastUpdated": "2026-12-17T11:12:34.218Z",
   "updatedBy": "الإدارة العامة للمنصة",
-  "version": 4
+  "version": 8
 }

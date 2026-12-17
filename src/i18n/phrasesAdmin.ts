@@ -958,4 +958,28 @@ export const PHRASES_ADMIN: Record<string, PhraseEntry> = {
   'تعذر معالجة الصورة': { fr: 'Impossible de traiter l’image', en: 'Unable to process image' },
   'تعذر قراءة الصورة': { fr: 'Impossible de lire l’image', en: 'Unable to read image' },
   'تعذر قراءة الملف': { fr: 'Impossible de lire le fichier', en: 'Unable to read file' },
+  'كلمة المرور / الرمز السري للإدارة': {
+    fr: 'Mot de passe / Code secret d’administration',
+    en: 'Admin Password / Secret Code',
+  },
+  'تأكيد كلمة المرور / الرمز السري للإدارة': {
+    fr: 'Confirmer le mot de passe / Code secret d’administration',
+    en: 'Confirm Admin Password / Secret Code',
+  },
+  'أعد إدخال كلمة المرور الجديدة للتأكيد': {
+    fr: 'Ressaisissez le nouveau mot de passe pour confirmer',
+    en: 'Re-enter the new password to confirm',
+  },
+  'كلمتا المرور غير متطابقتين، يرجى التأكد وإعادة المحاولة': {
+    fr: 'Les deux mots de passe ne correspondent pas, veuillez vérifier et réessayer',
+    en: 'The two passwords do not match, please verify and try again',
+  },
+  'يرجى إعادة إدخال كلمة المرور الجديدة في حقل التأكيد قبل الحفظ.': {
+    fr: 'Veuillez ressaisir le nouveau mot de passe dans le champ de confirmation avant d’enregistrer.',
+    en: 'Please re-enter the new password in the confirmation field before saving.',
+  },
+  'كلمتا المرور متطابقتان': {
+    fr: 'Les mots de passe correspondent',
+    en: 'Passwords match',
+  },
 };

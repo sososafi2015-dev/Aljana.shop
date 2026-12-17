@@ -18,11 +18,14 @@ import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
   persistFileToCloudFirestore,
+  runWithFirebaseAuthContext,
+  getActiveFirebaseAuthContext,
 } from './firebaseServerStorage';
 import {
   signAuthSessionToken,
   hashPasswordScrypt,
   verifyPasswordHashServer,
+  sanitizePasswordInput,
 } from './authCrypto';
 import {
   sendSecureJson,
@@ -41,7 +44,16 @@ import {
 import {
   verifyFirebaseIdToken,
   getBootstrapSuperAdminEmail,
+  type VerifiedFirebaseToken,
 } from './firebaseTokenVerifier';
+import {
+  persistMasterAdminHashToCloudVault,
+  fetchMasterAdminHashFromCloudVault,
+} from './cloudSecretsVault';
+import firebaseConfigData from '../../firebase-applet-config.json';
+
+const FIREBASE_AUTH_API_KEY = String(firebaseConfigData.apiKey || '').trim();
+const IDENTITY_TOOLKIT_SIGNIN_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword';
 
 export interface PlatformIdentityDatabase {
   platformName: string;
@@ -100,7 +112,8 @@ export function hasConfiguredMasterCredentials(db: PlatformIdentityDatabase): bo
 
 export function isMasterPasswordMatch(rawPassword: string, db: PlatformIdentityDatabase): boolean {
   if (!rawPassword) return false;
-  const clean = rawPassword.trim();
+  const clean = sanitizePasswordInput(rawPassword);
+  if (!clean) return false;
   const normalized = normalizeArabicDigits(clean);
 
   // 1. Authoritative check against stored hash and salt in database (supports scrypt + legacy hashes)
@@ -133,7 +146,7 @@ export function isMasterPasswordMatch(rawPassword: string, db: PlatformIdentityD
   }
 
   // 2. Server environment variable MASTER_ADMIN_PASSWORD check (never overwrites existing stored hash)
-  const envMaster = getConfiguredEnvMasterPassword();
+  const envMaster = sanitizePasswordInput(getConfiguredEnvMasterPassword());
   if (envMaster) {
     if (
       timingSafeCompareStr(clean, envMaster) ||
@@ -144,6 +157,162 @@ export function isMasterPasswordMatch(rawPassword: string, db: PlatformIdentityD
   }
 
   return false;
+}
+
+interface FirebaseSuperAdminPasswordCheckResult {
+  matched: boolean;
+  verified?: VerifiedFirebaseToken;
+  idToken?: string;
+  rateLimited?: boolean;
+  userDisabled?: boolean;
+  serviceUnavailable?: boolean;
+}
+
+async function signInFirebaseBootstrapAdminWithPassword(
+  email: string,
+  candidatePassword: string
+): Promise<{
+  ok: boolean;
+  status: number;
+  data: any;
+  errorCode: string;
+  networkError: boolean;
+}> {
+  if (!FIREBASE_AUTH_API_KEY) {
+    return { ok: false, status: 500, data: null, errorCode: 'MISSING_API_KEY', networkError: true };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(`${IDENTITY_TOOLKIT_SIGNIN_URL}?key=${encodeURIComponent(FIREBASE_AUTH_API_KEY)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        email,
+        password: candidatePassword,
+        returnSecureToken: true,
+      }),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => null);
+    const rawError = String(data?.error?.message || data?.error?.errors?.[0]?.message || '').trim();
+    const errorCode = rawError.split(':')[0].trim().toUpperCase();
+    return {
+      ok: res.ok,
+      status: res.status,
+      data,
+      errorCode,
+      networkError: res.status >= 500,
+    };
+  } catch {
+    return { ok: false, status: 0, data: null, errorCode: 'NETWORK_ERROR', networkError: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Authoritatively verifies the EXISTING Super Admin's Firebase Authentication password
+ * (without creating any new account or modifying any Firebase/Firestore data), and
+ * cryptographically validates the returned RS256 ID token against Google's SecureToken certs.
+ */
+async function verifySuperAdminViaFirebaseAuth(
+  rawPassword: string
+): Promise<FirebaseSuperAdminPasswordCheckResult> {
+  const clean = sanitizePasswordInput(rawPassword);
+  if (!clean || clean.length < 6) {
+    return { matched: false };
+  }
+
+  const bootstrapEmail = getBootstrapSuperAdminEmail().trim().toLowerCase();
+  if (!bootstrapEmail) {
+    return { matched: false };
+  }
+
+  const normalized = normalizeArabicDigits(clean);
+  const candidates = normalized !== clean ? [clean, normalized] : [clean];
+
+  for (const candidate of candidates) {
+    const signInRes = await signInFirebaseBootstrapAdminWithPassword(bootstrapEmail, candidate);
+    if (signInRes.ok && signInRes.data?.idToken) {
+      try {
+        const idToken = String(signInRes.data.idToken).trim();
+        const verified = await verifyFirebaseIdToken(idToken);
+        if (verified.emailVerified && verified.email.toLowerCase() === bootstrapEmail) {
+          return { matched: true, verified, idToken };
+        }
+      } catch {
+        return { matched: false, serviceUnavailable: true };
+      }
+      return { matched: false };
+    }
+
+    if (signInRes.errorCode === 'TOO_MANY_ATTEMPTS_TRY_LATER') {
+      return { matched: false, rateLimited: true };
+    }
+    if (signInRes.errorCode === 'USER_DISABLED') {
+      return { matched: false, userDisabled: true };
+    }
+    if (signInRes.networkError || signInRes.errorCode === 'MISSING_API_KEY') {
+      return { matched: false, serviceUnavailable: true };
+    }
+    if (signInRes.errorCode === 'OPERATION_NOT_ALLOWED' || signInRes.errorCode === 'EMAIL_NOT_FOUND') {
+      // No need to retry second digit variant if email/password is not set for this account
+      return { matched: false };
+    }
+  }
+
+  return { matched: false };
+}
+
+/**
+ * Automatically recovers the Super Admin's salted scrypt hash+salt from GCP Secret Manager
+ * or the Super-Admin-only Encrypted Cloud Vault (`platform_settings/secure_secrets_vault`)
+ * whenever local disk credentials are missing or older (e.g., after container restart/redeploy).
+ */
+export async function hydrateMasterCredentialsFromCloudIfMissing(
+  dbOverride?: PlatformIdentityDatabase
+): Promise<PlatformIdentityDatabase> {
+  const db = dbOverride || loadPlatformIdentityDatabase(true);
+  try {
+    const cloudResult = await fetchMasterAdminHashFromCloudVault();
+    if (cloudResult.found && cloudResult.record) {
+      const localCredTs = Date.parse(db.credentialsUpdatedAt || '0') || 0;
+      const cloudCredTs =
+        Date.parse(cloudResult.record.credentialsUpdatedAt || cloudResult.record.updatedAt || '0') || 0;
+      const shouldAdoptCloud =
+        !db.masterPinHash || !db.masterPinSalt || (cloudCredTs > 0 && cloudCredTs > localCredTs);
+
+      if (shouldAdoptCloud) {
+        db.masterPinHash = cloudResult.record.hash;
+        db.masterPinSalt = cloudResult.record.salt;
+        db.isPinCustomized = true;
+        db.credentialsUpdatedAt =
+          cloudResult.record.credentialsUpdatedAt ||
+          cloudResult.record.updatedAt ||
+          db.credentialsUpdatedAt ||
+          new Date().toISOString();
+        savePlatformIdentityDatabase(db);
+      }
+    } else if (db.masterPinHash && db.masterPinSalt) {
+      // Best-effort backfill into cloud vault when a verified Super Admin Firebase session is active
+      const fbCtx = getActiveFirebaseAuthContext();
+      if (fbCtx.verified && fbCtx.emailVerified && fbCtx.verifiedAdminRole === 'master_super_admin') {
+        void persistMasterAdminHashToCloudVault({
+          hash: db.masterPinHash,
+          salt: db.masterPinSalt,
+          credentialsUpdatedAt: db.credentialsUpdatedAt || db.updatedAt,
+          actorName: fbCtx.name || db.updatedBy || 'Super Admin',
+        }).catch(() => {});
+      }
+    }
+  } catch {
+    // Non-fatal: continue with local credentials
+  }
+  return db;
 }
 
 let inMemoryIdentityDb: PlatformIdentityDatabase | null = null;
@@ -445,7 +614,7 @@ export async function handlePlatformIdentityApi(
   res: ServerResponse,
   url: string
 ): Promise<boolean> {
-  if (!url.startsWith('/api/platform-identity') && !url.startsWith('/api/platform-admin')) {
+  if (!url.startsWith('/api/platform-identity') && !url.startsWith('/api/platform-admin/')) {
     return false;
   }
 
@@ -460,6 +629,7 @@ export async function handlePlatformIdentityApi(
   // 1. GET /api/platform-identity: Publicly accessible basic info (Name, Logo, WhatsApp, hasCustomPin)
   if (req.method === 'GET' && (url === '/api/platform-identity' || url.startsWith('/api/platform-identity?'))) {
     const reconciled = await reconcilePlatformIdentityWithCloud(db);
+    await hydrateMasterCredentialsFromCloudIfMissing(reconciled);
     const needsMasterPasswordSetup = !hasConfiguredMasterCredentials(reconciled);
     const publicSettings: PlatformIdentitySettings & { needsMasterPasswordSetup?: boolean } = {
       platformName: reconciled.platformName,
@@ -531,7 +701,20 @@ export async function handlePlatformIdentityApi(
       const verified = await verifyFirebaseIdToken(idToken);
       const bootstrapEmail = getBootstrapSuperAdminEmail().toLowerCase();
 
-      if (!verified.emailVerified || verified.email.toLowerCase() !== bootstrapEmail) {
+      // Verify either Bootstrap Super Admin email OR authoritative Firestore admins/{uid} record
+      const isAuthorizedSuperAdmin = await runWithFirebaseAuthContext(idToken, async () => {
+        const ctx = getActiveFirebaseAuthContext();
+        const allowed =
+          Boolean(verified.emailVerified) &&
+          (verified.email.toLowerCase() === bootstrapEmail ||
+            ctx.verifiedAdminRole === 'master_super_admin');
+        if (allowed) {
+          await hydrateMasterCredentialsFromCloudIfMissing(db);
+        }
+        return allowed;
+      });
+
+      if (!isAuthorizedSuperAdmin) {
         appendPlatformAuditLog({
           adminId: verified.uid || 'unknown',
           adminName: verified.email || 'محاولة مجهولة',
@@ -546,6 +729,7 @@ export async function handlePlatformIdentityApi(
         sendJson(res, 403, {
           success: false,
           verified: false,
+          errorCode: 'ACCESS_DENIED',
           error: 'هذا الحساب غير مخول للوصول إلى صلاحيات المشرف العام (Super Admin). يرجى استخدام البريد الإلكتروني المعتمد للمشرف العام.',
         }, req);
         return true;
@@ -567,7 +751,7 @@ export async function handlePlatformIdentityApi(
         role: 'master_super_admin',
         tenantId: '*',
         subjectId: 'super_admin',
-        loginOrigin: 'main_portal_admin',
+        loginOrigin: 'firebase_verified',
       });
 
       sendJson(res, 200, {
@@ -590,6 +774,7 @@ export async function handlePlatformIdentityApi(
       sendJson(res, 401, {
         success: false,
         verified: false,
+        errorCode: 'FIREBASE_AUTH_FAILED',
         error: err?.message || 'فشل التحقق من هوية حساب Google/Firebase.',
       }, req);
       return true;
@@ -602,21 +787,25 @@ export async function handlePlatformIdentityApi(
       return true;
     }
     try {
+      await hydrateMasterCredentialsFromCloudIfMissing(db);
+
       if (hasConfiguredMasterCredentials(db)) {
         sendJson(res, 403, {
           success: false,
+          errorCode: 'ALREADY_CONFIGURED',
           error: 'تم تفعيل كلمة مرور المشرف العام مسبقاً. يرجى تسجيل الدخول بكلمة المرور المعتمدة أو عبر حساب Google للمشرف العام.',
         }, req);
         return true;
       }
 
       const body = await readBody(req);
-      const rawPassword = String(body.password || body.newPin || '').trim();
-      const confirmPassword = String(body.confirmPassword || body.confirmPin || '').trim();
+      const rawPassword = sanitizePasswordInput(body.password || body.newPin || '');
+      const confirmPassword = sanitizePasswordInput(body.confirmPassword || body.confirmPin || '');
 
       if (!rawPassword || rawPassword.length < 8) {
         sendJson(res, 400, {
           success: false,
+          errorCode: 'WEAK_PASSWORD',
           error: 'يجب أن تتكون كلمة مرور المشرف العام من 8 أحرف أو أرقام على الأقل.',
         }, req);
         return true;
@@ -624,6 +813,7 @@ export async function handlePlatformIdentityApi(
       if (rawPassword !== confirmPassword) {
         sendJson(res, 400, {
           success: false,
+          errorCode: 'PASSWORD_MISMATCH',
           error: 'تأكيد كلمة المرور غير متطابق.',
         }, req);
         return true;
@@ -640,6 +830,13 @@ export async function handlePlatformIdentityApi(
       db.updatedAt = nowIso;
       db.updatedBy = 'Super Admin';
       savePlatformIdentityDatabase(db);
+
+      await persistMasterAdminHashToCloudVault({
+        hash: newHash,
+        salt: newSalt,
+        credentialsUpdatedAt: nowIso,
+        actorName: 'Super Admin',
+      }).catch(() => {});
 
       const authToken = signAuthSessionToken({
         role: 'master_super_admin',
@@ -678,6 +875,7 @@ export async function handlePlatformIdentityApi(
     } catch (err: any) {
       sendJson(res, 500, {
         success: false,
+        errorCode: 'SERVER_ERROR',
         error: err?.message || 'تعذر تفعيل كلمة مرور المشرف العام.',
       }, req);
       return true;
@@ -696,25 +894,41 @@ export async function handlePlatformIdentityApi(
     }
     try {
       const body = await readBody(req);
-      const inputPassword = String(body.password || body.pin || '').trim();
+      const inputPassword = sanitizePasswordInput(body.password || body.pin || '');
 
       if (!inputPassword) {
-        sendJson(res, 400, { success: false, error: 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.' }, req);
+        sendJson(res, 400, {
+          success: false,
+          errorCode: 'EMPTY_PASSWORD',
+          error: 'يرجى إدخال كلمة المرور أولاً.',
+        }, req);
         return true;
       }
 
-      // Step A: Check if password matches Super Admin Master Credential
+      // Auto-hydrate stored Super Admin hash from GCP Secret Manager / Cloud Vault if missing locally
+      await hydrateMasterCredentialsFromCloudIfMissing(db);
+
+      // Step A1: Check if password matches Super Admin Master Credential (local/mirror/cloud scrypt or env var)
       const isSuperAdmin = isMasterPasswordMatch(inputPassword, db);
 
       if (isSuperAdmin) {
-        // Transparently upgrade legacy SHA-256 hash to strong scrypt on login
-        if (!db.masterPinHash || !String(db.masterPinHash).startsWith('scrypt$')) {
+        // Transparently upgrade legacy SHA-256 hash to strong scrypt on login (without baking env-only passwords to disk)
+        if (db.masterPinHash && !String(db.masterPinHash).startsWith('scrypt$')) {
           const upgraded = hashPasswordScrypt(normalizeArabicDigits(inputPassword));
           db.masterPinHash = upgraded.hash;
           db.masterPinSalt = upgraded.salt;
           db.isPinCustomized = true;
           db.updatedAt = new Date().toISOString();
           savePlatformIdentityDatabase(db);
+        }
+
+        if (db.masterPinHash && db.masterPinSalt) {
+          void persistMasterAdminHashToCloudVault({
+            hash: db.masterPinHash,
+            salt: db.masterPinSalt,
+            credentialsUpdatedAt: db.credentialsUpdatedAt || db.updatedAt,
+            actorName: 'Super Admin',
+          }).catch(() => {});
         }
 
         appendPlatformAuditLog({
@@ -753,6 +967,71 @@ export async function handlePlatformIdentityApi(
         return true;
       }
 
+      // Step A2: Authoritative Firebase Authentication verification for the EXISTING Super Admin email
+      // Works across all browsers/devices/cold containers without creating or modifying any Firebase account
+      const firebaseAuthCheck = await verifySuperAdminViaFirebaseAuth(inputPassword);
+      if (firebaseAuthCheck.matched && firebaseAuthCheck.verified && firebaseAuthCheck.idToken) {
+        // Hydrate any cloud-vault Master PIN hash under this verified Super Admin Firebase token (never overwrites existing hash)
+        await runWithFirebaseAuthContext(firebaseAuthCheck.idToken, async () => {
+          await hydrateMasterCredentialsFromCloudIfMissing(db);
+        }).catch(() => {});
+
+        appendPlatformAuditLog({
+          adminId: 'super-admin',
+          adminName: firebaseAuthCheck.verified.name || 'الأدمين الرئيسي (Super Admin)',
+          adminPhone: '',
+          adminRole: 'super_admin',
+          action: 'تسجيل الدخول إلى الإدارة العامة للمنصة عبر Firebase Auth',
+          actionKey: 'login',
+          targetItem: 'لوحة الإدارة العامة للمنصة',
+          result: 'success',
+          details: 'تسجيل دخول موثق للأدمين الرئيسي عبر التحقق السحابي المباشر في Firebase Authentication',
+        });
+
+        const authToken = signAuthSessionToken({
+          role: 'master_super_admin',
+          tenantId: '*',
+          subjectId: 'super_admin',
+          loginOrigin: 'firebase_verified',
+        });
+
+        sendJson(res, 200, {
+          success: true,
+          verified: true,
+          role: 'super_admin',
+          authToken,
+          session: {
+            isMaster: true,
+            role: 'super_admin',
+            username: firebaseAuthCheck.verified.email || 'Master Super Admin',
+            fullName: firebaseAuthCheck.verified.name || 'الأدمين الرئيسي (Super Admin)',
+            token: authToken,
+          },
+          message: 'تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح',
+        }, req);
+        return true;
+      }
+
+      if (firebaseAuthCheck.rateLimited) {
+        sendJson(res, 429, {
+          success: false,
+          verified: false,
+          errorCode: 'TOO_MANY_ATTEMPTS',
+          error: 'تم تقييد محاولات الدخول مؤقتاً بسبب كثرة المحاولات. يرجى الانتظار بضع دقائق ثم إعادة المحاولة.',
+        }, req);
+        return true;
+      }
+
+      if (firebaseAuthCheck.userDisabled) {
+        sendJson(res, 403, {
+          success: false,
+          verified: false,
+          errorCode: 'ACCOUNT_DISABLED',
+          error: 'حساب المدير الرئيسي معطّل حالياً في Firebase Authentication. يرجى التحقق من حالة الحساب.',
+        }, req);
+        return true;
+      }
+
       // Step B: Check if password matches any Secondary Admin in database
       const normInput = normalizeArabicDigits(inputPassword);
       const subDb = loadPlatformSubAdminsDatabase();
@@ -786,6 +1065,7 @@ export async function handlePlatformIdentityApi(
           sendJson(res, 403, {
             success: false,
             verified: false,
+            errorCode: 'ACCOUNT_INACTIVE',
             error: 'حسابك الإداري معطل حالياً من طرف الأدمين الرئيسي. يرجى مراجعة إدارة المنصة.',
           }, req);
           return true;
@@ -848,6 +1128,8 @@ export async function handlePlatformIdentityApi(
         return true;
       }
 
+      const hasServerMasterCreds = hasConfiguredMasterCredentials(db);
+
       appendPlatformAuditLog({
         adminId: 'unknown',
         adminName: 'محاولة مجهولة',
@@ -857,17 +1139,46 @@ export async function handlePlatformIdentityApi(
         actionKey: 'login',
         targetItem: 'لوحة الإدارة العامة للمنصة',
         result: 'failed',
-        details: 'محاولة دخول فاشلة بكلمة مرور غير مطابقة لأي حساب إداري',
+        details: !hasServerMasterCreds
+          ? 'محاولة دخول فاشلة: لا توجد كلمة مرور محلية محفوظة للمدير الرئيسي على الخادم ولم تتطابق مع حساب Firebase المعتمد'
+          : 'محاولة دخول فاشلة بكلمة مرور غير مطابقة لأي حساب إداري',
       });
+
+      if (!hasServerMasterCreds && firebaseAuthCheck.serviceUnavailable) {
+        sendJson(res, 503, {
+          success: false,
+          verified: false,
+          errorCode: 'AUTH_SERVICE_UNAVAILABLE',
+          needsMasterPasswordSetup: true,
+          error: 'تعذر الاتصال بخدمة المصادقة السحابية (Firebase) حالياً، ولا توجد كلمة مرور محلية محفوظة على الخادم. يرجى التحقق من الاتصال والمحاولة مرة أخرى.',
+        }, req);
+        return true;
+      }
+
+      if (!hasServerMasterCreds) {
+        sendJson(res, 401, {
+          success: false,
+          verified: false,
+          errorCode: 'MASTER_PASSWORD_NOT_CONFIGURED',
+          needsMasterPasswordSetup: true,
+          error: 'لم يتم العثور على كلمة مرور محفوظة للمدير الرئيسي على هذا الخادم بعد، ولم تتطابق كلمة المرور مع حساب Firebase المعتمد. يمكنك الدخول بحساب Google المعتمد للمشرف العام أو تفعيل كلمة مرورك المعتمدة لمرة واحدة.',
+        }, req);
+        return true;
+      }
 
       sendJson(res, 401, {
         success: false,
         verified: false,
-        error: 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى.',
+        errorCode: 'WRONG_PASSWORD',
+        error: 'كلمة المرور غير صحيحة، يرجى التحقق من صحتها والمحاولة مرة أخرى.',
       }, req);
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message || 'خطأ في معالجة التحقق' }, req);
+      sendJson(res, 500, {
+        success: false,
+        errorCode: 'SERVER_ERROR',
+        error: err?.message || 'حدث خطأ داخلي في خادم المصادقة. يرجى المحاولة مرة أخرى.',
+      }, req);
       return true;
     }
   }
@@ -885,10 +1196,11 @@ export async function handlePlatformIdentityApi(
   // 3. POST /api/platform-identity/update-pin: Update Master Secret PIN
   if (req.method === 'POST' && url.startsWith('/api/platform-identity/update-pin')) {
     try {
+      await hydrateMasterCredentialsFromCloudIfMissing(db);
       const body = await readBody(req);
-      const currentPin = String(body.currentPin || '').trim();
-      const newPin = String(body.newPin || '').trim();
-      const confirmPin = String(body.confirmPin || '').trim();
+      const currentPin = sanitizePasswordInput(body.currentPin || '');
+      const newPin = sanitizePasswordInput(body.newPin || '');
+      const confirmPin = sanitizePasswordInput(body.confirmPin || '');
 
       if (!newPin) {
         sendJson(res, 400, { success: false, error: 'يرجى إدخال الرمز السري الجديد' }, req);
@@ -917,7 +1229,7 @@ export async function handlePlatformIdentityApi(
         }
       }
 
-      const cleanNewPin = normalizeArabicDigits(newPin.trim());
+      const cleanNewPin = normalizeArabicDigits(newPin);
       const { hash: newHash, salt: newSalt } = hashPasswordScrypt(cleanNewPin);
       const nowIso = new Date().toISOString();
 
@@ -929,6 +1241,13 @@ export async function handlePlatformIdentityApi(
       db.updatedBy = auth.adminName;
 
       savePlatformIdentityDatabase(db);
+
+      const cloudVaultRes = await persistMasterAdminHashToCloudVault({
+        hash: newHash,
+        salt: newSalt,
+        credentialsUpdatedAt: nowIso,
+        actorName: auth.adminName,
+      }).catch(() => ({ gcpSaved: false, firestoreVaultSaved: false }));
 
       // Issue fresh session token after revoking previous tokens via credentialsUpdatedAt
       const refreshedToken = signAuthSessionToken({
@@ -953,6 +1272,7 @@ export async function handlePlatformIdentityApi(
         success: true,
         message: 'تم حفظ وتحديث كلمة المرور الرئيسية بنجاح ✅',
         hasCustomPin: true,
+        cloudSynced: Boolean(cloudVaultRes.gcpSaved || cloudVaultRes.firestoreVaultSaved),
         authToken: refreshedToken,
       }, req);
       return true;
@@ -965,7 +1285,7 @@ export async function handlePlatformIdentityApi(
   // 3b. POST /api/platform-identity/reset-pin: Reset Master Secret ONLY to configured environment variable (never hardcoded string)
   if (req.method === 'POST' && url.startsWith('/api/platform-identity/reset-pin')) {
     try {
-      const envMaster = getConfiguredEnvMasterPassword();
+      const envMaster = sanitizePasswordInput(getConfiguredEnvMasterPassword());
       if (!envMaster) {
         sendJson(res, 400, {
           success: false,
@@ -984,6 +1304,13 @@ export async function handlePlatformIdentityApi(
       db.updatedBy = auth.adminName;
 
       savePlatformIdentityDatabase(db);
+
+      await persistMasterAdminHashToCloudVault({
+        hash: newHash,
+        salt: newSalt,
+        credentialsUpdatedAt: nowIso,
+        actorName: auth.adminName,
+      }).catch(() => {});
 
       const refreshedToken = signAuthSessionToken({
         role: 'master_super_admin',

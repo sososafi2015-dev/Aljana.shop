@@ -241,6 +241,7 @@ export function readAllVaultFileCandidates(filename: string): VaultFileCandidate
   tryRead(path.join(getDataDir(), safeName), 'primary');
   for (const mirrorDir of getPersistentMirrorDirs()) {
     tryRead(path.join(mirrorDir, safeName), 'mirror');
+    tryRead(path.join(mirrorDir, 'vault_data', safeName), 'mirror');
   }
 
   return results;

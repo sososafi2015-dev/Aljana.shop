@@ -11,6 +11,7 @@ import {
   hydratePayPalSecretsFromCloudVaultIfMissing,
   readPayPalConfig,
 } from './src/server/paypalApiHandler';
+import { hydrateMasterCredentialsFromCloudIfMissing } from './src/server/platformIdentityApiHandler';
 import { applyCorsAndSecurityHeaders } from './src/server/securityMiddleware';
 import {
   applySeoRobotsHeader,
@@ -23,6 +24,7 @@ hydrateAssistantApiKeyIntoEnv();
 readPayPalConfig();
 void hydrateAssistantApiKeyFromCloudVaultIfMissing().catch(() => {});
 void hydratePayPalSecretsFromCloudVaultIfMissing().catch(() => {});
+void hydrateMasterCredentialsFromCloudIfMissing().catch(() => {});
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

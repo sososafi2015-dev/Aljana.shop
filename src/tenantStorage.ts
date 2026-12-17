@@ -1163,6 +1163,14 @@ export function setMasterAdminSession(session: MasterAdminSession | null): void 
     saveData(KEYS.ROLE, 'admin');
   } else {
     clearMasterAuthToken();
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage?.removeItem('chayef_master_admin_session_v1');
+        window.localStorage?.removeItem('smart_platform_master_admin_session_v1');
+        window.sessionStorage?.removeItem('chayef_master_admin_session_v1');
+        window.sessionStorage?.removeItem('chayef_master_admin_session_v2');
+      } catch {}
+    }
   }
 }
 

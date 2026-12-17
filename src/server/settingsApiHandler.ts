@@ -693,7 +693,7 @@ export async function handleSettingsApi(
       if (confirmPassword !== undefined && confirmPassword !== newPassword) {
         sendJson(res, 400, {
           success: false,
-          error: 'كلمتا المرور غير متطابقتين. يرجى التأكد وإعادة المحاولة.',
+          error: 'كلمتا المرور غير متطابقتين، يرجى التأكد وإعادة المحاولة',
         }, req);
         return true;
       }
@@ -986,6 +986,16 @@ export async function handleSettingsApi(
           }, req);
           return true;
         }
+        if (
+          typeof incomingSettings.confirmAdminPassword === 'string' &&
+          incomingSettings.confirmAdminPassword.trim() !== rawIncomingPin
+        ) {
+          sendJson(res, 400, {
+            success: false,
+            error: 'كلمتا المرور غير متطابقتين، يرجى التأكد وإعادة المحاولة',
+          }, req);
+          return true;
+        }
         const fbUpdate = await setOrUpdateTenantFirebasePassword({
           tenantId: targetTenant,
           newPassword: rawIncomingPin,
@@ -1033,6 +1043,7 @@ export async function handleSettingsApi(
         targetDb.settings
       );
       delete (sanitizedIncoming as any).newAdminPassword;
+      delete (sanitizedIncoming as any).confirmAdminPassword;
 
       targetDb.settings = sanitizedIncoming;
       targetDb.lastUpdated = nowIso;

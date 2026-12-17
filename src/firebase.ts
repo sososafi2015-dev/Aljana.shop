@@ -805,6 +805,7 @@ export function verifyStorageUploadPermission(params: {
       const isPlatformLogoCategory =
         category === 'logos' || category === 'platform_logo' || category === 'portal_logos';
       const hasMasterSession = Boolean(
+        localStorage.getItem('chayef_master_admin_session_v2') ||
         localStorage.getItem('smart_platform_master_admin_session_v1') ||
         localStorage.getItem('chayef_master_admin_session_v1')
       );

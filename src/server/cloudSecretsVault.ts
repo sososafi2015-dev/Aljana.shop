@@ -40,7 +40,8 @@ const APP_ID = String(firebaseConfigData.appId || '').trim();
 export type CloudSecretSlotName =
   | 'SYOMAX_ASSISTANT_API_KEY'
   | 'PAYPAL_LIVE_CLIENT_SECRET'
-  | 'PAYPAL_SANDBOX_CLIENT_SECRET';
+  | 'PAYPAL_SANDBOX_CLIENT_SECRET'
+  | 'SYOMAX_MASTER_ADMIN_CREDENTIAL';
 
 export interface CloudSecretsVaultSnapshot {
   vaultVersion: number;
@@ -70,6 +71,18 @@ export interface CloudSecretsVaultSnapshot {
   paypalSandboxConnected?: boolean;
   paypalSandboxTestedAt?: string | null;
 
+  masterAdminCredentialEnvelope?: string;
+  masterAdminCredentialsUpdatedAt?: string | null;
+  masterAdminUpdatedBy?: string | null;
+
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface CloudMasterAdminCredentialRecord {
+  hash: string;
+  salt: string;
+  credentialsUpdatedAt?: string;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -716,4 +729,142 @@ export async function fetchDecryptedCloudSecretsBundle(): Promise<DecryptedCloud
   }
 
   return result;
+}
+
+function parseMasterAdminCredentialPayload(raw: string | null | undefined): CloudMasterAdminCredentialRecord | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    const hash = typeof parsed?.hash === 'string' ? parsed.hash.trim() : '';
+    const salt = typeof parsed?.salt === 'string' ? parsed.salt.trim() : '';
+    if (!hash || !salt) return null;
+    return {
+      hash,
+      salt,
+      credentialsUpdatedAt:
+        typeof parsed.credentialsUpdatedAt === 'string' && parsed.credentialsUpdatedAt.trim()
+          ? parsed.credentialsUpdatedAt.trim()
+          : undefined,
+      updatedAt:
+        typeof parsed.updatedAt === 'string' && parsed.updatedAt.trim()
+          ? parsed.updatedAt.trim()
+          : undefined,
+      updatedBy:
+        typeof parsed.updatedBy === 'string' && parsed.updatedBy.trim()
+          ? parsed.updatedBy.trim()
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists ONLY the salted scrypt hash+salt (never plaintext) of the Super Admin credential
+ * into GCP Secret Manager and the Super-Admin-only Encrypted Cloud Vault (`platform_settings/secure_secrets_vault`)
+ * so Super Admin password login survives container restarts, redeploys, browser switches, and cache wipes.
+ */
+export async function persistMasterAdminHashToCloudVault(params: {
+  hash: string;
+  salt: string;
+  credentialsUpdatedAt?: string;
+  actorName: string;
+}): Promise<{ gcpSaved: boolean; firestoreVaultSaved: boolean }> {
+  const cleanHash = String(params.hash || '').trim();
+  const cleanSalt = String(params.salt || '').trim();
+  if (!cleanHash || !cleanSalt) {
+    return { gcpSaved: false, firestoreVaultSaved: false };
+  }
+
+  const nowIso = new Date().toISOString();
+  const serializedRecord = JSON.stringify({
+    hash: cleanHash,
+    salt: cleanSalt,
+    credentialsUpdatedAt: params.credentialsUpdatedAt || nowIso,
+    updatedAt: nowIso,
+    updatedBy: String(params.actorName || 'Super Admin').slice(0, 160),
+  });
+
+  const gcpSaved = await writeSecretToGcpSecretManager(
+    'SYOMAX_MASTER_ADMIN_CREDENTIAL',
+    serializedRecord
+  ).catch(() => false);
+
+  const ctx = getActiveFirebaseAuthContext();
+  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified || ctx.verifiedAdminRole !== 'master_super_admin') {
+    return { gcpSaved, firestoreVaultSaved: false };
+  }
+
+  const existing =
+    (await getDocFromFirebaseServer<CloudSecretsVaultSnapshot>(
+      CLOUD_VAULT_COLLECTION,
+      CLOUD_VAULT_DOC_ID
+    ).catch(() => null)) || ({} as Partial<CloudSecretsVaultSnapshot>);
+
+  const envelope = encryptCloudSecretEnvelope(serializedRecord, 'SYOMAX_MASTER_ADMIN_CREDENTIAL');
+  const mergedPayload: Record<string, any> = {
+    ...existing,
+    id: CLOUD_VAULT_DOC_ID,
+    vaultVersion: 2,
+    masterAdminCredentialEnvelope: envelope,
+    masterAdminCredentialsUpdatedAt: params.credentialsUpdatedAt || nowIso,
+    masterAdminUpdatedBy: String(params.actorName || 'Super Admin').slice(0, 160),
+    updatedBy: String(params.actorName || 'Super Admin').slice(0, 160),
+    _updatedAt: nowIso,
+  };
+
+  const firestoreVaultSaved = await saveDocToFirebaseServer(
+    CLOUD_VAULT_COLLECTION,
+    CLOUD_VAULT_DOC_ID,
+    mergedPayload
+  ).catch(() => false);
+
+  return { gcpSaved, firestoreVaultSaved };
+}
+
+/**
+ * Recovers the Super Admin's salted scrypt hash+salt from GCP Secret Manager and/or
+ * the Super-Admin-only Encrypted Cloud Vault (`platform_settings/secure_secrets_vault`).
+ */
+export async function fetchMasterAdminHashFromCloudVault(): Promise<{
+  found: boolean;
+  source: 'gcp_secret_manager' | 'firestore_encrypted_vault' | 'none';
+  record?: CloudMasterAdminCredentialRecord;
+}> {
+  const gcpRaw = await readSecretFromGcpSecretManager('SYOMAX_MASTER_ADMIN_CREDENTIAL').catch(
+    () => null
+  );
+  const gcpParsed = parseMasterAdminCredentialPayload(gcpRaw);
+
+  const ctx = getActiveFirebaseAuthContext();
+  let fsParsed: CloudMasterAdminCredentialRecord | null = null;
+  if (ctx.firebaseIdToken && ctx.uid && ctx.emailVerified && ctx.verifiedAdminRole === 'master_super_admin') {
+    const cloudDoc = await getDocFromFirebaseServer<CloudSecretsVaultSnapshot>(
+      CLOUD_VAULT_COLLECTION,
+      CLOUD_VAULT_DOC_ID
+    ).catch(() => null);
+    if (cloudDoc?.masterAdminCredentialEnvelope) {
+      const decrypted = decryptCloudSecretEnvelope(
+        cloudDoc.masterAdminCredentialEnvelope,
+        'SYOMAX_MASTER_ADMIN_CREDENTIAL'
+      );
+      fsParsed = parseMasterAdminCredentialPayload(decrypted);
+    }
+  }
+
+  if (gcpParsed && fsParsed) {
+    const gcpTs = Date.parse(gcpParsed.credentialsUpdatedAt || gcpParsed.updatedAt || '0') || 0;
+    const fsTs = Date.parse(fsParsed.credentialsUpdatedAt || fsParsed.updatedAt || '0') || 0;
+    if (fsTs >= gcpTs) {
+      return { found: true, source: 'firestore_encrypted_vault', record: fsParsed };
+    }
+    return { found: true, source: 'gcp_secret_manager', record: gcpParsed };
+  }
+  if (fsParsed) {
+    return { found: true, source: 'firestore_encrypted_vault', record: fsParsed };
+  }
+  if (gcpParsed) {
+    return { found: true, source: 'gcp_secret_manager', record: gcpParsed };
+  }
+  return { found: false, source: 'none' };
 }

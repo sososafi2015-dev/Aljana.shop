@@ -579,6 +579,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
   const [showNewAdminPassword, setShowNewAdminPassword] = useState(false);
+  const [showConfirmAdminPassword, setShowConfirmAdminPassword] = useState(false);
   const [isSavingPassword, setIsSavingPassword] = useState(false);
   const [passwordSuccessMsg, setPasswordSuccessMsg] = useState('');
   const [passwordErrorMsg, setPasswordErrorMsg] = useState('');
@@ -588,6 +589,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setNewAdminPassword('');
     setConfirmAdminPassword('');
     setShowNewAdminPassword(false);
+    setShowConfirmAdminPassword(false);
     setPasswordSuccessMsg('');
     setPasswordErrorMsg('');
   }, [activeTenantId]);
@@ -610,6 +612,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     isSuperAdmin &&
     (currentAdminSession?.type !== 'sub_admin' && currentAdminSession?.role !== 'secondary_admin');
 
+  // Automatic real-time password match validation (applies uniformly across all associations)
+  const trimmedNewAdminPassword = newAdminPassword.trim();
+  const trimmedConfirmAdminPassword = confirmAdminPassword.trim();
+  const isPasswordDraftActive = trimmedNewAdminPassword.length > 0 || trimmedConfirmAdminPassword.length > 0;
+  const isPasswordMismatch =
+    (trimmedNewAdminPassword.length > 0 &&
+      trimmedConfirmAdminPassword.length > 0 &&
+      trimmedNewAdminPassword !== trimmedConfirmAdminPassword) ||
+    (trimmedNewAdminPassword.length === 0 && trimmedConfirmAdminPassword.length > 0);
+  const isConfirmPasswordMissing =
+    trimmedNewAdminPassword.length > 0 && trimmedConfirmAdminPassword.length === 0;
+  const isPasswordTooShort = trimmedNewAdminPassword.length > 0 && trimmedNewAdminPassword.length < 6;
+  const isPasswordMatchReady =
+    trimmedNewAdminPassword.length >= 6 &&
+    trimmedConfirmAdminPassword.length > 0 &&
+    trimmedNewAdminPassword === trimmedConfirmAdminPassword;
+
+  const focusPasswordConfirmField = () => {
+    try {
+      const el = document.getElementById('admin-settings-confirm-password-input');
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el?.focus();
+    } catch {
+      // Ignore scroll/focus errors in non-DOM environments
+    }
+  };
+
   const handleChangePasswordDirect = async (): Promise<boolean> => {
     setPasswordErrorMsg('');
     setPasswordSuccessMsg('');
@@ -617,6 +646,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cleanNew = newAdminPassword.trim();
     const cleanConfirm = confirmAdminPassword.trim();
 
+    if (!cleanNew && cleanConfirm) {
+      const msg = tr('كلمتا المرور غير متطابقتين، يرجى التأكد وإعادة المحاولة', lang);
+      setPasswordErrorMsg(msg);
+      addToast?.('error', msg);
+      focusPasswordConfirmField();
+      return false;
+    }
     if (!cleanNew) {
       setPasswordErrorMsg(tr('يرجى إدخال كلمة المرور الجديدة أولاً.', lang));
       return false;
@@ -634,9 +670,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return false;
     }
     if (cleanConfirm !== cleanNew) {
-      const msg = tr('كلمتا المرور غير متطابقتين. يرجى إعادة تأكيد كلمة المرور الجديدة بدقة.', lang);
+      const msg = tr('كلمتا المرور غير متطابقتين، يرجى التأكد وإعادة المحاولة', lang);
       setPasswordErrorMsg(msg);
       addToast?.('error', msg);
+      focusPasswordConfirmField();
       return false;
     }
 
@@ -661,6 +698,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setNewAdminPassword('');
       setConfirmAdminPassword('');
       setShowNewAdminPassword(false);
+      setShowConfirmAdminPassword(false);
       setPasswordSuccessMsg(okMsg);
       addToast?.('success', okMsg);
       return true;
@@ -2269,90 +2307,140 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="admin-settings-password-input" className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>{tr('كلمة المرور / الرمز السري للإدارة', lang)}</span>
-                </label>
-                <div className="relative">
-                  <input
-                    id="admin-settings-password-input"
-                    type={showNewAdminPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    disabled={!canEditOwnerPassword || isSavingPassword}
-                    value={newAdminPassword}
-                    onChange={(e) => {
-                      setNewAdminPassword(e.target.value);
-                      if (passwordErrorMsg) setPasswordErrorMsg('');
-                      if (passwordSuccessMsg) setPasswordSuccessMsg('');
-                    }}
-                    placeholder={
-                      canEditOwnerPassword
-                        ? tr('أدخل كلمة مرور جديدة (6 أحرف على الأقل)', lang)
-                        : tr('مقتصر على المدير الرئيسي للجمعية', lang)
-                    }
-                    dir="ltr"
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 pe-10 text-xs sm:text-sm font-mono font-bold text-start focus:border-emerald-600 focus:bg-white outline-hidden disabled:opacity-60"
-                  />
-                  {canEditOwnerPassword && (
-                    <button
-                      type="button"
-                      onClick={() => setShowNewAdminPassword((prev) => !prev)}
-                      className="absolute inset-y-0 end-0 px-2.5 flex items-center text-slate-500 hover:text-emerald-700"
-                      title={showNewAdminPassword ? tr('إخفاء كلمة المرور', lang) : tr('إظهار كلمة المرور', lang)}
-                    >
-                      {showNewAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  )}
-                </div>
-
-                {canEditOwnerPassword && (newAdminPassword.length > 0 || confirmAdminPassword.length > 0) && (
-                  <div className="mt-2 space-y-2">
+              <div className="space-y-3">
+                <div>
+                  <label htmlFor="admin-settings-password-input" className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>{tr('كلمة المرور / الرمز السري للإدارة', lang)}</span>
+                  </label>
+                  <div className="relative">
                     <input
-                      id="admin-settings-confirm-password-input"
+                      id="admin-settings-password-input"
                       type={showNewAdminPassword ? 'text' : 'password'}
                       autoComplete="new-password"
-                      disabled={isSavingPassword}
+                      disabled={!canEditOwnerPassword || isSavingPassword}
+                      value={newAdminPassword}
+                      onChange={(e) => {
+                        setNewAdminPassword(e.target.value);
+                        if (passwordErrorMsg) setPasswordErrorMsg('');
+                        if (passwordSuccessMsg) setPasswordSuccessMsg('');
+                      }}
+                      placeholder={
+                        canEditOwnerPassword
+                          ? tr('أدخل كلمة مرور جديدة (6 أحرف على الأقل)', lang)
+                          : tr('مقتصر على المدير الرئيسي للجمعية', lang)
+                      }
+                      dir="ltr"
+                      className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 pe-10 text-xs sm:text-sm font-mono font-bold text-start focus:border-emerald-600 focus:bg-white outline-hidden disabled:opacity-60"
+                    />
+                    {canEditOwnerPassword && (
+                      <button
+                        type="button"
+                        onClick={() => setShowNewAdminPassword((prev) => !prev)}
+                        className="absolute inset-y-0 end-0 px-2.5 flex items-center text-slate-500 hover:text-emerald-700"
+                        title={showNewAdminPassword ? tr('إخفاء كلمة المرور', lang) : tr('إظهار كلمة المرور', lang)}
+                      >
+                        {showNewAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="admin-settings-confirm-password-input" className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>{tr('تأكيد كلمة المرور / الرمز السري للإدارة', lang)}</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="admin-settings-confirm-password-input"
+                      type={showConfirmAdminPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      disabled={!canEditOwnerPassword || isSavingPassword}
                       value={confirmAdminPassword}
                       onChange={(e) => {
                         setConfirmAdminPassword(e.target.value);
                         if (passwordErrorMsg) setPasswordErrorMsg('');
+                        if (passwordSuccessMsg) setPasswordSuccessMsg('');
                       }}
-                      placeholder={tr('تأكيد كلمة المرور الجديدة', lang)}
+                      placeholder={
+                        canEditOwnerPassword
+                          ? tr('أعد إدخال كلمة المرور الجديدة للتأكيد', lang)
+                          : tr('مقتصر على المدير الرئيسي للجمعية', lang)
+                      }
                       dir="ltr"
-                      className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2 text-xs sm:text-sm font-mono font-bold text-start focus:border-emerald-600 focus:bg-white outline-hidden"
+                      aria-invalid={isPasswordMismatch}
+                      className={`w-full rounded-xl p-2.5 pe-10 text-xs sm:text-sm font-mono font-bold text-start outline-hidden disabled:opacity-60 transition-colors border ${
+                        isPasswordMismatch
+                          ? 'bg-rose-50/40 border-rose-400 focus:border-rose-600 focus:bg-white'
+                          : isPasswordMatchReady
+                          ? 'bg-emerald-50/30 border-emerald-400 focus:border-emerald-600 focus:bg-white'
+                          : 'bg-slate-50 border-slate-300 focus:border-emerald-600 focus:bg-white'
+                      }`}
                     />
-                    <button
-                      type="button"
-                      disabled={isSavingPassword}
-                      onClick={handleChangePasswordDirect}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors disabled:opacity-60"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>
-                        {isSavingPassword
-                          ? tr('جاري حفظ وتفعيل كلمة المرور...', lang)
-                          : tr('تحديث وتفعيل كلمة المرور', lang)}
-                      </span>
-                    </button>
+                    {canEditOwnerPassword && (
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmAdminPassword((prev) => !prev)}
+                        className="absolute inset-y-0 end-0 px-2.5 flex items-center text-slate-500 hover:text-emerald-700"
+                        title={showConfirmAdminPassword ? tr('إخفاء كلمة المرور', lang) : tr('إظهار كلمة المرور', lang)}
+                      >
+                        {showConfirmAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    )}
                   </div>
+                </div>
+
+                {isPasswordMismatch && (
+                  <p role="alert" className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                    {tr('كلمتا المرور غير متطابقتين، يرجى التأكد وإعادة المحاولة', lang)}
+                  </p>
                 )}
 
-                {passwordErrorMsg && (
-                  <p className="mt-1.5 text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                {!isPasswordMismatch && passwordErrorMsg && (
+                  <p role="alert" className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
                     {passwordErrorMsg}
                   </p>
                 )}
 
+                {!isPasswordMismatch && !passwordErrorMsg && isConfirmPasswordMissing && (
+                  <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                    {tr('يرجى إعادة إدخال كلمة المرور الجديدة في حقل التأكيد قبل الحفظ.', lang)}
+                  </p>
+                )}
+
+                {!isPasswordMismatch && !passwordErrorMsg && isPasswordMatchReady && (
+                  <p className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                    <span>{tr('كلمتا المرور متطابقتان', lang)}</span>
+                  </p>
+                )}
+
                 {passwordSuccessMsg && (
-                  <p className="mt-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                  <p className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
                     <span>{passwordSuccessMsg}</span>
                   </p>
                 )}
 
-                {!passwordErrorMsg && !passwordSuccessMsg && (
-                  <p className="mt-1 text-[11px] text-slate-500">
+                {canEditOwnerPassword && isPasswordDraftActive && (
+                  <button
+                    type="button"
+                    disabled={isSavingPassword || isPasswordMismatch || isConfirmPasswordMissing || isPasswordTooShort}
+                    onClick={handleChangePasswordDirect}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {isSavingPassword
+                        ? tr('جاري حفظ وتفعيل كلمة المرور...', lang)
+                        : tr('تحديث وتفعيل كلمة المرور', lang)}
+                    </span>
+                  </button>
+                )}
+
+                {!isPasswordMismatch && !passwordErrorMsg && !passwordSuccessMsg && !isConfirmPasswordMissing && !isPasswordMatchReady && (
+                  <p className="text-[11px] text-slate-500">
                     {tr('6 أحرف أو أرقام على الأقل — اتركه فارغاً للإبقاء على كلمة المرور الحالية', lang)}
                   </p>
                 )}

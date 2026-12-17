@@ -5275,7 +5275,14 @@ export default function App() {
 
   // 1. SaaS Main Platform Portal View
   if (activeTenantId === 'portal') {
-    if (isMasterAdminOpen && getMasterAdminSession()?.isMaster) {
+    const activePortalMasterSession = getMasterAdminSession();
+    if (
+      isMasterAdminOpen &&
+      activePortalMasterSession &&
+      (activePortalMasterSession.isMaster ||
+        activePortalMasterSession.role === 'super_admin' ||
+        activePortalMasterSession.role === 'secondary_admin')
+    ) {
       return (
         <div className="min-h-screen bg-slate-900 text-white" dir={dir}>
           <MasterPlatformAdmin
@@ -5430,7 +5437,14 @@ export default function App() {
   }
 
   // 2. Individual Association Platform View (Scoped Tenant)
-  if (isMasterAdminOpen && getMasterAdminSession()?.isMaster) {
+  const activeTenantMasterSession = getMasterAdminSession();
+  if (
+    isMasterAdminOpen &&
+    activeTenantMasterSession &&
+    (activeTenantMasterSession.isMaster ||
+      activeTenantMasterSession.role === 'super_admin' ||
+      activeTenantMasterSession.role === 'secondary_admin')
+  ) {
     return (
       <div className="min-h-screen bg-slate-900 text-white" dir={dir}>
         <MasterPlatformAdmin
