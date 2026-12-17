@@ -1810,8 +1810,6 @@ export const getStoredSettings = (tenantId?: string): AssociationSettings => {
       : ((current && current !== 'tenant_nour' && current !== 'portal' && tenantMeta?.bannerImageUrl)
           ? tenantMeta.bannerImageUrl
           : (loaded?.bannerImageUrl || initialSettings.bannerImageUrl)),
-    showAdminLoginButton: loaded?.showAdminLoginButton ?? false,
-    enableTripleClickLogoLogin: loaded?.enableTripleClickLogoLogin ?? true,
     bannerDarknessOverlay: loaded?.bannerDarknessOverlay !== undefined ? loaded.bannerDarknessOverlay : (initialSettings.bannerDarknessOverlay ?? 40),
     heroBadgeText: loaded?.heroBadgeText || '',
     heroBadgeTextFr: loaded?.heroBadgeTextFr || '',

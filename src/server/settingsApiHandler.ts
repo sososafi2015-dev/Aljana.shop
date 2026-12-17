@@ -21,6 +21,7 @@ import {
 } from './firebaseServerStorage';
 import {
   normalizeLoginUsername,
+  sanitizePasswordInput,
   validateSettingsAdminUsername,
   hashPasswordScrypt,
 } from './authCrypto';
@@ -38,6 +39,7 @@ import {
   setOrUpdateTenantFirebasePassword,
   verifyTenantPasswordWithFirebaseAuth,
   getTenantVaultCredential,
+  getTenantFirebaseOverrideAuth,
 } from './firebaseAuthCredentials';
 
 const settingsCloudReconcileCache = new Map<string, number>();
@@ -338,6 +340,8 @@ function ensureBankDefaults(
 function sanitizeSettingsMedia(settings: AssociationSettings): AssociationSettings {
   if (!settings || typeof settings !== 'object') return settings;
   const clone: AssociationSettings = offloadEmbeddedMediaDeep({ ...settings }, 'branding');
+  delete (clone as Record<string, any>).showAdminLoginButton;
+  delete (clone as Record<string, any>).enableTripleClickLogoLogin;
   if (typeof clone.logoUrl === 'string' && clone.logoUrl.startsWith('data:')) {
     clone.logoUrl = offloadBase64ToDisk(clone.logoUrl, 'branding_logo');
   }
@@ -664,11 +668,11 @@ export async function handleSettingsApi(
         return true;
       }
 
-      const newPassword = String(body.newPassword || '').trim();
+      const newPassword = sanitizePasswordInput(body.newPassword);
       const confirmPassword =
-        typeof body.confirmPassword === 'string' ? body.confirmPassword.trim() : undefined;
+        typeof body.confirmPassword === 'string' ? sanitizePasswordInput(body.confirmPassword) : undefined;
       const currentPassword =
-        typeof body.currentPassword === 'string' ? body.currentPassword.trim() : '';
+        typeof body.currentPassword === 'string' ? sanitizePasswordInput(body.currentPassword) : '';
 
       if (!newPassword || newPassword.length < 6) {
         sendJson(res, 400, {
@@ -796,8 +800,20 @@ export async function handleSettingsApi(
         nowIso
       );
 
-      // 4. Mirror non-secret metadata to Firestore best-effort (Firebase Auth + encrypted vault are already authoritative)
-      const tenantCloudSynced = await saveDocToFirebaseServer('tenants', targetTenant, updatedTenantRecord).catch(() => false);
+      // 4. Persist non-secret Firebase Auth binding directly to Cloud Firestore
+      //    (uses verified Google Admin context if present, or tenant's own bound Firebase Auth ID token)
+      const cpWriteToken = fbUpdate.previousIdToken || fbUpdate.idToken;
+      const cpWriteUid = fbUpdate.previousIdToken ? fbUpdate.previousUid : fbUpdate.firebaseAuthUid;
+      const cpOverrideAuth =
+        cpWriteToken && cpWriteUid
+          ? { idToken: cpWriteToken, uid: cpWriteUid, allowUnverifiedTenantOwner: true as const }
+          : undefined;
+      const tenantCloudSynced = await saveDocToFirebaseServer(
+        'tenants',
+        targetTenant,
+        updatedTenantRecord,
+        cpOverrideAuth
+      ).catch(() => false);
 
       const refreshedAuthToken =
         caller.role === 'admin'
@@ -953,6 +969,7 @@ export async function handleSettingsApi(
       let nextFirebaseAuthVersion = Number(existingVault?.firebaseAuthVersion || currentTenantRecord.firebaseAuthVersion || 0) || undefined;
       let firebaseAuthSynced = false;
       let passwordCredentialsUpdatedAt = '';
+      let settingsOverrideAuth: { idToken: string; uid: string; allowUnverifiedTenantOwner: true } | undefined;
 
       if (isPasswordChanged) {
         if (!canModifyOwnerCredentials) {
@@ -990,6 +1007,17 @@ export async function handleSettingsApi(
         nextFirebaseAuthVersion = fbUpdate.firebaseAuthVersion || nextFirebaseAuthVersion;
         passwordCredentialsUpdatedAt = fbUpdate.credentialsUpdatedAt || '';
         firebaseAuthSynced = true;
+        const sWriteToken = fbUpdate.previousIdToken || fbUpdate.idToken;
+        const sWriteUid = fbUpdate.previousIdToken ? fbUpdate.previousUid : fbUpdate.firebaseAuthUid;
+        if (sWriteToken && sWriteUid) {
+          settingsOverrideAuth = {
+            idToken: sWriteToken,
+            uid: sWriteUid,
+            allowUnverifiedTenantOwner: true,
+          };
+        }
+      } else {
+        settingsOverrideAuth = await getTenantFirebaseOverrideAuth(targetTenant).catch(() => undefined);
       }
 
       const nowIso = passwordCredentialsUpdatedAt || new Date().toISOString();
@@ -1080,13 +1108,23 @@ export async function handleSettingsApi(
 
       const [, settingsSavedOk, tenantSavedOk] = await Promise.all([
         awaitPendingOffloadBackups(),
-        saveDocToFirebaseServer('settings', targetTenant, {
-          ...targetDb.settings,
-          tenantId: targetTenant,
-          lastUpdated: nowIso,
-          _updatedAt: nowIso,
-        }).catch(() => false),
-        saveDocToFirebaseServer('tenants', targetTenant, updatedTenantRecord).catch(() => false),
+        saveDocToFirebaseServer(
+          'settings',
+          targetTenant,
+          {
+            ...targetDb.settings,
+            tenantId: targetTenant,
+            lastUpdated: nowIso,
+            _updatedAt: nowIso,
+          },
+          settingsOverrideAuth
+        ).catch(() => false),
+        saveDocToFirebaseServer(
+          'tenants',
+          targetTenant,
+          updatedTenantRecord,
+          settingsOverrideAuth
+        ).catch(() => false),
       ]);
 
       const refreshedAuthToken =

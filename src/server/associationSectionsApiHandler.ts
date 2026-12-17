@@ -36,8 +36,6 @@ const ALL_SECTION_KEYS: AdminSectionKey[] = [
   'uiElements',
   'createAd',
   'polls',
-  'nonMemberVisibility',
-  'accessControl',
   'settings',
   'subAdmins',
   'audit',
@@ -121,6 +119,8 @@ export function loadAssociationSectionsDatabase(forceFresh = false): Association
         ...getDefaultServerSectionsVisibilityMap(),
         ...(parsed.sectionsVisibility || {}),
       };
+      delete (mergedVisibility as Record<string, any>).nonMemberVisibility;
+      delete (mergedVisibility as Record<string, any>).accessControl;
       inMemorySectionsConfig = {
         sectionsVisibility: mergedVisibility,
         sectionTitles: {
@@ -166,6 +166,8 @@ export function saveAssociationSectionsDatabase(config: AssociationSectionsConfi
       ...getDefaultServerSectionsVisibilityMap(),
       ...(config.sectionsVisibility || {}),
     };
+    delete (mergedVisibility as Record<string, any>).nonMemberVisibility;
+    delete (mergedVisibility as Record<string, any>).accessControl;
     const normalized: AssociationSectionsConfig = {
       sectionsVisibility: mergedVisibility,
       sectionTitles: {

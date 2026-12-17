@@ -396,9 +396,7 @@ export type AdminSectionKey =
   | 'branding'
   | 'polls'
   | 'uiElements'
-  | 'nonMemberVisibility'
   | 'fields'
-  | 'accessControl'
   | 'subAdmins'
   | 'settings'
   | 'audit'
@@ -594,8 +592,6 @@ export interface AssociationSettings {
   featuredActivityId?: string; // ID of the single activity displayed on the main store homepage
   featuredActivitiesHeroImage?: string; // Custom main cover/hero image for the featured activities section
   videoUploadSettings?: VideoUploadSettings; // Configurable video upload limits & quality
-  showAdminLoginButton?: boolean; // إظهار زر الدخول إلى لوحة التحكم في واجهة المتجر (افتراضياً: false)
-  enableTripleClickLogoLogin?: boolean; // الدخول عبر الضغط 3 مرات على شعار المتجر (افتراضياً: true)
   bannerDarknessOverlay?: number; // درجة اللون الداكن لصورة البانر (من 0% إلى 100%)
   heroBadgeText?: string; // نص عنوان الواجهة الرئيسية أعلى صورة الغلاف (افتراضياً: اسم الجمعية)
   heroBadgeTextFr?: string; // نص عنوان الواجهة الرئيسية بالفرنسية

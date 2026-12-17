@@ -231,14 +231,6 @@ export const ADMIN_SECTIONS_CONFIG: {
     icon: SlidersHorizontal,
   },
   {
-    key: 'accessControl',
-    labelAr: 'تحكم في الدخول إلى لوحة التحكم',
-    labelFr: 'Contrôle d\'accès à l\'administration',
-    labelEn: 'Admin Access Control',
-    descAr: 'التحكم في إظهار زر الدخول العام أو تفعيل الدخول المخفي عبر النقر 3 مرات على الشعار',
-    icon: ShieldCheck,
-  },
-  {
     key: 'settings',
     labelAr: 'إدارة الإعدادات العامة للجمعية',
     labelFr: 'Paramètres généraux de l\'association',

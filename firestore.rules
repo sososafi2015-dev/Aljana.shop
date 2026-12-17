@@ -35,6 +35,36 @@ service cloud.firestore {
       );
     }
 
+    function isValidDocId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBoundTenantFirebaseUser(d) {
+      return request.auth != null &&
+             d is map &&
+             'firebaseAuthUid' in d &&
+             d.firebaseAuthUid is string &&
+             d.firebaseAuthUid.size() >= 6 &&
+             d.firebaseAuthUid.size() <= 128 &&
+             request.auth.uid == d.firebaseAuthUid;
+    }
+
+    function isBoundTenantAdminByTenantDoc(tenantId) {
+      return request.auth != null &&
+             isValidDocId(tenantId) &&
+             exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+             isBoundTenantFirebaseUser(get(/databases/$(database)/documents/tenants/$(tenantId)).data);
+    }
+
+    function isValidTenantAuthBindingFields(d) {
+      return (!('ownerUsername' in d) || (d.ownerUsername is string && d.ownerUsername.size() <= 100)) &&
+             (!('firebaseAuthEmail' in d) || (d.firebaseAuthEmail is string && d.firebaseAuthEmail.size() <= 254 && d.firebaseAuthEmail.matches('^admin\\.[a-z0-9_\\-]+(\\.v[0-9]+)?@auth\\.syomax\\.app$'))) &&
+             (!('firebaseAuthUid' in d) || (d.firebaseAuthUid is string && d.firebaseAuthUid.size() >= 6 && d.firebaseAuthUid.size() <= 128)) &&
+             (!('firebaseAuthVersion' in d) || (d.firebaseAuthVersion is number && d.firebaseAuthVersion >= 1 && d.firebaseAuthVersion <= 1000)) &&
+             (!('credentialsUpdatedAt' in d) || (d.credentialsUpdatedAt is string && d.credentialsUpdatedAt.size() <= 64)) &&
+             (!('hasCustomPassword' in d) || d.hasCustomPassword is bool);
+    }
+
     function noSecrets(d) {
       return d is map && !d.keys().hasAny([
         'passwordHash', 'passwordSalt', 'plainPassword', 'password', 'adminPin',
@@ -97,23 +127,43 @@ service cloud.firestore {
     // 3. Tenants, Owners & Payments
     match /tenants/{tenantId} {
       allow get, list: if true;
-      allow create: if isAdmin() &&
+      allow create: if isValidDocId(tenantId) &&
                        noSecrets(request.resource.data) &&
+                       isValidTenantAuthBindingFields(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'name', 'slug', 'status', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.id == tenantId &&
+                       request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 200 &&
+                       request.resource.data.slug is string && request.resource.data.slug.size() >= 1 && request.resource.data.slug.size() <= 128 &&
                        request.resource.data.createdAt == request.time &&
-                       request.resource.data.updatedAt == request.time;
-      allow update: if noSecrets(request.resource.data) &&
+                       request.resource.data.updatedAt == request.time && (
+                         isAdmin() ||
+                         (request.auth != null &&
+                          tenantId != 'tenant_nour' &&
+                          request.resource.data.status == 'pending_subscription' &&
+                          request.resource.data.get('paymentVerified', false) == false &&
+                          request.resource.data.get('isTemplate', false) == false &&
+                          request.resource.data.get('isVisibleOnPublicPortal', false) == false &&
+                          request.resource.data.get('ownerUid', '') == request.auth.uid &&
+                          isBoundTenantFirebaseUser(request.resource.data))
+                       );
+      allow update: if isValidDocId(tenantId) &&
+                       noSecrets(request.resource.data) &&
+                       isValidTenantAuthBindingFields(request.resource.data) &&
                        request.resource.data.id == resource.data.id &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time && (
                          isAdmin() ||
-                          (isTenantAdmin(tenantId) &&
+                          ((isTenantAdmin(tenantId) || isBoundTenantFirebaseUser(resource.data)) &&
                            request.resource.data.status == resource.data.status &&
+                           request.resource.data.get('paymentVerified', false) == resource.data.get('paymentVerified', false) &&
+                           request.resource.data.get('isTemplate', false) == resource.data.get('isTemplate', false) &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                              'name', 'nameFr', 'nameEn', 'description', 'tagline', 'logoUrl', 'coverUrl', 'bannerImageUrl',
                              'city', 'country', 'phone', 'whatsapp', 'email', 'website', 'primaryColor',
                              'rib', 'ribBank', 'bankName', 'currency', 'defaultLanguage', 'isAutoLanguage',
-                             'isAutoCurrency', 'enablePublicDonations', 'associationDomains', 'updatedAt', '_updatedAt'
+                             'isAutoCurrency', 'enablePublicDonations', 'associationDomains',
+                             'ownerUsername', 'firebaseAuthEmail', 'firebaseAuthUid', 'firebaseAuthVersion',
+                             'credentialsUpdatedAt', 'hasCustomPassword', 'updatedAt', '_updatedAt'
                            ]))
                         );
       allow delete: if isAdmin();
@@ -271,17 +321,21 @@ service cloud.firestore {
     // 5. Association & Platform Settings
     match /settings/{settingId} {
       allow get, list: if true;
-      allow create: if noSecrets(request.resource.data) &&
+      allow create: if isValidDocId(settingId) &&
+                       noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['tenantId', 'createdAt', 'updatedAt']) &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(request.resource.data.tenantId);
-      allow update: if noSecrets(request.resource.data) &&
+                       (isTenantAdmin(request.resource.data.tenantId) ||
+                        isBoundTenantAdminByTenantDoc(request.resource.data.tenantId));
+      allow update: if isValidDocId(settingId) &&
+                       noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['tenantId', 'createdAt', 'updatedAt']) &&
                        request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(request.resource.data.tenantId);
+                       (isTenantAdmin(request.resource.data.tenantId) ||
+                        isBoundTenantAdminByTenantDoc(request.resource.data.tenantId));
       allow delete: if isAdmin();
     }
 

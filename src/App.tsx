@@ -1139,12 +1139,6 @@ export default function App() {
               heroBadgeText: remoteResult.settings.heroBadgeText !== undefined
                 ? remoteResult.settings.heroBadgeText
                 : '',
-              showAdminLoginButton: remoteResult.settings.showAdminLoginButton !== undefined
-                ? remoteResult.settings.showAdminLoginButton
-                : (prev.showAdminLoginButton ?? false),
-              enableTripleClickLogoLogin: remoteResult.settings.enableTripleClickLogoLogin !== undefined
-                ? remoteResult.settings.enableTripleClickLogoLogin
-                : (prev.enableTripleClickLogoLogin ?? true),
               associationDomains: normalizeAssociationDomains(
                 remoteResult.settings.associationDomains ?? prev.associationDomains
               ),
@@ -6454,17 +6448,6 @@ export default function App() {
             </p>
             <div className="flex items-center gap-4 text-[11px]">
               <span className="text-emerald-400 font-medium">{tr('نظام شفافية ومسؤولية معتمد')}</span>
-              {!loggedInMember && (settings.showAdminLoginButton ?? false) && (
-                <>
-                  <span>•</span>
-                  <button
-                    onClick={() => setIsAdminAuthOpen(true)}
-                    className="text-slate-400 hover:text-white transition-colors"
-                  >
-                    {tr('دخول الإدارة')}
-                  </button>
-                </>
-              )}
             </div>
           </div>
         </div>

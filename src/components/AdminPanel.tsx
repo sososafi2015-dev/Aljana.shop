@@ -63,7 +63,6 @@ import {
 import { translations } from '../translations';
 import { ManageRegistrationFields } from './ManageRegistrationFields';
 import { ManageUIElements } from './ManageUIElements';
-import { ManageNonMemberVisibility } from './ManageNonMemberVisibility';
 import { ManagePolls } from './ManagePolls';
 import { ManageActivities } from './ManageActivities';
 import { ManageBranding } from './ManageBranding';
@@ -75,7 +74,6 @@ import { ManageSubAdmins } from './ManageSubAdmins';
 import { initialMemberCardSettings, defaultStoreThemeColors } from '../initialData';
 import { Vote, Image as ImageIcon, Award, RefreshCw, Megaphone, GraduationCap, Menu, X, Layers, ChevronRight, ChevronLeft, ChevronDown, Search, Check, Tag } from 'lucide-react';
 import { ManageOperations } from './ManageOperations';
-import { ManageAccessControl } from './ManageAccessControl';
 import { CampaignsAdminManager } from './CampaignsAdminManager';
 import { ManageDonationsBenefit } from './ManageDonationsBenefit';
 import { SubscriptionRenewalSection } from './SubscriptionRenewalSection';
@@ -202,9 +200,7 @@ export type AdminTabType =
   | 'branding' 
   | 'polls' 
   | 'uiElements' 
-  | 'nonMemberVisibility'
   | 'fields' 
-  | 'accessControl'
   | 'settings' 
   | 'audit' 
   | 'backup'
@@ -343,7 +339,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const allSectionOrder: AdminTabType[] = [
     'overview', 'createAd', 'donationsBenefit', 'subscriptionRenewal', 'platformTutorials', 'platformSetupService', 'operations', 'campaigns', 'members', 'boardMembers', 'contributions', 'memberCard',
-    'activities', 'branding', 'polls', 'uiElements', 'nonMemberVisibility', 'fields', 'accessControl', 'settings',
+    'activities', 'branding', 'polls', 'uiElements', 'fields', 'settings',
     'audit', 'backup', 'subAdmins'
   ];
 
@@ -468,7 +464,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         categoryTitle: 'الحكامة والقرارات',
         items: [
           { key: 'polls', title: 'التصويت والقرارات التشاركية', icon: <Vote className="w-4 h-4 text-emerald-600" /> },
-          { key: 'nonMemberVisibility', title: 'تحكم ظهور الأقسام لغير المنخرطين', icon: <EyeOff className="w-4 h-4 text-emerald-600" /> },
         ],
       },
       {
@@ -482,7 +477,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         categoryKey: 'security',
         categoryTitle: 'الأمان والإدارة',
         items: [
-          { key: 'accessControl', title: 'تحكم في الدخول إلى لوحة التحكم', icon: <ShieldAlert className="w-4 h-4 text-emerald-600" />, isCore: true },
           { key: 'settings', title: 'بيانات الجمعية والإعدادات', icon: <Settings className="w-4 h-4 text-emerald-600" />, isCore: true },
           { key: 'subAdmins', title: 'إدارة أدمن من الدرجة الثانية', icon: <UserPlus className="w-4 h-4 text-emerald-600" /> },
           { key: 'audit', title: 'سجل التدقيق والرقابة الإدارية', icon: <History className="w-4 h-4 text-emerald-600" /> },
@@ -548,12 +542,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         return { title: t.polls || tr('التصويت والقرارات', lang), icon: <Vote className="w-4 h-4 text-emerald-600" /> };
       case 'uiElements':
         return { title: t.manageUIElements || tr('إدارة ظهور أقسام الواجهة', lang), icon: <Eye className="w-4 h-4 text-emerald-600" /> };
-      case 'nonMemberVisibility':
-        return { title: t.manageNonMemberVisibility || tr('تحكم ظهور الأقسام لغير المنخرطين', lang), icon: <EyeOff className="w-4 h-4 text-emerald-600" /> };
       case 'fields':
         return { title: t.manageRegistrationFields || tr('حقول استمارة الانخراط', lang), icon: <SlidersHorizontal className="w-4 h-4 text-emerald-600" /> };
-      case 'accessControl':
-        return { title: t.accessControlTitle || tr('صلاحيات الأدمن ونظام التسجيل', lang), icon: <ShieldAlert className="w-4 h-4 text-emerald-600" /> };
       case 'settings':
         return { title: t.associationSettings || tr('إعدادات الجمعية والتواصل', lang), icon: <Settings className="w-4 h-4 text-emerald-600" /> };
       case 'audit':
@@ -731,15 +721,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ribBank: resolvedBank.ribBank,
       bankName: resolvedBank.bankName,
       associationDomains: normalizeAssociationDomains(formData.associationDomains),
-      // Preserve critical branding and access control settings so they are never erased
+      // Preserve critical branding settings so they are never erased
       logoUrl: formData.logoUrl !== undefined ? formData.logoUrl : settings.logoUrl,
       bannerImageUrl: formData.bannerImageUrl !== undefined ? formData.bannerImageUrl : settings.bannerImageUrl,
       bannerDarknessOverlay: settings.bannerDarknessOverlay !== undefined ? settings.bannerDarknessOverlay : 40,
       heroBadgeText: settings.heroBadgeText || '',
       heroBadgeTextFr: settings.heroBadgeTextFr,
       heroBadgeTextEn: settings.heroBadgeTextEn,
-      showAdminLoginButton: settings.showAdminLoginButton ?? false,
-      enableTripleClickLogoLogin: settings.enableTripleClickLogoLogin ?? true,
       themeColors: {
         ...defaultStoreThemeColors,
         ...(settings.themeColors || {}),
@@ -1510,24 +1498,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               )}
 
-              {/* تحكم في الدخول إلى لوحة التحكم */}
-              {canViewSection('accessControl') && (
-                <div
-                  onClick={() => setActiveAdminTab('accessControl')}
-                  id="admin-action-access-control-card"
-                  className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <ShieldCheck className="w-6 h-6 text-emerald-700 group-hover:scale-110 transition-transform" />
-                    <span className={`w-2.5 h-2.5 rounded-full ${settings.enableTripleClickLogoLogin ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                  </div>
-                  <h4 className="font-bold text-slate-900 text-sm">{tr('تحكم في الدخول إلى لوحة التحكم', lang)}</h4>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {tr('ضبط وتأمين طرق الدخول: إظهار أو إخفاء زر الإدارة، والدخول السري عبر النقر ثلاث مرات على الشعار', lang)}
-                  </p>
-                </div>
-              )}
-
               {/* بيانات الجمعية والإعدادات */}
               {canViewSection('settings') && (
                 <div
@@ -1719,21 +1689,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <h4 className="font-bold text-slate-900 text-sm">{t.manageUIElements}</h4>
                   <p className="text-xs text-slate-500 mt-1">
                     {tr('التحكم في إظهار أو إخفاء أقسام وبانرات وأدوات وسجلات الواجهة', lang)}
-                  </p>
-                </div>
-              )}
-
-              {/* تحكم في ظهور الأقسام للغير المنخرطين */}
-              {canViewSection('nonMemberVisibility') && (
-                <div
-                  onClick={() => setActiveAdminTab('nonMemberVisibility')}
-                  id="admin-action-nonmember-vis-card"
-                  className="p-4 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition-all cursor-pointer group"
-                >
-                  <EyeOff className="w-6 h-6 text-emerald-700 mb-2 group-hover:scale-110 transition-transform" />
-                  <h4 className="font-bold text-slate-900 text-sm">{tr('تحكم في ظهور الأقسام للغير المنخرطين', lang)}</h4>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {tr('تحديد الأقسام المسموح للزوار رؤيتها مع بقاء كافة الأقسام متاحة للمنخرطين', lang)}
                   </p>
                 </div>
               )}
@@ -2165,16 +2120,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         />
       )}
 
-      {/* Tab: Control Non-Member Visibility (تحكم في ظهور الأقسام للغير المنخرطين) */}
-      {activeAdminTab === 'nonMemberVisibility' && canViewSection('nonMemberVisibility') && (
-        <ManageNonMemberVisibility
-          elements={uiElements}
-          onUpdateElements={onUpdateUIElements}
-          currentSession={currentAdminSession || null}
-          addToast={addToast || ((type, msg) => alert(msg))}
-        />
-      )}
-
       {/* Tab: Manage Registration Fields */}
       {activeAdminTab === 'fields' && canViewSection('fields') && (
         <ManageRegistrationFields
@@ -2188,48 +2133,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         />
       )}
 
-      {/* Tab: Control Admin Access (تحكم في الدخول إلى لوحة التحكم) */}
-      {activeAdminTab === 'accessControl' && canViewSection('accessControl') && (
-        <ManageAccessControl
-          settings={settings}
-          onUpdateSettings={(newSettings) => {
-            onUpdateSettings(newSettings);
-            setFormData({ ...formData, ...newSettings });
-          }}
-          onLogAudit={(action, targetType, description) => {
-            onLogAudit(action, description);
-          }}
-          currentAdminSession={currentAdminSession}
-        />
-      )}
-
       {/* Tab: Association Settings */}
       {activeAdminTab === 'settings' && canViewSection('settings') && (
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
-          {/* Quick Access to Access Control */}
-          {canViewSection('accessControl') && (
-            <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-50 via-teal-50 to-slate-50 border border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
-                <div>
-                  <strong className="text-xs sm:text-sm font-bold text-slate-900 block">
-                    {tr('تحكم في الدخول إلى لوحة التحكم (إخفاء الزر / الدخول عبر الشعار 3 مرات)', lang)}
-                  </strong>
-                  <p className="text-[11px] text-slate-600">
-                    {tr('الحالة الحالية:', lang)} {settings.showAdminLoginButton ? tr('زر الإدارة ظاهر للعموم', lang) : tr('زر الإدارة مخفي عن العموم', lang)} • {settings.enableTripleClickLogoLogin ? tr('الدخول عبر الشعار 3 مرات مفعل', lang) : tr('الدخول عبر الشعار معطل', lang)}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveAdminTab('accessControl')}
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-all shrink-0"
-              >
-                {tr('ضبط طرق الدخول', lang)}
-              </button>
-            </div>
-          )}
-
           <form onSubmit={handleSettingsSubmit} className="space-y-4 max-w-3xl">
             <h3 className="font-bold text-base text-slate-900 mb-2">
               {`${tr('بيانات وهوية', lang)} ${getLocalizedAssociationName(settings, lang) || tr('الجمعية', lang)}`}

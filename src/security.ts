@@ -578,9 +578,7 @@ export function createDefaultPermissions(): Record<AdminSectionKey, SectionPermi
     'branding',
     'polls',
     'uiElements',
-    'nonMemberVisibility',
     'fields',
-    'accessControl',
     'subAdmins',
     'settings',
     'audit',
@@ -660,12 +658,19 @@ export interface UnifiedAdminAuthResult {
     | 'WRONG_PASSWORD'
     | 'USER_NOT_FOUND'
     | 'TENANT_MISMATCH'
+    | 'TOO_MANY_ATTEMPTS_TRY_LATER'
+    | 'USER_DISABLED'
+    | 'AUTH_SERVICE_UNAVAILABLE'
+    | 'AUTH_CONFIG_ERROR'
     | 'SERVER_ERROR';
 }
+
+const SECURITY_INVISIBLE_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 function normalizeAdminUsername(val?: string): string {
   if (!val) return '';
   return String(val)
+    .replace(SECURITY_INVISIBLE_UNICODE_REGEX, '')
     .trim()
     .toLowerCase()
     .replace(/[أإآ]/g, 'ا')
@@ -687,8 +692,8 @@ export async function authenticateUnifiedAdmin(
   usernameInput?: string,
   explicitTenantId?: string
 ): Promise<UnifiedAdminAuthResult> {
-  const cleanPass = (passwordInput || '').trim();
-  const cleanUser = (usernameInput || '').trim().replace(/^@/, '');
+  const cleanPass = (passwordInput || '').replace(SECURITY_INVISIBLE_UNICODE_REGEX, '').trim();
+  const cleanUser = (usernameInput || '').replace(SECURITY_INVISIBLE_UNICODE_REGEX, '').trim().replace(/^@+/, '');
 
   if (!cleanPass) {
     return {
@@ -780,6 +785,31 @@ export async function authenticateUnifiedAdmin(
             error: data?.error || 'تم تعطيل هذا الحساب الإداري. لا يمكنك تسجيل الدخول.',
           };
         }
+        if (code === 'TOO_MANY_ATTEMPTS_TRY_LATER' || res.status === 429) {
+          return {
+            success: false,
+            errorCode: 'TOO_MANY_ATTEMPTS_TRY_LATER',
+            error:
+              data?.error ||
+              'تم حظر محاولات تسجيل الدخول مؤقتاً بسبب كثرة المحاولات المتكررة. يرجى الانتظار بضع دقائق ثم إعادة المحاولة.',
+          };
+        }
+        if (code === 'USER_DISABLED') {
+          return {
+            success: false,
+            errorCode: 'USER_DISABLED',
+            error: data?.error || 'تم تعطيل حساب المصادقة الخاص بهذه الجمعية.',
+          };
+        }
+        if (code === 'AUTH_SERVICE_UNAVAILABLE' || code === 'AUTH_CONFIG_ERROR' || res.status === 503) {
+          return {
+            success: false,
+            errorCode: code || 'AUTH_SERVICE_UNAVAILABLE',
+            error:
+              data?.error ||
+              'تعذر الاتصال بخدمة المصادقة السحابية (Firebase Authentication) حالياً. يرجى المحاولة مرة أخرى بعد قليل.',
+          };
+        }
         if (code === 'USER_NOT_FOUND' || res.status === 404) {
           return {
             success: false,
@@ -796,7 +826,7 @@ export async function authenticateUnifiedAdmin(
         }
         return {
           success: false,
-          errorCode: 'WRONG_PASSWORD',
+          errorCode: code === 'WRONG_PASSWORD' || res.status === 401 ? 'WRONG_PASSWORD' : 'SERVER_ERROR',
           error: data?.error || (cleanUser
             ? 'كلمة المرور غير صحيحة. يرجى التأكد وإعادة المحاولة.'
             : 'كلمة المرور أو الرمز السري غير صحيح. يرجى التأكد وإعادة المحاولة.'),

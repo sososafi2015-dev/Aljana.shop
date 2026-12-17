@@ -32,8 +32,11 @@ export function normalizeDigitsToAscii(input: string): string {
   return out;
 }
 
+const INVISIBLE_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
 /**
  * Canonical normalization for association admin / member usernames:
+ * - strips invisible zero-width / BiDi / BOM marks injected by keyboards or copy-paste
  * - trims leading/trailing whitespace
  * - removes leading '@'
  * - converts Arabic-Indic digits to ASCII digits
@@ -44,6 +47,7 @@ export function normalizeDigitsToAscii(input: string): string {
 export function normalizeLoginUsername(username?: string | null): string {
   if (!username) return '';
   return normalizeDigitsToAscii(String(username))
+    .replace(INVISIBLE_UNICODE_REGEX, '')
     .trim()
     .replace(/^@+/, '')
     .toLowerCase()
@@ -56,6 +60,15 @@ export function normalizeLoginUsername(username?: string | null): string {
 }
 
 /**
+ * Sanitizes a raw password string by trimming leading/trailing spaces and stripping BOM/BiDi marks
+ * without mutating intentional characters or case.
+ */
+export function sanitizePasswordInput(password?: string | null): string {
+  if (!password) return '';
+  return String(password).replace(INVISIBLE_UNICODE_REGEX, '').trim();
+}
+
+/**
  * Validates an edited association admin username in Settings.
  */
 export function validateSettingsAdminUsername(raw?: string | null): {
@@ -64,6 +77,7 @@ export function validateSettingsAdminUsername(raw?: string | null): {
   error?: string;
 } {
   const clean = normalizeDigitsToAscii(String(raw || ''))
+    .replace(INVISIBLE_UNICODE_REGEX, '')
     .trim()
     .replace(/^@+/, '');
 

@@ -54,8 +54,6 @@ export const initialSettings: AssociationSettings = {
   currency: 'درهم',
   currencyFr: 'DH',
   currencyEn: 'MAD',
-  showAdminLoginButton: false, // مخفي عن العموم افتراضياً
-  enableTripleClickLogoLogin: true, // الدخول عبر الضغط 3 مرات على الشعار مفعل افتراضياً
   bannerDarknessOverlay: 40, // درجة اللون الداكن لصورة البانر بالنسبة المئوية (افتراضياً 40%)
   heroBadgeText: '',
   heroBadgeTextFr: '',

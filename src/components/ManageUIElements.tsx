@@ -46,7 +46,6 @@ import {
   createUIElementApi, 
   updateUIElementApi,
   toggleUIElementApi, 
-  toggleUIElementVisibilityApi, 
   deleteUIElementApi, 
   resetUIElementsApi 
 } from '../api/uiElementsApi';
@@ -194,42 +193,6 @@ export const ManageUIElements: React.FC<ManageUIElementsProps> = ({
       }
     } catch (err) {
       console.error('Failed to sync toggle to backend:', err);
-      await saveUIElementsListApi(updated, activeTenantId, 'الأدمن الرئيسي');
-    }
-  };
-
-  // Toggle Non-Member Visibility
-  const handleToggleNonMemberVisibility = async (id: string) => {
-    const cleanId = id.split('?')[0].trim();
-    const target = elements.find((e) => e.id === id || e.id.split('?')[0] === cleanId);
-    if (!target) return;
-    const newVis = target.visibleToNonMembers === false; // toggle
-
-    const updated = elements.map((el) => {
-      if (el.id === id || el.id.split('?')[0] === cleanId) {
-        return { ...el, visibleToNonMembers: newVis };
-      }
-      return el;
-    });
-
-    onLogAudit(
-      'update',
-      `تغيير إذن الظهور لغير المنخرطين لعنصر (${target.nameAr}): ${newVis ? 'ظاهر للعموم' : 'محجوب عن غير المنخرطين'}`
-    );
-    onUpdateElements(updated);
-
-    try {
-      const res = await toggleUIElementVisibilityApi(cleanId, newVis, activeTenantId);
-      if (res.success) {
-        showToast('success', `تم تحديث صلاحية ظهور (${target.nameAr}) لزوار المتجر!`);
-        if (res.elements && Array.isArray(res.elements)) {
-          onUpdateElements(res.elements);
-        }
-      } else {
-        await saveUIElementsListApi(updated, activeTenantId, 'الأدمن الرئيسي');
-      }
-    } catch (err) {
-      console.error('Failed to sync non-member visibility to backend:', err);
       await saveUIElementsListApi(updated, activeTenantId, 'الأدمن الرئيسي');
     }
   };
@@ -809,18 +772,6 @@ export const ManageUIElements: React.FC<ManageUIElementsProps> = ({
                               <span>عنصر تفاعلي مخصص</span>
                             </span>
                           )}
-
-                          <button
-                            onClick={() => handleToggleNonMemberVisibility(el.id)}
-                            title="انقر لتغيير إذن الظهور لزوار المتجر"
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
-                              el.visibleToNonMembers !== false
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                                : 'bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100'
-                            }`}
-                          >
-                            {el.visibleToNonMembers !== false ? '✓ ظاهر للزوار' : '🔒 مخفي عن الزوار'}
-                          </button>
                         </div>
 
                         <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
@@ -1261,20 +1212,6 @@ export const ManageUIElements: React.FC<ManageUIElementsProps> = ({
                     />
                     <label htmlFor="modalEnabledCheck" className="font-bold text-slate-800 text-xs cursor-pointer">
                       تفعيل العنصر مباشرة في واجهة المنصة (حالة الظهور: مفعّل)
-                    </label>
-                  </div>
-
-                  {/* Non-Member Visibility State */}
-                  <div className="flex items-center gap-2 p-3 bg-emerald-50/70 rounded-xl border border-emerald-200">
-                    <input
-                      type="checkbox"
-                      id="modalVisibleToNonMembersCheck"
-                      checked={formData.visibleToNonMembers ?? true}
-                      onChange={(e) => setFormData({ ...formData, visibleToNonMembers: e.target.checked })}
-                      className="w-4 h-4 text-emerald-600 rounded-sm cursor-pointer"
-                    />
-                    <label htmlFor="modalVisibleToNonMembersCheck" className="font-bold text-emerald-950 text-xs cursor-pointer">
-                      إظهار هذا العنصر للزوار والعموم غير المنخرطين في واجهة المتجر (المنخرطون يرونه دائماً)
                     </label>
                   </div>
 

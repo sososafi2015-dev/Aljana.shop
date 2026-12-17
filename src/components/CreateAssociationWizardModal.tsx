@@ -31,6 +31,7 @@ import {
 import confetti from 'canvas-confetti';
 import {
   createAssociationPlatform,
+  waitForTenantRegistrationResult,
   CreateAssociationInput,
   validateOwnerUsernameFormat,
   isOwnerUsernameTaken,
@@ -858,7 +859,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
   };
 
   // Final Confirmation & Creation (Stage 3)
-  const handleFinalConfirmAndCreate = () => {
+  const handleFinalConfirmAndCreate = async () => {
     setError(null);
     setIsSubmitting(true);
 
@@ -898,6 +899,21 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
 
       const result = createAssociationPlatform(input);
 
+      // Wait for authoritative server + Firebase Authentication + Cloud Firestore persistence
+      // so the new association is immediately accessible from any other browser or device.
+      const regOutcome = await waitForTenantRegistrationResult(result.tenant.id);
+      if (!regOutcome.ok) {
+        setError(
+          tr(
+            regOutcome.error ||
+              'تعذر حفظ حساب الجمعية في قاعدة البيانات السحابية (Firebase). يرجى المحاولة مرة أخرى.',
+            lang
+          )
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
       // Launch celebration confetti
       try {
         confetti({
@@ -908,7 +924,7 @@ export const CreateAssociationWizardModal: React.FC<CreateAssociationWizardModal
       } catch {}
 
       // Notify parent and switch immediately to the new association platform
-      onAssociationCreated(result.tenant);
+      onAssociationCreated(regOutcome.tenant || result.tenant);
       onClose();
     } catch (err: any) {
       console.error('Failed to create association platform:', err);

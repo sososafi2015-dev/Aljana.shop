@@ -14,8 +14,6 @@
     "uiElements": true,
     "createAd": true,
     "polls": true,
-    "nonMemberVisibility": true,
-    "accessControl": true,
     "settings": true,
     "subAdmins": true,
     "audit": true,

@@ -365,52 +365,6 @@ export function isSectionVisibleForUser(
 }
 
 /**
- * Extract a simple dictionary { [canonicalSectionId]: boolean } from UIElementConfig[]
- */
-export function getNonMemberVisibilityMap(uiElements: UIElementConfig[]): Record<string, boolean> {
-  const map: Record<string, boolean> = {};
-  const strictlyRestrictedIds = new Set(['current_financial_balance', 'proof_document_preview']);
-
-  // Start with canonical defaults
-  CANONICAL_SECTIONS.forEach((section) => {
-    map[section.id] = strictlyRestrictedIds.has(section.id) ? false : true;
-  });
-
-  // Overlay with uiElements configuration
-  uiElements.forEach((el) => {
-    map[el.id] = strictlyRestrictedIds.has(el.id) ? false : (el.visibleToNonMembers !== false);
-  });
-
-  map['current_financial_balance'] = false;
-  map['proof_document_preview'] = false;
-
-  return map;
-}
-
-/**
- * Apply a visibility dictionary to an existing UIElementConfig[] array
- */
-export function applyVisibilityMapToUIElements(
-  uiElements: UIElementConfig[],
-  visibilityMap: Record<string, boolean>
-): UIElementConfig[] {
-  return uiElements.map((el) => {
-    if (el.id === 'current_financial_balance' || el.id === 'proof_document_preview') {
-      return {
-        ...el,
-        enabled: true,
-        visibleToNonMembers: false,
-      };
-    }
-    const isVisible = visibilityMap[el.id];
-    return {
-      ...el,
-      visibleToNonMembers: isVisible !== undefined ? isVisible : (el.visibleToNonMembers !== false),
-    };
-  });
-}
-
-/**
  * Activity proof document preview ("معاينة وثيقة وفاتورة الإثبات") is permanently removed
  * from all activity views across all associations for all user roles.
  */

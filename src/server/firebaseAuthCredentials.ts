@@ -53,16 +53,23 @@ export interface SetTenantPasswordResult {
   passwordHash?: string;
   passwordSalt?: string;
   credentialsUpdatedAt?: string;
+  /** Server-internal signed Firebase ID token for the active tenant Firebase Auth account (NEVER return over HTTP) */
+  idToken?: string;
+  /** Server-internal signed Firebase ID token for the previous UID when rotating accounts (authorizes Firestore update) */
+  previousIdToken?: string;
+  previousUid?: string;
 }
 
 export interface VerifyTenantPasswordResult {
   valid: boolean;
-  source?: 'firebase_auth' | 'vault_scrypt_offline_fallback' | 'legacy_hash' | 'legacy_settings_pin';
+  source?: 'firebase_auth' | 'vault_scrypt_offline_fallback' | 'legacy_hash' | 'legacy_settings_pin' | 'legacy_client_firebase_auth';
   needsUpgrade?: boolean;
   needsFirebaseEnrollment?: boolean;
   firebaseAuthUid?: string;
   firebaseAuthEmail?: string;
   firebaseAuthVersion?: number;
+  /** Server-internal signed Firebase ID token from signInWithPassword (NEVER return over HTTP) */
+  idToken?: string;
   errorCode?: string;
   error?: string;
 }
@@ -279,20 +286,57 @@ async function firebaseUpdatePassword(
   });
 }
 
+/**
+ * Exchanges the tenant's encrypted vault refresh token for a fresh signed Firebase ID token
+ * so the server can commit non-secret tenant metadata/username updates to Cloud Firestore
+ * under the tenant's own bound Firebase Auth UID.
+ */
+export async function getTenantFirebaseOverrideAuth(
+  tenantId: string
+): Promise<{ idToken: string; uid: string; allowUnverifiedTenantOwner: true } | undefined> {
+  const vaultEntry = getTenantVaultCredential(tenantId);
+  if (!vaultEntry?.encryptedRefreshToken || !vaultEntry?.firebaseAuthUid) {
+    return undefined;
+  }
+  const decryptedRefresh = decryptVaultSecret(vaultEntry.encryptedRefreshToken);
+  if (!decryptedRefresh) return undefined;
+  const refreshRes = await firebaseExchangeRefreshToken(decryptedRefresh);
+  const idToken = String(refreshRes.data?.id_token || '').trim();
+  const uid = String(refreshRes.data?.user_id || vaultEntry.firebaseAuthUid || '').trim();
+  if (!refreshRes.ok || !idToken || !uid) {
+    return undefined;
+  }
+  return {
+    idToken,
+    uid,
+    allowUnverifiedTenantOwner: true,
+  };
+}
+
+function buildLegacyClientSyntheticEmail(username?: string): string {
+  const rawUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+  if (!rawUser) return '';
+  if (rawUser.includes('@')) return rawUser;
+  const safeHandle = rawUser.replace(/[^a-z0-9._-]/g, (ch) => `u${ch.charCodeAt(0).toString(16)}`);
+  return safeHandle ? `${safeHandle}@users.aljana.org` : '';
+}
+
 function mapFirebaseErrorToArabic(errorCode: string): string {
   switch (errorCode) {
     case 'WEAK_PASSWORD':
       return 'كلمة المرور ضعيفة جداً؛ يجب أن تتكون من 6 أحرف أو أرقام على الأقل.';
     case 'OPERATION_NOT_ALLOWED':
       return 'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل في مشروع Firebase Authentication.';
+    case 'MISSING_API_KEY':
+      return 'إعدادات الربط مع Firebase Authentication غير مكتملة على الخادم. يرجى مراجعة الإدارة التقنية.';
     case 'TOO_MANY_ATTEMPTS_TRY_LATER':
-      return 'تم حظر المحاولات مؤقتاً بسبب كثرة الطلبات. يرجى الانتظار قليلاً ثم إعادة المحاولة.';
+      return 'تم حظر المحاولات مؤقتاً بسبب كثرة المحاولات المتكررة. يرجى الانتظار بضع دقائق ثم إعادة المحاولة.';
     case 'USER_DISABLED':
       return 'تم تعطيل حساب المصادقة الخاص بهذه الجمعية في Firebase Authentication.';
     case 'NETWORK_ERROR':
-      return 'تعذر الاتصال بخدمة Firebase Authentication حالياً. يرجى المحاولة مرة أخرى.';
+      return 'تعذر الاتصال بخدمة المصادقة السحابية (Firebase Authentication) حالياً. يرجى المحاولة مرة أخرى بعد قليل.';
     default:
-      return 'تعذر تحديث كلمة المرور في نظام المصادقة (Firebase Authentication). يرجى المحاولة مرة أخرى.';
+      return 'تعذر إتمام عملية المصادقة عبر Firebase Authentication. يرجى المحاولة مرة أخرى.';
   }
 }
 
@@ -349,6 +393,8 @@ export async function setOrUpdateTenantFirebasePassword(
   let finalAuthUid = '';
   let finalVersion = currentVersion > 0 ? currentVersion : 1;
   let freshRefreshToken = '';
+  let previousIdToken = '';
+  let previousUid = String(existingVault?.firebaseAuthUid || '').trim();
   let lastErrorCode = '';
 
   // Strategy 1: Update existing Firebase Auth user in-place using currentPassword or encrypted refreshToken
@@ -359,6 +405,7 @@ export async function setOrUpdateTenantFirebasePassword(
       const signInRes = await firebaseSignInWithPassword(existingEmail, currentPassword);
       if (signInRes.ok && signInRes.data?.idToken) {
         activeIdToken = String(signInRes.data.idToken);
+        if (signInRes.data?.localId) previousUid = String(signInRes.data.localId);
       } else {
         lastErrorCode = signInRes.errorCode || lastErrorCode;
       }
@@ -370,6 +417,7 @@ export async function setOrUpdateTenantFirebasePassword(
         const refreshRes = await firebaseExchangeRefreshToken(decryptedRefresh);
         if (refreshRes.ok && refreshRes.data?.id_token) {
           activeIdToken = String(refreshRes.data.id_token);
+          if (refreshRes.data?.user_id) previousUid = String(refreshRes.data.user_id);
         } else {
           lastErrorCode = refreshRes.errorCode || lastErrorCode;
         }
@@ -377,6 +425,7 @@ export async function setOrUpdateTenantFirebasePassword(
     }
 
     if (activeIdToken) {
+      previousIdToken = activeIdToken;
       const updateRes = await firebaseUpdatePassword(activeIdToken, newPassword, displayName);
       if (updateRes.ok && updateRes.data?.localId) {
         finalAuthEmail = existingEmail;
@@ -465,6 +514,7 @@ export async function setOrUpdateTenantFirebasePassword(
   }
 
   finalAuthUid = String(verifyRes.data.localId);
+  const verifiedIdToken = String(verifyRes.data?.idToken || '').trim();
   if (verifyRes.data?.refreshToken) {
     freshRefreshToken = String(verifyRes.data.refreshToken);
   }
@@ -495,6 +545,10 @@ export async function setOrUpdateTenantFirebasePassword(
     passwordHash,
     passwordSalt,
     credentialsUpdatedAt: nowIso,
+    ...(verifiedIdToken ? { idToken: verifiedIdToken } : {}),
+    ...(previousIdToken && previousUid && previousUid !== finalAuthUid
+      ? { previousIdToken, previousUid }
+      : {}),
   };
 }
 
@@ -515,6 +569,7 @@ export async function verifyTenantPasswordWithFirebaseAuth(params: {
   password: string;
   owner?: any;
   tenant?: any;
+  username?: string;
 }): Promise<VerifyTenantPasswordResult> {
   const tenantId = String(params.tenantId || '').trim();
   const cleanPass = String(params.password || '').trim();
@@ -538,48 +593,57 @@ export async function verifyTenantPasswordWithFirebaseAuth(params: {
     }
   }
 
+  const recordVerifiedFirebaseSession = (
+    email: string,
+    signInData: any
+  ): VerifyTenantPasswordResult => {
+    const uid = String(signInData.localId);
+    const idToken = String(signInData.idToken || '').trim();
+    const version = parseVersionFromAuthEmail(email);
+    const nowIso = new Date().toISOString();
+
+    // Refresh encrypted vault entry in lockstep (encrypted refreshToken + scrypt hash, never plaintext)
+    try {
+      const shouldRefreshHash =
+        !vaultEntry?.passwordHash ||
+        !verifyPasswordHashServer(cleanPass, vaultEntry.passwordHash, vaultEntry.passwordSalt).valid;
+      const hashPair = shouldRefreshHash
+        ? hashPasswordScrypt(cleanPass)
+        : { hash: vaultEntry!.passwordHash, salt: vaultEntry!.passwordSalt };
+      const encryptedRefresh = signInData?.refreshToken
+        ? encryptVaultSecret(String(signInData.refreshToken))
+        : vaultEntry?.encryptedRefreshToken;
+
+      upsertTenantVaultEntry({
+        tenantId,
+        firebaseAuthEmail: email,
+        firebaseAuthUid: uid,
+        firebaseAuthVersion: version,
+        ...(encryptedRefresh ? { encryptedRefreshToken: encryptedRefresh } : {}),
+        passwordHash: hashPair.hash,
+        passwordSalt: hashPair.salt,
+        credentialsUpdatedAt: vaultEntry?.credentialsUpdatedAt || params.tenant?.credentialsUpdatedAt || nowIso,
+        updatedAt: nowIso,
+      });
+    } catch {}
+
+    return {
+      valid: true,
+      source: 'firebase_auth',
+      needsUpgrade: false,
+      needsFirebaseEnrollment: false,
+      firebaseAuthUid: uid,
+      firebaseAuthEmail: email,
+      firebaseAuthVersion: version,
+      ...(idToken ? { idToken } : {}),
+    };
+  };
+
   // Case A: Tenant is bound to Firebase Authentication -> Firebase Auth is authoritative
   if (activeAuthEmail) {
     const fbSignIn = await firebaseSignInWithPassword(activeAuthEmail, cleanPass);
     if (fbSignIn.ok && fbSignIn.data?.localId) {
-      const uid = String(fbSignIn.data.localId);
-      const version = parseVersionFromAuthEmail(activeAuthEmail);
-      const nowIso = new Date().toISOString();
-
-      // Refresh encrypted vault entry in lockstep (encrypted refreshToken + scrypt hash, never plaintext)
-      try {
-        const shouldRefreshHash =
-          !vaultEntry?.passwordHash ||
-          !verifyPasswordHashServer(cleanPass, vaultEntry.passwordHash, vaultEntry.passwordSalt).valid;
-        const hashPair = shouldRefreshHash
-          ? hashPasswordScrypt(cleanPass)
-          : { hash: vaultEntry!.passwordHash, salt: vaultEntry!.passwordSalt };
-        const encryptedRefresh = fbSignIn.data?.refreshToken
-          ? encryptVaultSecret(String(fbSignIn.data.refreshToken))
-          : vaultEntry?.encryptedRefreshToken;
-
-        upsertTenantVaultEntry({
-          tenantId,
-          firebaseAuthEmail: activeAuthEmail,
-          firebaseAuthUid: uid,
-          firebaseAuthVersion: version,
-          ...(encryptedRefresh ? { encryptedRefreshToken: encryptedRefresh } : {}),
-          passwordHash: hashPair.hash,
-          passwordSalt: hashPair.salt,
-          credentialsUpdatedAt: vaultEntry?.credentialsUpdatedAt || params.tenant?.credentialsUpdatedAt || nowIso,
-          updatedAt: nowIso,
-        });
-      } catch {}
-
-      return {
-        valid: true,
-        source: 'firebase_auth',
-        needsUpgrade: false,
-        needsFirebaseEnrollment: false,
-        firebaseAuthUid: uid,
-        firebaseAuthEmail: activeAuthEmail,
-        firebaseAuthVersion: version,
-      };
+      return recordVerifiedFirebaseSession(activeAuthEmail, fbSignIn.data);
     }
 
     // Strict rejection on invalid credentials — NEVER fall back to stale/old hashes!
@@ -598,7 +662,22 @@ export async function verifyTenantPasswordWithFirebaseAuth(params: {
           error: mapFirebaseErrorToArabic('USER_DISABLED'),
         };
       }
+      if (fbSignIn.errorCode === 'OPERATION_NOT_ALLOWED') {
+        return {
+          valid: false,
+          errorCode: 'AUTH_CONFIG_ERROR',
+          error: mapFirebaseErrorToArabic('OPERATION_NOT_ALLOWED'),
+        };
+      }
       return { valid: false, errorCode: 'WRONG_PASSWORD' };
+    }
+
+    if (fbSignIn.errorCode === 'MISSING_API_KEY') {
+      return {
+        valid: false,
+        errorCode: 'AUTH_CONFIG_ERROR',
+        error: mapFirebaseErrorToArabic('MISSING_API_KEY'),
+      };
     }
 
     // Genuine network outage to Google Identity Toolkit: verify against latest lockstep vault scrypt hash only
@@ -616,10 +695,52 @@ export async function verifyTenantPasswordWithFirebaseAuth(params: {
         };
       }
     }
-    return { valid: false, errorCode: 'WRONG_PASSWORD' };
+    return {
+      valid: false,
+      errorCode: 'AUTH_SERVICE_UNAVAILABLE',
+      error: mapFirebaseErrorToArabic('NETWORK_ERROR'),
+    };
   }
 
-  // Case B: Legacy tenant not yet bound to Firebase Authentication
+  // Case B: Tenant has NO recorded firebaseAuthEmail in Firestore/vault yet.
+  // First check deterministic v1 Firebase Auth identity (`admin.<slug>@auth.syomax.app`) in case
+  // the account was already enrolled in Firebase Auth on another server instance or before Firestore sync.
+  let sawAuthServiceError: VerifyTenantPasswordResult | null = null;
+  if (cleanPass.length >= 6) {
+    const deterministicV1 = buildTenantAuthEmail(tenantId, 1);
+    const v1SignIn = await firebaseSignInWithPassword(deterministicV1, cleanPass);
+    if (v1SignIn.ok && v1SignIn.data?.localId) {
+      return recordVerifiedFirebaseSession(deterministicV1, v1SignIn.data);
+    }
+    if (v1SignIn.errorCode === 'TOO_MANY_ATTEMPTS_TRY_LATER') {
+      return {
+        valid: false,
+        errorCode: 'TOO_MANY_ATTEMPTS_TRY_LATER',
+        error: mapFirebaseErrorToArabic('TOO_MANY_ATTEMPTS_TRY_LATER'),
+      };
+    }
+    if (v1SignIn.errorCode === 'USER_DISABLED') {
+      return {
+        valid: false,
+        errorCode: 'USER_DISABLED',
+        error: mapFirebaseErrorToArabic('USER_DISABLED'),
+      };
+    }
+    if (v1SignIn.errorCode === 'OPERATION_NOT_ALLOWED' || v1SignIn.errorCode === 'MISSING_API_KEY') {
+      sawAuthServiceError = {
+        valid: false,
+        errorCode: 'AUTH_CONFIG_ERROR',
+        error: mapFirebaseErrorToArabic(v1SignIn.errorCode),
+      };
+    } else if (v1SignIn.networkError) {
+      sawAuthServiceError = {
+        valid: false,
+        errorCode: 'AUTH_SERVICE_UNAVAILABLE',
+        error: mapFirebaseErrorToArabic('NETWORK_ERROR'),
+      };
+    }
+  }
+
   // Check vault scrypt hash -> tenant hash -> owner hash (strict single authoritative source)
   let effectiveHash = '';
   let effectiveSalt = '';
@@ -667,6 +788,37 @@ export async function verifyTenantPasswordWithFirebaseAuth(params: {
       needsUpgrade: true,
       needsFirebaseEnrollment: cleanPass.length >= 6,
     };
+  }
+
+  // Legacy client-created Firebase Auth fallback (`<username>@users.aljana.org`) ONLY when
+  // zero hashes and zero canonical `@auth.syomax.app` bindings exist on this tenant.
+  const lookupUsername = String(
+    params.username || params.tenant?.ownerUsername || params.owner?.username || ''
+  ).trim();
+  if (cleanPass.length >= 6 && lookupUsername && !sawAuthServiceError) {
+    const legacyClientEmail = buildLegacyClientSyntheticEmail(lookupUsername);
+    if (legacyClientEmail) {
+      const legacySignIn = await firebaseSignInWithPassword(legacyClientEmail, cleanPass);
+      if (legacySignIn.ok && legacySignIn.data?.localId) {
+        return {
+          valid: true,
+          source: 'legacy_client_firebase_auth',
+          needsUpgrade: true,
+          needsFirebaseEnrollment: true,
+        };
+      }
+      if (legacySignIn.errorCode === 'TOO_MANY_ATTEMPTS_TRY_LATER') {
+        return {
+          valid: false,
+          errorCode: 'TOO_MANY_ATTEMPTS_TRY_LATER',
+          error: mapFirebaseErrorToArabic('TOO_MANY_ATTEMPTS_TRY_LATER'),
+        };
+      }
+    }
+  }
+
+  if (sawAuthServiceError) {
+    return sawAuthServiceError;
   }
 
   return { valid: false, errorCode: 'WRONG_PASSWORD' };

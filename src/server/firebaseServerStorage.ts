@@ -551,20 +551,43 @@ async function fetchRawFirestoreDoc(
   }
 }
 
-async function commitFirestoreWrites(writes: any[], allowSignedInMedia = false): Promise<boolean> {
+export interface FirestoreOverrideAuth {
+  idToken: string;
+  uid: string;
+  allowUnverifiedTenantOwner?: boolean;
+}
+
+async function commitFirestoreWrites(
+  writes: any[],
+  allowSignedInMedia = false,
+  overrideAuth?: FirestoreOverrideAuth
+): Promise<boolean> {
   if (!PROJECT_ID || writes.length === 0) return false;
   if (isFirestoreWriteQuotaCoolingDown()) {
     return false;
   }
   const ctx = getActiveFirebaseAuthContext();
-  if (!ctx.firebaseIdToken || !ctx.uid || (!allowSignedInMedia && !ctx.emailVerified)) {
+  const effectiveToken = overrideAuth?.idToken || ctx.firebaseIdToken;
+  const effectiveUid = overrideAuth?.uid || ctx.uid;
+  const isAuthorized =
+    Boolean(effectiveToken && effectiveUid) &&
+    (Boolean(overrideAuth?.allowUnverifiedTenantOwner) ||
+      allowSignedInMedia ||
+      Boolean(ctx.emailVerified));
+
+  if (!isAuthorized || !effectiveToken) {
     return false;
   }
   const url = `${FIRESTORE_DOC_BASE}:commit`;
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${effectiveToken}`,
+  };
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: buildRestHeaders(true),
+      headers,
       body: JSON.stringify({ writes }),
       signal: AbortSignal.timeout(30000),
     });
@@ -1018,29 +1041,65 @@ export async function getDocFromFirebaseServer<T = any>(
 export async function saveDocToFirebaseServer(
   collectionName: string,
   docId: string,
-  data: Record<string, any>
+  data: Record<string, any>,
+  overrideAuth?: FirestoreOverrideAuth
 ): Promise<boolean> {
   if (isFirestoreWriteQuotaCoolingDown()) {
     return false;
   }
   const ctx = getActiveFirebaseAuthContext();
-  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified) {
+  const canUseOverride =
+    Boolean(overrideAuth?.idToken && overrideAuth?.uid && overrideAuth?.allowUnverifiedTenantOwner) &&
+    (collectionName === 'tenants' || collectionName === 'settings');
+  const hasVerifiedCtx = Boolean(ctx.firebaseIdToken && ctx.uid && ctx.emailVerified);
+
+  if (!hasVerifiedCtx && !canUseOverride) {
     return false;
   }
   if (PLATFORM_ADMIN_ONLY_COLLECTIONS.has(collectionName) && ctx.verifiedAdminRole !== 'master_super_admin') {
     return false;
   }
+
+  // Prefer verified Bootstrap/Super Admin context when present; otherwise use tenant's own Firebase Auth ID token
+  const activeOverride = hasVerifiedCtx ? undefined : overrideAuth;
+  const effectiveUid = activeOverride?.uid || ctx.uid || '';
+
   const existing = await fetchRawFirestoreDoc(collectionName, docId);
-  const payload: Record<string, any> = {
+  let payload: Record<string, any> = {
     ...stripSecretsDeep(data),
     id: data.id || docId,
   };
+
+  // When updating an existing tenant document via the tenant owner's own Firebase Auth UID token,
+  // preserve every non-allowlisted field from existing.data identically so Firestore's
+  // affectedKeys().hasOnly(...) security gate passes cleanly without touching privileged fields.
+  if (collectionName === 'tenants' && existing.exists && existing.data && activeOverride) {
+    const TENANT_OWNER_ALLOWED_KEYS = new Set([
+      'name', 'nameFr', 'nameEn', 'description', 'tagline', 'logoUrl', 'coverUrl', 'bannerImageUrl',
+      'city', 'country', 'phone', 'whatsapp', 'email', 'website', 'primaryColor',
+      'rib', 'ribBank', 'bankName', 'currency', 'defaultLanguage', 'isAutoLanguage',
+      'isAutoCurrency', 'enablePublicDonations', 'associationDomains',
+      'ownerUsername', 'firebaseAuthEmail', 'firebaseAuthUid', 'firebaseAuthVersion',
+      'credentialsUpdatedAt', 'hasCustomPassword', '_updatedAt',
+    ]);
+    const mergedSafe: Record<string, any> = { ...stripSecretsDeep(existing.data) };
+    const incomingClean = stripSecretsDeep(data);
+    for (const key of TENANT_OWNER_ALLOWED_KEYS) {
+      if (incomingClean[key] !== undefined) {
+        mergedSafe[key] = incomingClean[key];
+      }
+    }
+    mergedSafe.id = existing.data.id || docId;
+    payload = mergedSafe;
+  } else if (collectionName === 'tenants' && !existing.exists && activeOverride?.uid && !payload.ownerUid) {
+    payload.ownerUid = activeOverride.uid;
+  }
   if (collectionName === 'settings' && !payload.tenantId) {
     payload.tenantId = deriveTenantIdFromSettingsDocId(docId);
   }
   if (collectionName === 'ui_elements') {
     if (!payload.tenantId) payload.tenantId = sanitizeTenantId(docId);
-    if (!payload.ownerUid) payload.ownerUid = existing.data?.ownerUid || ctx.uid;
+    if (!payload.ownerUid) payload.ownerUid = existing.data?.ownerUid || effectiveUid;
   }
   if (collectionName === 'ad_campaigns' && payload.isActive === undefined) {
     payload.isActive = payload.enabled !== false;
@@ -1058,10 +1117,10 @@ export async function saveDocToFirebaseServer(
       collectionName === 'ad_campaign_requests') &&
     !payload.ownerUid
   ) {
-    payload.ownerUid = existing.data?.ownerUid || ctx.uid;
+    payload.ownerUid = existing.data?.ownerUid || effectiveUid;
   }
   if (collectionName === 'platform_support_donations' && !payload.donorUid) {
-    payload.donorUid = existing.data?.donorUid || ctx.uid;
+    payload.donorUid = existing.data?.donorUid || effectiveUid;
   }
   const write = buildUpsertWrite({
     collectionName,
@@ -1069,7 +1128,7 @@ export async function saveDocToFirebaseServer(
     fieldsObj: payload,
     existingRaw: existing.raw,
   });
-  return commitFirestoreWrites([write]);
+  return commitFirestoreWrites([write], false, activeOverride);
 }
 
 export async function listCollectionFromFirebaseServer<T = any>(

@@ -34,14 +34,6 @@ function getUIElementsFile(tenantId?: string | null): string {
   return path.join(DATA_DIR, `ui_elements_database_${clean}.json`);
 }
 
-function getVisibilitySettingsFile(tenantId?: string | null): string {
-  const clean = normalizeTenantId(tenantId);
-  if (clean === 'tenant_nour') {
-    return path.join(DATA_DIR, 'visibility_settings.json');
-  }
-  return path.join(DATA_DIR, `visibility_settings_${clean}.json`);
-}
-
 export function readUIElementsFromDisk(tenantId?: string | null): UIElementConfig[] {
   ensureStorageDirectories();
   const cleanTenant = normalizeTenantId(tenantId);
@@ -190,81 +182,6 @@ async function reconcileUIElementsFromCloudFirestore(
   return localElements;
 }
 
-export function readVisibilitySettingsFromDisk(tenantId?: string | null): Record<string, any> {
-  ensureStorageDirectories();
-  const cleanTenant = normalizeTenantId(tenantId);
-  const filePath = getVisibilitySettingsFile(cleanTenant);
-  if (!fs.existsSync(filePath)) {
-    return {};
-  }
-  const parsed = readJsonFileSync<Record<string, any>>(filePath, () => ({}));
-  return parsed && typeof parsed === 'object' ? parsed : {};
-}
-
-export function writeVisibilitySettingsToDisk(
-  settings: Record<string, any>,
-  tenantId?: string | null,
-  syncFirestore = true
-): void {
-  ensureStorageDirectories();
-  const cleanTenant = normalizeTenantId(tenantId);
-  const filePath = getVisibilitySettingsFile(cleanTenant);
-  writeJsonFileAtomicSync(filePath, settings, 'visibility');
-  uiElementsCloudReconcileCache.set(`vis_${cleanTenant}`, Date.now());
-
-  if (syncFirestore) {
-    const nowIso = new Date().toISOString();
-    saveDocToFirebaseServer('settings', `${cleanTenant}_visibility`, {
-      tenantId: cleanTenant,
-      settings,
-      updatedAt: nowIso,
-      _updatedAt: nowIso,
-    }).catch(() => {});
-  }
-}
-
-async function persistVisibilityAndCloud(
-  settings: Record<string, any>,
-  tenantId?: string | null
-): Promise<void> {
-  const cleanTenant = normalizeTenantId(tenantId);
-  writeVisibilitySettingsToDisk(settings, cleanTenant, false);
-  const nowIso = new Date().toISOString();
-  await saveDocToFirebaseServer('settings', `${cleanTenant}_visibility`, {
-    tenantId: cleanTenant,
-    settings,
-    updatedAt: nowIso,
-    _updatedAt: nowIso,
-  });
-}
-
-async function reconcileVisibilityFromCloudFirestore(
-  tenantId: string,
-  force = false
-): Promise<Record<string, any>> {
-  const cleanTenant = normalizeTenantId(tenantId);
-  const localVis = readVisibilitySettingsFromDisk(cleanTenant);
-  const cacheKey = `vis_${cleanTenant}`;
-  const lastCheck = uiElementsCloudReconcileCache.get(cacheKey) || 0;
-  if (!force && Date.now() - lastCheck < UI_RECONCILE_TTL_MS) {
-    return localVis;
-  }
-  uiElementsCloudReconcileCache.set(cacheKey, Date.now());
-
-  try {
-    const cloudDoc = await getDocFromFirebaseServer<any>('settings', `${cleanTenant}_visibility`);
-    if (cloudDoc && cloudDoc.settings && typeof cloudDoc.settings === 'object') {
-      const cloudTs = new Date(cloudDoc._updatedAt || cloudDoc.updatedAt || 0).getTime();
-      const localTs = new Date(localVis.updatedAt || 0).getTime();
-      if (cloudTs > localTs) {
-        writeVisibilitySettingsToDisk(cloudDoc.settings, cleanTenant, false);
-        return cloudDoc.settings;
-      }
-    }
-  } catch {}
-  return localVis;
-}
-
 function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage): boolean {
   sendSecureJson(req, res, statusCode, stripSecretsDeep(data));
   return true;
@@ -274,8 +191,7 @@ function authorizeUiMutation(
   req: IncomingMessage,
   res: ServerResponse,
   targetTenant: string,
-  action: 'canEdit' | 'canDelete',
-  allowNonMemberVisibility = false
+  action: 'canEdit' | 'canDelete'
 ): boolean {
   const caller = requireTenantAdmin(req, res, targetTenant, {
     allowPlatformSubAdminPermission: 'content_manage',
@@ -283,9 +199,7 @@ function authorizeUiMutation(
   if (!caller) return false;
 
   if (caller.role === 'sub_admin') {
-    const allowed =
-      hasTenantSectionPermission(caller, 'uiElements', action) ||
-      (allowNonMemberVisibility && hasTenantSectionPermission(caller, 'nonMemberVisibility', action));
+    const allowed = hasTenantSectionPermission(caller, 'uiElements', action);
     if (!allowed) {
       sendJson(
         res,
@@ -306,7 +220,7 @@ function authorizeUiMutation(
 export async function handleUIElementsApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const url = (req.url || '').split('?')[0];
 
-  if (!url.startsWith('/api/ui-elements') && !url.startsWith('/api/visibility-settings')) {
+  if (!url.startsWith('/api/ui-elements')) {
     return false;
   }
 
@@ -353,7 +267,7 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
         }
         const body = await readLargeJsonBody(req).catch(() => ({}));
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
-        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit')) return true;
 
         const defaults = initialUIElements.map((el) => ({
           ...el,
@@ -382,7 +296,7 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
         const elementId = decodeURIComponent(toggleMatch[1]).trim();
         const body = await readLargeJsonBody(req).catch(() => ({}));
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
-        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit')) return true;
 
         const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
         const idx = current.findIndex((e) => e.id === elementId);
@@ -410,53 +324,13 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
         );
       }
 
-      // 4. PATCH/POST /api/ui-elements/:id/visibility
-      const visMatch = url.match(/^\/api\/ui-elements\/([^/]+)\/visibility$/);
-      if (visMatch && (method === 'PATCH' || method === 'POST' || method === 'PUT')) {
-        if (!resolveVerifiedCaller(req)) {
-          return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
-        }
-        const elementId = decodeURIComponent(visMatch[1]).trim();
-        const body = await readLargeJsonBody(req).catch(() => ({}));
-        const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
-        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
-
-        const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
-        const idx = current.findIndex((e) => e.id === elementId);
-        if (idx === -1) {
-          return sendJson(res, 404, { success: false, error: 'العنصر غير موجود.' }, req);
-        }
-        const nextVisible =
-          typeof body?.visibleToNonMembers === 'boolean'
-            ? body.visibleToNonMembers
-            : !current[idx].visibleToNonMembers;
-        current[idx] = {
-          ...current[idx],
-          visibleToNonMembers: nextVisible,
-          updatedAt: new Date().toISOString(),
-        };
-        await persistUIElementsAndCloud(current, targetTenant);
-        return sendJson(
-          res,
-          200,
-          {
-            success: true,
-            tenantId: targetTenant,
-            element: current[idx],
-            elements: current,
-            message: 'تم تحديث صلاحية ظهور العنصر لغير المنخرطين بنجاح.',
-          },
-          req
-        );
-      }
-
-      // 5. PUT / PATCH / DELETE /api/ui-elements/:id
+      // 4. PUT / PATCH / DELETE /api/ui-elements/:id
       const idMatch = url.match(/^\/api\/ui-elements\/([^/]+)$/);
       if (idMatch && idMatch[1] !== 'reset') {
         const elementId = decodeURIComponent(idMatch[1]).trim();
 
         if (method === 'DELETE') {
-          if (!authorizeUiMutation(req, res, tenantId, 'canDelete', false)) return true;
+          if (!authorizeUiMutation(req, res, tenantId, 'canDelete')) return true;
           const current = await reconcileUIElementsFromCloudFirestore(tenantId, true);
           const updatedList = current.filter((e) => e.id !== elementId);
           await persistUIElementsAndCloud(updatedList, tenantId);
@@ -479,7 +353,7 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
           }
           const body = await readLargeJsonBody(req).catch(() => ({}));
           const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
-          if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+          if (!authorizeUiMutation(req, res, targetTenant, 'canEdit')) return true;
 
           const incoming = body?.element || body || {};
           const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
@@ -525,7 +399,7 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
         }
         const body = await readLargeJsonBody(req);
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
-        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
+        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit')) return true;
 
         const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
 
@@ -604,49 +478,6 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
         }
 
         return sendJson(res, 400, { success: false, error: 'بيانات عناصر الواجهة غير صالحة.' }, req);
-      }
-    }
-
-    if (url.startsWith('/api/visibility-settings')) {
-      if (method === 'GET') {
-        const settings = await reconcileVisibilityFromCloudFirestore(tenantId, forceCloud);
-        return sendJson(
-          res,
-          200,
-          {
-            success: true,
-            tenantId,
-            settings,
-          },
-          req
-        );
-      }
-
-      if (method === 'POST' || method === 'PUT') {
-        if (!resolveVerifiedCaller(req)) {
-          return sendJson(res, 401, { success: false, error: 'غير مصرح: يلزم تسجيل الدخول كمسؤول.' }, req);
-        }
-        const body = await readLargeJsonBody(req);
-        const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
-        if (!authorizeUiMutation(req, res, targetTenant, 'canEdit', true)) return true;
-
-        const current = await reconcileVisibilityFromCloudFirestore(targetTenant, true);
-        const next = {
-          ...current,
-          ...(body?.settings || body),
-          updatedAt: new Date().toISOString(),
-        };
-        await persistVisibilityAndCloud(next, targetTenant);
-        return sendJson(
-          res,
-          200,
-          {
-            success: true,
-            tenantId: targetTenant,
-            settings: next,
-          },
-          req
-        );
       }
     }
 

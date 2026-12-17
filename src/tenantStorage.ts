@@ -79,7 +79,16 @@ const TENANT_STORAGE_KEYS = {
   DELETED_TENANT_IDS: 'chayef_deleted_tenant_ids_v1',
 };
 
+export interface TenantRegistrationOutcome {
+  ok: boolean;
+  authToken: string | null;
+  tenant?: AssociationTenant;
+  error?: string;
+  errorCode?: string;
+}
+
 const pendingTenantRegistrations = new Map<string, Promise<string | null>>();
+const pendingTenantRegistrationOutcomes = new Map<string, Promise<TenantRegistrationOutcome>>();
 
 /**
  * Ensures any newly created association tenant registration has finished
@@ -94,6 +103,24 @@ export async function ensureTenantRegisteredAndAuthed(tenantId: string): Promise
     } catch {}
   }
   return getEffectiveAuthTokenForTenant(tenantId);
+}
+
+/**
+ * Awaits the authoritative server + Firebase persistence of a newly created association.
+ * Returns { ok: false, error } if the server/Firebase rejected or could not persist the account.
+ */
+export async function waitForTenantRegistrationResult(
+  tenantId: string
+): Promise<TenantRegistrationOutcome> {
+  if (!tenantId) {
+    return { ok: false, authToken: null, error: 'معرف الجمعية غير صالح.' };
+  }
+  const inFlight = pendingTenantRegistrationOutcomes.get(tenantId);
+  if (inFlight) {
+    return inFlight;
+  }
+  const token = getEffectiveAuthTokenForTenant(tenantId);
+  return { ok: true, authToken: token };
 }
 
 // Pre-seeded Demo Associations
@@ -1419,9 +1446,26 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
   // 6. Set active tenant
   setActiveTenantId(newTenantId);
 
-  // Sync to backend sequentially: POST /api/tenants FIRST (hashes password with scrypt and returns signed authToken),
-  // then persist settings, cloned activities, and cloned polls with Authorization Bearer token.
-  const registrationPromise: Promise<string | null> = (async () => {
+  // Sync to backend sequentially: POST /api/tenants FIRST (creates Firebase Auth account, persists to Cloud Firestore,
+  // and returns signed authToken), then persist settings, cloned activities, and cloned polls with Authorization Bearer token.
+  const previousActiveTenantId = getActiveTenantId();
+  const rollbackFailedRegistration = () => {
+    try {
+      const currentT = getAllTenants().filter((t) => t.id !== newTenantId);
+      saveAllTenants(currentT);
+      const currentO = getAllOwners().filter((o) => o.tenantId !== newTenantId && o.id !== newOwnerId);
+      saveAllOwners(currentO);
+      clearCurrentAdminSession(newTenantId);
+      saveData(`chayef_tenant_${newTenantId}_current_admin_session`, null);
+      if (previousActiveTenantId && previousActiveTenantId !== newTenantId) {
+        setActiveTenantId(previousActiveTenantId);
+      } else {
+        setActiveTenantId('portal');
+      }
+    } catch {}
+  };
+
+  const registrationOutcomePromise: Promise<TenantRegistrationOutcome> = (async () => {
     try {
       const tenantRes = await fetch('/api/tenants', {
         method: 'POST',
@@ -1436,8 +1480,25 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
         }),
       });
       const createdJson = await tenantRes.json().catch(() => null);
+      if (!tenantRes.ok || !createdJson?.success) {
+        rollbackFailedRegistration();
+        return {
+          ok: false,
+          authToken: null,
+          errorCode: createdJson?.errorCode || 'SERVER_ERROR',
+          error:
+            createdJson?.error ||
+            'تعذر حفظ حساب الجمعية في الخادم السحابي (Firebase). يرجى المحاولة مرة أخرى.',
+        };
+      }
       if (createdJson?.authToken) {
         setTenantAuthToken(newTenantId, createdJson.authToken);
+      }
+      if (createdJson?.tenant) {
+        const currentList = getAllTenants();
+        saveAllTenants(
+          currentList.map((t) => (t.id === newTenantId ? { ...t, ...createdJson.tenant } : t))
+        );
       }
       const resolvedToken = createdJson?.authToken || getEffectiveAuthTokenForTenant(newTenantId);
       const authHeaders: Record<string, string> = {
@@ -1472,14 +1533,29 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
           }),
         }).catch(() => {}),
       ]);
-      return resolvedToken || null;
+      return {
+        ok: true,
+        authToken: resolvedToken || null,
+        tenant: createdJson?.tenant ? { ...newTenant, ...createdJson.tenant } : newTenant,
+      };
     } catch {
-      return getEffectiveAuthTokenForTenant(newTenantId);
+      rollbackFailedRegistration();
+      return {
+        ok: false,
+        authToken: null,
+        errorCode: 'SERVER_ERROR',
+        error: 'تعذر الاتصال بالخادم السحابي لحفظ حساب الجمعية. يرجى التحقق من الإنترنت وإعادة المحاولة.',
+      };
     } finally {
       pendingTenantRegistrations.delete(newTenantId);
+      pendingTenantRegistrationOutcomes.delete(newTenantId);
     }
   })();
-  pendingTenantRegistrations.set(newTenantId, registrationPromise);
+  pendingTenantRegistrationOutcomes.set(newTenantId, registrationOutcomePromise);
+  pendingTenantRegistrations.set(
+    newTenantId,
+    registrationOutcomePromise.then((r) => r.authToken)
+  );
 
   // Sync cloned activities permanently to Cloud Firestore
   try {
@@ -2183,6 +2259,10 @@ export interface PlatformAuthResult {
     | 'INACTIVE'
     | 'TENANT_MISMATCH'
     | 'MEMBER_PORTAL_LOGIN_BLOCKED'
+    | 'TOO_MANY_ATTEMPTS_TRY_LATER'
+    | 'USER_DISABLED'
+    | 'AUTH_SERVICE_UNAVAILABLE'
+    | 'AUTH_CONFIG_ERROR'
     | 'SERVER_ERROR';
 }
 
@@ -2190,6 +2270,8 @@ export interface PlatformLoginOptions {
   adminOnly?: boolean;
   loginContext?: 'main_portal' | 'association_member' | 'association_admin';
 }
+
+const CLIENT_INVISIBLE_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 /**
  * Authenticates an Association Owner, SubAdmin, or Member strictly against the authoritative
@@ -2202,8 +2284,8 @@ export async function authenticatePlatformAccount(
   expectedTenantId?: string,
   options?: PlatformLoginOptions
 ): Promise<PlatformAuthResult> {
-  const cleanId = identifier.trim();
-  const cleanPass = password.trim();
+  const cleanId = identifier.replace(CLIENT_INVISIBLE_UNICODE_REGEX, '').trim();
+  const cleanPass = password.replace(CLIENT_INVISIBLE_UNICODE_REGEX, '').trim();
   const cleanExpectedTenant = expectedTenantId?.trim() || undefined;
   const loginContext = options?.loginContext;
   const adminOnly = Boolean(options?.adminOnly) || loginContext === 'main_portal';
@@ -2384,6 +2466,31 @@ export async function authenticatePlatformAccount(
           error: errData.error || 'عذراً، هذا الحساب مرتبط بجمعية أخرى مستقلة.',
         };
       }
+      if (code === 'TOO_MANY_ATTEMPTS_TRY_LATER' || res.status === 429) {
+        return {
+          success: false,
+          errorCode: 'TOO_MANY_ATTEMPTS_TRY_LATER',
+          error:
+            errData.error ||
+            'تم حظر محاولات تسجيل الدخول مؤقتاً بسبب كثرة المحاولات المتكررة. يرجى الانتظار بضع دقائق ثم إعادة المحاولة.',
+        };
+      }
+      if (code === 'USER_DISABLED') {
+        return {
+          success: false,
+          errorCode: 'USER_DISABLED',
+          error: errData.error || 'تم تعطيل حساب المصادقة الخاص بهذه الجمعية. يرجى التواصل مع إدارة المنصة.',
+        };
+      }
+      if (code === 'AUTH_SERVICE_UNAVAILABLE' || code === 'AUTH_CONFIG_ERROR' || res.status === 503) {
+        return {
+          success: false,
+          errorCode: code || 'AUTH_SERVICE_UNAVAILABLE',
+          error:
+            errData.error ||
+            'تعذر الاتصال بخدمة المصادقة السحابية (Firebase Authentication) حالياً. يرجى المحاولة مرة أخرى بعد قليل.',
+        };
+      }
       if (code === 'WRONG_PASSWORD') {
         return {
           success: false,
@@ -2407,8 +2514,8 @@ export async function authenticatePlatformAccount(
       }
       return {
         success: false,
-        errorCode: code || 'WRONG_PASSWORD',
-        error: errData.error || 'تعذر تسجيل الدخول. يرجى التحقق من اسم المستخدم وكلمة المرور.',
+        errorCode: code || 'SERVER_ERROR',
+        error: errData.error || 'تعذر تسجيل الدخول حالياً. يرجى المحاولة مرة أخرى.',
       };
     }
   } catch (netErr) {

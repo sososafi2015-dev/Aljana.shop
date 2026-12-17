@@ -173,30 +173,6 @@ export async function toggleUIElementApi(
   }
 }
 
-export async function toggleUIElementVisibilityApi(
-  id: string,
-  visibleToNonMembers?: boolean,
-  tenantId?: string
-): Promise<{ success: boolean; elements?: UIElementConfig[]; message?: string }> {
-  try {
-    const cleanId = id.split('?')[0].trim();
-    const params = new URLSearchParams();
-    if (tenantId) params.set('tenantId', tenantId);
-
-    const res = await fetch(`/api/ui-elements/${encodeURIComponent(cleanId)}/visibility?${params.toString()}`, {
-      method: 'PATCH',
-      headers: await getUIElementAuthHeaders(tenantId),
-      body: JSON.stringify({ visibleToNonMembers }),
-    });
-
-    const data = await res.json();
-    return data;
-  } catch (err: any) {
-    console.error('[UIElementsApi] Network error toggling visibility:', err);
-    return { success: false, message: err?.message || 'خطأ في الاتصال بالخادم' };
-  }
-}
-
 export async function deleteUIElementApi(
   id: string,
   tenantId?: string

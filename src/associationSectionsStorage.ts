@@ -235,35 +235,7 @@ export const ALL_ASSOCIATION_SECTIONS: AssociationSectionDefinition[] = [
     enabledByDefault: true,
   },
 
-  // 15. Non-Member Visibility
-  {
-    key: 'nonMemberVisibility',
-    nameAr: 'تحكم ظهور الأقسام لغير المنخرطين',
-    nameFr: 'Visibilité Non-Adhérents',
-    nameEn: 'Non-Member Visibility',
-    category: 'governance',
-    categoryLabelAr: 'الحكامة والقرارات',
-    descriptionAr: 'تحديد صلاحيات الاطلاع على الأقسام والبيانات بين العموم والمنخرطين المسجلين فقط.',
-    iconName: 'EyeOff',
-    isCore: false,
-    enabledByDefault: true,
-  },
-
-  // 16. Access Control
-  {
-    key: 'accessControl',
-    nameAr: 'تحكم في الدخول إلى لوحة التحكم',
-    nameFr: 'Contrôle d\'Accès Admin',
-    nameEn: 'Admin Access Control',
-    category: 'security',
-    categoryLabelAr: 'الأمان والإدارة',
-    descriptionAr: 'ضبط طرق تسجيل الدخول: إظهار أو إخفاء زر الإدارة، وتفعيل الدخول السري بالنقر ثلاث مرات على الشعار.',
-    iconName: 'ShieldCheck',
-    isCore: true,
-    enabledByDefault: true,
-  },
-
-  // 17. Association Settings
+  // 15. Association Settings
   {
     key: 'settings',
     nameAr: 'بيانات الجمعية والإعدادات',
@@ -392,11 +364,13 @@ export const defaultAssociationSectionsConfig: AssociationSectionsConfig = {
 export function getAssociationSectionsConfig(): AssociationSectionsConfig {
   const loaded = readConfigFromLocalStorage(defaultAssociationSectionsConfig);
 
-  // Guarantee every defined section key has a boolean entry (defaults to true if new section added)
+  // Guarantee every defined section key has a boolean entry and strip permanently removed sections
   const mergedVisibility: AssociationSectionsVisibilityMap = {
     ...getDefaultSectionsVisibilityMap(),
     ...(loaded.sectionsVisibility || {}),
   };
+  delete (mergedVisibility as Record<string, any>).nonMemberVisibility;
+  delete (mergedVisibility as Record<string, any>).accessControl;
 
   return {
     ...defaultAssociationSectionsConfig,
@@ -474,14 +448,18 @@ export async function syncAssociationSectionsFromServer(force = false): Promise<
       if (data && data.success && data.config && data.config.sectionsVisibility) {
         const serverConfig: AssociationSectionsConfig = data.config;
 
+        const syncedVisibility: AssociationSectionsVisibilityMap = {
+          ...getDefaultSectionsVisibilityMap(),
+          ...(serverConfig.sectionsVisibility || {}),
+        };
+        delete (syncedVisibility as Record<string, any>).nonMemberVisibility;
+        delete (syncedVisibility as Record<string, any>).accessControl;
+
         // Authoritative server/Firebase config always wins over local cache
         const merged: AssociationSectionsConfig = {
           ...defaultAssociationSectionsConfig,
           ...serverConfig,
-          sectionsVisibility: {
-            ...getDefaultSectionsVisibilityMap(),
-            ...(serverConfig.sectionsVisibility || {}),
-          },
+          sectionsVisibility: syncedVisibility,
           sectionTitles: {
             ...(serverConfig.sectionTitles || {}),
             donationsBenefit: 'اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية',

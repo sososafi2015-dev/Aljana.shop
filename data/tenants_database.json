@@ -37,7 +37,7 @@
     "rib": "011 780 0000 123456789012 45",
     "ribBank": "011 780 0000 123456789012 45",
     "bankName": "التجاري وفا بنك / Attijariwafa Bank",
-    "updatedAt": "2026-12-16T18:53:21.485Z",
+    "updatedAt": "2026-12-17T10:39:21.731Z",
     "associationDomains": [
       "جميع المجالات"
     ],
@@ -46,13 +46,16 @@
     "activationFeePaid": 199,
     "activationFeeCurrency": "MAD",
     "activationFeeDate": "2026-01-01T00:00:00.000Z",
-    "credentialsUpdatedAt": "2026-12-16T18:32:26.102Z",
+    "credentialsUpdatedAt": "2026-12-17T10:39:20.270Z",
     "hasCustomPassword": true,
-    "_updatedAt": "2026-12-16T18:32:28.314Z",
+    "_updatedAt": "2026-12-17T10:39:20.270Z",
     "description": "جمعية تنموية رائدة تهدف إلى ترسيخ قيم التضامن الاجتماعي والتنمية المستدامة وتمكين الفئات الهشة.",
     "address": "شارع الجيش الملكي، وسط المدينة، الدار البيضاء",
-    "passwordHash": "scrypt$b1e96921ab1e0671b961780bcd8e1f0be3f2da55ef15b0794813825a3393fb297cd650b5c6743abd40e36f9958d20194c5c3c6a48075287e66c139c5330972c3",
-    "passwordSalt": "012e40370230baccb398fc070150f96e"
+    "passwordHash": "scrypt$f963e387114f72f53da9c9bef417335ab91442fe03912e467980f9bbdef1f5b9dc46e0a7aad0ee8908e5e9e424de57c3fbb278dae4618ff0b51e2c124f576e09",
+    "passwordSalt": "c985b681840f8757a9830122fde29f7e",
+    "firebaseAuthEmail": "admin.tenant_nour.v3@auth.syomax.app",
+    "firebaseAuthUid": "oNlQjK58nWMyzBwMI95N6m0uElm1",
+    "firebaseAuthVersion": 3
   },
   {
     "id": "tenant_amal",
@@ -92,7 +95,11 @@
     "rib": "011 780 0000 123456789012 45",
     "ribBank": "011 780 0000 123456789012 45",
     "bankName": "التجاري وفا بنك / Attijariwafa Bank",
-    "updatedAt": "1970-01-01T00:00:00.000Z"
+    "updatedAt": "2026-12-17T11:01:29.517Z",
+    "passwordHash": "scrypt$facff7b710e261b6dd4bce219a7bcfd6f11724d83d29db88a529f02dca88272de18a1aae330db5ed37806b4687e247f63890990bb37f9babee637837b99634c4",
+    "passwordSalt": "9dd4ea1f3158d9dd8e42b422ce36003a",
+    "hasCustomPassword": true,
+    "credentialsUpdatedAt": "2026-12-17T11:01:29.517Z"
   },
   {
     "id": "tenant_borj_nador",

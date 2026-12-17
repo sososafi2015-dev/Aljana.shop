@@ -255,6 +255,13 @@ class FirestoreSyncService {
   }): Promise<User | null> {
     if (typeof window === 'undefined') return null;
     try {
+      // Never replace an already-verified Google Firebase Auth session (e.g. Bootstrap Super Admin)
+      if (
+        auth.currentUser?.emailVerified &&
+        auth.currentUser.providerData?.some((p) => p?.providerId === 'google.com')
+      ) {
+        return auth.currentUser;
+      }
       const rawUser = (params.username || '').trim().toLowerCase();
       const rawPass = (params.password || '').trim();
       if (!rawUser || !rawPass) return null;

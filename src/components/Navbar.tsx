@@ -100,9 +100,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     // Normal store navigation: click navigates to home
     setActiveTab('home');
 
-    // Only proceed if triple-click hidden login is enabled, user is not already admin, and not logged in as a member
-    const isTripleClickEnabled = settings.enableTripleClickLogoLogin ?? true;
-    if (!isTripleClickEnabled || role === 'admin' || Boolean(loggedInMember)) {
+    // Only proceed if user is not already admin and not logged in as a member
+    if (role === 'admin' || Boolean(loggedInMember)) {
       return;
     }
 
@@ -260,8 +259,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               {/* Unified Language Switcher */}
               <LanguageSwitcher variant="dark" compact id="btn-assoc-navbar-language-switcher" />
 
-              {/* Role Indicator & Admin Auth Button */}
-              {isAuthorizedAdmin ? (
+              {/* Role Indicator & Admin Logout Button */}
+              {isAuthorizedAdmin && (
                 <div className="flex items-center gap-2">
                   <span className={`px-2.5 py-0.5 rounded-full font-bold text-[11px] flex items-center gap-1.5 border ${
                     currentAdminSession?.isMasterPlatformAdmin
@@ -295,17 +294,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span>{tr('تسجيل الخروج')}</span>
                   </button>
                 </div>
-              ) : (
-                !loggedInMember && (settings.showAdminLoginButton ?? false) && (
-                  <button
-                    onClick={onRequestAdmin}
-                    className="flex items-center gap-1 text-slate-300 hover:text-emerald-400 transition-colors font-medium text-xs bg-slate-800 hover:bg-slate-700 px-2 py-0.5 rounded-md"
-                    title={t.switchToAdmin}
-                  >
-                    <Lock className="w-3 h-3 text-emerald-400" />
-                    <span className="hidden sm:inline">{t.switchToAdmin}</span>
-                  </button>
-                )
               )}
             </div>
           </div>
@@ -317,7 +305,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div 
             onClick={handleLogoClick}
             className="flex items-center gap-3 cursor-pointer select-none group"
-            title={settings.enableTripleClickLogoLogin ? t.home : undefined}
+            title={t.home}
           >
             {settings.logoUrl ? (
               <div className="w-11 h-11 rounded-2xl bg-white border border-slate-200 p-1 flex items-center justify-center shadow-md shadow-slate-200/50 group-hover:scale-105 transition-transform flex-shrink-0 overflow-hidden">

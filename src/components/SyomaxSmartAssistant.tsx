@@ -18,7 +18,6 @@ import type {
 } from '../types';
 import {
   DEFAULT_ASSISTANT_CONFIG,
-  QUICK_PROMPTS_BY_ROLE,
 } from '../data/officialAssistantKnowledgeBase';
 import {
   apiFetchPublicAssistantInfo,
@@ -234,11 +233,6 @@ export const SyomaxSmartAssistant: React.FC<SyomaxSmartAssistantProps> = ({
     }
   }, [isOpen]);
 
-  const quickPrompts = useMemo(() => {
-    const roleSet = QUICK_PROMPTS_BY_ROLE[scopeRoleKey] || QUICK_PROMPTS_BY_ROLE.visitor;
-    return roleSet[uiLang] || roleSet.ar;
-  }, [scopeRoleKey, uiLang]);
-
   const contextSubtitle = useMemo(() => {
     if (context.viewScope === 'master_admin') return copy.subtitleMaster;
     if (context.viewScope === 'association_dashboard') {
@@ -449,28 +443,6 @@ export const SyomaxSmartAssistant: React.FC<SyomaxSmartAssistantProps> = ({
                 <span>{copy.privacyNote}</span>
               </div>
             </div>
-
-            {/* Quick Starter Prompts (shown when conversation is empty) */}
-            {messages.length === 0 && (
-              <div className="space-y-2">
-                <p className="text-[11px] font-semibold text-slate-500 px-1">
-                  {copy.quickTitle}
-                </p>
-                <div className="grid grid-cols-1 gap-2">
-                  {quickPrompts.map((promptText, idx) => (
-                    <button
-                      key={`qp_${idx}`}
-                      type="button"
-                      onClick={() => handleSendMessage(promptText)}
-                      disabled={isSending}
-                      className="text-start px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/40 text-xs font-medium text-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      {promptText}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
 
             {/* Chat Messages */}
             {messages.map((msg) => {
