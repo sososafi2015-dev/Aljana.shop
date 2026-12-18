@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { readTenantsFromDisk, writeTenantsToDisk } from './tenantsApiHandler';
 import { readSupportDonationsFromDisk, writeSupportDonationsToDisk } from './platformSupportApiHandler';
 import {
@@ -905,16 +906,29 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
 
         const verifiedPayPal = Boolean(body.paypalOrderId && isOrderConfirmedByPayPal(body.paypalOrderId));
         const donations = readSupportDonationsFromDisk();
+        const nowSupportIso = new Date().toISOString();
+        const offloadedProofUrl =
+          typeof body.proofDocumentUrl === 'string' && body.proofDocumentUrl.startsWith('data:')
+            ? offloadBase64ToDisk(body.proofDocumentUrl, 'support_proof')
+            : typeof body.proofDocumentUrl === 'string'
+            ? body.proofDocumentUrl.trim().slice(0, 1000)
+            : undefined;
         const supportRecord = {
-          ...body,
-          type: 'platform_support',
-          donorName: body.donorName || body.supporterName || body.ownerName || 'فاعل خير / داعم للمنصة',
-          donorPhone: body.donorPhone || body.supporterPhone || body.ownerPhone || '',
+          id: `sup_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          type: 'platform_support' as const,
+          donorName: String(body.donorName || body.supporterName || body.ownerName || 'فاعل خير / داعم للمنصة').trim().slice(0, 160),
+          donorPhone: String(body.donorPhone || body.supporterPhone || body.ownerPhone || '').trim().slice(0, 40),
+          donorEmail: typeof body.donorEmail === 'string' ? body.donorEmail.trim().slice(0, 160) : '',
+          donorNote: typeof body.donorNote === 'string' ? body.donorNote.trim().slice(0, 1000) : '',
           amount: numAmount,
-          currency: body.currency || 'MAD',
-          status: verifiedPayPal ? 'confirmed' : 'pending',
-          createdAt: body.createdAt || new Date().toISOString(),
-          submittedAt: body.submittedAt || new Date().toISOString(),
+          currency: String(body.currency || 'MAD').trim().toUpperCase().slice(0, 10),
+          paymentMethod: String(body.paymentMethod || (verifiedPayPal ? 'paypal' : 'bank_transfer')).trim().slice(0, 40),
+          paypalOrderId: verifiedPayPal ? String(body.paypalOrderId).trim().slice(0, 120) : undefined,
+          proofDocumentUrl: offloadedProofUrl,
+          proofFileName: typeof body.proofFileName === 'string' ? path.basename(body.proofFileName).slice(0, 160) : undefined,
+          status: (verifiedPayPal ? 'confirmed' : 'pending') as 'confirmed' | 'pending',
+          createdAt: nowSupportIso,
+          submittedAt: nowSupportIso,
         };
         donations.unshift(supportRecord);
         writeSupportDonationsToDisk(donations);
@@ -956,6 +970,9 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       const existing = await reconcilePaymentsFromCloudFirestore(false);
       const existingIdx = existing.findIndex((p) => p && p.id === paymentRecord.id);
       if (existingIdx !== -1) {
+        if (!isPlatformCaller && String(existing[existingIdx].tenantId || '').trim() !== targetTenantId) {
+          return sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن تعديل سجل دفع يخص جمعية أخرى.' }, req);
+        }
         if (!isPlatformCaller && existing[existingIdx].status === 'confirmed') {
           return sendJson(res, 403, { success: false, error: 'لا يمكن تعديل عملية دفع مؤكدة مسبقاً.' }, req);
         }

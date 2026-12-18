@@ -21,8 +21,6 @@
     "currency": "د.م",
     "currencyFr": "DH",
     "currencyEn": "MAD",
-    "showAdminLoginButton": false,
-    "enableTripleClickLogoLogin": true,
     "bannerDarknessOverlay": 40,
     "heroBadgeText": "",
     "heroBadgeTextFr": "",
@@ -75,5 +73,5 @@
     },
     "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
   },
-  "lastUpdated": "2026-12-16T18:32:26.102Z"
+  "lastUpdated": "2026-12-17T18:25:22.149Z"
 }

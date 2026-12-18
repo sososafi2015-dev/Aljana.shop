@@ -467,7 +467,8 @@ export const ManageSubAdmins: React.FC<ManageSubAdminsProps> = ({
       const salt = generateSalt();
       const hash = await hashPasswordWithSalt(cleanPass, salt);
 
-      const newAdmin: SubAdmin = {
+      const resolvedTenantId = currentAdminSession?.tenantId || 'tenant_nour';
+      const newAdminPayload: SubAdmin = {
         id: `subadmin-${Date.now()}`,
         fullName: cleanName,
         username: cleanUsername,
@@ -479,16 +480,28 @@ export const ManageSubAdmins: React.FC<ManageSubAdminsProps> = ({
         createdAt: new Date().toISOString(),
         permissions,
         notes: notes.trim() || undefined,
-        tenantId: currentAdminSession?.tenantId || 'tenant_nour',
+        tenantId: resolvedTenantId,
+        associationId: resolvedTenantId,
       };
 
-      const updated = [newAdmin, ...subAdmins];
-      onUpdateSubAdmins(updated);
+      // Persist authoritatively to backend & Firebase Auth/Firestore FIRST (no concurrent sync race)
+      const createRes = await apiCreateSubAdmin(newAdminPayload, currentAdminSession);
+      if (!createRes.success) {
+        setFormError(createRes.error || 'تعذر حفظ حساب المدير الثانوي في قاعدة البيانات السحابية.');
+        return;
+      }
 
-      // Persist directly to backend database on disk
-      await apiCreateSubAdmin(newAdmin, currentAdminSession).catch((err) => {
-        console.warn('Backend create sub-admin sync failed:', err);
-      });
+      const sanitizedSavedAdmin: SubAdmin = createRes.subAdmin
+        ? { ...createRes.subAdmin }
+        : (() => {
+            const clone = { ...newAdminPayload };
+            delete clone.plainPassword;
+            return clone;
+          })();
+      const updated = Array.isArray(createRes.subAdmins)
+        ? createRes.subAdmins
+        : [sanitizedSavedAdmin, ...subAdmins];
+      (onUpdateSubAdmins as any)(updated, true);
 
       onLogAudit(
         'create',
@@ -525,8 +538,15 @@ export const ManageSubAdmins: React.FC<ManageSubAdminsProps> = ({
 
   // Toggle Sub-Admin Status (Active / Disabled)
   const handleToggleStatus = async (admin: SubAdmin) => {
-    // Security check: Only Super Admin can toggle status
-    const isSuper = !currentAdminSession || currentAdminSession.type === 'super_admin' || currentAdminSession.role === 'main_admin';
+    // Security check: Only Super Admin can toggle status (fail-closed)
+    const isSuper = Boolean(
+      currentAdminSession &&
+        currentAdminSession.type !== 'sub_admin' &&
+        currentAdminSession.role !== 'secondary_admin' &&
+        (currentAdminSession.type === 'super_admin' ||
+          currentAdminSession.role === 'main_admin' ||
+          currentAdminSession.isMasterPlatformAdmin === true)
+    );
     if (!isSuper) {
       showFeedback('error', 'محظور أمنياً: تفعيل أو تعطيل حسابات الأدمن مخصص حصرياً للأدمن الرئيسي.');
       return;
@@ -545,8 +565,10 @@ export const ManageSubAdmins: React.FC<ManageSubAdminsProps> = ({
       }
 
       // 2. Update locally while strictly preserving all permissions and existing data
-      const updated = subAdmins.map((a) => (a.id === admin.id ? { ...a, status: newStatus, updatedAt: new Date().toISOString() } : a));
-      onUpdateSubAdmins(updated);
+      const updated = Array.isArray(res.subAdmins)
+        ? res.subAdmins
+        : subAdmins.map((a) => (a.id === admin.id ? { ...a, status: newStatus, updatedAt: new Date().toISOString() } : a));
+      (onUpdateSubAdmins as any)(updated, true);
 
       // 3. Log audit
       onLogAudit(
@@ -579,7 +601,14 @@ export const ManageSubAdmins: React.FC<ManageSubAdminsProps> = ({
       return;
     }
 
-    const isSuper = !currentAdminSession || currentAdminSession.type === 'super_admin' || currentAdminSession.role === 'main_admin';
+    const isSuper = Boolean(
+      currentAdminSession &&
+        currentAdminSession.type !== 'sub_admin' &&
+        currentAdminSession.role !== 'secondary_admin' &&
+        (currentAdminSession.type === 'super_admin' ||
+          currentAdminSession.role === 'main_admin' ||
+          currentAdminSession.isMasterPlatformAdmin === true)
+    );
     if (!isSuper) {
       setDeleteModalError('محظور أمنياً: حذف حسابات الأدمن مخصص حصرياً للأدمن الرئيسي.');
       return;
@@ -598,8 +627,10 @@ export const ManageSubAdmins: React.FC<ManageSubAdminsProps> = ({
 
       // 2. Record deletion locally and remove immediately from React state without page reload
       recordDeletedSubAdminId(targetAdmin.id, currentAdminSession?.tenantId);
-      const updated = subAdmins.filter((a) => a.id !== targetAdmin.id);
-      onUpdateSubAdmins(updated);
+      const updated = Array.isArray(res.subAdmins)
+        ? res.subAdmins
+        : subAdmins.filter((a) => a.id !== targetAdmin.id);
+      (onUpdateSubAdmins as any)(updated, true);
 
       // 3. Log audit entry
       onLogAudit(
@@ -638,13 +669,16 @@ export const ManageSubAdmins: React.FC<ManageSubAdminsProps> = ({
       updatedAt: new Date().toISOString(),
     };
 
-    const updated = subAdmins.map((a) => (a.id === targetAdmin.id ? updatedAdmin : a));
-    onUpdateSubAdmins(updated);
+    const res = await apiUpdateSubAdmin(updatedAdmin, currentAdminSession);
+    if (!res.success) {
+      showFeedback('error', res.error || 'تعذر حفظ الصلاحيات في قاعدة البيانات السحابية.');
+      return;
+    }
 
-    // Sync with backend API
-    apiUpdateSubAdmin(updatedAdmin, currentAdminSession).catch((err) => {
-      console.warn('Update permissions on server failed:', err);
-    });
+    const updated = Array.isArray(res.subAdmins)
+      ? res.subAdmins
+      : subAdmins.map((a) => (a.id === targetAdmin.id ? updatedAdmin : a));
+    (onUpdateSubAdmins as any)(updated, true);
 
     onLogAudit(
       'update',
@@ -719,7 +753,8 @@ export const ManageSubAdmins: React.FC<ManageSubAdminsProps> = ({
       newHash = await hashPasswordWithSalt(editNewPassword.trim(), newSalt);
     }
 
-    const updatedAdmin: SubAdmin = {
+    const resolvedTenantId = editingAccountAdmin.tenantId || currentAdminSession?.tenantId || 'tenant_nour';
+    const updatedAdminPayload: SubAdmin = {
       ...editingAccountAdmin,
       fullName: cleanName,
       username: cleanUsername || undefined,
@@ -729,17 +764,23 @@ export const ManageSubAdmins: React.FC<ManageSubAdminsProps> = ({
       ...(editNewPassword.trim() ? { plainPassword: editNewPassword.trim() } : {}),
       status: editStatus,
       notes: editNotes.trim() || undefined,
-      tenantId: editingAccountAdmin.tenantId || currentAdminSession?.tenantId || 'tenant_nour',
+      tenantId: resolvedTenantId,
+      associationId: resolvedTenantId,
       updatedAt: new Date().toISOString(),
     };
 
-    const updated = subAdmins.map((a) => (a.id === editingAccountAdmin.id ? updatedAdmin : a));
-    onUpdateSubAdmins(updated);
+    const updateRes = await apiUpdateSubAdmin(updatedAdminPayload, currentAdminSession);
+    if (!updateRes.success) {
+      setEditModalError(updateRes.error || 'تعذر تحديث بيانات المدير الثانوي في قاعدة البيانات.');
+      return;
+    }
 
-    // Sync with backend API
-    await apiUpdateSubAdmin(updatedAdmin, currentAdminSession).catch((err) => {
-      console.warn('Update admin on server failed:', err);
-    });
+    const sanitizedUpdatedAdmin = { ...updatedAdminPayload };
+    delete sanitizedUpdatedAdmin.plainPassword;
+    const updated = Array.isArray(updateRes.subAdmins)
+      ? updateRes.subAdmins
+      : subAdmins.map((a) => (a.id === editingAccountAdmin.id ? sanitizedUpdatedAdmin : a));
+    (onUpdateSubAdmins as any)(updated, true);
 
     onLogAudit(
       'update',

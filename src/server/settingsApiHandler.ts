@@ -18,6 +18,7 @@ import {
   getDocFromFirebaseServer,
   listCollectionFromFirebaseServer,
   awaitPendingOffloadBackups,
+  hasTenantCloudWriteCapability,
 } from './firebaseServerStorage';
 import {
   normalizeLoginUsername,
@@ -113,11 +114,13 @@ function syncOwnerCredentialsOnDisk(
     fullName?: string;
     phone?: string;
   },
-  nowIso: string
+  nowIso: string,
+  credentialsChanged: boolean = false
 ): void {
   const cleanUsername = typeof updates.username === 'string' ? updates.username.trim() : '';
   const hasPasswordUpdate = Boolean(updates.passwordHash && updates.passwordSalt);
   if (!cleanUsername && !hasPasswordUpdate) return;
+  const shouldBumpRevocationTimestamp = Boolean(credentialsChanged || hasPasswordUpdate);
   try {
     const owners = fs.existsSync(OWNERS_DB_FILE)
       ? readJsonFileSync<any[]>(OWNERS_DB_FILE, () => [])
@@ -142,7 +145,7 @@ function syncOwnerCredentialsOnDisk(
               recoveredAccount: false,
             }
           : {}),
-        credentialsUpdatedAt: nowIso,
+        ...(shouldBumpRevocationTimestamp ? { credentialsUpdatedAt: nowIso } : {}),
         updatedAt: nowIso,
       };
       delete updatedOwner.plainPassword;
@@ -159,7 +162,7 @@ function syncOwnerCredentialsOnDisk(
         hasCustomPassword: Boolean(hasPasswordUpdate || tenantRec?.passwordHash || cleanUsername),
         tenantId,
         status: 'active',
-        credentialsUpdatedAt: nowIso,
+        ...(shouldBumpRevocationTimestamp ? { credentialsUpdatedAt: nowIso } : {}),
         createdAt: tenantRec?.createdAt || nowIso,
         updatedAt: nowIso,
       };
@@ -1033,10 +1036,19 @@ export async function handleSettingsApi(
       const nowIso = passwordCredentialsUpdatedAt || new Date().toISOString();
       const hasAnyHashedPassword = Boolean(nextPasswordHash);
 
+      const incomingBankRib =
+        typeof (incomingSettings as any).ribBank === 'string' &&
+        (incomingSettings as any).ribBank.trim() &&
+        (incomingSettings as any).ribBank.trim() !== String(targetDb.settings.ribBank || '').trim()
+          ? (incomingSettings as any).ribBank.trim()
+          : typeof (incomingSettings as any).rib === 'string' && (incomingSettings as any).rib.trim()
+          ? (incomingSettings as any).rib.trim()
+          : undefined;
       const sanitizedIncoming = ensureBankDefaults(
         sanitizeSettingsMedia({
           ...targetDb.settings,
           ...incomingSettings,
+          ...(incomingBankRib ? { ribBank: incomingBankRib, rib: incomingBankRib } : {}),
           adminPin: '',
           ...(finalAdminUsername ? { adminUsername: finalAdminUsername } : {}),
         }),
@@ -1106,14 +1118,15 @@ export async function handleSettingsApi(
         console.warn('[SettingsDB] Could not update local tenants_database.json:', diskTenantErr);
       }
 
-      if (finalAdminUsername || isPasswordChanged) {
+      if (usernameChanged || isPasswordChanged) {
         syncOwnerCredentialsOnDisk(
           targetTenant,
           {
-            ...(finalAdminUsername ? { username: finalAdminUsername } : {}),
+            ...(usernameChanged ? { username: finalAdminUsername } : {}),
             ...(isPasswordChanged ? { passwordHash: nextPasswordHash, passwordSalt: nextPasswordSalt } : {}),
           },
-          nowIso
+          nowIso,
+          true
         );
       }
 
@@ -1138,6 +1151,22 @@ export async function handleSettingsApi(
         ).catch(() => false),
       ]);
 
+      const cloudPersisted = Boolean(settingsSavedOk && tenantSavedOk);
+      if (!settingsSavedOk && (hasTenantCloudWriteCapability(targetTenant) || Boolean(settingsOverrideAuth))) {
+        sendJson(
+          res,
+          502,
+          {
+            success: false,
+            cloudSynced: false,
+            cloudPersisted: false,
+            error: 'تعذر حفظ إعدادات الجمعية في قاعدة البيانات السحابية (Firebase Firestore). يرجى التحقق من الاتصال والمحاولة مرة أخرى.',
+          },
+          req
+        );
+        return true;
+      }
+
       const refreshedAuthToken =
         (usernameChanged || isPasswordChanged) && caller.role === 'admin'
           ? signAuthSessionToken({
@@ -1157,8 +1186,8 @@ export async function handleSettingsApi(
         passwordUpdated: isPasswordChanged,
         firebaseAuthSynced,
         ...(refreshedAuthToken ? { authToken: refreshedAuthToken } : {}),
-        cloudSynced: Boolean((settingsSavedOk && tenantSavedOk) || firebaseAuthSynced),
-        cloudPersisted: Boolean((settingsSavedOk && tenantSavedOk) || firebaseAuthSynced),
+        cloudSynced: Boolean(cloudPersisted || settingsSavedOk || firebaseAuthSynced),
+        cloudPersisted: Boolean(cloudPersisted || settingsSavedOk || firebaseAuthSynced),
         lastUpdated: targetDb.lastUpdated,
         ...(isPasswordChanged
           ? { message: 'تم حفظ الإعدادات وتحديث كلمة المرور بنجاح في نظام المصادقة (Firebase Authentication).' }

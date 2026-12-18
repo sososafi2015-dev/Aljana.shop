@@ -409,6 +409,53 @@ registerCacheResetter(() => {
 });
 
 /**
+ * Applies a live Cloud Firestore `onSnapshot` update for `portal_settings/association_sections_config`
+ * directly to local cache and dispatches ASSOCIATION_SECTIONS_CHANGED_EVENT with zero write-back loops.
+ */
+export function applyRealtimeAssociationSectionsConfig(incoming: any): void {
+  if (!incoming || typeof incoming !== 'object' || !incoming.sectionsVisibility) return;
+  if (typeof window === 'undefined') return;
+  const current = getAssociationSectionsConfig();
+  const incomingTs = Math.max(
+    Date.parse(String(incoming.lastUpdated || '')) || 0,
+    Date.parse(String(incoming._updatedAt || '')) || 0,
+    Date.parse(String(incoming.updatedAt || '')) || 0
+  );
+  const currentTs = Date.parse(String(current.lastUpdated || '')) || 0;
+  if (currentTs > 0 && incomingTs > 0 && incomingTs + 500 < currentTs) {
+    return;
+  }
+
+  const syncedVisibility: AssociationSectionsVisibilityMap = {
+    ...getDefaultSectionsVisibilityMap(),
+    ...(incoming.sectionsVisibility || {}),
+  };
+  delete (syncedVisibility as Record<string, any>).nonMemberVisibility;
+  delete (syncedVisibility as Record<string, any>).accessControl;
+
+  const merged: AssociationSectionsConfig = {
+    ...defaultAssociationSectionsConfig,
+    ...incoming,
+    sectionsVisibility: syncedVisibility,
+    sectionTitles: {
+      ...(incoming.sectionTitles || {}),
+      donationsBenefit: 'اجعل منصتك ظاهرة للعموم للحصول على التبرعات المالية',
+    },
+    sectionBrandNames: {
+      ...(incoming.sectionBrandNames || {}),
+      donationsBenefit: 'SYOMAX',
+    },
+    lastUpdated: incoming.lastUpdated || incoming._updatedAt || current.lastUpdated,
+  };
+  writeConfigToLocalStorage(merged);
+  window.dispatchEvent(
+    new CustomEvent(ASSOCIATION_SECTIONS_CHANGED_EVENT, {
+      detail: merged,
+    })
+  );
+}
+
+/**
  * Synchronizes the central sections configuration strictly from the authoritative server & Firebase database
  */
 export async function syncAssociationSectionsFromServer(force = false): Promise<AssociationSectionsConfig> {

@@ -274,33 +274,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const lang = propLang || ctxLang;
   const t = translations[lang] as any;
 
-  const masterAdminSession = getMasterAdminSession();
-  const isPlatformSuperAdmin = masterAdminSession?.isMaster === true || masterAdminSession?.role === 'super_admin' || currentAdminSession?.isMasterPlatformAdmin === true;
+  const isSubAdminSession =
+    currentAdminSession?.type === 'sub_admin' || currentAdminSession?.role === 'secondary_admin';
+  const isPlatformSuperAdmin =
+    !isSubAdminSession && currentAdminSession?.isMasterPlatformAdmin === true;
 
-  const isSuperAdmin = isPlatformSuperAdmin || (currentAdminSession
-    ? (currentAdminSession.type === 'super_admin' || currentAdminSession.role === 'main_admin' || currentAdminSession.isMasterPlatformAdmin === true)
-    : true);
+  const isSuperAdmin =
+    !isSubAdminSession &&
+    Boolean(
+      currentAdminSession &&
+        (currentAdminSession.type === 'super_admin' ||
+          currentAdminSession.role === 'main_admin' ||
+          currentAdminSession.isMasterPlatformAdmin === true)
+    );
+
+  // Strict Association ID isolation guard (blocks cross-tenant access even on direct URL tampering)
+  const isTenantMismatched =
+    !isPlatformSuperAdmin &&
+    Boolean(
+      currentAdminSession?.tenantId &&
+        activeTenantId &&
+        activeTenantId !== 'portal' &&
+        currentAdminSession.tenantId !== activeTenantId
+    );
 
   // Global Section Visibility from Master Platform Admin
   const { isEnabled: isSectionGloballyEnabled } = useAssociationSectionsConfig();
 
-  // Resolve live sub-admin permissions directly from the subAdmins database/state
-  const liveSubAdmin = (!isSuperAdmin && currentAdminSession)
+  // Resolve live sub-admin permissions directly from the subAdmins database/state (strictly scoped to activeTenantId)
+  const liveSubAdmin = (!isSuperAdmin && currentAdminSession && !isTenantMismatched)
     ? (subAdmins.find(
         (a) =>
-          a.id === currentAdminSession.id ||
-          (currentAdminSession.username &&
-            a.username &&
-            a.username.trim().toLowerCase() === currentAdminSession.username.trim().toLowerCase()) ||
-          (currentAdminSession.phone &&
-            a.phone &&
-            a.phone.replace(/[\s\-\.\(\)]/g, '') === currentAdminSession.phone.replace(/[\s\-\.\(\)]/g, ''))
+          (!a.tenantId || !activeTenantId || activeTenantId === 'portal' || a.tenantId === activeTenantId) &&
+          (a.id === currentAdminSession.id ||
+            (currentAdminSession.username &&
+              a.username &&
+              a.username.trim().toLowerCase() === currentAdminSession.username.trim().toLowerCase()) ||
+            (currentAdminSession.phone &&
+              a.phone &&
+              a.phone.replace(/[\s\-\.\(\)]/g, '') === currentAdminSession.phone.replace(/[\s\-\.\(\)]/g, '')))
       ) || currentAdminSession.subAdmin)
     : null;
   const currentSubAdmin = liveSubAdmin;
 
-  // Granular section check (respects central Master Admin configuration FIRST across all associations and roles, then Super Admin role, then Sub-Admin permissions)
+  // Granular section check (respects tenant binding + central Master Admin configuration FIRST, then Super Admin role, then Sub-Admin permissions)
   const canViewSection = (sectionKey: AdminSectionKey | 'subAdmins') => {
+    if (!currentAdminSession || isTenantMismatched) return false;
     // 1. Central Platform Master Admin setting check: if disabled centrally, it is hidden for ALL associations and ALL admins immediately
     if (!isSectionGloballyEnabled(sectionKey)) {
       return false;
@@ -318,11 +337,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     sectionKey: AdminSectionKey | 'subAdmins', 
     action: 'canView' | 'canAdd' | 'canEdit' | 'canDelete'
   ) => {
+    if (!currentAdminSession || isTenantMismatched) return false;
     // 1. Central Platform Master Admin setting check: if disabled centrally, block all actions
     if (!isSectionGloballyEnabled(sectionKey)) {
       return false;
     }
     if (isSuperAdmin || isPlatformSuperAdmin) return true;
+    if (sectionKey === 'subAdmins') return false;
     if (!currentSubAdmin || currentSubAdmin.status !== 'active' || !currentSubAdmin.permissions) return false;
     const p = currentSubAdmin.permissions[sectionKey as AdminSectionKey];
     return !!p?.[action];

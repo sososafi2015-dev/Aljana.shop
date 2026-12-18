@@ -13,6 +13,7 @@ import {
 import {
   syncTenantCollectionToFirebaseServer,
   listCollectionFromFirebaseServer,
+  fetchTenantCollectionFromFirebaseServer,
   deleteDocFromFirebaseServer,
 } from './firebaseServerStorage';
 import { readTenantRecordsFromDisk, writeTenantRecordsToDisk } from './tenantRecordsApiHandler';
@@ -20,8 +21,36 @@ import {
   sendSecureJson,
   requireTenantAdmin,
   stripSecretsDeep,
+  hasTenantSectionPermission,
+  type VerifiedCaller,
 } from './securityMiddleware';
+import type { AdminSectionKey } from '../types';
 import { hashPasswordScrypt } from './authCrypto';
+import { enrollOrUpdateScopedFirebaseAccount } from './firebaseAuthCredentials';
+
+function isSubAdminEscalatingPermissions(caller: VerifiedCaller, incomingPermissions: any): boolean {
+  if (caller.role !== 'sub_admin') return false;
+  if (!incomingPermissions || typeof incomingPermissions !== 'object') return false;
+  const actions: Array<'canView' | 'canAdd' | 'canEdit' | 'canDelete'> = [
+    'canView',
+    'canAdd',
+    'canEdit',
+    'canDelete',
+  ];
+  for (const [sectionKey, sectionVal] of Object.entries(incomingPermissions)) {
+    if (!sectionVal || typeof sectionVal !== 'object') continue;
+    for (const action of actions) {
+      if (Boolean((sectionVal as any)[action])) {
+        // Sub-admins may NEVER grant subAdmins management permissions or exceed their own permissions
+        if (sectionKey === 'subAdmins') return true;
+        if (!hasTenantSectionPermission(caller, sectionKey as AdminSectionKey, action)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
 
 interface SubAdminsDatabase {
   subAdmins: SubAdmin[];
@@ -136,6 +165,90 @@ export function saveSubAdminsDatabase(db: SubAdminsDatabase): boolean {
   return Boolean(writeJsonFileAtomicSync(DB_FILE, db));
 }
 
+const tenantSubAdminHydrationInFlight = new Map<string, Promise<SubAdmin[]>>();
+
+export async function hydrateTenantSubAdminsFromFirestore(tenantId: string): Promise<SubAdmin[]> {
+  const cleanTenant = normalizeTenantId(tenantId || 'tenant_nour');
+  const existingPromise = tenantSubAdminHydrationInFlight.get(cleanTenant);
+  if (existingPromise) return existingPromise;
+
+  const promise = (async () => {
+    try {
+      const db = loadSubAdminsDatabase();
+      const delSet = new Set(db.deletedSubAdminIds || []);
+      const cloudDocs = await fetchTenantCollectionFromFirebaseServer<SubAdmin>(
+        'sub_admins',
+        cleanTenant,
+        { allowTenantVaultAuth: true }
+      );
+      if (!Array.isArray(cloudDocs) || cloudDocs.length === 0) {
+        return db.subAdmins.filter(
+          (s) => normalizeTenantId(s.tenantId || s.associationId || 'tenant_nour') === cleanTenant
+        );
+      }
+
+      const map = new Map<string, SubAdmin>();
+      for (const local of db.subAdmins) {
+        if (local && local.id && !delSet.has(local.id)) {
+          map.set(local.id, local);
+        }
+      }
+
+      let changed = false;
+      for (const docItem of cloudDocs) {
+        if (!docItem || !docItem.id || delSet.has(docItem.id)) continue;
+        const itemTenant = normalizeTenantId(docItem.tenantId || docItem.associationId || cleanTenant);
+        if (itemTenant !== cleanTenant) continue;
+
+        const existing = map.get(docItem.id) as any;
+        if (!existing) {
+          map.set(docItem.id, { ...docItem, tenantId: cleanTenant });
+          changed = true;
+        } else {
+          // Preserve local scrypt hashes & Firebase Auth bindings while refreshing cloud fields
+          const merged: any = {
+            ...existing,
+            ...docItem,
+            id: existing.id,
+            tenantId: cleanTenant,
+            passwordHash: (docItem as any).passwordHash || existing.passwordHash,
+            passwordSalt: (docItem as any).passwordSalt || existing.passwordSalt,
+            firebaseAuthEmail: (docItem as any).firebaseAuthEmail || existing.firebaseAuthEmail,
+            firebaseAuthUid: (docItem as any).firebaseAuthUid || existing.firebaseAuthUid,
+            firebaseAuthVersion: (docItem as any).firebaseAuthVersion || existing.firebaseAuthVersion,
+          };
+          if (JSON.stringify(merged) !== JSON.stringify(existing)) {
+            map.set(docItem.id, merged);
+            changed = true;
+          }
+        }
+      }
+
+      const finalSubs = Array.from(map.values());
+      if (changed) {
+        db.subAdmins = finalSubs;
+        db.lastUpdated = new Date().toISOString();
+        saveSubAdminsDatabase(db);
+        syncSubAdminsToTenantRecordOnDisk(finalSubs, cleanTenant, db.deletedSubAdminIds || []);
+      }
+
+      return finalSubs.filter(
+        (s) => normalizeTenantId(s.tenantId || s.associationId || 'tenant_nour') === cleanTenant
+      );
+    } catch (err) {
+      console.warn(`[subAdminsApiHandler] hydrateTenantSubAdminsFromFirestore(${cleanTenant}) warning:`, err);
+      return loadSubAdminsDatabase().subAdmins.filter(
+        (s) => normalizeTenantId(s.tenantId || s.associationId || 'tenant_nour') === cleanTenant
+      );
+    } finally {
+      tenantSubAdminHydrationInFlight.delete(cleanTenant);
+    }
+  })();
+
+  tenantSubAdminHydrationInFlight.set(cleanTenant, promise);
+  return promise;
+}
+
 let firestoreHydrationPromise: Promise<SubAdmin[]> | null = null;
 export async function hydrateSubAdminsFromFirestore(): Promise<SubAdmin[]> {
   if (firestoreHydrationPromise) return firestoreHydrationPromise;
@@ -159,13 +272,26 @@ export async function hydrateSubAdminsFromFirestore(): Promise<SubAdmin[]> {
         if (!docItem || !docItem.id || delSet.has(docItem.id)) continue;
         const cleanTenant = normalizeTenantId(docItem.tenantId || docItem.associationId || 'tenant_nour');
         touchedTenants.add(cleanTenant);
-        const existing = map.get(docItem.id);
+        const existing = map.get(docItem.id) as any;
         if (!existing) {
           map.set(docItem.id, { ...docItem, tenantId: cleanTenant });
           addedOrUpdated = true;
-        } else if (!existing.username && docItem.username) {
-          map.set(docItem.id, { ...existing, ...docItem, tenantId: cleanTenant });
-          addedOrUpdated = true;
+        } else {
+          const merged: any = {
+            ...existing,
+            ...docItem,
+            id: existing.id,
+            tenantId: cleanTenant,
+            passwordHash: (docItem as any).passwordHash || existing.passwordHash,
+            passwordSalt: (docItem as any).passwordSalt || existing.passwordSalt,
+            firebaseAuthEmail: (docItem as any).firebaseAuthEmail || existing.firebaseAuthEmail,
+            firebaseAuthUid: (docItem as any).firebaseAuthUid || existing.firebaseAuthUid,
+            firebaseAuthVersion: (docItem as any).firebaseAuthVersion || existing.firebaseAuthVersion,
+          };
+          if (JSON.stringify(merged) !== JSON.stringify(existing)) {
+            map.set(docItem.id, merged);
+            addedOrUpdated = true;
+          }
         }
       }
       const finalSubs = Array.from(map.values());
@@ -232,7 +358,7 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
     });
     if (!caller) return true;
 
-    await hydrateSubAdminsFromFirestore().catch(() => {});
+    await hydrateTenantSubAdminsFromFirestore(reqTenantId).catch(() => {});
     const freshDb = loadSubAdminsDatabase();
     const scoped = freshDb.subAdmins.filter(
       (s) => normalizeTenantId(s.tenantId || s.associationId || 'tenant_nour') === reqTenantId
@@ -282,19 +408,66 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
         if (prev && normalizeTenantId(prev.tenantId || 'tenant_nour') !== targetTenant) {
           continue;
         }
+        if (caller.role === 'sub_admin') {
+          if (item.id === caller.subjectId) {
+            const permsChanged =
+              item.permissions !== undefined &&
+              JSON.stringify(item.permissions) !== JSON.stringify(prev?.permissions);
+            const statusChanged = item.status !== undefined && item.status !== prev?.status;
+            if (permsChanged || statusChanged) {
+              sendJson(
+                res,
+                403,
+                { success: false, error: 'ممنوع: لا يمكن للأدمن المساعد تعديل صلاحياته أو حالته بنفسه.' },
+                req
+              );
+              return true;
+            }
+          }
+          if (isSubAdminEscalatingPermissions(caller, item.permissions)) {
+            sendJson(
+              res,
+              403,
+              { success: false, error: 'ممنوع: لا يمكن للأدمن المساعد منح صلاحيات تتجاوز صلاحياته الحالية.' },
+              req
+            );
+            return true;
+          }
+        }
         const candidate: any = prev
           ? { ...prev, ...item, id: prev.id, tenantId: targetTenant }
           : { ...item, tenantId: targetTenant };
 
-        // Hash plaintext passwords server-side; never persist plainPassword
+        // Hash plaintext passwords server-side & enroll into Firebase Auth; never persist plainPassword
         const rawPass = String(item.newPassword || item.password || item.plainPassword || '').trim();
         if (rawPass && rawPass.length >= 4) {
-          const hashed = hashPasswordScrypt(rawPass);
-          candidate.passwordHash = hashed.hash;
-          candidate.passwordSalt = hashed.salt;
+          const fbEnroll = await enrollOrUpdateScopedFirebaseAccount({
+            kind: 'sub_admin',
+            tenantId: targetTenant,
+            accountId: candidate.id,
+            newPassword: rawPass,
+            displayName: candidate.fullName || candidate.username,
+            knownAuthEmail: (prev as any)?.firebaseAuthEmail || candidate.firebaseAuthEmail,
+            knownAuthVersion: (prev as any)?.firebaseAuthVersion || candidate.firebaseAuthVersion,
+          });
+          if (fbEnroll.success) {
+            candidate.passwordHash = fbEnroll.passwordHash;
+            candidate.passwordSalt = fbEnroll.passwordSalt;
+            candidate.firebaseAuthEmail = fbEnroll.firebaseAuthEmail;
+            candidate.firebaseAuthUid = fbEnroll.firebaseAuthUid;
+            candidate.firebaseAuthVersion = fbEnroll.firebaseAuthVersion;
+            candidate.credentialsUpdatedAt = fbEnroll.credentialsUpdatedAt;
+          } else {
+            const hashed = hashPasswordScrypt(rawPass);
+            candidate.passwordHash = hashed.hash;
+            candidate.passwordSalt = hashed.salt;
+          }
         } else if (prev) {
           candidate.passwordHash = prev.passwordHash;
           candidate.passwordSalt = prev.passwordSalt;
+          candidate.firebaseAuthEmail = (prev as any).firebaseAuthEmail || candidate.firebaseAuthEmail;
+          candidate.firebaseAuthUid = (prev as any).firebaseAuthUid || candidate.firebaseAuthUid;
+          candidate.firebaseAuthVersion = (prev as any).firebaseAuthVersion || candidate.firebaseAuthVersion;
         }
         delete candidate.plainPassword;
         delete candidate.password;
@@ -307,9 +480,9 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
       db.lastUpdated = new Date().toISOString();
       saveSubAdminsDatabase(db);
       syncSubAdminsToTenantRecordOnDisk(db.subAdmins, targetTenant, db.deletedSubAdminIds || []);
-      await syncTenantCollectionToFirebaseServer('sub_admins', targetTenant, stripSecretsDeep(db.subAdmins)).catch(() => {});
-
       const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === targetTenant);
+      await syncTenantCollectionToFirebaseServer('sub_admins', targetTenant, stripSecretsDeep(scoped)).catch(() => {});
+
       sendJson(res, 200, {
         success: true,
         message: 'تمت مزامنة حسابات الأدمن في قاعدة البيانات بنجاح',
@@ -340,7 +513,14 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
       return true;
     }
 
-    const targetSub = db.subAdmins.find((a) => a.id === adminId);
+    let targetSub = db.subAdmins.find((a) => a.id === adminId);
+    if (!targetSub) {
+      await hydrateTenantSubAdminsFromFirestore(reqTenantId).catch(() => {});
+      const refreshedDb = loadSubAdminsDatabase();
+      db.subAdmins = refreshedDb.subAdmins;
+      db.deletedSubAdminIds = refreshedDb.deletedSubAdminIds;
+      targetSub = db.subAdmins.find((a) => a.id === adminId);
+    }
     const targetTenant = normalizeTenantId(targetSub?.tenantId || reqTenantId);
     const caller = requireTenantAdmin(req, res, targetTenant, {
       section: 'subAdmins',
@@ -361,7 +541,11 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
     db.lastUpdated = new Date().toISOString();
     saveSubAdminsDatabase(db);
     syncSubAdminsToTenantRecordOnDisk(db.subAdmins, targetTenant, db.deletedSubAdminIds);
-    await deleteDocFromFirebaseServer('sub_admins', `${targetTenant}_${adminId}`.replace(/[^a-zA-Z0-9_.-]/g, '_')).catch(() => {});
+    await deleteDocFromFirebaseServer(
+      'sub_admins',
+      `${targetTenant}_${adminId}`.replace(/[^a-zA-Z0-9_.-]/g, '_'),
+      targetTenant
+    ).catch(() => {});
 
     const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === targetTenant);
     sendJson(res, 200, {
@@ -384,7 +568,14 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
       return true;
     }
 
-    const targetSub = db.subAdmins.find((a) => a.id === adminId);
+    let targetSub = db.subAdmins.find((a) => a.id === adminId);
+    if (!targetSub) {
+      await hydrateTenantSubAdminsFromFirestore(reqTenantId).catch(() => {});
+      const refreshedDb = loadSubAdminsDatabase();
+      db.subAdmins = refreshedDb.subAdmins;
+      db.deletedSubAdminIds = refreshedDb.deletedSubAdminIds;
+      targetSub = db.subAdmins.find((a) => a.id === adminId);
+    }
     if (!targetSub) {
       sendJson(res, 404, { success: false, error: 'لم يتم العثور على حساب الأدمن المحدد' }, req);
       return true;
@@ -424,9 +615,9 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
       db.lastUpdated = nowIso;
       saveSubAdminsDatabase(db);
       syncSubAdminsToTenantRecordOnDisk(db.subAdmins, targetTenant, db.deletedSubAdminIds || []);
-      await syncTenantCollectionToFirebaseServer('sub_admins', targetTenant, stripSecretsDeep(db.subAdmins)).catch(() => {});
-
       const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === targetTenant);
+      await syncTenantCollectionToFirebaseServer('sub_admins', targetTenant, stripSecretsDeep(scoped)).catch(() => {});
+
       sendJson(res, 200, {
         success: true,
         message: newStatus === 'active' ? 'تم تفعيل الأدمن بنجاح.' : 'تم تعطيل الأدمن بنجاح.',
@@ -485,55 +676,118 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
       }
 
       const rawPass = String(newAdmin.newPassword || newAdmin.password || newAdmin.plainPassword || '').trim();
+      const targetSubAdminId = newAdmin.id || `subadmin-${Date.now()}`;
+      const existingBeforeEnroll = db.subAdmins.find((a) => a.id === targetSubAdminId) as any;
       let passwordHash = '';
       let passwordSalt = '';
+      let firebaseAuthEmail = existingBeforeEnroll?.firebaseAuthEmail || '';
+      let firebaseAuthUid = existingBeforeEnroll?.firebaseAuthUid || '';
+      let firebaseAuthVersion = existingBeforeEnroll?.firebaseAuthVersion || 0;
+      let credentialsUpdatedAt = existingBeforeEnroll?.credentialsUpdatedAt || '';
+
       if (rawPass) {
         if (rawPass.length < 4) {
           sendJson(res, 400, { success: false, error: 'يجب أن لا تقل كلمة المرور عن 4 خانات.' }, req);
           return true;
         }
-        const hashed = hashPasswordScrypt(rawPass);
-        passwordHash = hashed.hash;
-        passwordSalt = hashed.salt;
+        const fbEnroll = await enrollOrUpdateScopedFirebaseAccount({
+          kind: 'sub_admin',
+          tenantId,
+          accountId: targetSubAdminId,
+          newPassword: rawPass,
+          displayName: newAdmin.fullName.trim(),
+          knownAuthEmail: firebaseAuthEmail || undefined,
+          knownAuthVersion: firebaseAuthVersion || undefined,
+        });
+        if (fbEnroll.success) {
+          passwordHash = fbEnroll.passwordHash || '';
+          passwordSalt = fbEnroll.passwordSalt || '';
+          firebaseAuthEmail = fbEnroll.firebaseAuthEmail || firebaseAuthEmail;
+          firebaseAuthUid = fbEnroll.firebaseAuthUid || firebaseAuthUid;
+          firebaseAuthVersion = fbEnroll.firebaseAuthVersion || firebaseAuthVersion;
+          credentialsUpdatedAt = fbEnroll.credentialsUpdatedAt || new Date().toISOString();
+        } else {
+          console.warn('[subAdminsApiHandler] Firebase Auth enrollment warning on create:', fbEnroll.errorCode);
+          const hashed = hashPasswordScrypt(rawPass);
+          passwordHash = hashed.hash;
+          passwordSalt = hashed.salt;
+        }
       }
 
       const nowIso = new Date().toISOString();
-      const adminToSave: SubAdmin & { tenantId?: string } = {
+      const adminToSave: SubAdmin & {
+        tenantId?: string;
+        firebaseAuthEmail?: string;
+        firebaseAuthUid?: string;
+        firebaseAuthVersion?: number;
+        credentialsUpdatedAt?: string;
+      } = {
         ...newAdmin,
-        id: newAdmin.id || `subadmin-${Date.now()}`,
+        id: targetSubAdminId,
         fullName: newAdmin.fullName.trim(),
         username: cleanUsername || undefined,
         phone: cleanPhone,
         ...(passwordHash ? { passwordHash, passwordSalt } : {}),
+        ...(firebaseAuthEmail ? { firebaseAuthEmail } : {}),
+        ...(firebaseAuthUid ? { firebaseAuthUid } : {}),
+        ...(firebaseAuthVersion ? { firebaseAuthVersion } : {}),
+        ...(credentialsUpdatedAt ? { credentialsUpdatedAt } : {}),
         status: newAdmin.status === 'inactive' ? 'inactive' : 'active',
         createdAt: newAdmin.createdAt || nowIso,
         permissions: newAdmin.permissions || ({} as any),
         tenantId,
+        associationId: tenantId,
       };
       delete (adminToSave as any).plainPassword;
       delete (adminToSave as any).password;
       delete (adminToSave as any).newPassword;
 
-      if (Array.isArray(db.deletedSubAdminIds) && db.deletedSubAdminIds.includes(adminToSave.id)) {
-        db.deletedSubAdminIds = db.deletedSubAdminIds.filter((id) => id !== adminToSave.id);
+      if (caller.role === 'sub_admin') {
+        if (adminToSave.id === caller.subjectId) {
+          sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن للأدمن المساعد تعديل حسابه بنفسه.' }, req);
+          return true;
+        }
+        if (isSubAdminEscalatingPermissions(caller, adminToSave.permissions)) {
+          sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن منح صلاحيات تتجاوز صلاحياتك الحالية.' }, req);
+          return true;
+        }
       }
 
       const existingIdx = db.subAdmins.findIndex((a) => a.id === adminToSave.id);
       if (existingIdx >= 0) {
+        if (normalizeTenantId(db.subAdmins[existingIdx].tenantId || 'tenant_nour') !== tenantId) {
+          sendJson(
+            res,
+            403,
+            { success: false, error: 'ممنوع: معرف الأدمن المحدد ينتمي لجمعية أخرى ولا يمكن استبداله.' },
+            req
+          );
+          return true;
+        }
         if (!passwordHash && db.subAdmins[existingIdx].passwordHash) {
           adminToSave.passwordHash = db.subAdmins[existingIdx].passwordHash;
           adminToSave.passwordSalt = db.subAdmins[existingIdx].passwordSalt;
+        }
+        if (!adminToSave.firebaseAuthUid && (db.subAdmins[existingIdx] as any).firebaseAuthUid) {
+          adminToSave.firebaseAuthEmail = (db.subAdmins[existingIdx] as any).firebaseAuthEmail;
+          adminToSave.firebaseAuthUid = (db.subAdmins[existingIdx] as any).firebaseAuthUid;
+          adminToSave.firebaseAuthVersion = (db.subAdmins[existingIdx] as any).firebaseAuthVersion;
         }
         db.subAdmins[existingIdx] = adminToSave;
       } else {
         db.subAdmins = [adminToSave, ...db.subAdmins];
       }
+
+      if (Array.isArray(db.deletedSubAdminIds) && db.deletedSubAdminIds.includes(adminToSave.id)) {
+        db.deletedSubAdminIds = db.deletedSubAdminIds.filter((id) => id !== adminToSave.id);
+      }
+
       db.lastUpdated = nowIso;
       saveSubAdminsDatabase(db);
       syncSubAdminsToTenantRecordOnDisk(db.subAdmins, tenantId, db.deletedSubAdminIds || []);
-      await syncTenantCollectionToFirebaseServer('sub_admins', tenantId, stripSecretsDeep(db.subAdmins)).catch(() => {});
-
       const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === tenantId);
+      await syncTenantCollectionToFirebaseServer('sub_admins', tenantId, stripSecretsDeep(scoped)).catch(() => {});
+
       sendJson(res, 201, {
         success: true,
         message: `تم إنشاء حساب الأدمن «${adminToSave.fullName}» في قاعدة البيانات بنجاح.`,
@@ -561,7 +815,14 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
         return true;
       }
 
-      const existingTarget = db.subAdmins.find((a) => a.id === targetId);
+      let existingTarget = db.subAdmins.find((a) => a.id === targetId);
+      if (!existingTarget) {
+        await hydrateTenantSubAdminsFromFirestore(incoming.tenantId || reqTenantId).catch(() => {});
+        const refreshedDb = loadSubAdminsDatabase();
+        db.subAdmins = refreshedDb.subAdmins;
+        db.deletedSubAdminIds = refreshedDb.deletedSubAdminIds;
+        existingTarget = db.subAdmins.find((a) => a.id === targetId);
+      }
       const tenantId = normalizeTenantId(existingTarget?.tenantId || incoming.tenantId || reqTenantId);
       const caller = requireTenantAdmin(req, res, tenantId, {
         section: 'subAdmins',
@@ -569,8 +830,20 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
       });
       if (!caller) return true;
 
-      if (caller.role === 'sub_admin' && caller.subjectId === targetId && incoming.permissions !== undefined) {
-        sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن للأدمن المساعد تعديل صلاحياته بنفسه.' }, req);
+      if (
+        caller.role === 'sub_admin' &&
+        caller.subjectId === targetId &&
+        (incoming.permissions !== undefined || incoming.status !== undefined)
+      ) {
+        sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن للأدمن المساعد تعديل صلاحياته أو حالته بنفسه.' }, req);
+        return true;
+      }
+      if (
+        caller.role === 'sub_admin' &&
+        incoming.permissions !== undefined &&
+        isSubAdminEscalatingPermissions(caller, incoming.permissions)
+      ) {
+        sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن للأدمن المساعد منح صلاحيات تتجاوز صلاحياته الحالية.' }, req);
         return true;
       }
 
@@ -587,13 +860,39 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
 
       const nowIso = new Date().toISOString();
       const rawPass = String(incoming.newPassword || incoming.password || incoming.plainPassword || '').trim();
-      let hashedCreds: { hash: string; salt: string } | null = null;
+      let hashedCreds: {
+        hash: string;
+        salt: string;
+        firebaseAuthEmail?: string;
+        firebaseAuthUid?: string;
+        firebaseAuthVersion?: number;
+      } | null = null;
       if (rawPass) {
         if (rawPass.length < 4) {
           sendJson(res, 400, { success: false, error: 'يجب أن لا تقل كلمة المرور عن 4 خانات.' }, req);
           return true;
         }
-        hashedCreds = hashPasswordScrypt(rawPass);
+        const fbEnroll = await enrollOrUpdateScopedFirebaseAccount({
+          kind: 'sub_admin',
+          tenantId,
+          accountId: targetId,
+          newPassword: rawPass,
+          displayName: incoming.fullName || existingTarget?.fullName,
+          knownAuthEmail: (existingTarget as any)?.firebaseAuthEmail,
+          knownAuthVersion: (existingTarget as any)?.firebaseAuthVersion,
+        });
+        if (fbEnroll.success) {
+          hashedCreds = {
+            hash: fbEnroll.passwordHash || '',
+            salt: fbEnroll.passwordSalt || '',
+            firebaseAuthEmail: fbEnroll.firebaseAuthEmail,
+            firebaseAuthUid: fbEnroll.firebaseAuthUid,
+            firebaseAuthVersion: fbEnroll.firebaseAuthVersion,
+          };
+        } else {
+          console.warn('[subAdminsApiHandler] Firebase Auth enrollment warning on update:', fbEnroll.errorCode);
+          hashedCreds = hashPasswordScrypt(rawPass);
+        }
       }
 
       let found = false;
@@ -608,8 +907,12 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
             username: incoming.username !== undefined ? (incoming.username ? incoming.username.trim() : undefined) : a.username,
             permissions: incoming.permissions !== undefined ? incoming.permissions : a.permissions,
             tenantId: a.tenantId || tenantId,
+            associationId: a.tenantId || tenantId,
             passwordHash: hashedCreds ? hashedCreds.hash : a.passwordHash,
             passwordSalt: hashedCreds ? hashedCreds.salt : a.passwordSalt,
+            firebaseAuthEmail: hashedCreds?.firebaseAuthEmail || (a as any).firebaseAuthEmail,
+            firebaseAuthUid: hashedCreds?.firebaseAuthUid || (a as any).firebaseAuthUid,
+            firebaseAuthVersion: hashedCreds?.firebaseAuthVersion || (a as any).firebaseAuthVersion,
             updatedAt: nowIso,
             ...(hashedCreds || (incoming.status && incoming.status !== a.status) ? { credentialsUpdatedAt: nowIso } : {}),
           };
@@ -627,7 +930,16 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
           id: targetId,
           createdAt: incoming.createdAt || nowIso,
           tenantId,
-          ...(hashedCreds ? { passwordHash: hashedCreds.hash, passwordSalt: hashedCreds.salt } : {}),
+          associationId: tenantId,
+          ...(hashedCreds
+            ? {
+                passwordHash: hashedCreds.hash,
+                passwordSalt: hashedCreds.salt,
+                ...(hashedCreds.firebaseAuthEmail ? { firebaseAuthEmail: hashedCreds.firebaseAuthEmail } : {}),
+                ...(hashedCreds.firebaseAuthUid ? { firebaseAuthUid: hashedCreds.firebaseAuthUid } : {}),
+                ...(hashedCreds.firebaseAuthVersion ? { firebaseAuthVersion: hashedCreds.firebaseAuthVersion } : {}),
+              }
+            : {}),
           updatedAt: nowIso,
         };
         delete upserted.plainPassword;
@@ -639,9 +951,9 @@ export async function handleSubAdminsApi(req: IncomingMessage, res: ServerRespon
       db.lastUpdated = nowIso;
       saveSubAdminsDatabase(db);
       syncSubAdminsToTenantRecordOnDisk(db.subAdmins, tenantId, db.deletedSubAdminIds || []);
-      await syncTenantCollectionToFirebaseServer('sub_admins', tenantId, stripSecretsDeep(db.subAdmins)).catch(() => {});
-
       const scoped = db.subAdmins.filter((s) => normalizeTenantId(s.tenantId || 'tenant_nour') === tenantId);
+      await syncTenantCollectionToFirebaseServer('sub_admins', tenantId, stripSecretsDeep(scoped)).catch(() => {});
+
       sendJson(res, 200, {
         success: true,
         message: 'تم تحديث بيانات الأدمن في قاعدة البيانات بنجاح.',

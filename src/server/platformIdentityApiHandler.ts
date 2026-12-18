@@ -50,6 +50,11 @@ import {
   persistMasterAdminHashToCloudVault,
   fetchMasterAdminHashFromCloudVault,
 } from './cloudSecretsVault';
+import {
+  saveSuperAdminFirebaseVaultBinding,
+  getSuperAdminVaultBinding,
+  signInSuperAdminEmailPasswordRest,
+} from './firebaseAuthCredentials';
 import firebaseConfigData from '../../firebase-applet-config.json';
 
 const FIREBASE_AUTH_API_KEY = String(firebaseConfigData.apiKey || '').trim();
@@ -64,6 +69,9 @@ export interface PlatformIdentityDatabase {
   masterPinSalt?: string;
   isPinCustomized?: boolean;
   credentialsUpdatedAt?: string;
+  superAdminUid?: string;
+  superAdminEmail?: string;
+  superAdminLinkedAt?: string;
   updatedAt: string;
   updatedBy: string;
 }
@@ -163,6 +171,8 @@ interface FirebaseSuperAdminPasswordCheckResult {
   matched: boolean;
   verified?: VerifiedFirebaseToken;
   idToken?: string;
+  refreshToken?: string;
+  emailNotVerified?: boolean;
   rateLimited?: boolean;
   userDisabled?: boolean;
   serviceUnavailable?: boolean;
@@ -240,9 +250,13 @@ async function verifySuperAdminViaFirebaseAuth(
     if (signInRes.ok && signInRes.data?.idToken) {
       try {
         const idToken = String(signInRes.data.idToken).trim();
+        const refreshToken = String(signInRes.data.refreshToken || '').trim() || undefined;
         const verified = await verifyFirebaseIdToken(idToken);
-        if (verified.emailVerified && verified.email.toLowerCase() === bootstrapEmail) {
-          return { matched: true, verified, idToken };
+        if (verified.email.toLowerCase() === bootstrapEmail) {
+          if (!verified.emailVerified) {
+            return { matched: false, verified, emailNotVerified: true };
+          }
+          return { matched: true, verified, idToken, refreshToken };
         }
       } catch {
         return { matched: false, serviceUnavailable: true };
@@ -488,6 +502,94 @@ export async function syncPlatformIdentityToCloud(db: PlatformIdentityDatabase):
   });
 }
 
+/**
+ * Links the Super Admin's permanent Firebase Authentication UID across:
+ * 1. Encrypted server vault (`super_admin_auth_vault.json`, encrypted refresh token only)
+ * 2. Local persistent identity database (`superAdminUid`, `superAdminEmail`, `superAdminLinkedAt`)
+ * 3. Cloud Firestore (`admins/{uid}`, `users/{uid}`, and `platform_settings/super_admin_identity`)
+ * Never creates duplicate accounts and never exposes personal email on public endpoints.
+ */
+async function bindAndPersistSuperAdminIdentity(
+  db: PlatformIdentityDatabase,
+  params: {
+    uid: string;
+    email: string;
+    emailVerified: boolean;
+    displayName?: string;
+    idToken: string;
+    refreshToken?: string;
+    provider: 'password' | 'google' | 'firebase';
+  }
+): Promise<{ uid: string; email: string }> {
+  const cleanUid = String(params.uid || '').trim();
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  const cleanName = String(params.displayName || 'الأدمين الرئيسي (Super Admin)').trim().slice(0, 120);
+  const nowIso = new Date().toISOString();
+
+  // Save encrypted refresh token + fixed UID into server vault
+  saveSuperAdminFirebaseVaultBinding({
+    uid: cleanUid,
+    email: cleanEmail,
+    emailVerified: Boolean(params.emailVerified),
+    displayName: cleanName,
+    refreshToken: params.refreshToken,
+    provider: params.provider,
+  });
+
+  // Persist fixed Super Admin UID on server disk & persistent mirror
+  if (db.superAdminUid !== cleanUid || db.superAdminEmail !== cleanEmail) {
+    db.superAdminUid = cleanUid;
+    db.superAdminEmail = cleanEmail;
+    db.superAdminLinkedAt = db.superAdminLinkedAt || nowIso;
+    savePlatformIdentityDatabase(db);
+  }
+
+  // Ensure Firestore admins/{uid}, users/{uid}, and platform_settings/super_admin_identity exist with fixed UID
+  await runWithFirebaseAuthContext(params.idToken, async () => {
+    const saOverride = { idToken: params.idToken, uid: cleanUid, isSuperAdminOverride: true };
+    await Promise.allSettled([
+      saveDocToFirebaseServer(
+        'admins',
+        cleanUid,
+        {
+          uid: cleanUid,
+          email: cleanEmail,
+          displayName: cleanName,
+          grantedBy: 'bootstrap_super_admin',
+        },
+        saOverride
+      ),
+      saveDocToFirebaseServer(
+        'users',
+        cleanUid,
+        {
+          uid: cleanUid,
+          email: cleanEmail,
+          displayName: cleanName,
+          role: 'admin',
+        },
+        saOverride
+      ),
+      saveDocToFirebaseServer(
+        'platform_settings',
+        'super_admin_identity',
+        {
+          id: 'super_admin_identity',
+          superAdminUid: cleanUid,
+          superAdminEmail: cleanEmail,
+          displayName: cleanName,
+          provider: params.provider,
+          linkedAt: db.superAdminLinkedAt || nowIso,
+          lastVerifiedAt: nowIso,
+        },
+        saOverride
+      ),
+    ]);
+  }).catch(() => {});
+
+  return { uid: cleanUid, email: cleanEmail };
+}
+
 let lastCloudReconcileAt = 0;
 const CLOUD_RECONCILE_TTL_MS = 2000;
 
@@ -664,11 +766,14 @@ export async function handlePlatformIdentityApi(
       return true;
     }
     let refreshedToken: string | undefined;
+    const vaultBinding = getSuperAdminVaultBinding();
+    const boundSuperAdminUid = db.superAdminUid || vaultBinding?.uid;
+    const boundSuperAdminEmail = db.superAdminEmail || vaultBinding?.email;
     if (caller.tokenPayload.loginOrigin === 'firebase_verified' && caller.role === 'master_super_admin') {
       refreshedToken = signAuthSessionToken({
         role: 'master_super_admin',
         tenantId: '*',
-        subjectId: caller.subjectId || 'super_admin',
+        subjectId: boundSuperAdminUid || caller.subjectId || 'super_admin',
         loginOrigin: 'firebase_verified',
       });
     }
@@ -680,6 +785,13 @@ export async function handlePlatformIdentityApi(
       subjectId: caller.subjectId,
       displayName: caller.displayName,
       permissions: caller.platformPermissions,
+      ...(caller.role === 'master_super_admin'
+        ? {
+            superAdminUid: boundSuperAdminUid || undefined,
+            superAdminEmail: boundSuperAdminEmail || undefined,
+            firebaseLinked: Boolean(boundSuperAdminUid),
+          }
+        : {}),
       ...(refreshedToken ? { authToken: refreshedToken } : {}),
     }, req);
     return true;
@@ -700,14 +812,26 @@ export async function handlePlatformIdentityApi(
 
       const verified = await verifyFirebaseIdToken(idToken);
       const bootstrapEmail = getBootstrapSuperAdminEmail().toLowerCase();
+      const verifiedEmail = verified.email.toLowerCase();
 
-      // Verify either Bootstrap Super Admin email OR authoritative Firestore admins/{uid} record
+      if (!verified.emailVerified && verifiedEmail === bootstrapEmail) {
+        sendJson(res, 403, {
+          success: false,
+          verified: false,
+          errorCode: 'EMAIL_NOT_VERIFIED',
+          error: 'يرجى تأكيد البريد الإلكتروني للمشرف العام أولاً عبر رابط التفعيل المرسل من Firebase Authentication ثم المحاولة مجدداً.',
+        }, req);
+        return true;
+      }
+
+      // Verify either Bootstrap Super Admin email, fixed bound superAdminUid, OR authoritative Firestore admins/{uid} record
       const isAuthorizedSuperAdmin = await runWithFirebaseAuthContext(idToken, async () => {
         const ctx = getActiveFirebaseAuthContext();
         const allowed =
           Boolean(verified.emailVerified) &&
-          (verified.email.toLowerCase() === bootstrapEmail ||
-            ctx.verifiedAdminRole === 'master_super_admin');
+          (verifiedEmail === bootstrapEmail ||
+            ctx.verifiedAdminRole === 'master_super_admin' ||
+            Boolean(db.superAdminUid && verified.uid === db.superAdminUid));
         if (allowed) {
           await hydrateMasterCredentialsFromCloudIfMissing(db);
         }
@@ -720,7 +844,7 @@ export async function handlePlatformIdentityApi(
           adminName: verified.email || 'محاولة مجهولة',
           adminPhone: '',
           adminRole: 'secondary_admin',
-          action: 'محاولة دخول بحساب Google غير مصرح',
+          action: 'محاولة دخول بحساب Firebase غير مصرح',
           actionKey: 'login',
           targetItem: 'لوحة الإدارة العامة للمنصة',
           result: 'failed',
@@ -735,8 +859,18 @@ export async function handlePlatformIdentityApi(
         return true;
       }
 
+      // Bind and persist the fixed Super Admin UID in local vault + Cloud Firestore
+      await bindAndPersistSuperAdminIdentity(db, {
+        uid: verified.uid,
+        email: verifiedEmail,
+        emailVerified: verified.emailVerified,
+        displayName: verified.name || 'الأدمين الرئيسي (Super Admin)',
+        idToken,
+        provider: 'google',
+      });
+
       appendPlatformAuditLog({
-        adminId: 'super-admin',
+        adminId: verified.uid || 'super-admin',
         adminName: verified.name || 'الأدمين الرئيسي (Super Admin)',
         adminPhone: '',
         adminRole: 'super_admin',
@@ -744,13 +878,13 @@ export async function handlePlatformIdentityApi(
         actionKey: 'login',
         targetItem: 'لوحة الإدارة العامة للمنصة',
         result: 'success',
-        details: 'تسجيل دخول موثق للمشرف العام عبر حساب Google المعتمد (Firebase Auth)',
+        details: `تسجيل دخول موثق للمشرف العام بهوية Firebase ثابتة (UID: ${verified.uid})`,
       });
 
       const authToken = signAuthSessionToken({
         role: 'master_super_admin',
         tenantId: '*',
-        subjectId: 'super_admin',
+        subjectId: verified.uid || 'super_admin',
         loginOrigin: 'firebase_verified',
       });
 
@@ -759,11 +893,18 @@ export async function handlePlatformIdentityApi(
         verified: true,
         role: 'super_admin',
         authToken,
+        superAdminUid: verified.uid,
+        superAdminEmail: verifiedEmail,
+        firebaseLinked: true,
         needsMasterPasswordSetup: !hasConfiguredMasterCredentials(db),
         session: {
           isMaster: true,
           role: 'super_admin',
-          username: verified.email,
+          id: verified.uid,
+          uid: verified.uid,
+          email: verifiedEmail,
+          firebaseLinked: true,
+          username: verifiedEmail,
           fullName: verified.name || 'الأدمين الرئيسي (Super Admin)',
           token: authToken,
         },
@@ -776,6 +917,219 @@ export async function handlePlatformIdentityApi(
         verified: false,
         errorCode: 'FIREBASE_AUTH_FAILED',
         error: err?.message || 'فشل التحقق من هوية حساب Google/Firebase.',
+      }, req);
+      return true;
+    }
+  }
+
+  // 1c-2. POST /api/platform-admin/email-login: Super Admin Email + Password Login linked to SAME Firebase Auth UID
+  if (req.method === 'POST' && url.startsWith('/api/platform-admin/email-login')) {
+    if (!enforceRateLimit(req, res, 'platform_login', 15, 15 * 60_000)) {
+      return true;
+    }
+    try {
+      const body = await readBody(req);
+      const rawEmail = String(body.email || '').trim().toLowerCase();
+      const rawPassword = sanitizePasswordInput(body.password || '');
+      const clientIdToken = String(body.idToken || '').trim();
+
+      if (!rawEmail || !rawEmail.includes('@')) {
+        sendJson(res, 400, {
+          success: false,
+          verified: false,
+          errorCode: 'INVALID_EMAIL',
+          error: 'يرجى إدخال بريد إلكتروني صحيح.',
+        }, req);
+        return true;
+      }
+
+      if (!rawPassword && !clientIdToken) {
+        sendJson(res, 400, {
+          success: false,
+          verified: false,
+          errorCode: 'EMPTY_PASSWORD',
+          error: 'يرجى إدخال كلمة المرور أولاً.',
+        }, req);
+        return true;
+      }
+
+      const bootstrapEmail = getBootstrapSuperAdminEmail().trim().toLowerCase();
+      const vaultBinding = getSuperAdminVaultBinding();
+      const allowedEmails = new Set(
+        [bootstrapEmail, db.superAdminEmail?.toLowerCase(), vaultBinding?.email?.toLowerCase()].filter(Boolean)
+      );
+
+      // Strict Super Admin allowlist: never creates duplicate accounts and never permits non-Super-Admin accounts
+      if (!allowedEmails.has(rawEmail)) {
+        appendPlatformAuditLog({
+          adminId: 'unknown',
+          adminName: rawEmail,
+          adminPhone: '',
+          adminRole: 'secondary_admin',
+          action: 'محاولة دخول بالبريد الإلكتروني لحساب غير مخول',
+          actionKey: 'login',
+          targetItem: 'لوحة الإدارة العامة للمنصة',
+          result: 'failed',
+          details: 'رفض تسجيل دخول بالبريد الإلكتروني لأن البريد غير مخول لصلاحية المشرف العام',
+        });
+        sendJson(res, 403, {
+          success: false,
+          verified: false,
+          errorCode: 'ACCESS_DENIED',
+          error: 'هذا البريد الإلكتروني غير مخول للوصول إلى صلاحيات المشرف العام (Super Admin).',
+        }, req);
+        return true;
+      }
+
+      let idToken = '';
+      let refreshToken: string | undefined;
+
+      // Prefer server-side Firebase Identity Toolkit verification when password is supplied so we also capture an encrypted refreshToken
+      if (rawPassword) {
+        const normalizedPwd = normalizeArabicDigits(rawPassword);
+        const candidates = normalizedPwd !== rawPassword ? [rawPassword, normalizedPwd] : [rawPassword];
+        let lastErrCode = '';
+
+        for (const candidate of candidates) {
+          const restRes = await signInSuperAdminEmailPasswordRest(rawEmail, candidate);
+          if (restRes.ok && restRes.idToken) {
+            idToken = restRes.idToken;
+            refreshToken = restRes.refreshToken;
+            break;
+          }
+          lastErrCode = restRes.errorCode || '';
+          if (lastErrCode === 'TOO_MANY_ATTEMPTS_TRY_LATER') {
+            sendJson(res, 429, {
+              success: false,
+              verified: false,
+              errorCode: 'TOO_MANY_ATTEMPTS',
+              error: 'تم تقييد محاولات الدخول مؤقتاً بسبب كثرة المحاولات. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.',
+            }, req);
+            return true;
+          }
+          if (lastErrCode === 'USER_DISABLED') {
+            sendJson(res, 403, {
+              success: false,
+              verified: false,
+              errorCode: 'ACCOUNT_DISABLED',
+              error: 'حساب المشرف العام معطّل حالياً في Firebase Authentication.',
+            }, req);
+            return true;
+          }
+          if (lastErrCode === 'OPERATION_NOT_ALLOWED') {
+            sendJson(res, 400, {
+              success: false,
+              verified: false,
+              errorCode: 'EMAIL_PASSWORD_DISABLED',
+              error: 'طريقة الدخول بالبريد الإلكتروني وكلمة المرور غير مفعّلة بعد في Firebase Console (Authentication → Sign-in method → Email/Password).',
+            }, req);
+            return true;
+          }
+        }
+
+        // Fall back to client-provided Firebase ID token ONLY if Identity Toolkit returned network failure
+        if (!idToken && clientIdToken && (!lastErrCode || lastErrCode === 'NETWORK_ERROR')) {
+          idToken = clientIdToken;
+        }
+      } else if (clientIdToken) {
+        idToken = clientIdToken;
+      }
+
+      if (!idToken) {
+        sendJson(res, 401, {
+          success: false,
+          verified: false,
+          errorCode: 'WRONG_CREDENTIALS',
+          error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة. يمكنك استخدام «نسيت كلمة المرور» لاستعادتها عبر البريد الإلكتروني.',
+        }, req);
+        return true;
+      }
+
+      const verified = await verifyFirebaseIdToken(idToken);
+      const verifiedEmail = verified.email.toLowerCase();
+
+      if (!allowedEmails.has(verifiedEmail)) {
+        sendJson(res, 403, {
+          success: false,
+          verified: false,
+          errorCode: 'ACCESS_DENIED',
+          error: 'هذا الحساب غير مخول لصلاحيات المشرف العام (Super Admin).',
+        }, req);
+        return true;
+      }
+
+      if (!verified.emailVerified) {
+        sendJson(res, 403, {
+          success: false,
+          verified: false,
+          errorCode: 'EMAIL_NOT_VERIFIED',
+          error: 'حساب المشرف العام يحتاج إلى تفعيل البريد الإلكتروني أولاً. يرجى فتح رابط التفعيل المرسل إلى بريدك الإلكتروني ثم المحاولة مجدداً.',
+        }, req);
+        return true;
+      }
+
+      // Bind fixed Super Admin UID + encrypted refresh token + Cloud Firestore admin records
+      await bindAndPersistSuperAdminIdentity(db, {
+        uid: verified.uid,
+        email: verifiedEmail,
+        emailVerified: verified.emailVerified,
+        displayName: verified.name || 'الأدمين الرئيسي (Super Admin)',
+        idToken,
+        refreshToken,
+        provider: 'password',
+      });
+
+      await runWithFirebaseAuthContext(idToken, async () => {
+        await hydrateMasterCredentialsFromCloudIfMissing(db);
+      }).catch(() => {});
+
+      appendPlatformAuditLog({
+        adminId: verified.uid || 'super-admin',
+        adminName: verified.name || 'الأدمين الرئيسي (Super Admin)',
+        adminPhone: '',
+        adminRole: 'super_admin',
+        action: 'تسجيل الدخول إلى الإدارة العامة بالبريد الإلكتروني وكلمة المرور (Firebase Auth)',
+        actionKey: 'login',
+        targetItem: 'لوحة الإدارة العامة للمنصة',
+        result: 'success',
+        details: `دخول موثق للمشرف العام بالبريد الإلكتروني على الهوية الإدارية الثابتة (UID: ${verified.uid})`,
+      });
+
+      const authToken = signAuthSessionToken({
+        role: 'master_super_admin',
+        tenantId: '*',
+        subjectId: verified.uid || 'super_admin',
+        loginOrigin: 'firebase_verified',
+      });
+
+      sendJson(res, 200, {
+        success: true,
+        verified: true,
+        role: 'super_admin',
+        authToken,
+        superAdminUid: verified.uid,
+        superAdminEmail: verifiedEmail,
+        firebaseLinked: true,
+        session: {
+          isMaster: true,
+          role: 'super_admin',
+          id: verified.uid,
+          uid: verified.uid,
+          email: verifiedEmail,
+          firebaseLinked: true,
+          username: verifiedEmail,
+          fullName: verified.name || 'الأدمين الرئيسي (Super Admin)',
+          token: authToken,
+        },
+        message: 'تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح بالبريد الإلكتروني المعتمد ✅',
+      }, req);
+      return true;
+    } catch (err: any) {
+      sendJson(res, 401, {
+        success: false,
+        verified: false,
+        errorCode: 'FIREBASE_AUTH_FAILED',
+        error: err?.message || 'فشل التحقق من هوية المشرف العام عبر Firebase Authentication.',
       }, req);
       return true;
     }
@@ -943,10 +1297,14 @@ export async function handlePlatformIdentityApi(
           details: 'تسجيل دخول ناجح للأدمين الرئيسي عبر حقل الدخول الموحد',
         });
 
+        const vaultBinding = getSuperAdminVaultBinding();
+        const boundUid = db.superAdminUid || vaultBinding?.uid;
+        const boundEmail = db.superAdminEmail || vaultBinding?.email;
+
         const authToken = signAuthSessionToken({
           role: 'master_super_admin',
           tenantId: '*',
-          subjectId: 'super_admin',
+          subjectId: boundUid || 'super_admin',
           loginOrigin: 'main_portal_admin',
         });
 
@@ -955,10 +1313,13 @@ export async function handlePlatformIdentityApi(
           verified: true,
           role: 'super_admin',
           authToken,
+          ...(boundUid ? { superAdminUid: boundUid, firebaseLinked: true } : { firebaseLinked: false }),
           session: {
             isMaster: true,
             role: 'super_admin',
-            username: 'Master Super Admin',
+            ...(boundUid ? { id: boundUid, uid: boundUid, firebaseLinked: true } : {}),
+            ...(boundEmail ? { email: boundEmail } : {}),
+            username: boundEmail || 'Master Super Admin',
             fullName: 'الأدمين الرئيسي (Super Admin)',
             token: authToken,
           },
@@ -971,13 +1332,24 @@ export async function handlePlatformIdentityApi(
       // Works across all browsers/devices/cold containers without creating or modifying any Firebase account
       const firebaseAuthCheck = await verifySuperAdminViaFirebaseAuth(inputPassword);
       if (firebaseAuthCheck.matched && firebaseAuthCheck.verified && firebaseAuthCheck.idToken) {
+        // Bind fixed Super Admin UID + encrypted refresh token + Cloud Firestore admin records
+        await bindAndPersistSuperAdminIdentity(db, {
+          uid: firebaseAuthCheck.verified.uid,
+          email: firebaseAuthCheck.verified.email,
+          emailVerified: firebaseAuthCheck.verified.emailVerified,
+          displayName: firebaseAuthCheck.verified.name || 'الأدمين الرئيسي (Super Admin)',
+          idToken: firebaseAuthCheck.idToken,
+          refreshToken: firebaseAuthCheck.refreshToken,
+          provider: 'password',
+        });
+
         // Hydrate any cloud-vault Master PIN hash under this verified Super Admin Firebase token (never overwrites existing hash)
         await runWithFirebaseAuthContext(firebaseAuthCheck.idToken, async () => {
           await hydrateMasterCredentialsFromCloudIfMissing(db);
         }).catch(() => {});
 
         appendPlatformAuditLog({
-          adminId: 'super-admin',
+          adminId: firebaseAuthCheck.verified.uid || 'super-admin',
           adminName: firebaseAuthCheck.verified.name || 'الأدمين الرئيسي (Super Admin)',
           adminPhone: '',
           adminRole: 'super_admin',
@@ -985,13 +1357,13 @@ export async function handlePlatformIdentityApi(
           actionKey: 'login',
           targetItem: 'لوحة الإدارة العامة للمنصة',
           result: 'success',
-          details: 'تسجيل دخول موثق للأدمين الرئيسي عبر التحقق السحابي المباشر في Firebase Authentication',
+          details: `تسجيل دخول موثق للأدمين الرئيسي عبر التحقق السحابي المباشر في Firebase Authentication (UID: ${firebaseAuthCheck.verified.uid})`,
         });
 
         const authToken = signAuthSessionToken({
           role: 'master_super_admin',
           tenantId: '*',
-          subjectId: 'super_admin',
+          subjectId: firebaseAuthCheck.verified.uid || 'super_admin',
           loginOrigin: 'firebase_verified',
         });
 
@@ -1000,9 +1372,16 @@ export async function handlePlatformIdentityApi(
           verified: true,
           role: 'super_admin',
           authToken,
+          superAdminUid: firebaseAuthCheck.verified.uid,
+          superAdminEmail: firebaseAuthCheck.verified.email,
+          firebaseLinked: true,
           session: {
             isMaster: true,
             role: 'super_admin',
+            id: firebaseAuthCheck.verified.uid,
+            uid: firebaseAuthCheck.verified.uid,
+            email: firebaseAuthCheck.verified.email,
+            firebaseLinked: true,
             username: firebaseAuthCheck.verified.email || 'Master Super Admin',
             fullName: firebaseAuthCheck.verified.name || 'الأدمين الرئيسي (Super Admin)',
             token: authToken,
@@ -1161,7 +1540,7 @@ export async function handlePlatformIdentityApi(
           verified: false,
           errorCode: 'MASTER_PASSWORD_NOT_CONFIGURED',
           needsMasterPasswordSetup: true,
-          error: 'لم يتم العثور على كلمة مرور محفوظة للمدير الرئيسي على هذا الخادم بعد، ولم تتطابق كلمة المرور مع حساب Firebase المعتمد. يمكنك الدخول بحساب Google المعتمد للمشرف العام أو تفعيل كلمة مرورك المعتمدة لمرة واحدة.',
+          error: 'لم يتم العثور على كلمة مرور محفوظة للمدير الرئيسي على هذا الخادم بعد، ولم تتطابق كلمة المرور المدخلة. يرجى التحقق من كلمة المرور أو تفعيل كلمة مرورك المعتمدة لمرة واحدة.',
         }, req);
         return true;
       }

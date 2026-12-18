@@ -80,7 +80,9 @@ import {
   getDeletedActivityIds,
   getDeletedCampaignIds,
   recordDeletedOperationId,
+  getDeletedOperationIds,
   recordDeletedContributionId,
+  getDeletedContributionIds,
   getUIElementsTimestamp,
   setUIElementsTimestamp,
   syncTenantRecordsFromBackend,
@@ -252,16 +254,15 @@ export default function App() {
   } = useLanguage();
   const [role, setRole] = useState<UserRole>(() => {
     const initialTenant = resolveTenantIdFromUrl();
-    if (initialTenant && initialTenant !== 'portal') {
-      const activeMemberId = getStoredLoggedInMemberId(initialTenant);
-      if (activeMemberId) {
-        return 'member';
-      }
-      const session = getStoredCurrentAdminSession(initialTenant);
-      return isValidAdminSessionForTenant(session, 'admin', initialTenant) ? 'admin' : 'member';
+    if (!initialTenant || initialTenant === 'portal') {
+      return 'member';
     }
-    const session = getStoredCurrentAdminSession();
-    return isValidAdminSessionForTenant(session, 'admin', getActiveTenantId()) ? 'admin' : 'member';
+    const activeMemberId = getStoredLoggedInMemberId(initialTenant);
+    if (activeMemberId) {
+      return 'member';
+    }
+    const session = getStoredCurrentAdminSession(initialTenant);
+    return isValidAdminSessionForTenant(session, 'admin', initialTenant) ? 'admin' : 'member';
   });
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -274,10 +275,12 @@ export default function App() {
             return 'home';
           }
           if (tab === 'admin') {
-            const activeMemberId =
-              initialTenant && initialTenant !== 'portal' ? getStoredLoggedInMemberId(initialTenant) : null;
-            const session = getStoredCurrentAdminSession();
-            if (activeMemberId || !isValidAdminSessionForTenant(session, 'admin', getActiveTenantId())) {
+            if (!initialTenant || initialTenant === 'portal') {
+              return 'home';
+            }
+            const activeMemberId = getStoredLoggedInMemberId(initialTenant);
+            const session = getStoredCurrentAdminSession(initialTenant);
+            if (activeMemberId || !isValidAdminSessionForTenant(session, 'admin', initialTenant)) {
               return 'home';
             }
           }
@@ -456,13 +459,21 @@ export default function App() {
   const [memberCardSettings, setMemberCardSettings] = useState<MemberCardSettings>(getStoredMemberCardSettings);
   const [uiElements, setUIElements] = useState<UIElementConfig[]>(getStoredUIElements);
   const [polls, setPolls] = useState<Poll[]>(getStoredPolls);
-  const [subAdmins, setSubAdmins] = useState<SubAdmin[]>(getStoredSubAdmins);
-  const [currentAdminSession, setCurrentAdminSession] = useState<CurrentAdminSession | null>(getStoredCurrentAdminSession);
+  const [subAdmins, setSubAdmins] = useState<SubAdmin[]>(() => getStoredSubAdmins(activeTenantId));
+  const [currentAdminSession, setCurrentAdminSession] = useState<CurrentAdminSession | null>(() => {
+    if (!activeTenantId || activeTenantId === 'portal') return null;
+    const sess = getStoredCurrentAdminSession(activeTenantId);
+    return isValidAdminSessionForTenant(sess, 'admin', activeTenantId) ? sess : null;
+  });
 
   const operationsRef = useRef<FinancialOperation[]>(operations);
   useEffect(() => {
     operationsRef.current = operations;
   }, [operations]);
+  const contributionsRef = useRef<MemberContribution[]>(contributions);
+  useEffect(() => {
+    contributionsRef.current = contributions;
+  }, [contributions]);
   const syncedRecoveredActivitiesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -533,7 +544,7 @@ export default function App() {
   useEffect(() => {
     if (!currentAdminSession || !activeTenantId || activeTenantId === 'portal') return;
     let cancelled = false;
-    const targetTenant = currentAdminSession.tenantId || activeTenantId;
+    const targetTenant = activeTenantId;
 
     const verifyOrRecoverSession = async (triggeredBy401 = false) => {
       try {
@@ -563,10 +574,35 @@ export default function App() {
               setTenantAuthToken(targetTenant, data.authToken);
             }
           }
+          // Refresh live authoritative Sub-Admin permissions & status on reload
+          if (data?.valid && data?.role === 'sub_admin' && data?.subAdmin) {
+            const liveSub = data.subAdmin as SubAdmin;
+            setCurrentAdminSession((prev) => {
+              if (!prev) return prev;
+              const nextSess: CurrentAdminSession = {
+                ...prev,
+                tenantId: data.tenantId || targetTenant,
+                fullName: liveSub.fullName || prev.fullName,
+                username: liveSub.username || prev.username,
+                phone: liveSub.phone || prev.phone,
+                subAdmin: liveSub,
+              };
+              saveCurrentAdminSession(nextSess, targetTenant);
+              saveTenantData(TENANT_DATA_KEYS.CURRENT_ADMIN_SESSION, nextSess, targetTenant);
+              return nextSess;
+            });
+            setSubAdmins((prev) => {
+              const next = prev.some((s) => s.id === liveSub.id)
+                ? prev.map((s) => (s.id === liveSub.id ? { ...s, ...liveSub } : s))
+                : [liveSub, ...prev];
+              saveSubAdmins(next, false, targetTenant);
+              return next;
+            });
+          }
           return;
         }
 
-        if (res.status === 401) {
+        if (res.status === 401 || res.status === 403) {
           clearTenantAuthToken(targetTenant);
           if (currentAdminSession.isMasterPlatformAdmin) {
             clearMasterAuthToken();
@@ -576,6 +612,9 @@ export default function App() {
           setCurrentAdminSession(null);
           setRole('member');
           saveData(KEYS.ROLE, 'member');
+          if (activeTab === 'admin') {
+            setActiveTab('home');
+          }
 
           const now = Date.now();
           if (now - lastAuthExpiryPromptRef.current > 5000) {
@@ -1537,17 +1576,30 @@ export default function App() {
   };
 
   // Sub-Admins Handlers
-  const handleUpdateSubAdmins = (updated: SubAdmin[]) => {
-    const isSuper = !currentAdminSession || currentAdminSession.type === 'super_admin' || currentAdminSession.role === 'main_admin';
+  const handleUpdateSubAdmins = (updated: SubAdmin[], skipServerSync: boolean = false) => {
+    const isSuper = Boolean(
+      currentAdminSession &&
+        currentAdminSession.type !== 'sub_admin' &&
+        currentAdminSession.role !== 'secondary_admin' &&
+        (currentAdminSession.type === 'super_admin' ||
+          currentAdminSession.role === 'main_admin' ||
+          currentAdminSession.isMasterPlatformAdmin === true)
+    );
     if (!isSuper) {
       addToast('error', 'عفواً، إدارة وتعديل حسابات الأدمن مخصصة حصرياً للأدمن الرئيسي.');
       return;
     }
+    const cleanTenant =
+      !activeTenantId || activeTenantId === 'portal'
+        ? currentTenant?.id || MASTER_TEMPLATE_TENANT_ID
+        : activeTenantId;
     setSubAdmins(updated);
-    saveSubAdmins(updated, true);
-    apiSyncSubAdmins(updated, currentAdminSession).catch((err) => {
-      console.warn('Sync sub-admins to server failed:', err);
-    });
+    saveSubAdmins(updated, !skipServerSync, cleanTenant);
+    if (!skipServerSync) {
+      apiSyncSubAdmins(updated, currentAdminSession).catch((err) => {
+        console.warn('Sync sub-admins to server failed:', err);
+      });
+    }
   };
 
   const handleAdminLogout = (redirectToLogin: boolean = true) => {
@@ -2221,7 +2273,6 @@ export default function App() {
     (role === 'admin' && isValidAdminSessionForTenant(currentAdminSession, role, activeTenantId, subAdmins) &&
      (currentAdminSession?.type !== 'sub_admin' || checkAdminPermission(currentAdminSession, subAdmins, 'operations', 'canView').allowed)) ||
     (currentAdminSession?.isMasterPlatformAdmin === true) ||
-    (currentAdminSession?.type === 'super_admin') ||
     (loggedInMember &&
      loggedInMember.status === 'active' &&
      (!loggedInMember.tenantId || loggedInMember.tenantId === activeTenantId))
@@ -2681,22 +2732,92 @@ export default function App() {
           }
         : undefined,
       onOperations: (liveOps) => {
-        saveData(getScopedKey(KEYS.OPERATIONS, cleanTenant), liveOps);
-        setOperations(liveOps);
+        setOperations((prev) => {
+          const deletedOpSet = new Set(getDeletedOperationIds(cleanTenant));
+          const localGuardTs = getLocalMutationTimestamp(`tenant:${cleanTenant}:operations`);
+          const mergedById = new Map<string, FinancialOperation>();
+
+          // STRICT APPEND-ONLY REALTIME MERGE:
+          // Preserve EVERY existing non-deleted operation in `prev` so a partial or single-doc
+          // Firestore snapshot NEVER wipes out previously saved income/expense operations.
+          for (const p of Array.isArray(prev) ? prev : []) {
+            if (!p || !p.id || deletedOpSet.has(p.id)) continue;
+            if (p.isUnpaidContributionDeduction || String(p.id).startsWith('op-unpaid-deduction-')) continue;
+            mergedById.set(p.id, p);
+          }
+
+          for (const inc of Array.isArray(liveOps) ? liveOps : []) {
+            if (!inc || !inc.id || deletedOpSet.has(inc.id)) continue;
+            if (inc.isUnpaidContributionDeduction || String(inc.id).startsWith('op-unpaid-deduction-')) continue;
+            const existing = mergedById.get(inc.id);
+            if (!existing) {
+              mergedById.set(inc.id, inc);
+            } else {
+              const incTs = extractRecordTimestampMs(inc);
+              const prevTs = Math.max(extractRecordTimestampMs(existing), localGuardTs);
+              if (prevTs > 0 && (incTs <= 0 || incTs + 500 < prevTs)) {
+                mergedById.set(inc.id, existing);
+              } else {
+                mergedById.set(inc.id, { ...existing, ...inc });
+              }
+            }
+          }
+
+          const calculated = calculateFinancials(Array.from(mergedById.values())).processedOperations;
+          saveData(getScopedKey(KEYS.OPERATIONS, cleanTenant), calculated);
+          return calculated;
+        });
       },
       onContributions: (liveContribs) => {
-        const guarded = applyPendingContributionStatusUpdates(cleanTenant, liveContribs);
-        saveData(getScopedKey(KEYS.CONTRIBUTIONS, cleanTenant), guarded);
-        setContributions(guarded);
+        setContributions((prev) => {
+          const deletedContribSet = new Set(getDeletedContributionIds(cleanTenant));
+          const localGuardTs = getLocalMutationTimestamp(`tenant:${cleanTenant}:contributions`);
+          const mergedById = new Map<string, MemberContribution>();
+
+          // STRICT NON-DESTRUCTIVE REALTIME MERGE for contributions:
+          // Preserve all non-deleted existing contributions while applying newer realtime updates.
+          for (const p of Array.isArray(prev) ? prev : []) {
+            if (!p || !p.id || deletedContribSet.has(p.id)) continue;
+            mergedById.set(p.id, p);
+          }
+
+          for (const inc of Array.isArray(liveContribs) ? liveContribs : []) {
+            if (!inc || !inc.id || deletedContribSet.has(inc.id)) continue;
+            const existing = mergedById.get(inc.id);
+            if (!existing) {
+              mergedById.set(inc.id, inc);
+            } else {
+              const incTs = extractRecordTimestampMs(inc);
+              const prevTs = Math.max(extractRecordTimestampMs(existing), localGuardTs);
+              if (prevTs > 0 && (incTs <= 0 || incTs + 500 < prevTs)) {
+                mergedById.set(inc.id, existing);
+              } else {
+                mergedById.set(inc.id, { ...existing, ...inc });
+              }
+            }
+          }
+
+          const guarded = applyPendingContributionStatusUpdates(cleanTenant, Array.from(mergedById.values()));
+          saveData(getScopedKey(KEYS.CONTRIBUTIONS, cleanTenant), guarded);
+          return guarded;
+        });
       },
       onPolls: (livePolls) => {
-        saveData(getScopedKey(KEYS.POLLS, cleanTenant), livePolls);
-        setPolls(livePolls);
+        setPolls((prev) => {
+          const merged = mergeRealtimeItemsByTimestamp(prev, livePolls, `tenant:${cleanTenant}:polls`);
+          saveData(getScopedKey(KEYS.POLLS, cleanTenant), merged);
+          return merged;
+        });
       },
       onUIElements: (liveElements) => {
-        const normalized = normalizeUIElementsGatewayMembers(liveElements);
-        saveData(getScopedKey(KEYS.UI_ELEMENTS, cleanTenant), normalized);
-        setUIElements(normalized);
+        setUIElements((prev) => {
+          if (isIncomingSnapshotStale(`tenant:${cleanTenant}:ui_elements`, 0, Date.now())) {
+            return prev;
+          }
+          const normalized = normalizeUIElementsGatewayMembers(liveElements);
+          saveData(getScopedKey(KEYS.UI_ELEMENTS, cleanTenant), normalized);
+          return normalized;
+        });
       },
       onMemberCardSettings: (liveCardSettings) => {
         setMemberCardSettings((prev) => {
@@ -2873,10 +2994,48 @@ export default function App() {
     editId?: string
   ) => {
     const cleanTenant = !activeTenantId || activeTenantId === 'portal' ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
+    const deletedOpSet = new Set(getDeletedOperationIds(cleanTenant));
+    const deletedContribSet = new Set(getDeletedContributionIds(cleanTenant));
+
+    // Helper: combine latest ref + localStorage so a stale React closure can NEVER drop previous operations
+    const getAuthoritativeBaseOperations = (): FinancialOperation[] => {
+      const map = new Map<string, FinancialOperation>();
+      for (const stored of getStoredOperations(cleanTenant)) {
+        if (!stored || !stored.id || deletedOpSet.has(stored.id)) continue;
+        if (stored.isUnpaidContributionDeduction || String(stored.id).startsWith('op-unpaid-deduction-')) continue;
+        map.set(stored.id, stored);
+      }
+      for (const live of operationsRef.current || []) {
+        if (!live || !live.id || deletedOpSet.has(live.id)) continue;
+        if (live.isUnpaidContributionDeduction || String(live.id).startsWith('op-unpaid-deduction-')) continue;
+        const prev = map.get(live.id);
+        map.set(live.id, prev ? { ...prev, ...live } : live);
+      }
+      return Array.from(map.values());
+    };
+
+    const getAuthoritativeBaseContributions = (): MemberContribution[] => {
+      const map = new Map<string, MemberContribution>();
+      for (const stored of getStoredContributions(cleanTenant)) {
+        if (!stored || !stored.id || deletedContribSet.has(stored.id)) continue;
+        map.set(stored.id, stored);
+      }
+      for (const live of contributionsRef.current || []) {
+        if (!live || !live.id || deletedContribSet.has(live.id)) continue;
+        const prev = map.get(live.id);
+        map.set(live.id, prev ? { ...prev, ...live } : live);
+      }
+      return Array.from(map.values());
+    };
+
+    recordLocalMutationTimestamp(`tenant:${cleanTenant}:operations`);
+    recordLocalMutationTimestamp(`tenant:${cleanTenant}:contributions`);
 
     if (editId) {
       // 1. In-place Edit: Preserve original ID & Code, Append Revision
-      const existingOp = operations.find((o) => o.id === editId);
+      const baseOperations = getAuthoritativeBaseOperations();
+      const baseContributions = getAuthoritativeBaseContributions();
+      const existingOp = baseOperations.find((o) => o.id === editId);
       if (!existingOp) {
         addToast('error', 'العملية المالية المطلوبة غير موجودة.');
         return { success: false, error: 'Operation not found' };
@@ -2896,18 +3055,20 @@ export default function App() {
       }
 
       const { updatedOperation, changeSummary } = res.data;
+      const nowIso = new Date().toISOString();
       const taggedUpdatedOp: FinancialOperation = {
         ...updatedOperation,
         tenantId: cleanTenant,
         associationId: cleanTenant,
+        updatedAt: nowIso,
       };
 
-      // Update strictly in-place without creating a new record
-      const updatedList = operations.map((op) => (op.id === editId ? taggedUpdatedOp : op));
+      // Update strictly in-place without dropping any other operations
+      const updatedList = baseOperations.map((op) => (op.id === editId ? taggedUpdatedOp : op));
 
       // Also sync any linked MemberContribution in «سجل المساهمات والانخراطات»
       const removedContribIdsOnEdit: string[] = [];
-      let updatedContribs = contributions.filter((c) => {
+      let updatedContribs = baseContributions.filter((c) => {
         const isLinked = c.financialOperationId === editId || c.id === `contrib-op-${editId}`;
         if (isLinked && taggedUpdatedOp.type === 'expense') {
           removedContribIdsOnEdit.push(c.id);
@@ -2936,7 +3097,6 @@ export default function App() {
       if (editId.startsWith('op-camp-')) {
         const linkedCcId = editId.replace('op-camp-', '');
         if (campaignContributions.some((cc) => cc.id === linkedCcId)) {
-          const nowIso = new Date().toISOString();
           const updatedCc = campaignContributions.map((cc) =>
             cc.id === linkedCcId
               ? {
@@ -2964,6 +3124,8 @@ export default function App() {
         cleanTenant
       );
 
+      operationsRef.current = reconciled.reconciledOperations;
+      contributionsRef.current = reconciled.reconciledContributions;
       setContributions(reconciled.reconciledContributions);
       setOperations(reconciled.reconciledOperations);
 
@@ -3020,7 +3182,7 @@ export default function App() {
       addToast('success', 'تم حفظ التعديلات في نفس السجل المالي الأصلي وإعادة احتساب الرصيد بنجاح!');
       return { success: true, operation: taggedUpdatedOp };
     } else {
-      // 2. New Operation Creation
+      // 2. New Operation Creation — STRICT APPEND-ONLY RECORDING
       const res = await apiCreateOperation(
         {
           ...opData,
@@ -3036,16 +3198,49 @@ export default function App() {
         return res;
       }
 
+      const nowIso = new Date().toISOString();
       const newOperation: FinancialOperation = {
         ...res.data,
         tenantId: cleanTenant,
         associationId: cleanTenant,
+        updatedAt: (res.data as any).updatedAt || nowIso,
       };
-      const updatedOps = [newOperation, ...operations.filter((o) => o.id !== newOperation.id)];
 
-      // If this is an income operation (e.g. financial contribution, resources, financial aid, subscription),
-      // also register a linked MemberContribution bound strictly to its ACTUAL payment state!
-      let updatedContribs = [...contributions];
+      // Merge authoritative server list + latest client ref + stored operations + newly created op by ID
+      const mergedOpsById = new Map<string, FinancialOperation>();
+      for (const existing of getAuthoritativeBaseOperations()) {
+        if (existing && existing.id && !deletedOpSet.has(existing.id)) {
+          mergedOpsById.set(existing.id, existing);
+        }
+      }
+      if (Array.isArray(res.operations)) {
+        for (const srvOp of res.operations) {
+          if (!srvOp || !srvOp.id || deletedOpSet.has(srvOp.id)) continue;
+          if (srvOp.isUnpaidContributionDeduction || String(srvOp.id).startsWith('op-unpaid-deduction-')) continue;
+          const prev = mergedOpsById.get(srvOp.id);
+          mergedOpsById.set(srvOp.id, prev ? { ...prev, ...srvOp } : srvOp);
+        }
+      }
+      mergedOpsById.set(newOperation.id, newOperation);
+      const updatedOps = Array.from(mergedOpsById.values());
+
+      // Merge authoritative server contributions + latest client contributions
+      const mergedContribsById = new Map<string, MemberContribution>();
+      for (const existingC of getAuthoritativeBaseContributions()) {
+        if (existingC && existingC.id && !deletedContribSet.has(existingC.id)) {
+          mergedContribsById.set(existingC.id, existingC);
+        }
+      }
+      if (Array.isArray(res.contributions)) {
+        for (const srvC of res.contributions) {
+          if (!srvC || !srvC.id || deletedContribSet.has(srvC.id)) continue;
+          const prev = mergedContribsById.get(srvC.id);
+          mergedContribsById.set(srvC.id, prev ? { ...prev, ...srvC } : srvC);
+        }
+      }
+
+      // If this is an income operation, ensure its linked MemberContribution is also present
+      let updatedContribs = Array.from(mergedContribsById.values());
       if (newOperation.type === 'income' && Number(newOperation.amount) > 0) {
         const linkedContribId = `contrib-op-${newOperation.id}`;
         const alreadyHasContrib = updatedContribs.some(
@@ -3063,7 +3258,8 @@ export default function App() {
             amount: Number(newOperation.amount),
             date: newOperation.date || new Date().toISOString().slice(0, 10),
             time: new Date().toTimeString().slice(0, 8),
-            createdAt: newOperation.createdAt || new Date().toISOString(),
+            createdAt: newOperation.createdAt || nowIso,
+            updatedAt: nowIso,
             status: opPaymentState,
             isPaid: isOpPaid,
             paymentStatus: isOpPaid ? 'paid' : opPaymentState,
@@ -3094,8 +3290,39 @@ export default function App() {
         cleanTenant
       );
 
-      setContributions(reconciled.reconciledContributions);
-      setOperations(reconciled.reconciledOperations);
+      recordLocalMutationTimestamp(`tenant:${cleanTenant}:operations`);
+      recordLocalMutationTimestamp(`tenant:${cleanTenant}:contributions`);
+
+      operationsRef.current = reconciled.reconciledOperations;
+      contributionsRef.current = reconciled.reconciledContributions;
+      setContributions((prev) => {
+        const map = new Map<string, MemberContribution>();
+        for (const p of prev || []) {
+          if (p && p.id && !deletedContribSet.has(p.id)) map.set(p.id, p);
+        }
+        for (const nextC of reconciled.reconciledContributions) {
+          if (nextC && nextC.id && !deletedContribSet.has(nextC.id)) {
+            const ex = map.get(nextC.id);
+            map.set(nextC.id, ex ? { ...ex, ...nextC } : nextC);
+          }
+        }
+        return Array.from(map.values());
+      });
+      setOperations((prev) => {
+        const map = new Map<string, FinancialOperation>();
+        for (const p of prev || []) {
+          if (!p || !p.id || deletedOpSet.has(p.id)) continue;
+          if (p.isUnpaidContributionDeduction || String(p.id).startsWith('op-unpaid-deduction-')) continue;
+          map.set(p.id, p);
+        }
+        for (const nextOp of reconciled.reconciledOperations) {
+          if (!nextOp || !nextOp.id || deletedOpSet.has(nextOp.id)) continue;
+          if (nextOp.isUnpaidContributionDeduction || String(nextOp.id).startsWith('op-unpaid-deduction-')) continue;
+          const ex = map.get(nextOp.id);
+          map.set(nextOp.id, ex ? { ...ex, ...nextOp } : nextOp);
+        }
+        return calculateFinancials(Array.from(map.values())).processedOperations;
+      });
 
       const savedOk = await saveContributionsAndOperations(
         reconciled.reconciledContributions,
@@ -3158,8 +3385,10 @@ export default function App() {
       return;
     }
 
-    const opToDelete = operations.find((op) => op.id === id);
-    const removedContribIds = contributions
+    const currentOpsList = operationsRef.current || operations;
+    const currentContribsList = contributionsRef.current || contributions;
+    const opToDelete = currentOpsList.find((op) => op.id === id);
+    const removedContribIds = currentContribsList
       .filter(
         (c) =>
           c.financialOperationId === id ||
@@ -3173,8 +3402,8 @@ export default function App() {
       recordDeletedContributionId(cId, cleanTenant);
     }
 
-    const updatedOps = operations.filter((op) => op.id !== id);
-    const updatedContribs = contributions.filter((c) => !removedContribIds.includes(c.id));
+    const updatedOps = currentOpsList.filter((op) => op.id !== id);
+    const updatedContribs = currentContribsList.filter((c) => !removedContribIds.includes(c.id));
 
     // Also synchronize linked CampaignContribution if an `op-camp-*` operation is removed
     const linkedCampCcId = id.startsWith('op-camp-') ? id.replace('op-camp-', '') : null;
@@ -3209,6 +3438,8 @@ export default function App() {
       cleanTenant
     );
 
+    operationsRef.current = reconciled.reconciledOperations;
+    contributionsRef.current = reconciled.reconciledContributions;
     setContributions(reconciled.reconciledContributions);
     setOperations(reconciled.reconciledOperations);
 
@@ -4148,10 +4379,16 @@ export default function App() {
     setRole('member');
     saveData(KEYS.ROLE, 'member');
 
-    // Add to members list and save to backend
+    // Add to members list and save to backend (forward transient password ONLY to backend for Firebase Auth enrollment)
     const updatedMembers = [newMember, ...members];
     setMembers(updatedMembers);
-    await saveMembers(updatedMembers, cleanTenant, true);
+    await saveMembers(
+      updatedMembers,
+      cleanTenant,
+      true,
+      undefined,
+      plainPassword ? { [newMember.id]: { password: plainPassword } } : undefined
+    );
 
     // If there is an annual fee assigned, create corresponding financial record
     const fee = Number(newMember.annualFee) || 0;

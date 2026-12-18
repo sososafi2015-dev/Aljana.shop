@@ -87,6 +87,9 @@ import {
   fetchPlatformIdentity,
   verifyMasterSuperAdminPin,
   apiUnifiedMasterAdminLogin,
+  apiEmailPasswordMasterAdminLogin,
+  apiSendSuperAdminPasswordReset,
+  apiResendSuperAdminEmailVerification,
   apiVerifyMasterAdminSession,
   apiFirebaseSuperAdminLogin,
   apiBootstrapClaimSuperAdmin,
@@ -127,16 +130,24 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(!!initialSession);
   const { identity: platformIdentity } = usePlatformIdentity();
 
-  // Unified Login State: single password field for both Super Admin and Secondary Admins
+  // Dual Login State: Unified Password (default) + Super Admin Email & Password (Firebase Auth)
+  const [loginMode, setLoginMode] = useState<'password' | 'email'>('password');
   const [unifiedPassword, setUnifiedPassword] = useState('');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminEmailPassword, setAdminEmailPassword] = useState('');
   const [showUnifiedPassword, setShowUnifiedPassword] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [isGoogleLoggingIn, setIsGoogleLoggingIn] = useState(false);
   const [showBootstrapSetup, setShowBootstrapSetup] = useState(false);
   const [serverNeedsSetup, setServerNeedsSetup] = useState(false);
   const [bootstrapPassword, setBootstrapPassword] = useState('');
   const [bootstrapConfirm, setBootstrapConfirm] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const [showResetForm, setShowResetForm] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [isSendingReset, setIsSendingReset] = useState(false);
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [isResendingVerification, setIsResendingVerification] = useState(false);
 
   // Check role & permissions
   const isSuperAdmin = currentSession?.role === 'super_admin' || currentSession?.isMaster === true;
@@ -491,6 +502,8 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
   const handleUnifiedLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
+    setLoginNotice(null);
+    setNeedsEmailVerification(false);
     const trimmed = unifiedPassword.trim();
 
     if (!trimmed) {
@@ -528,29 +541,92 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     }
   };
 
-  // Verified Google/Firebase Auth login for Super Admin
-  const handleGoogleSuperAdminLogin = async () => {
+  // Email + Password Super Admin Login via Firebase Authentication (linked to same Super Admin UID)
+  const handleEmailPasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
     setLoginError(null);
-    setIsGoogleLoggingIn(true);
+    setLoginNotice(null);
+    setNeedsEmailVerification(false);
+
+    const cleanEmail = adminEmail.trim();
+    const cleanPass = adminEmailPassword.trim();
+
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setLoginError('يرجى إدخال البريد الإلكتروني المعتمد للمشرف العام.');
+      return;
+    }
+    if (!cleanPass) {
+      setLoginError('يرجى إدخال كلمة المرور أولاً.');
+      return;
+    }
+
+    setIsLoggingIn(true);
     try {
-      const res = await apiFirebaseSuperAdminLogin();
+      const res = await apiEmailPasswordMasterAdminLogin(cleanEmail, cleanPass);
       if (res.success && res.session) {
         setMasterAdminSession(res.session);
         setCurrentSession(res.session);
         setIsAuthenticated(true);
+        setServerNeedsSetup(false);
+        setAdminEmailPassword('');
         setActiveTab('associations');
         triggerAuthoritativeMasterRefresh();
         onShowToast(
-          res.message || 'تم تسجيل الدخول بحساب المشرف العام المعتمد ومزامنة التخزين السحابي بنجاح',
+          res.message || 'تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح عبر Firebase Authentication (Super Admin)',
           'success'
         );
       } else {
-        setLoginError(res.error || 'تعذر التحقق من حساب المشرف العام عبر Google.');
+        if (res.emailNotVerified || res.errorCode === 'EMAIL_NOT_VERIFIED') {
+          setNeedsEmailVerification(true);
+        }
+        setLoginError(res.error || 'البريد الإلكتروني أو كلمة المرور غير صحيحة.');
       }
     } catch {
-      setLoginError('تعذر تسجيل الدخول عبر حساب Google المعتمد.');
+      setLoginError('تعذر الاتصال بخادم المصادقة. يرجى التحقق من الاتصال بالإنترنت والمحاولة مرة أخرى.');
     } finally {
-      setIsGoogleLoggingIn(false);
+      setIsLoggingIn(false);
+    }
+  };
+
+  // Password Reset via Firebase Authentication Email
+  const handleSendPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    setLoginNotice(null);
+    const targetEmail = (resetEmail || adminEmail).trim();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      setLoginError('يرجى إدخال البريد الإلكتروني المعتمد للمشرف العام لاستعادة كلمة المرور.');
+      return;
+    }
+    setIsSendingReset(true);
+    try {
+      const res = await apiSendSuperAdminPasswordReset(targetEmail);
+      if (res.success) {
+        setLoginNotice(
+          res.message || 'تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح.'
+        );
+        setShowResetForm(false);
+      } else {
+        setLoginError(res.error || 'تعذر إرسال رابط استعادة كلمة المرور.');
+      }
+    } finally {
+      setIsSendingReset(false);
+    }
+  };
+
+  const handleResendVerificationEmail = async () => {
+    setLoginError(null);
+    setLoginNotice(null);
+    setIsResendingVerification(true);
+    try {
+      const res = await apiResendSuperAdminEmailVerification();
+      if (res.success) {
+        setLoginNotice(res.message || 'تم إرسال رابط التفعيل إلى بريدك الإلكتروني.');
+      } else {
+        setLoginError(res.error || 'تعذر إرسال رابط التفعيل حالياً.');
+      }
+    } finally {
+      setIsResendingVerification(false);
     }
   };
 
@@ -1112,7 +1188,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
   // ==================== LOGIN SCREEN IF NOT AUTHENTICATED ====================
   if (!isAuthenticated) {
-    const isAuthBusy = isLoggingIn || isGoogleLoggingIn;
+    const isAuthBusy = isLoggingIn;
     const needsSetup = Boolean(serverNeedsSetup || platformIdentity?.needsMasterPasswordSetup);
     const loginLogoSrc = platformIdentity?.platformLogo || DEFAULT_PLATFORM_LOGO_URL;
 
@@ -1149,20 +1225,83 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
           </div>
 
           {loginError && (
-            <div className="mb-5 p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-600" />
-              <span>{loginError}</span>
+            <div className="mb-5 p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs space-y-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-600" />
+                <span>{loginError}</span>
+              </div>
+              {needsEmailVerification && (
+                <button
+                  type="button"
+                  onClick={handleResendVerificationEmail}
+                  disabled={isResendingVerification}
+                  className="text-xs font-black text-emerald-700 hover:text-emerald-800 underline cursor-pointer disabled:opacity-60"
+                >
+                  {isResendingVerification ? 'جارٍ إرسال رابط التفعيل...' : 'إعادة إرسال رابط تفعيل البريد الإلكتروني'}
+                </button>
+              )}
             </div>
           )}
 
-          {needsSetup && !showBootstrapSetup && (
+          {loginNotice && (
+            <div className="mb-5 p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-emerald-600" />
+              <span>{loginNotice}</span>
+            </div>
+          )}
+
+          {/* Dual Login Mode Selector (Preserves existing Password method & adds Super Admin Email + Password via Firebase Auth) */}
+          {!(showBootstrapSetup && needsSetup) && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 mb-5 bg-slate-100 rounded-xl border border-slate-200/80">
+              <button
+                type="button"
+                disabled={isAuthBusy || isSendingReset}
+                onClick={() => {
+                  setLoginMode('password');
+                  setShowResetForm(false);
+                  setLoginError(null);
+                  setLoginNotice(null);
+                  setNeedsEmailVerification(false);
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  loginMode === 'password'
+                    ? 'bg-white text-emerald-700 shadow-xs border border-emerald-200/70'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>كلمة المرور</span>
+              </button>
+              <button
+                type="button"
+                disabled={isAuthBusy || isSendingReset}
+                onClick={() => {
+                  setLoginMode('email');
+                  setShowResetForm(false);
+                  setLoginError(null);
+                  setLoginNotice(null);
+                  setNeedsEmailVerification(false);
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  loginMode === 'email'
+                    ? 'bg-white text-emerald-700 shadow-xs border border-emerald-200/70'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>البريد الإلكتروني</span>
+              </button>
+            </div>
+          )}
+
+          {needsSetup && !showBootstrapSetup && loginMode === 'password' && (
             <div className="mb-4 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-2">
               <div className="font-bold flex items-center gap-1.5">
                 <Key className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>لم يتم حفظ كلمة مرور المشرف العام على هذا الخادم بعد</span>
               </div>
               <p className="text-[11px] text-amber-800 leading-relaxed">
-                يمكنك تسجيل الدخول بحساب Google المعتمد أدناه، أو إعادة حفظ كلمة مرورك المعتمدة لمرة واحدة.
+                يمكنك الدخول بكلمة مرورك المعتمدة مباشرة أو تفعيل وحفظ كلمة مرور المشرف العام لمرة واحدة.
               </p>
               <button
                 type="button"
@@ -1248,6 +1387,171 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 العودة إلى تسجيل الدخول العادي
               </button>
             </form>
+          ) : loginMode === 'email' ? (
+            showResetForm ? (
+              <form onSubmit={handleSendPasswordReset} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    البريد الإلكتروني للمشرف العام
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                      <Mail className="w-5 h-5" />
+                    </div>
+                    <input
+                      type="email"
+                      required
+                      autoFocus
+                      dir="ltr"
+                      disabled={isSendingReset}
+                      value={resetEmail}
+                      onChange={(e) => {
+                        setResetEmail(e.target.value);
+                        if (loginError) setLoginError(null);
+                      }}
+                      placeholder="name@example.com"
+                      className="w-full pr-11 pl-4 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none text-left"
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-2 leading-relaxed">
+                    سيتم إرسال رابط آمن من Firebase Authentication لإعادة تعيين كلمة المرور لحساب المشرف العام.
+                  </p>
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSendingReset}
+                  className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-bold text-sm rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {isSendingReset ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>جارٍ إرسال رابط الاستعادة...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mail className="w-4 h-4" />
+                      <span>إرسال رابط استعادة كلمة المرور</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowResetForm(false);
+                    setLoginError(null);
+                  }}
+                  disabled={isSendingReset}
+                  className="w-full py-2 text-xs font-bold text-slate-500 hover:text-slate-700 cursor-pointer"
+                >
+                  العودة إلى تسجيل الدخول بالبريد الإلكتروني
+                </button>
+              </form>
+            ) : (
+              /* Super Admin Email + Password Form via Firebase Authentication */
+              <form onSubmit={handleEmailPasswordLogin} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    البريد الإلكتروني للمشرف العام
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                      <Mail className="w-5 h-5" />
+                    </div>
+                    <input
+                      type="email"
+                      required
+                      autoFocus
+                      autoComplete="email"
+                      dir="ltr"
+                      disabled={isAuthBusy}
+                      value={adminEmail}
+                      onChange={(e) => {
+                        setAdminEmail(e.target.value);
+                        if (loginError) setLoginError(null);
+                      }}
+                      placeholder="name@example.com"
+                      className="w-full pr-11 pl-4 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none text-left"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-bold text-slate-700">
+                      كلمة المرور
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetEmail(adminEmail);
+                        setShowResetForm(true);
+                        setLoginError(null);
+                        setLoginNotice(null);
+                      }}
+                      className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                    >
+                      نسيت كلمة المرور؟
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                      <Lock className="w-5 h-5" />
+                    </div>
+                    <input
+                      type={showUnifiedPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      dir="ltr"
+                      disabled={isAuthBusy}
+                      value={adminEmailPassword}
+                      onChange={(e) => {
+                        setAdminEmailPassword(e.target.value);
+                        if (loginError) setLoginError(null);
+                      }}
+                      placeholder="أدخل كلمة مرور حساب المشرف العام"
+                      className="w-full pr-11 pl-11 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none text-left font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowUnifiedPassword((prev) => !prev)}
+                      disabled={isAuthBusy}
+                      className="absolute inset-y-0 left-0 pl-3.5 pr-2 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                      title={showUnifiedPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                    >
+                      {showUnifiedPassword ? (
+                        <EyeOff className="w-5 h-5 text-emerald-600" />
+                      ) : (
+                        <Eye className="w-5 h-5" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="text-[11px] text-slate-400 mt-2 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>مصادقة Firebase Authentication • مرتبطة بنفس هوية المشرف العام الثابتة (UID)</span>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isAuthBusy}
+                  className="w-full py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-bold text-sm rounded-xl shadow-lg shadow-emerald-600/20 hover:shadow-emerald-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                >
+                  {isLoggingIn ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>جارٍ التحقق عبر Firebase Authentication...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mail className="w-4 h-4" />
+                      <span>دخول بالبريد الإلكتروني للمشرف العام</span>
+                      <ArrowRight className="w-4 h-4 rotate-180" />
+                    </>
+                  )}
+                </button>
+              </form>
+            )
           ) : (
             /* Unified Login Form: Single Password field for Super Admin and Secondary Admins */
             <form onSubmit={handleUnifiedLogin} className="space-y-4">
@@ -1319,36 +1623,6 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
               </button>
             </form>
           )}
-
-          {/* Verified Google / Firebase Auth Option for Super Admin */}
-          <div className="mt-4">
-            <div className="relative flex items-center py-2">
-              <div className="flex-grow border-t border-slate-200" />
-              <span className="flex-shrink mx-3 text-[11px] font-bold text-slate-400">
-                أو الدخول السحابي المعتمد
-              </span>
-              <div className="flex-grow border-t border-slate-200" />
-            </div>
-            <button
-              id="btn-google-super-admin-login-screen"
-              type="button"
-              onClick={handleGoogleSuperAdminLogin}
-              disabled={isAuthBusy}
-              className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-200 hover:border-emerald-300 text-slate-700 font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-            >
-              {isGoogleLoggingIn ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin text-emerald-600" />
-                  <span>جارٍ التحقق عبر حساب Google المعتمد...</span>
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>الدخول بحساب Google المعتمد للمشرف العام</span>
-                </>
-              )}
-            </button>
-          </div>
 
           <div className="mt-6 pt-5 border-t border-slate-100 text-center">
             <button

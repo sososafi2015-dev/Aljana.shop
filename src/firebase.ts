@@ -27,7 +27,9 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword, 
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  sendEmailVerification,
   signOut, 
   onAuthStateChanged,
   signInAnonymously,
@@ -43,6 +45,7 @@ import {
   uploadString,
   getDownloadURL,
   deleteObject,
+  listAll,
   FirebaseStorage 
 } from 'firebase/storage';
 import firebaseConfigData from '../firebase-applet-config.json';
@@ -493,6 +496,49 @@ export async function signInWithGoogleForSuperAdmin(): Promise<{
 }
 
 /**
+ * Authenticates the Super Admin using Firebase Authentication Email + Password.
+ * Links to the exact same Super Admin Firebase UID without creating duplicate accounts.
+ */
+export async function signInSuperAdminWithEmailPassword(
+  email: string,
+  password: string
+): Promise<{ user: User; idToken: string }> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !password) {
+    throw new Error('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
+  }
+  const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+  if (!cred.user) {
+    throw new Error('تعذر تسجيل الدخول عبر Firebase Authentication.');
+  }
+  directBucketRestrictedUntil = 0;
+  const idToken = await cred.user.getIdToken(true);
+  return { user: cred.user, idToken };
+}
+
+/**
+ * Sends a Firebase Authentication password reset email to the Super Admin address.
+ */
+export async function sendSuperAdminPasswordReset(email: string): Promise<void> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('يرجى إدخال بريد إلكتروني صحيح لاستعادة كلمة المرور.');
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
+}
+
+/**
+ * Re-sends the Firebase Authentication verification email for the currently signed-in Super Admin.
+ */
+export async function resendSuperAdminEmailVerification(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('يرجى تسجيل الدخول أولاً بالبريد الإلكتروني لإرسال رابط التفعيل.');
+  }
+  await sendEmailVerification(user);
+}
+
+/**
  * Checks whether direct browser-to-GCS bucket upload can be used.
  * Requires an active Firebase Auth user token (`request.auth != null`) and no active cooldown.
  */
@@ -506,6 +552,16 @@ export function markDirectBucketRestricted(): void {
 
 export function normalizeStorageCategoryForRules(rawCategory: string): string {
   const clean = String(rawCategory || 'images').trim().toLowerCase();
+  if (
+    clean === 'payment_qr' ||
+    clean === 'qr_codes' ||
+    clean === 'support_qr' ||
+    clean === 'platform_assets' ||
+    clean === 'ads' ||
+    clean === 'ad_campaigns'
+  ) {
+    return clean;
+  }
   if (
     clean.includes('proof') ||
     clean.includes('receipt') ||
@@ -543,7 +599,7 @@ export function normalizeStorageCategoryForRules(rawCategory: string): string {
   ) {
     return 'cards';
   }
-  if (clean === 'qr' || clean === 'qrcode') return 'images';
+  if (clean === 'qr' || clean === 'qrcode') return 'qr_codes';
   if (clean.startsWith('member_avatar') || clean.startsWith('member_') || clean === 'avatar') return 'avatars';
   return clean || 'images';
 }
@@ -569,9 +625,27 @@ const CLIENT_PUBLIC_MEDIA_CATEGORIES = new Set([
   'portal_hero',
   'donations_cover',
   'portal_watch_videos_covers',
+  'payment_qr',
+  'qr_codes',
+  'support_qr',
+  'platform_assets',
+  'ads',
+  'ad_campaigns',
 ]);
 
 export function isClientPublicMediaCategory(category?: string, filename?: string): boolean {
+  const cleanCat = String(category || 'images').trim().toLowerCase();
+  if (CLIENT_PUBLIC_MEDIA_CATEGORIES.has(cleanCat)) {
+    const lowerFile = String(filename || '').toLowerCase();
+    if (
+      lowerFile.startsWith('activity_proof') ||
+      lowerFile.startsWith('receipt') ||
+      lowerFile.startsWith('proof_')
+    ) {
+      return false;
+    }
+    return true;
+  }
   const lowerFile = String(filename || '').toLowerCase();
   if (
     lowerFile.startsWith('activity_proof') ||
@@ -581,7 +655,6 @@ export function isClientPublicMediaCategory(category?: string, filename?: string
   ) {
     return false;
   }
-  const cleanCat = String(category || 'images').trim().toLowerCase();
   if (
     cleanCat.includes('proof') ||
     cleanCat.includes('receipt') ||
@@ -590,7 +663,7 @@ export function isClientPublicMediaCategory(category?: string, filename?: string
   ) {
     return false;
   }
-  return CLIENT_PUBLIC_MEDIA_CATEGORIES.has(cleanCat);
+  return false;
 }
 
 export function sanitizeCloudMediaFileId(rawName: string): string {
@@ -1161,7 +1234,13 @@ export async function uploadToFirebaseStorage(
       resolvedCategory === 'covers' ||
       resolvedCategory === 'banners' ||
       resolvedCategory === 'thumbnails' ||
-      resolvedCategory === 'tutorials')
+      resolvedCategory === 'tutorials' ||
+      resolvedCategory === 'payment_qr' ||
+      resolvedCategory === 'qr_codes' ||
+      resolvedCategory === 'support_qr' ||
+      resolvedCategory === 'platform_assets' ||
+      resolvedCategory === 'ads' ||
+      resolvedCategory === 'ad_campaigns')
   ) {
     const safeFile = resolvedFileName
       .replace(/[^a-zA-Z0-9._-]/g, '_')
@@ -1331,7 +1410,7 @@ export async function deleteFromFirebaseStorage(storagePathOrUrl: string): Promi
   const cleanUrl = String(storagePathOrUrl).trim();
   try {
     // Handle server-bridged media URLs (`/api/images/<filename>` or `/api/videos/<filename>`)
-    if (cleanUrl.startsWith('/api/images/') || cleanUrl.startsWith('/api/videos/')) {
+    if (cleanUrl.startsWith('/api/images/') || cleanUrl.startsWith('/api/videos/') || cleanUrl.startsWith('/api/thumbnails/')) {
       const fileId = sanitizeCloudMediaFileId(cleanUrl);
       const authToken = getEffectiveAuthTokenForTenant(resolveCurrentTenantId()) || getMasterAuthToken() || '';
       const fbHeaders = await getFirebaseIdTokenHeader();
@@ -1357,13 +1436,19 @@ export async function deleteFromFirebaseStorage(storagePathOrUrl: string): Promi
       return true;
     }
 
-    if (isDirectBucketUploadAvailable()) {
-      const fileRef = ref(storage, cleanUrl);
-      await deleteObject(fileRef);
-    }
-
-    // Best-effort cleanup of corresponding Firestore `media_files` metadata record
+    // Attempt direct Firebase Storage deletion when authenticated
     if (auth.currentUser) {
+      try {
+        const fileRef = ref(storage, cleanUrl);
+        await deleteObject(fileRef);
+      } catch (err: any) {
+        const code = String(err?.code || '');
+        if (code !== 'storage/object-not-found') {
+          console.warn('[Firebase Storage] deleteObject notice:', code || err);
+        }
+      }
+
+      // Best-effort cleanup of corresponding Firestore `media_files` metadata record
       try {
         const q = query(collection(db, 'media_files'), where('url', '==', cleanUrl));
         const snap = await getFreshQuerySnap(q);
@@ -1371,6 +1456,10 @@ export async function deleteFromFirebaseStorage(storagePathOrUrl: string): Promi
           await deleteDoc(docSnap.ref).catch(() => {});
         }
       } catch {}
+      if (cleanUrl.startsWith('tenants/') || cleanUrl.startsWith('platform/')) {
+        const mfId = `mf_${cleanUrl.replace(/[^a-zA-Z0-9_\-]/g, '_')}`.slice(0, 128);
+        await deleteDoc(doc(db, 'media_files', mfId)).catch(() => {});
+      }
     }
 
     return true;
@@ -1378,6 +1467,61 @@ export async function deleteFromFirebaseStorage(storagePathOrUrl: string): Promi
     console.warn('[Firebase Storage] Delete file notice:', err);
     return false;
   }
+}
+
+/**
+ * Recursively deletes ALL files inside `tenants/{tenantId}/` in Firebase Storage.
+ * Strictly validates `tenantId` so it can NEVER touch `tenant_nour`, `portal`, `platform/`, or another association.
+ */
+export async function deleteTenantStorageFolder(tenantId: string): Promise<string[]> {
+  const cleanId = String(tenantId || '').trim();
+  if (
+    !cleanId ||
+    !/^[a-zA-Z0-9_\-]+$/.test(cleanId) ||
+    cleanId === 'tenant_nour' ||
+    cleanId === 'portal' ||
+    cleanId === 'default' ||
+    cleanId === 'master' ||
+    cleanId === 'platform'
+  ) {
+    return [];
+  }
+  if (!auth.currentUser) return [];
+
+  const deletedPaths: string[] = [];
+  const rootPrefix = `tenants/${cleanId}`;
+
+  const walkAndDelete = async (folderPath: string, depth = 0): Promise<void> => {
+    if (depth > 4 || !folderPath.startsWith(rootPrefix)) return;
+    try {
+      const folderRef = ref(storage, folderPath);
+      const listed = await listAll(folderRef);
+      for (const itemRef of listed.items) {
+        if (!itemRef.fullPath.startsWith(`${rootPrefix}/`)) continue;
+        try {
+          await deleteObject(itemRef);
+          deletedPaths.push(itemRef.fullPath);
+        } catch (err: any) {
+          if (String(err?.code || '') !== 'storage/object-not-found') {
+            console.warn('[Firebase Storage] Failed deleting tenant object:', itemRef.fullPath, err);
+          }
+        }
+      }
+      for (const subPrefix of listed.prefixes) {
+        if (subPrefix.fullPath.startsWith(`${rootPrefix}/`)) {
+          await walkAndDelete(subPrefix.fullPath, depth + 1);
+        }
+      }
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code !== 'storage/object-not-found' && code !== 'storage/unauthorized') {
+        console.warn('[Firebase Storage] listAll notice for tenant folder:', folderPath, err);
+      }
+    }
+  };
+
+  await walkAndDelete(rootPrefix);
+  return deletedPaths;
 }
 
 // Auto-run connection check in the background

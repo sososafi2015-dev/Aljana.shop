@@ -3,17 +3,22 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import {
+  DATA_DIR,
   IMAGES_DIR,
   ensureStorageDirectories,
   normalizeTenantId,
   offloadBase64ToDisk,
+  readJsonFileSync,
   readLargeJsonBody,
+  writeJsonFileAtomicSync,
 } from './storageEngine';
 import {
   persistFileToCloudFirestore,
   restoreFileFromCloudFirestore,
   deleteMediaFileFromCloudFirestore,
+  getDocFromFirebaseServer,
   syncLocalMediaToCloudInBackground,
+  authorizeTenantCloudContextForCurrentRequest,
 } from './firebaseServerStorage';
 import {
   applyCorsAndSecurityHeaders,
@@ -34,6 +39,63 @@ import { getPersistentMirrorDirs } from './persistentSecretsVault';
 function ensureImagesDir() {
   ensureStorageDirectories();
   syncLocalMediaToCloudInBackground();
+}
+
+const MEDIA_OWNERS_FILE = path.join(DATA_DIR, 'media_owners_registry.json');
+
+interface MediaOwnerEntry {
+  tenantId: string;
+  uploadedByUid?: string;
+  category?: string;
+  updatedAt: string;
+}
+
+function loadMediaOwnersRegistry(): Record<string, MediaOwnerEntry> {
+  const parsed = readJsonFileSync<Record<string, MediaOwnerEntry>>(MEDIA_OWNERS_FILE, () => ({}));
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+}
+
+function recordMediaFileOwner(
+  filename: string,
+  tenantId: string,
+  uploadedByUid?: string,
+  category?: string
+): void {
+  try {
+    const safeName = path.basename(filename);
+    if (!safeName) return;
+    const registry = loadMediaOwnersRegistry();
+    registry[safeName] = {
+      tenantId: tenantId === 'portal' ? 'portal' : normalizeTenantId(tenantId),
+      uploadedByUid,
+      category,
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonFileAtomicSync(MEDIA_OWNERS_FILE, registry);
+  } catch {
+    // Non-fatal
+  }
+}
+
+function removeMediaFileOwner(filename: string): void {
+  try {
+    const safeName = path.basename(filename);
+    if (!safeName) return;
+    const registry = loadMediaOwnersRegistry();
+    if (registry[safeName]) {
+      delete registry[safeName];
+      writeJsonFileAtomicSync(MEDIA_OWNERS_FILE, registry);
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function getMediaFileOwner(filename: string): MediaOwnerEntry | null {
+  const safeName = path.basename(filename);
+  if (!safeName) return null;
+  const registry = loadMediaOwnersRegistry();
+  return registry[safeName] || null;
 }
 
 const LEGACY_PUBLIC_ASSET_RECOVERY_MAP: Record<string, string> = {
@@ -186,45 +248,57 @@ function authorizeImageUpload(
   res: ServerResponse,
   category: string,
   requestedTenant: string
-): { allowed: boolean; isPublicFlow: boolean; actorName: string; actorUid: string } {
+): { allowed: boolean; isPublicFlow: boolean; actorName: string; actorUid: string; effectiveTenant: string } {
   const cleanCat = String(category || 'images').trim().toLowerCase();
+  const cleanReqTenant = String(requestedTenant || '').trim();
   const caller = resolveVerifiedCaller(req);
 
   if (caller) {
-    const cleanReqTenant = String(requestedTenant || '').trim();
+    const isPlatformCaller =
+      caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin';
     if (
-      caller.role !== 'master_super_admin' &&
-      caller.role !== 'platform_sub_admin' &&
+      !isPlatformCaller &&
       cleanReqTenant &&
-      cleanReqTenant !== 'portal' &&
       cleanReqTenant !== 'default' &&
-      normalizeTenantId(cleanReqTenant) !== caller.tenantId
+      (cleanReqTenant === 'portal' || normalizeTenantId(cleanReqTenant) !== caller.tenantId)
     ) {
       sendJson(
         res,
         403,
-        { success: false, error: 'ممنوع: غير مصرح برفع ملفات لجمعية أخرى.' },
+        { success: false, error: 'ممنوع: غير مصرح برفع ملفات لجمعية أخرى أو للبوابة الرئيسية.' },
         req
       );
-      return { allowed: false, isPublicFlow: false, actorName: '', actorUid: '' };
+      return { allowed: false, isPublicFlow: false, actorName: '', actorUid: '', effectiveTenant: '' };
+    }
+    const effectiveTenant = !isPlatformCaller
+      ? normalizeTenantId(caller.tenantId)
+      : cleanReqTenant === 'portal'
+      ? 'portal'
+      : normalizeTenantId(cleanReqTenant || 'tenant_nour');
+    if (effectiveTenant && effectiveTenant !== 'portal') {
+      authorizeTenantCloudContextForCurrentRequest(effectiveTenant);
     }
     return {
       allowed: true,
       isPublicFlow: false,
       actorName: caller.displayName,
       actorUid: caller.subjectId,
+      effectiveTenant,
     };
   }
 
   if (PUBLIC_UPLOAD_CATEGORIES.has(cleanCat)) {
     if (!enforceRateLimit(req, res, 'public_image_upload', 20, 15 * 60 * 1000)) {
-      return { allowed: false, isPublicFlow: true, actorName: '', actorUid: '' };
+      return { allowed: false, isPublicFlow: true, actorName: '', actorUid: '', effectiveTenant: '' };
     }
+    const effectiveTenant =
+      cleanReqTenant === 'portal' ? 'portal' : normalizeTenantId(cleanReqTenant || 'tenant_nour');
     return {
       allowed: true,
       isPublicFlow: true,
       actorName: 'public_uploader',
       actorUid: 'public_guest',
+      effectiveTenant,
     };
   }
 
@@ -234,7 +308,7 @@ function authorizeImageUpload(
     { success: false, error: 'غير مصرح: يلزم تسجيل الدخول لرفع هذا النوع من الملفات.' },
     req
   );
-  return { allowed: false, isPublicFlow: false, actorName: '', actorUid: '' };
+  return { allowed: false, isPublicFlow: false, actorName: '', actorUid: '', effectiveTenant: '' };
 }
 
 export async function handleImageApi(
@@ -268,13 +342,13 @@ export async function handleImageApi(
         : 'image.jpg';
       const mimeType = String(req.headers['x-image-mimetype'] || req.headers['x-mime-type'] || req.headers['content-type'] || 'image/jpeg');
       const rawTenantHeader = req.headers['x-tenant-id'] ? decodeURIComponent(String(req.headers['x-tenant-id'])) : 'tenant_nour';
-      const tenantId = normalizeTenantId(rawTenantHeader);
       const category = req.headers['x-storage-category'] ? decodeURIComponent(String(req.headers['x-storage-category'])) : 'images';
       const storagePath = req.headers['x-storage-path'] ? decodeURIComponent(String(req.headers['x-storage-path'])) : undefined;
       const recordId = req.headers['x-record-id'] ? decodeURIComponent(String(req.headers['x-record-id'])) : undefined;
 
       const authCheck = authorizeImageUpload(req, res, category, rawTenantHeader);
       if (!authCheck.allowed) return true;
+      const tenantId = authCheck.effectiveTenant;
 
       const maxAllowedBytes = authCheck.isPublicFlow ? 15 * 1024 * 1024 : 100 * 1024 * 1024;
       const chunks: Buffer[] = [];
@@ -326,6 +400,7 @@ export async function handleImageApi(
       mirrorImageToPersistentVault(filename, buffer);
 
       const imageUrl = `/api/images/${filename}`;
+      recordMediaFileOwner(filename, tenantId, authCheck.actorUid, category);
       if (isProofCategory) {
         registerProtectedProofFile(filename, tenantId);
       }
@@ -426,9 +501,11 @@ export async function handleImageApi(
         return true;
       }
 
+      const effectiveTenant = authCheck.effectiveTenant;
       const filename = path.basename(permanentUrl.replace('/api/images/', ''));
+      recordMediaFileOwner(filename, effectiveTenant, authCheck.actorUid, category);
       if (isProofCategory) {
-        registerProtectedProofFile(filename, normalizeTenantId(rawTenant));
+        registerProtectedProofFile(filename, effectiveTenant);
       }
       let cloudPersisted = false;
       const filePath = resolveContainedPath(IMAGES_DIR, filename);
@@ -441,7 +518,7 @@ export async function handleImageApi(
           mimeType: validation.mime,
           size: buffer.length,
           url: permanentUrl,
-          tenantId: normalizeTenantId(rawTenant),
+          tenantId: effectiveTenant,
           category,
           recordId: parsed.recordId,
           uploadedBy: authCheck.actorName,
@@ -622,6 +699,15 @@ export async function handleImageApi(
       return true;
     }
 
+    const headerTenant = req.headers['x-tenant-id'] ? String(req.headers['x-tenant-id']).trim() : '';
+    const effectiveTenant =
+      caller.role !== 'master_super_admin' && caller.role !== 'platform_sub_admin'
+        ? caller.tenantId
+        : normalizeTenantId(headerTenant || 'tenant_nour');
+    if (effectiveTenant) {
+      authorizeTenantCloudContextForCurrentRequest(effectiveTenant);
+    }
+
     let rawFilename = '';
     try {
       rawFilename = decodeURIComponent(cleanPath.replace('/api/images/', '')).trim();
@@ -646,6 +732,40 @@ export async function handleImageApi(
       return true;
     }
 
+    const isPlatformCaller =
+      caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin';
+
+    // Cross-tenant IDOR guard: tenant-scoped callers may ONLY delete files owned by their own tenant
+    if (!isPlatformCaller) {
+      const callerTenant = normalizeTenantId(caller.tenantId);
+      const knownOwners = new Set<string>();
+      const localOwner = getMediaFileOwner(safeFilename);
+      if (localOwner?.tenantId) {
+        knownOwners.add(localOwner.tenantId === 'portal' ? 'portal' : normalizeTenantId(localOwner.tenantId));
+      }
+      const proofInfo = getProtectedProofOwners(safeFilename);
+      for (const pt of proofInfo.tenants) {
+        if (pt) knownOwners.add(pt === 'portal' ? 'portal' : normalizeTenantId(pt));
+      }
+      if (knownOwners.size === 0) {
+        const cloudDoc = await getDocFromFirebaseServer('media_files', safeFilename).catch(() => null);
+        if (cloudDoc && typeof cloudDoc.tenantId === 'string' && cloudDoc.tenantId.trim()) {
+          const ct = cloudDoc.tenantId.trim();
+          knownOwners.add(ct === 'portal' ? 'portal' : normalizeTenantId(ct));
+        }
+      }
+
+      if (knownOwners.has('portal') || knownOwners.size === 0 || !knownOwners.has(callerTenant)) {
+        sendJson(
+          res,
+          403,
+          { success: false, error: 'ممنوع: لا يمكن حذف ملف يخص جمعية أخرى أو البوابة الرئيسية.' },
+          req
+        );
+        return true;
+      }
+    }
+
     let diskDeleted = false;
     if (fs.existsSync(filePath)) {
       try {
@@ -656,6 +776,7 @@ export async function handleImageApi(
       }
     }
 
+    removeMediaFileOwner(safeFilename);
     const cleanup = await deleteMediaFileFromCloudFirestore(safeFilename, ['images']);
 
     sendJson(

@@ -5,20 +5,19 @@
       "associationId": "tenant_nour",
       "createdAt": "2024-06-15T10:00:00.000Z",
       "id": "camp-2",
-      "videoUrl": "https://youtu.be/CUlwyO6rTQQ",
       "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
       "isVisibleOnStore": true,
       "targetProject": "مشروع آبار مياه الشرب بالطاقة الشمسية بالدواوير",
       "allowOverfunding": true,
       "targetAmount": 80000,
       "status": "active",
-      "_updatedAt": "2026-12-15T15:10:52.956Z",
+      "_updatedAt": "2026-12-17T18:24:26.485Z",
       "collectedAmount": 30000,
       "tenantId": "tenant_nour",
-      "updatedAt": "2026-12-15T16:11:08.731Z",
+      "updatedAt": "2026-12-17T18:24:26.731Z",
       "startDate": "2024-06-15",
       "progressPercentage": 37.5,
-      "coverImage": "/api/images/img-8057923cb3fd382b.jpg",
+      "coverImage": "/api/images/img-6915ec7b418900bd.jpg",
       "description": "توفير المياه الصالحة للشرب لـ 400 أسرة في المناطق الجبلية النائية عبر حفر بئرين عميقين وتجهيزهما بمضخات وخزانات وألواح الطاقة الشمسية النظيفة.",
       "endDate": "2024-11-30"
     },
@@ -29,10 +28,10 @@
       "isVisibleOnStore": true,
       "coverImage": "https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=1200&q=80",
       "description": "توفير بيئة تربوية ورعاية شاملة لـ 120 يتيماً وأطفال في وضعية صعبة عبر تجهيز مراقد جديدة، قاعات للمطالعة والدعم المدرسي، وتوفير الكسوة الشتوية والرعاية الصحية المستمرة.",
-      "_updatedAt": "2026-12-15T15:10:52.956Z",
+      "_updatedAt": "2026-12-17T18:24:26.485Z",
       "createdAt": "2024-05-01T09:00:00.000Z",
       "targetAmount": 100000,
-      "videoUrl": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "videoUrl": "https://youtu.be/lXv0a7MRDb8",
       "id": "camp-1",
       "targetProject": "تأهيل وتجهيز دور الأيتام والرعاية الاجتماعية للأطفال",
       "status": "active",
@@ -41,7 +40,7 @@
       "title": "حملة كفالة اليتيم وتأهيل دور الأيتام",
       "allowOverfunding": true,
       "tenantId": "tenant_nour",
-      "updatedAt": "2026-12-15T16:11:09.238Z",
+      "updatedAt": "2026-12-17T18:24:26.731Z",
       "startDate": "2024-05-01"
     },
     {
@@ -56,11 +55,11 @@
       "allowOverfunding": true,
       "id": "camp-3",
       "associationId": "tenant_nour",
-      "_updatedAt": "2026-12-15T15:10:52.956Z",
+      "_updatedAt": "2026-12-17T18:24:26.485Z",
       "startDate": "2024-01-10",
-      "updatedAt": "2026-12-15T16:11:09.780Z",
+      "updatedAt": "2026-12-17T18:24:26.731Z",
       "targetAmount": 50000,
-      "isVisibleOnStore": false,
+      "isVisibleOnStore": true,
       "tenantId": "tenant_nour",
       "status": "completed",
       "targetProject": "مشروع الدفء الشتوي ودعم الأسر المعوزة بالمناطق الجبلية"
@@ -86,8 +85,10 @@
       "time": "10:06:31",
       "associationId": "tenant_nour",
       "status": "pending",
-      "updatedAt": "2026-11-02T10:06:31.971Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:27.463Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "date": "2026-11-02",
@@ -110,8 +111,10 @@
       "isNegative": true,
       "amountSign": "-",
       "status": "unpaid",
-      "updatedAt": "2026-11-02T10:06:31.972Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:27.463Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "date": "2026-11-02",
@@ -132,8 +135,10 @@
       "time": "09:57:40",
       "associationId": "tenant_nour",
       "status": "pending",
-      "updatedAt": "2026-11-02T09:57:41.178Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:27.463Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "date": "2026-11-02",
@@ -154,8 +159,10 @@
       "time": "09:48:18",
       "associationId": "tenant_nour",
       "status": "pending",
-      "updatedAt": "2026-11-02T09:57:41.178Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:27.463Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "date": "2026-11-02",
@@ -178,8 +185,10 @@
       "isNegative": true,
       "amountSign": "-",
       "status": "unpaid",
-      "updatedAt": "2026-11-02T09:57:41.178Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:27.463Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "date": "2026-11-02",
@@ -200,8 +209,10 @@
       "time": "09:13:28",
       "associationId": "tenant_nour",
       "status": "pending",
-      "updatedAt": "2026-11-02T09:13:28.347Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:27.463Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "date": "2026-11-01",
@@ -223,11 +234,13 @@
       "associationId": "tenant_nour",
       "isNegative": true,
       "amountSign": "-",
-      "updatedAt": "2026-11-14T21:18:20.671Z",
+      "updatedAt": "2026-12-17T18:24:27.463Z",
       "isPaid": false,
       "paymentStatus": "unpaid",
       "status": "unpaid",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "date": "2026-11-01",
@@ -250,8 +263,10 @@
       "isNegative": true,
       "amountSign": "-",
       "status": "unpaid",
-      "updatedAt": "2026-11-14T21:18:20.671Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:27.463Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "date": "2026-11-01",
@@ -274,8 +289,10 @@
       "isNegative": true,
       "amountSign": "-",
       "status": "unpaid",
-      "updatedAt": "2026-11-14T21:18:20.671Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:27.463Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-8",
@@ -296,12 +313,14 @@
       "notes": "سقيا الماء صدقة جارية",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-12-13T12:00:17.118Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z",
+      "updatedAt": "2026-12-17T18:24:27.463Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
       "isNegative": false,
       "amountSign": "+",
       "paymentStatus": "pending",
-      "isPaid": false
+      "isPaid": false,
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-7",
@@ -322,12 +341,14 @@
       "notes": "دعم حفر البئر الأول وشبكة الأنابيب الرئيسية",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-12-13T12:00:17.083Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z",
+      "updatedAt": "2026-12-17T18:24:28.489Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
       "isNegative": false,
       "amountSign": "+",
       "paymentStatus": "pending",
-      "isPaid": false
+      "isPaid": false,
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-5",
@@ -348,8 +369,10 @@
       "notes": "صدقة جارية",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-11-14T21:18:20.671Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:28.489Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-6",
@@ -370,8 +393,10 @@
       "notes": "مساهمة جماعية لشراء منظومة الطاقة الشمسية ومضخة السحب العميقة",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-11-14T21:18:20.671Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:28.489Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-4",
@@ -392,8 +417,10 @@
       "notes": "مساهمة شخصية نقدية بمقر الجمعية مع الحصول على وصل رسمي",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-11-14T21:18:20.671Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:28.489Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-3",
@@ -414,8 +441,10 @@
       "notes": "تبرع خالص لوجه الله تعالى عن روح الوالدين",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-11-14T21:18:20.671Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:28.489Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-2",
@@ -436,8 +465,10 @@
       "notes": "شيك رعاية مخصص للملابس الشتوية واللوازم المدرسية",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-11-14T21:18:20.671Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:28.489Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-1",
@@ -458,8 +489,10 @@
       "notes": "تحويل بنكي موجه لصالح تأهيل قاعات المطالعة وتجهيز أسرة الأطفال",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-11-14T21:18:20.671Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z"
+      "updatedAt": "2026-12-17T18:24:28.489Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-10",
@@ -480,12 +513,14 @@
       "notes": "مساهمة نقدية وعينية مكنت من تجاوز الهدف وإضافة 100 أسرة مستفيدة",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-12-13T12:00:15.871Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z",
+      "updatedAt": "2026-12-17T18:24:28.489Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
       "isNegative": false,
       "amountSign": "+",
       "paymentStatus": "pending",
-      "isPaid": false
+      "isPaid": false,
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     },
     {
       "id": "cc-9",
@@ -506,12 +541,14 @@
       "notes": "تمويل 300 قفة غذائية وأغطية شتوية",
       "tenantId": "tenant_nour",
       "associationId": "tenant_nour",
-      "updatedAt": "2026-12-13T12:00:17.153Z",
-      "_updatedAt": "2026-12-02T18:39:04.593Z",
+      "updatedAt": "2026-12-17T18:24:28.489Z",
+      "_updatedAt": "2026-12-17T18:24:26.486Z",
       "isNegative": false,
       "amountSign": "+",
       "paymentStatus": "pending",
-      "isPaid": false
+      "isPaid": false,
+      "ownerUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3",
+      "donorUid": "p4ejr7Akk7Y8dZpxNTvRvsNVV4H3"
     }
   ],
   "contributionTypes": [
@@ -597,5 +634,5 @@
     20000
   ],
   "deletedCampaignIds": [],
-  "lastUpdated": "2026-12-15T16:39:16.755Z"
+  "lastUpdated": "2026-12-17T18:25:15.461Z"
 }

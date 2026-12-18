@@ -1,6 +1,19 @@
 {
   "logs": [
     {
+      "adminId": "unknown",
+      "adminName": "attacker@evil.example.com",
+      "adminPhone": "",
+      "adminRole": "secondary_admin",
+      "action": "محاولة دخول بالبريد الإلكتروني لحساب غير مخول",
+      "actionKey": "login",
+      "targetItem": "لوحة الإدارة العامة للمنصة",
+      "result": "failed",
+      "details": "رفض تسجيل دخول بالبريد الإلكتروني لأن البريد غير مخول لصلاحية المشرف العام",
+      "id": "log-1797593155531-whz77",
+      "timestamp": "2026-12-18T11:25:55.531Z"
+    },
+    {
       "adminId": "super_admin",
       "adminName": "الإدارة العامة للمنصة",
       "adminRole": "super_admin",
@@ -37,5 +50,5 @@
       "timestamp": "2026-12-14T16:44:36.727Z"
     }
   ],
-  "lastUpdated": "2026-12-14T16:45:50.887Z"
+  "lastUpdated": "2026-12-18T11:25:55.531Z"
 }

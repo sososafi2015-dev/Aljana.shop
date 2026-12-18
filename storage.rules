@@ -23,28 +23,22 @@ service firebase.storage {
              request.auth.token.email == 'soso.safi.2015@gmail.com';
     }
 
-    // Never trust client-supplied request.resource.metadata.role
+    // Strictly rely on verified Firebase Auth custom claims or Super Admin identity.
+    // NEVER trust client-supplied request.resource.metadata for privilege elevation.
     function isTenantAdmin(tenantId) {
       return isSuperAdmin() || (
-        isVerifiedUser() && (
-          request.auth.token.tenantId == tenantId ||
-          (request.resource != null &&
-           request.resource.metadata != null &&
-           request.resource.metadata.tenantId == tenantId &&
-           request.resource.metadata.uploadedByUid == request.auth.uid)
-        )
+        isVerifiedUser() &&
+        request.auth.token.tenantId == tenantId
       );
     }
 
-    function isFileOwner() {
-      return isVerifiedUser() && (
-        (resource != null &&
-         resource.metadata != null &&
-         resource.metadata.uploadedByUid == request.auth.uid) ||
-        (request.resource != null &&
-         request.resource.metadata != null &&
-         request.resource.metadata.uploadedByUid == request.auth.uid)
-      );
+    // Ownership checks for existing objects MUST inspect `resource.metadata` only,
+    // never the attacker-controlled incoming `request.resource.metadata`.
+    function isExistingFileOwner() {
+      return isVerifiedUser() &&
+             resource != null &&
+             resource.metadata != null &&
+             resource.metadata.uploadedByUid == request.auth.uid;
     }
 
     function isSameTenantResource(tenantId) {
@@ -62,6 +56,16 @@ service firebase.storage {
              request.resource.metadata.uploadedByUid is string &&
              request.resource.metadata.uploadedByUid.size() > 0 &&
              request.resource.metadata.uploadedByUid.size() <= 128;
+    }
+
+    function preservesImmutableMetadata(tenantId) {
+      return request.resource != null &&
+             request.resource.metadata != null &&
+             request.resource.metadata.tenantId == tenantId &&
+             (resource == null ||
+              resource.metadata == null ||
+              !('uploadedByUid' in resource.metadata) ||
+              request.resource.metadata.uploadedByUid == resource.metadata.uploadedByUid);
     }
 
     // ============================================================================
@@ -96,11 +100,12 @@ service firebase.storage {
       return fileName is string &&
              fileName.size() > 0 &&
              fileName.size() <= 255 &&
-             !fileName.matches('.*\\.(svg|svgz|html|htm|xhtml|js|mjs|cjs|php|exe|sh|bat|cmd|ps1)$');
+             !fileName.matches('.*\\.\\..*') &&
+             !fileName.lower().matches('.*\\.(svg|svgz|html|htm|xhtml|xml|js|mjs|cjs|php|phtml|shtml|jsp|asp|aspx|exe|sh|bat|cmd|ps1)$');
     }
 
     function isWithinSizeLimit(category) {
-      return request.resource != null && (
+      return request.resource != null && request.resource.size > 0 && (
         (isValidVideoType() && request.resource.size <= 2048 * 1024 * 1024) ||
         ((category == 'receipts' || category == 'subscriptions' || category == 'avatars' || category == 'logos') &&
           (isValidImageType() || isValidDocumentType()) &&
@@ -130,7 +135,13 @@ service firebase.storage {
         'portal_covers',
         'portal_hero',
         'donations_cover',
-        'portal_watch_videos_covers'
+        'portal_watch_videos_covers',
+        'payment_qr',
+        'qr_codes',
+        'support_qr',
+        'platform_assets',
+        'ads',
+        'ad_campaigns'
       ];
     }
 
@@ -142,19 +153,7 @@ service firebase.storage {
         'contributions',
         'avatars',
         'profiles',
-        'members',
-        'activities',
-        'campaigns',
-        'videos',
-        'thumbnails',
-        'video_thumbnails',
-        'images',
-        'logos',
-        'banners',
-        'covers',
-        'branding',
-        'board',
-        'cards'
+        'members'
       ];
     }
 
@@ -178,11 +177,13 @@ service firebase.storage {
       allow get: if isPublicDisplayCategory(category) ||
                     isSuperAdmin() ||
                     isTenantAdmin(tenantId) ||
-                    isFileOwner();
+                    isExistingFileOwner();
 
       allow list: if isSuperAdmin() || isTenantAdmin(tenantId);
 
+      // Create-only for verified users in user-uploadable categories; never overwrites existing files
       allow create: if isVerifiedUser() &&
+                       resource == null &&
                        isSafeFileName(fileName) &&
                        isValidMediaContentType() &&
                        isWithinSizeLimit(category) &&
@@ -192,41 +193,58 @@ service firebase.storage {
                          isUserUploadableCategory(category)
                        );
 
+      // Update strictly requires existing ownership or verified tenant/super admin privileges
       allow update: if isVerifiedUser() &&
+                       resource != null &&
                        isSafeFileName(fileName) &&
                        isValidMediaContentType() &&
                        isWithinSizeLimit(category) &&
                        isSameTenantResource(tenantId) &&
-                       hasValidUploadMetadata(tenantId) && (
+                       preservesImmutableMetadata(tenantId) && (
                          isSuperAdmin() ||
                          isTenantAdmin(tenantId) ||
-                         isFileOwner()
+                         isExistingFileOwner()
                        );
 
-      allow delete: if isSameTenantResource(tenantId) && (
+      allow delete: if resource != null &&
+                       isSameTenantResource(tenantId) && (
                          isSuperAdmin() ||
                          isTenantAdmin(tenantId) ||
-                         isFileOwner()
+                         isExistingFileOwner()
                        );
     }
 
     // ============================================================================
-    // 5. Legacy Categorized Paths (Verified User Upload Only, Restricted Private Read)
+    // 5. Legacy Categorized Paths (Strict Ownership & Media Validation)
     // ============================================================================
     match /{category}/{fileName} {
       allow get: if isPublicDisplayCategory(category) ||
                     isSuperAdmin() ||
-                    isFileOwner();
+                    isExistingFileOwner();
       allow list: if isSuperAdmin();
 
       allow create: if isVerifiedUser() &&
+                       resource == null &&
                        isSafeFileName(fileName) &&
                        isValidMediaContentType() &&
                        isWithinSizeLimit(category) &&
                        request.resource.metadata != null &&
-                       request.resource.metadata.uploadedByUid == request.auth.uid;
+                       request.resource.metadata.uploadedByUid == request.auth.uid && (
+                         isSuperAdmin() ||
+                         isUserUploadableCategory(category)
+                       );
 
-      allow update, delete: if isSuperAdmin() || isFileOwner();
+      allow update: if isVerifiedUser() &&
+                       resource != null &&
+                       isSafeFileName(fileName) &&
+                       isValidMediaContentType() &&
+                       isWithinSizeLimit(category) &&
+                       request.resource.metadata != null &&
+                       (isSuperAdmin() ||
+                        (isExistingFileOwner() &&
+                         request.resource.metadata.uploadedByUid == resource.metadata.uploadedByUid));
+
+      allow delete: if resource != null && (isSuperAdmin() || isExistingFileOwner());
     }
   }
 }

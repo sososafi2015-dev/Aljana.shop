@@ -27,6 +27,8 @@ import {
   awaitPendingOffloadBackups,
   saveSingleTenantDocToFirebaseServer,
   deleteDocFromFirebaseServer,
+  authorizeTenantCloudContextForCurrentRequest,
+  deleteMediaUrlsFromServerAndCloud,
 } from './firebaseServerStorage';
 import {
   signAuthSessionToken,
@@ -34,6 +36,7 @@ import {
   verifyPasswordHashServer,
   normalizeLoginUsername,
 } from './authCrypto';
+import { enrollOrUpdateScopedFirebaseAccount } from './firebaseAuthCredentials';
 import {
   applyCorsAndSecurityHeaders,
   sendSecureJson,
@@ -368,6 +371,9 @@ export interface TenantRecordsDatabase {
   adCampaigns: any[];
   deletedOperationIds?: string[];
   deletedContributionIds?: string[];
+  deletedMemberIds?: string[];
+  deletedBoardMemberIds?: string[];
+  deletedSubAdminIds?: string[];
   updatedAt: string;
 }
 
@@ -955,7 +961,14 @@ export function writeTenantRecordsToDisk(
   const deletedOperationIds = (Array.isArray(db.deletedOperationIds) ? db.deletedOperationIds : []).filter(
     (id) => Boolean(id) && !String(id).startsWith('op-unpaid-deduction-')
   );
-  const deletedContributionIds = Array.isArray(db.deletedContributionIds) ? db.deletedContributionIds : [];
+  const deletedContributionIds = Array.isArray(db.deletedContributionIds) ? db.deletedContributionIds.filter(Boolean) : [];
+  const deletedMemberIds = Array.isArray(db.deletedMemberIds) ? db.deletedMemberIds.filter(Boolean) : [];
+  const deletedBoardMemberIds = Array.isArray(db.deletedBoardMemberIds) ? db.deletedBoardMemberIds.filter(Boolean) : [];
+  const deletedSubAdminIds = Array.isArray(db.deletedSubAdminIds) ? db.deletedSubAdminIds.filter(Boolean) : [];
+
+  const deletedMemberSet = new Set(deletedMemberIds);
+  const deletedBoardSet = new Set(deletedBoardMemberIds);
+  const deletedSubAdminSet = new Set(deletedSubAdminIds);
 
   const reconciled = reconcileServerUnpaidContributionsAndOperations(
     db.contributions,
@@ -970,12 +983,21 @@ export function writeTenantRecordsToDisk(
   const sanitizedDb = offloadEmbeddedMediaDeep(
     {
       ...db,
-      members: sanitizeMembersArray(db.members),
+      members: sanitizeMembersArray(db.members).filter((m) => m && m.id && !deletedMemberSet.has(m.id)),
+      boardMembers: (Array.isArray(db.boardMembers) ? db.boardMembers : []).filter(
+        (b) => b && b.id && !deletedBoardSet.has(b.id)
+      ),
+      subAdmins: (Array.isArray(db.subAdmins) ? db.subAdmins : []).filter(
+        (s) => s && s.id && !deletedSubAdminSet.has(s.id)
+      ),
       contributions: reconciled.contributions,
       operations: reconciled.operations,
       registrationFields: ensureMandatoryRegistrationPasswordFields(db.registrationFields),
       deletedOperationIds,
       deletedContributionIds,
+      deletedMemberIds,
+      deletedBoardMemberIds,
+      deletedSubAdminIds,
       tenantId: cleanTenant,
       updatedAt: nextUpdatedAt,
     },
@@ -988,10 +1010,10 @@ export function writeTenantRecordsToDisk(
   }
 
   if (syncFirestore) {
-    syncTenantCollectionToFirebaseServer('members', cleanTenant, sanitizedDb.members, [], {
+    syncTenantCollectionToFirebaseServer('members', cleanTenant, sanitizedDb.members, deletedMemberIds, {
       reconcileDeletions: true,
     }).catch(() => {});
-    syncTenantCollectionToFirebaseServer('board_members', cleanTenant, sanitizedDb.boardMembers || [], [], {
+    syncTenantCollectionToFirebaseServer('board_members', cleanTenant, sanitizedDb.boardMembers || [], deletedBoardMemberIds, {
       reconcileDeletions: true,
     }).catch(() => {});
     syncTenantCollectionToFirebaseServer(
@@ -1009,8 +1031,8 @@ export function writeTenantRecordsToDisk(
       { reconcileDeletions: true }
     ).catch(() => {});
     if (Array.isArray(sanitizedDb.subAdmins)) {
-      syncTenantCollectionToFirebaseServer('sub_admins', cleanTenant, sanitizedDb.subAdmins, [], {
-        reconcileDeletions: sanitizedDb.subAdmins.length > 0,
+      syncTenantCollectionToFirebaseServer('sub_admins', cleanTenant, sanitizedDb.subAdmins, deletedSubAdminIds, {
+        reconcileDeletions: true,
       }).catch(() => {});
     }
     saveDocToFirebaseServer('settings', `${cleanTenant}_registration_fields`, {
@@ -1024,6 +1046,9 @@ export function writeTenantRecordsToDisk(
       _updatedAt: sanitizedDb.updatedAt,
       deletedOperationIds,
       deletedContributionIds,
+      deletedMemberIds,
+      deletedBoardMemberIds,
+      deletedSubAdminIds,
     }).catch(() => {});
   }
 
@@ -1037,6 +1062,7 @@ export async function writeTenantRecordsToDiskAndCloud(
   explicitRemovedIds?: {
     removedMemberIds?: string[];
     removedBoardMemberIds?: string[];
+    removedSubAdminIds?: string[];
     replaceAll?: boolean;
   }
 ): Promise<TenantRecordsDatabase> {
@@ -1044,33 +1070,47 @@ export async function writeTenantRecordsToDiskAndCloud(
   const saved = writeTenantRecordsToDisk(db, cleanTenant, false, false);
   const deletedOperationIds = Array.isArray(saved.deletedOperationIds) ? saved.deletedOperationIds : [];
   const deletedContributionIds = Array.isArray(saved.deletedContributionIds) ? saved.deletedContributionIds : [];
-  const removedMemberIds = Array.isArray(explicitRemovedIds?.removedMemberIds)
-    ? explicitRemovedIds.removedMemberIds.filter(Boolean)
-    : [];
-  const removedBoardMemberIds = Array.isArray(explicitRemovedIds?.removedBoardMemberIds)
-    ? explicitRemovedIds.removedBoardMemberIds.filter(Boolean)
-    : [];
+  const removedMemberIds = Array.from(
+    new Set([
+      ...(Array.isArray(saved.deletedMemberIds) ? saved.deletedMemberIds : []),
+      ...(Array.isArray(explicitRemovedIds?.removedMemberIds) ? explicitRemovedIds!.removedMemberIds! : []),
+    ].filter(Boolean))
+  );
+  const removedBoardMemberIds = Array.from(
+    new Set([
+      ...(Array.isArray(saved.deletedBoardMemberIds) ? saved.deletedBoardMemberIds : []),
+      ...(Array.isArray(explicitRemovedIds?.removedBoardMemberIds) ? explicitRemovedIds!.removedBoardMemberIds! : []),
+    ].filter(Boolean))
+  );
+  const removedSubAdminIds = Array.from(
+    new Set([
+      ...(Array.isArray(saved.deletedSubAdminIds) ? saved.deletedSubAdminIds : []),
+      ...(Array.isArray(explicitRemovedIds?.removedSubAdminIds) ? explicitRemovedIds!.removedSubAdminIds! : []),
+    ].filter(Boolean))
+  );
   const allowFullReconcile = explicitRemovedIds?.replaceAll === true;
 
   const syncAll = !touchedCollections || touchedCollections.size === 0;
-  const tasks: Promise<any>[] = [awaitPendingOffloadBackups()];
+  const collectionTasks: Promise<boolean>[] = [];
 
-  if (syncAll || touchedCollections.has('members')) {
-    tasks.push(
+  await awaitPendingOffloadBackups();
+
+  if (syncAll || touchedCollections.has('members') || removedMemberIds.length > 0) {
+    collectionTasks.push(
       syncTenantCollectionToFirebaseServer('members', cleanTenant, saved.members || [], removedMemberIds, {
         reconcileDeletions: allowFullReconcile,
       })
     );
   }
-  if (syncAll || touchedCollections.has('boardMembers')) {
-    tasks.push(
+  if (syncAll || touchedCollections.has('boardMembers') || removedBoardMemberIds.length > 0) {
+    collectionTasks.push(
       syncTenantCollectionToFirebaseServer('board_members', cleanTenant, saved.boardMembers || [], removedBoardMemberIds, {
         reconcileDeletions: allowFullReconcile,
       })
     );
   }
   if (syncAll || touchedCollections.has('contributions') || touchedCollections.has('operations')) {
-    tasks.push(
+    collectionTasks.push(
       syncTenantCollectionToFirebaseServer(
         'contributions',
         cleanTenant,
@@ -1079,7 +1119,7 @@ export async function writeTenantRecordsToDiskAndCloud(
         { reconcileDeletions: true }
       )
     );
-    tasks.push(
+    collectionTasks.push(
       syncTenantCollectionToFirebaseServer(
         'operations',
         cleanTenant,
@@ -1089,15 +1129,15 @@ export async function writeTenantRecordsToDiskAndCloud(
       )
     );
   }
-  if ((syncAll || touchedCollections.has('subAdmins')) && Array.isArray(saved.subAdmins)) {
-    tasks.push(
-      syncTenantCollectionToFirebaseServer('sub_admins', cleanTenant, saved.subAdmins, [], {
-        reconcileDeletions: saved.subAdmins.length > 0,
+  if ((syncAll || touchedCollections.has('subAdmins') || removedSubAdminIds.length > 0) && Array.isArray(saved.subAdmins)) {
+    collectionTasks.push(
+      syncTenantCollectionToFirebaseServer('sub_admins', cleanTenant, saved.subAdmins, removedSubAdminIds, {
+        reconcileDeletions: true,
       })
     );
   }
   if (syncAll || touchedCollections.has('registrationFields')) {
-    tasks.push(
+    collectionTasks.push(
       saveDocToFirebaseServer('settings', `${cleanTenant}_registration_fields`, {
         tenantId: cleanTenant,
         registrationFields: saved.registrationFields,
@@ -1106,17 +1146,24 @@ export async function writeTenantRecordsToDiskAndCloud(
     );
   }
 
-  tasks.push(
-    saveDocToFirebaseServer('settings', `${cleanTenant}_records_meta`, {
+  const syncResults = await Promise.all(collectionTasks);
+  const allCollectionsSynced = syncResults.length === 0 || syncResults.every((ok) => ok === true);
+
+  // Only advance records_meta AFTER all touched collection documents have committed cleanly
+  // so reconciliation never sees a newer meta timestamp paired with a partial/failed cloud collection.
+  if (allCollectionsSynced) {
+    await saveDocToFirebaseServer('settings', `${cleanTenant}_records_meta`, {
       tenantId: cleanTenant,
       updatedAt: saved.updatedAt,
       _updatedAt: saved.updatedAt,
       deletedOperationIds,
       deletedContributionIds,
-    })
-  );
+      deletedMemberIds: removedMemberIds,
+      deletedBoardMemberIds: removedBoardMemberIds,
+      deletedSubAdminIds: removedSubAdminIds,
+    });
+  }
 
-  await Promise.all(tasks);
   return saved;
 }
 
@@ -1144,11 +1191,11 @@ export async function reconcileTenantRecordsFromCloudFirestore(
       cloudTenantFields,
       cloudMeta,
     ] = await Promise.all([
-      fetchTenantCollectionFromFirebaseServer<any>('members', cleanTenant),
+      fetchTenantCollectionFromFirebaseServer<any>('members', cleanTenant, { allowTenantVaultAuth: true }),
       fetchTenantCollectionFromFirebaseServer<any>('board_members', cleanTenant),
       fetchTenantCollectionFromFirebaseServer<any>('operations', cleanTenant),
       fetchTenantCollectionFromFirebaseServer<any>('contributions', cleanTenant),
-      fetchTenantCollectionFromFirebaseServer<any>('sub_admins', cleanTenant),
+      fetchTenantCollectionFromFirebaseServer<any>('sub_admins', cleanTenant, { allowTenantVaultAuth: true }),
       getDocFromFirebaseServer<any>('settings', 'global_registration_fields'),
       getDocFromFirebaseServer<any>('settings', `${cleanTenant}_registration_fields`),
       getDocFromFirebaseServer<any>('settings', `${cleanTenant}_records_meta`),
@@ -1180,6 +1227,37 @@ export async function reconcileTenantRecordsFromCloudFirestore(
         changed = true;
       }
     }
+    if (cloudMeta && Array.isArray(cloudMeta.deletedMemberIds)) {
+      const mergedDelMembers = Array.from(
+        new Set([...(nextDb.deletedMemberIds || []), ...cloudMeta.deletedMemberIds])
+      );
+      if (mergedDelMembers.length !== (nextDb.deletedMemberIds || []).length) {
+        nextDb.deletedMemberIds = mergedDelMembers;
+        changed = true;
+      }
+    }
+    if (cloudMeta && Array.isArray(cloudMeta.deletedBoardMemberIds)) {
+      const mergedDelBoard = Array.from(
+        new Set([...(nextDb.deletedBoardMemberIds || []), ...cloudMeta.deletedBoardMemberIds])
+      );
+      if (mergedDelBoard.length !== (nextDb.deletedBoardMemberIds || []).length) {
+        nextDb.deletedBoardMemberIds = mergedDelBoard;
+        changed = true;
+      }
+    }
+    if (cloudMeta && Array.isArray(cloudMeta.deletedSubAdminIds)) {
+      const mergedDelSubs = Array.from(
+        new Set([...(nextDb.deletedSubAdminIds || []), ...cloudMeta.deletedSubAdminIds])
+      );
+      if (mergedDelSubs.length !== (nextDb.deletedSubAdminIds || []).length) {
+        nextDb.deletedSubAdminIds = mergedDelSubs;
+        changed = true;
+      }
+    }
+
+    const deletedMemberSet = new Set(nextDb.deletedMemberIds || []);
+    const deletedBoardSet = new Set(nextDb.deletedBoardMemberIds || []);
+    const deletedSubAdminSet = new Set(nextDb.deletedSubAdminIds || []);
 
     const getMaxTs = (arr: any[]) => {
       let max = 0;
@@ -1191,79 +1269,186 @@ export async function reconcileTenantRecordsFromCloudFirestore(
     };
 
     const membersMax = getMaxTs(cloudMembers);
-    if (
-      Array.isArray(cloudMembers) &&
-      (cloudMembers.length > 0 || isMetaNewer) &&
-      (isColdLocal || membersMax > localTs || isMetaNewer)
-    ) {
-      if (isColdLocal || isMetaNewer) {
-        if (cloudMembers.length > 0 || isMetaNewer) {
-          nextDb.members = sanitizeMembersArray(cloudMembers);
+    if (Array.isArray(cloudMembers)) {
+      const filteredCloudMembers = sanitizeMembersArray(cloudMembers).filter(
+        (m: any) => m && m.id && !deletedMemberSet.has(m.id)
+      );
+      if ((filteredCloudMembers.length > 0 || isMetaNewer) && (isColdLocal || membersMax > localTs || isMetaNewer)) {
+        if (isColdLocal || isMetaNewer) {
+          const prevLocalById = new Map<string, any>();
+          for (const lm of nextDb.members || []) {
+            if (lm && lm.id) prevLocalById.set(lm.id, lm);
+          }
+          nextDb.members = filteredCloudMembers.map((cm: any) => {
+            const lm = prevLocalById.get(cm.id);
+            if (!lm) return cm;
+            return {
+              ...cm,
+              ...(lm.passwordHash && !cm.passwordHash ? { passwordHash: lm.passwordHash, passwordSalt: lm.passwordSalt || '' } : {}),
+              ...(lm.firebaseAuthEmail && !cm.firebaseAuthEmail ? { firebaseAuthEmail: lm.firebaseAuthEmail, firebaseAuthUid: lm.firebaseAuthUid, firebaseAuthVersion: lm.firebaseAuthVersion } : {}),
+            };
+          });
           if (membersMax > newestTs) newestTs = membersMax;
           changed = true;
-        }
-      } else if (cloudMembers.length > 0) {
-        const localById = new Map<string, any>();
-        for (const lm of nextDb.members || []) {
-          if (lm && lm.id) localById.set(lm.id, lm);
-        }
-        const mergedById = new Map<string, any>(localById);
-        let membersChanged = false;
-        const mTs = (m: any) =>
-          Math.max(
-            new Date(m?._updatedAt || 0).getTime() || 0,
-            new Date(m?.updatedAt || 0).getTime() || 0
-          );
-        for (const cm of sanitizeMembersArray(cloudMembers)) {
-          if (!cm || !cm.id) continue;
-          const lm = localById.get(cm.id);
-          if (!lm || mTs(cm) > mTs(lm)) {
-            mergedById.set(cm.id, lm ? { ...lm, ...cm } : cm);
-            membersChanged = true;
+        } else if (filteredCloudMembers.length > 0) {
+          const localById = new Map<string, any>();
+          let removedDeletedLocally = false;
+          for (const lm of nextDb.members || []) {
+            if (!lm || !lm.id) continue;
+            if (deletedMemberSet.has(lm.id)) {
+              removedDeletedLocally = true;
+              continue;
+            }
+            localById.set(lm.id, lm);
+          }
+          const mergedById = new Map<string, any>(localById);
+          let membersChanged = removedDeletedLocally;
+          const mTs = (m: any) =>
+            Math.max(
+              new Date(m?._updatedAt || 0).getTime() || 0,
+              new Date(m?.updatedAt || 0).getTime() || 0
+            );
+          for (const cm of filteredCloudMembers) {
+            const lm = localById.get(cm.id);
+            if (!lm || mTs(cm) > mTs(lm)) {
+              mergedById.set(cm.id, lm ? { ...lm, ...cm } : cm);
+              membersChanged = true;
+            }
+          }
+          if (membersChanged) {
+            nextDb.members = Array.from(mergedById.values());
+            if (membersMax > newestTs) newestTs = membersMax;
+            changed = true;
           }
         }
-        if (membersChanged) {
-          nextDb.members = Array.from(mergedById.values());
-          if (membersMax > newestTs) newestTs = membersMax;
-          changed = true;
-        }
+      } else if (deletedMemberSet.size > 0 && (nextDb.members || []).some((m: any) => m && deletedMemberSet.has(m.id))) {
+        nextDb.members = (nextDb.members || []).filter((m: any) => m && m.id && !deletedMemberSet.has(m.id));
+        changed = true;
       }
     }
 
     const boardMax = getMaxTs(cloudBoard);
-    if (
-      Array.isArray(cloudBoard) &&
-      (cloudBoard.length > 0 || isMetaNewer) &&
-      (isColdLocal || boardMax > localTs || isMetaNewer)
-    ) {
-      if (cloudBoard.length > 0 || isMetaNewer) {
-        nextDb.boardMembers = cloudBoard;
-        if (boardMax > newestTs) newestTs = boardMax;
+    if (Array.isArray(cloudBoard)) {
+      const filteredCloudBoard = cloudBoard.filter((b: any) => b && b.id && !deletedBoardSet.has(b.id));
+      if ((filteredCloudBoard.length > 0 || isMetaNewer) && (isColdLocal || boardMax > localTs || isMetaNewer)) {
+        if (isColdLocal || isMetaNewer) {
+          nextDb.boardMembers = filteredCloudBoard;
+          if (boardMax > newestTs) newestTs = boardMax;
+          changed = true;
+        } else if (filteredCloudBoard.length > 0) {
+          const bTs = (it: any) =>
+            Math.max(
+              new Date(it?._updatedAt || 0).getTime() || 0,
+              new Date(it?.updatedAt || 0).getTime() || 0,
+              new Date(it?.createdAt || 0).getTime() || 0
+            );
+          const localById = new Map<string, any>();
+          let removedDeletedLocally = false;
+          for (const lb of nextDb.boardMembers || []) {
+            if (!lb || !lb.id) continue;
+            if (deletedBoardSet.has(lb.id)) {
+              removedDeletedLocally = true;
+              continue;
+            }
+            localById.set(lb.id, lb);
+          }
+          const mergedById = new Map<string, any>(localById);
+          let boardChanged = removedDeletedLocally;
+          for (const cb of filteredCloudBoard) {
+            const lb = localById.get(cb.id);
+            if (!lb || bTs(cb) > bTs(lb)) {
+              mergedById.set(cb.id, lb ? { ...lb, ...cb } : cb);
+              boardChanged = true;
+            }
+          }
+          if (boardChanged) {
+            nextDb.boardMembers = Array.from(mergedById.values());
+            if (boardMax > newestTs) newestTs = boardMax;
+            changed = true;
+          }
+        }
+      } else if (deletedBoardSet.size > 0 && (nextDb.boardMembers || []).some((b: any) => b && deletedBoardSet.has(b.id))) {
+        nextDb.boardMembers = (nextDb.boardMembers || []).filter((b: any) => b && b.id && !deletedBoardSet.has(b.id));
         changed = true;
       }
     }
 
     const opsMax = getMaxTs(cloudOps);
-    if (
-      Array.isArray(cloudOps) &&
-      (cloudOps.length > 0 || isMetaNewer) &&
-      (isColdLocal || opsMax > localTs || isMetaNewer)
-    ) {
-      if (cloudOps.length > 0 || isMetaNewer) {
-        nextDb.operations = cloudOps;
+    if (Array.isArray(cloudOps)) {
+      const deletedOpSet = new Set(nextDb.deletedOperationIds || []);
+      const filteredCloudOps = cloudOps.filter(
+        (op: any) =>
+          op &&
+          op.id &&
+          !deletedOpSet.has(op.id) &&
+          !op.isUnpaidContributionDeduction &&
+          !String(op.id).startsWith('op-unpaid-deduction-')
+      );
+
+      if (isColdLocal && filteredCloudOps.length > 0) {
+        nextDb.operations = filteredCloudOps;
         if (opsMax > newestTs) newestTs = opsMax;
         changed = true;
+      } else {
+        // STRICT APPEND-ONLY NON-DESTRUCTIVE UNION MERGE:
+        // Never overwrite or wipe existing operations with a partial/smaller cloud list even when isMetaNewer is true.
+        // Only omit operations explicitly tombstoned in deletedOperationIds.
+        const oTs = (it: any) =>
+          Math.max(
+            new Date(it?._updatedAt || 0).getTime() || 0,
+            new Date(it?.updatedAt || 0).getTime() || 0,
+            new Date(it?.createdAt || 0).getTime() || 0
+          );
+        const localById = new Map<string, any>();
+        let removedDeletedLocally = false;
+        for (const lo of nextDb.operations || []) {
+          if (!lo || !lo.id) continue;
+          if (
+            deletedOpSet.has(lo.id) ||
+            lo.isUnpaidContributionDeduction ||
+            String(lo.id).startsWith('op-unpaid-deduction-')
+          ) {
+            removedDeletedLocally = true;
+            continue;
+          }
+          localById.set(lo.id, lo);
+        }
+        const mergedById = new Map<string, any>(localById);
+        let opsChanged = removedDeletedLocally;
+        for (const co of filteredCloudOps) {
+          const lo = localById.get(co.id);
+          if (!lo) {
+            mergedById.set(co.id, co);
+            opsChanged = true;
+          } else {
+            const cTs = oTs(co);
+            const lTs = oTs(lo);
+            if (cTs > lTs || (cTs === lTs && isMetaNewer)) {
+              mergedById.set(co.id, { ...lo, ...co });
+              opsChanged = true;
+            }
+          }
+        }
+        if (opsChanged) {
+          nextDb.operations = Array.from(mergedById.values());
+          if (opsMax > newestTs) newestTs = opsMax;
+          changed = true;
+        }
       }
     }
 
     const contribsMax = getMaxTs(cloudContribs);
-    if (Array.isArray(cloudContribs) && (cloudContribs.length > 0 || isMetaNewer)) {
-      if (isColdLocal) {
-        nextDb.contributions = cloudContribs;
+    if (Array.isArray(cloudContribs)) {
+      const deletedContribSet = new Set(nextDb.deletedContributionIds || []);
+      const filteredCloudContribs = cloudContribs.filter(
+        (cc: any) => cc && cc.id && !deletedContribSet.has(cc.id)
+      );
+      if (isColdLocal && filteredCloudContribs.length > 0) {
+        nextDb.contributions = filteredCloudContribs;
         if (contribsMax > newestTs) newestTs = contribsMax;
         changed = true;
-      } else if (cloudContribs.length > 0) {
-        const deletedContribSet = new Set(nextDb.deletedContributionIds || []);
+      } else {
+        // STRICT NON-DESTRUCTIVE UNION MERGE: never wipe local contributions to [] on isMetaNewer
         const itemTs = (it: any) =>
           Math.max(
             new Date(it?.updatedAt || 0).getTime() || 0,
@@ -1271,15 +1456,18 @@ export async function reconcileTenantRecordsFromCloudFirestore(
             new Date(it?.createdAt || 0).getTime() || 0
           );
         const localById = new Map<string, any>();
+        let removedDeletedLocally = false;
         for (const lc of nextDb.contributions || []) {
-          if (lc && lc.id && !deletedContribSet.has(lc.id)) {
-            localById.set(lc.id, lc);
+          if (!lc || !lc.id) continue;
+          if (deletedContribSet.has(lc.id)) {
+            removedDeletedLocally = true;
+            continue;
           }
+          localById.set(lc.id, lc);
         }
         const mergedById = new Map<string, any>(localById);
-        let contribsChanged = false;
-        for (const cc of cloudContribs) {
-          if (!cc || !cc.id || deletedContribSet.has(cc.id)) continue;
+        let contribsChanged = removedDeletedLocally;
+        for (const cc of filteredCloudContribs) {
           const localItem = localById.get(cc.id);
           if (!localItem) {
             mergedById.set(cc.id, cc);
@@ -1288,7 +1476,7 @@ export async function reconcileTenantRecordsFromCloudFirestore(
             const cTs = itemTs(cc);
             const lTs = itemTs(localItem);
             if (cTs > lTs || (cTs === lTs && isMetaNewer && cc.status !== localItem.status)) {
-              mergedById.set(cc.id, cc);
+              mergedById.set(cc.id, { ...localItem, ...cc });
               contribsChanged = true;
             }
           }
@@ -1298,21 +1486,32 @@ export async function reconcileTenantRecordsFromCloudFirestore(
           if (contribsMax > newestTs) newestTs = contribsMax;
           changed = true;
         }
-      } else if (isMetaNewer) {
-        nextDb.contributions = [];
-        changed = true;
       }
     }
 
     const subsMax = getMaxTs(cloudSubAdmins);
-    if (
-      Array.isArray(cloudSubAdmins) &&
-      cloudSubAdmins.length > 0 &&
-      (isColdLocal || subsMax > localTs || isMetaNewer)
-    ) {
-      nextDb.subAdmins = cloudSubAdmins;
-      if (subsMax > newestTs) newestTs = subsMax;
-      changed = true;
+    if (Array.isArray(cloudSubAdmins)) {
+      const filteredSubs = cloudSubAdmins.filter((s: any) => s && s.id && !deletedSubAdminSet.has(s.id));
+      if ((filteredSubs.length > 0 || isMetaNewer) && (isColdLocal || subsMax > localTs || isMetaNewer)) {
+        const prevSubsById = new Map<string, any>();
+        for (const ls of nextDb.subAdmins || []) {
+          if (ls && ls.id) prevSubsById.set(ls.id, ls);
+        }
+        nextDb.subAdmins = filteredSubs.map((cs: any) => {
+          const ls = prevSubsById.get(cs.id);
+          if (!ls) return cs;
+          return {
+            ...cs,
+            ...(ls.passwordHash && !cs.passwordHash ? { passwordHash: ls.passwordHash, passwordSalt: ls.passwordSalt || '' } : {}),
+            ...(ls.firebaseAuthEmail && !cs.firebaseAuthEmail ? { firebaseAuthEmail: ls.firebaseAuthEmail, firebaseAuthUid: ls.firebaseAuthUid, firebaseAuthVersion: ls.firebaseAuthVersion } : {}),
+          };
+        });
+        if (subsMax > newestTs) newestTs = subsMax;
+        changed = true;
+      } else if (deletedSubAdminSet.size > 0 && (nextDb.subAdmins || []).some((s: any) => s && deletedSubAdminSet.has(s.id))) {
+        nextDb.subAdmins = (nextDb.subAdmins || []).filter((s: any) => s && s.id && !deletedSubAdminSet.has(s.id));
+        changed = true;
+      }
     }
 
     const tenantFieldsTs = cloudTenantFields ? new Date(cloudTenantFields._updatedAt || 0).getTime() : 0;
@@ -1437,6 +1636,11 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
 
     // 1. GET /api/tenant-records -> Fetch all persistent records for the tenant (reconciled with Cloud Firestore)
     if (method === 'GET' && url === '/api/tenant-records') {
+      const preDiskDb = readTenantRecordsFromDisk(tenantId);
+      const preAccess = resolveTenantRecordsAccess(req, tenantId, preDiskDb);
+      if (preAccess.isAdmin) {
+        authorizeTenantCloudContextForCurrentRequest(tenantId);
+      }
       const db = await reconcileTenantRecordsFromCloudFirestore(tenantId, forceCloud);
       const access = resolveTenantRecordsAccess(req, tenantId, db);
       const safeDb = sanitizeRecordsForCaller(db, access);
@@ -1472,6 +1676,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
           error: 'Access Denied (403 Forbidden): غير مصرح لك بتعديل حالة المساهمات والانخراطات.',
         }, req);
       }
+      authorizeTenantCloudContextForCurrentRequest(targetTenant);
 
       const validStatuses = new Set(['completed', 'pending', 'approved', 'unpaid', 'rejected']);
       const nextStatus = String(body?.status || '').trim();
@@ -1678,10 +1883,18 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
     if ((method === 'POST' || method === 'PUT') && url === '/api/tenant-records') {
       const body = await readLargeJsonBody(req);
       const targetTenant = normalizeTenantId(body.tenantId || tenantId);
+      const preDiskDb = readTenantRecordsFromDisk(targetTenant);
+      const preAccess = resolveTenantRecordsAccess(req, targetTenant, preDiskDb);
+      if (preAccess.isAdmin) {
+        authorizeTenantCloudContextForCurrentRequest(targetTenant);
+      }
       const current = await reconcileTenantRecordsFromCloudFirestore(targetTenant, true);
 
       // Authoritative Verified Token Role & Authorization Check (never trust spoofable headers alone)
       const access = resolveTenantRecordsAccess(req, targetTenant, current);
+      if (access.isAdmin) {
+        authorizeTenantCloudContextForCurrentRequest(targetTenant);
+      }
       const hasValidAdminSession = access.isAdmin;
       const canPropagateGlobally = access.canPropagateGlobally;
       const verifiedMemberId = access.isActiveMember ? access.subjectId : '';
@@ -1738,6 +1951,14 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
 
       let refreshedAuthToken: string | undefined;
       let rejectedError: { status: number; error: string } | null = null;
+      const pendingMemberFirebaseEnrollments: Array<{
+        memberId: string;
+        newPassword: string;
+        currentPassword?: string;
+        displayName?: string;
+        knownAuthEmail?: string;
+        knownAuthVersion?: number;
+      }> = [];
 
       // Track explicit deletion IDs ONLY when caller is a verified admin
       const incomingDeletedOpIds: string[] = hasValidAdminSession
@@ -1768,6 +1989,41 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
           ].filter(Boolean)
         : [];
 
+      const incomingDeletedSubAdminIds: string[] = hasValidAdminSession
+        ? [
+            ...(Array.isArray(body.removedSubAdminIds) ? body.removedSubAdminIds : []),
+            ...(Array.isArray(body.deletedSubAdminIds) ? body.deletedSubAdminIds : []),
+          ].filter(Boolean)
+        : [];
+
+      // Collect media URLs from any items being permanently deleted so we clean up Firebase Storage & media_files too
+      const mediaUrlsFromDeletedRecords: string[] = [];
+      const collectRecordMedia = (rec: any) => {
+        if (!rec || typeof rec !== 'object') return;
+        for (const k of ['photoUrl', 'avatar', 'avatarUrl', 'proofImageUrl', 'receiptUrl', 'receiptImageUrl', 'proofDocumentUrl']) {
+          if (typeof rec[k] === 'string' && rec[k].trim()) mediaUrlsFromDeletedRecords.push(rec[k].trim());
+        }
+        if (Array.isArray(rec.proofUrls)) {
+          for (const u of rec.proofUrls) if (typeof u === 'string' && u.trim()) mediaUrlsFromDeletedRecords.push(u.trim());
+        }
+      };
+      if (incomingDeletedOpIds.length > 0) {
+        const s = new Set(incomingDeletedOpIds);
+        for (const op of current.operations || []) if (op && s.has(op.id)) collectRecordMedia(op);
+      }
+      if (incomingDeletedContribIds.length > 0) {
+        const s = new Set(incomingDeletedContribIds);
+        for (const c of current.contributions || []) if (c && s.has(c.id)) collectRecordMedia(c);
+      }
+      if (incomingDeletedMemberIds.length > 0) {
+        const s = new Set(incomingDeletedMemberIds);
+        for (const m of current.members || []) if (m && s.has(m.id)) collectRecordMedia(m);
+      }
+      if (incomingDeletedBoardMemberIds.length > 0) {
+        const s = new Set(incomingDeletedBoardMemberIds);
+        for (const b of current.boardMembers || []) if (b && s.has(b.id)) collectRecordMedia(b);
+      }
+
       const mergedDeletedOpIds = Array.from(
         new Set([
           ...(current.deletedOperationIds || []).filter((id) => Boolean(id) && !String(id).startsWith('op-unpaid-deduction-')),
@@ -1777,13 +2033,26 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       const mergedDeletedContribIds = Array.from(
         new Set([...(current.deletedContributionIds || []), ...incomingDeletedContribIds])
       );
+      const mergedDeletedMemberIds = Array.from(
+        new Set([...(current.deletedMemberIds || []), ...incomingDeletedMemberIds])
+      );
+      const mergedDeletedBoardMemberIds = Array.from(
+        new Set([...(current.deletedBoardMemberIds || []), ...incomingDeletedBoardMemberIds])
+      );
+      const mergedDeletedSubAdminIds = Array.from(
+        new Set([...(current.deletedSubAdminIds || []), ...incomingDeletedSubAdminIds])
+      );
       current.deletedOperationIds = mergedDeletedOpIds;
       current.deletedContributionIds = mergedDeletedContribIds;
+      current.deletedMemberIds = mergedDeletedMemberIds;
+      current.deletedBoardMemberIds = mergedDeletedBoardMemberIds;
+      current.deletedSubAdminIds = mergedDeletedSubAdminIds;
 
       const deletedOpSet = new Set(mergedDeletedOpIds);
       const deletedContribSet = new Set(mergedDeletedContribIds);
-      const deletedMemberSet = new Set(incomingDeletedMemberIds);
-      const deletedBoardMemberSet = new Set(incomingDeletedBoardMemberIds);
+      const deletedMemberSet = new Set(mergedDeletedMemberIds);
+      const deletedBoardMemberSet = new Set(mergedDeletedBoardMemberIds);
+      const deletedSubAdminSet = new Set(mergedDeletedSubAdminIds);
 
       const applyCollectionUpdateSafely = (col: keyof TenantRecordsDatabase, incomingData: any[]) => {
         if (!Array.isArray(incomingData) || rejectedError) return;
@@ -1822,7 +2091,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
             for (const inc of incomingData) {
               if (!inc || !inc.id) continue;
               if (!existingMap.has(inc.id)) {
-                // Public self-registration of a NEW member ONLY (forced pending status + server scrypt password hashing)
+                // Public self-registration of a NEW member ONLY (server scrypt + Firebase Auth enrollment; financial contributions remain strictly pending)
                 const cleanName = String(inc.fullName || '').trim();
                 const cleanUsername = String(inc.username || '').trim();
                 const normUser = normalizeLoginUsername(cleanUsername);
@@ -1845,13 +2114,18 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
                   const hashed = hashPasswordScrypt(rawPw);
                   newRegItem.passwordHash = hashed.hash;
                   newRegItem.passwordSalt = hashed.salt;
+                  pendingMemberFirebaseEnrollments.push({
+                    memberId: String(inc.id),
+                    newPassword: rawPw,
+                    displayName: cleanName,
+                  });
                 }
                 existingMap.set(inc.id, {
                   ...newRegItem,
                   id: String(inc.id),
                   fullName: cleanName,
                   username: cleanUsername,
-                  status: 'pending',
+                  status: newRegItem.status === 'pending' ? 'pending' : 'active',
                   tenantId: targetTenant,
                   associationId: targetTenant,
                   updatedAt: new Date().toISOString(),
@@ -1915,6 +2189,14 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
                   updatedMember.passwordHash = hashed.hash;
                   updatedMember.passwordSalt = hashed.salt;
                   updatedMember.credentialsUpdatedAt = nowIso;
+                  pendingMemberFirebaseEnrollments.push({
+                    memberId: prev.id,
+                    newPassword: requestedNewPass,
+                    currentPassword: providedCurrentPass,
+                    displayName: updatedMember.fullName || prev.fullName,
+                    knownAuthEmail: prev.firebaseAuthEmail,
+                    knownAuthVersion: Number(prev.firebaseAuthVersion) || undefined,
+                  });
                   refreshedAuthToken = signAuthSessionToken({
                     role: 'member',
                     tenantId: targetTenant,
@@ -1965,14 +2247,12 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
 
         // CRITICAL FIX FOR PERMANENT PERSISTENCE OF MEMBERS, BOARD MEMBERS, FINANCIAL OPERATIONS, CONTRIBUTIONS & SUB-ADMINS:
         // Never allow a stale or partial client array to accidentally wipe out existing members, board members, financial records or sub-admins on disk!
-        // Merge incoming items by ID (updating existing IDs and prepending new IDs), and only remove items if explicitly listed in deletedIds or if body.replaceAll === true.
+        // Financial operations and contributions are STRICTLY append-only / ID-preserving even if replaceAll is passed — items are ONLY removed via explicit deletedOperationIds/deletedContributionIds.
         if (
-          (col === 'members' ||
-            col === 'boardMembers' ||
-            col === 'contributions' ||
-            col === 'operations' ||
-            col === 'subAdmins') &&
-          body.replaceAll !== true
+          col === 'operations' ||
+          col === 'contributions' ||
+          ((col === 'members' || col === 'boardMembers' || col === 'subAdmins') &&
+            body.replaceAll !== true)
         ) {
           const existingList: any[] = Array.isArray((current as any)[col]) ? (current as any)[col] : [];
           const delSet =
@@ -1984,6 +2264,8 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
               ? deletedMemberSet
               : col === 'boardMembers'
               ? deletedBoardMemberSet
+              : col === 'subAdmins'
+              ? deletedSubAdminSet
               : new Set<string>();
 
           const orderedResult: any[] = [];
@@ -2002,21 +2284,39 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
             if (!item || !item.id || delSet.has(item.id) || addedIds.has(item.id)) continue;
             const prev = existingById.get(item.id);
             const statusChanged = Boolean(prev && col === 'contributions' && item.status !== prev.status);
-            orderedResult.push(
-              prev
-                ? {
-                    ...prev,
-                    ...item,
-                    ...(statusChanged ? { updatedAt: item.updatedAt || mergeNowIso, _updatedAt: mergeNowIso } : {}),
-                    tenantId: item.tenantId || prev.tenantId || targetTenant,
-                    associationId: item.associationId || prev.associationId || targetTenant,
-                  }
-                : {
-                    ...item,
-                    tenantId: item.tenantId || targetTenant,
-                    associationId: item.associationId || targetTenant,
-                  }
-            );
+            let nextItem: any = prev
+              ? {
+                  ...prev,
+                  ...item,
+                  ...(statusChanged ? { updatedAt: item.updatedAt || mergeNowIso, _updatedAt: mergeNowIso } : {}),
+                  tenantId: item.tenantId || prev.tenantId || targetTenant,
+                  associationId: item.associationId || prev.associationId || targetTenant,
+                }
+              : {
+                  ...item,
+                  tenantId: item.tenantId || targetTenant,
+                  associationId: item.associationId || targetTenant,
+                };
+            if (col === 'members') {
+              const rawAdminSetPass = String(item.newPassword || item.password || item.plainPassword || '').trim();
+              delete nextItem.password;
+              delete nextItem.confirmPassword;
+              delete nextItem.plainPassword;
+              delete nextItem.newPassword;
+              if (rawAdminSetPass.length >= 4) {
+                const hashed = hashPasswordScrypt(rawAdminSetPass);
+                nextItem.passwordHash = hashed.hash;
+                nextItem.passwordSalt = hashed.salt;
+                pendingMemberFirebaseEnrollments.push({
+                  memberId: String(nextItem.id),
+                  newPassword: rawAdminSetPass,
+                  displayName: String(nextItem.fullName || ''),
+                  knownAuthEmail: prev?.firebaseAuthEmail,
+                  knownAuthVersion: Number(prev?.firebaseAuthVersion) || undefined,
+                });
+              }
+            }
+            orderedResult.push(nextItem);
             addedIds.add(item.id);
           }
 
@@ -2112,11 +2412,46 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         writeGlobalRegistrationFieldsToDisk(current.registrationFields, true);
       }
 
+      // Enroll any newly registered or password-updated members in Firebase Authentication
+      // BEFORE committing to Cloud Firestore so cross-device & cold-server logins work permanently
+      if (pendingMemberFirebaseEnrollments.length > 0 && Array.isArray(current.members)) {
+        for (const reqEnroll of pendingMemberFirebaseEnrollments) {
+          const fbRes = await enrollOrUpdateScopedFirebaseAccount({
+            kind: 'member',
+            tenantId: targetTenant,
+            accountId: reqEnroll.memberId,
+            newPassword: reqEnroll.newPassword,
+            currentPassword: reqEnroll.currentPassword,
+            displayName: reqEnroll.displayName,
+            knownAuthEmail: reqEnroll.knownAuthEmail,
+            knownAuthVersion: reqEnroll.knownAuthVersion,
+          }).catch(() => null);
+          if (fbRes?.success && fbRes.firebaseAuthEmail && fbRes.firebaseAuthUid) {
+            current.members = current.members.map((m: any) =>
+              m && m.id === reqEnroll.memberId
+                ? {
+                    ...m,
+                    firebaseAuthEmail: fbRes.firebaseAuthEmail,
+                    firebaseAuthUid: fbRes.firebaseAuthUid,
+                    firebaseAuthVersion: fbRes.firebaseAuthVersion || 1,
+                    passwordHash: fbRes.passwordHash,
+                    passwordSalt: fbRes.passwordSalt,
+                  }
+                : m
+            );
+          }
+        }
+      }
+
       const saved = await writeTenantRecordsToDiskAndCloud(current, targetTenant, touchedCollections, {
-        removedMemberIds: incomingDeletedMemberIds,
-        removedBoardMemberIds: incomingDeletedBoardMemberIds,
+        removedMemberIds: mergedDeletedMemberIds,
+        removedBoardMemberIds: mergedDeletedBoardMemberIds,
+        removedSubAdminIds: mergedDeletedSubAdminIds,
         replaceAll: hasValidAdminSession && body.replaceAll === true,
       });
+      if (mediaUrlsFromDeletedRecords.length > 0) {
+        await deleteMediaUrlsFromServerAndCloud(mediaUrlsFromDeletedRecords, targetTenant).catch(() => {});
+      }
       const safeSaved = sanitizeRecordsForCaller(saved, access);
       return sendJson(res, 200, {
         success: true,

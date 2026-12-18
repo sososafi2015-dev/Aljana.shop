@@ -123,7 +123,19 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
     } else if (action === 'tab' && targetTab) {
       setActiveTab(targetTab);
     } else if (action === 'link' && link) {
-      window.open(link, '_blank');
+      const trimmed = String(link).trim();
+      if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+        window.open(trimmed, '_blank', 'noopener,noreferrer');
+      } else {
+        try {
+          const parsed = new URL(trimmed);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+          }
+        } catch {
+          // Ignore invalid or unsafe URL protocols (e.g., javascript:, data:)
+        }
+      }
     }
   };
 

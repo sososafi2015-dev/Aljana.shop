@@ -16,6 +16,14 @@ import {
   getBootstrapSuperAdminEmail,
   type VerifiedFirebaseToken,
 } from './firebaseTokenVerifier';
+import {
+  getTenantFirebaseOverrideAuth,
+  getTenantVaultCredential,
+  invalidateTenantFirebaseTokenCache,
+  getSuperAdminFirebaseOverrideAuth,
+  getSuperAdminVaultBinding,
+  invalidateSuperAdminFirebaseTokenCache,
+} from './firebaseAuthCredentials';
 import firebaseConfigData from '../../firebase-applet-config.json';
 
 export interface CloudMediaMetadata {
@@ -46,6 +54,10 @@ export interface FirebaseRequestAuthContext {
   /** Authoritative admin role resolved strictly from verified bootstrap admin email or Firestore admins/users documents */
   verifiedAdminRole?: 'master_super_admin' | 'admin';
   verifiedTenantId?: string;
+  /** Set ONLY after server-side RBAC verification (`requireTenantAdmin` / verified login) for tenant-scoped Firestore persistence */
+  authorizedTenantId?: string;
+  /** Set ONLY after server-side RBAC verification (`requireMasterSuperAdmin` / `requirePlatformAdmin`) for platform-scoped Firestore persistence */
+  authorizedSuperAdmin?: boolean;
 }
 
 const firebaseAuthAls = new AsyncLocalStorage<FirebaseRequestAuthContext>();
@@ -86,6 +98,12 @@ const PUBLIC_MEDIA_CATEGORIES = new Set([
   'portal_hero',
   'donations_cover',
   'portal_watch_videos_covers',
+  'payment_qr',
+  'qr_codes',
+  'support_qr',
+  'platform_assets',
+  'ads',
+  'ad_campaigns',
 ]);
 
 const PRIVATE_MEDIA_CATEGORIES = new Set([
@@ -115,6 +133,10 @@ function normalizeServerMediaCategory(rawCategory?: string, filename?: string): 
     .slice(0, 64);
   const lowerFile = String(filename || '').toLowerCase();
 
+  if (PUBLIC_MEDIA_CATEGORIES.has(clean)) {
+    return clean;
+  }
+
   // Keep private proof/receipt/document files strictly private
   if (
     PRIVATE_MEDIA_CATEGORIES.has(clean) ||
@@ -126,13 +148,9 @@ function normalizeServerMediaCategory(rawCategory?: string, filename?: string): 
     lowerFile.startsWith('activity_proof') ||
     lowerFile.startsWith('receipt') ||
     lowerFile.startsWith('proof_') ||
-    lowerFile.startsWith('payment_')
+    (lowerFile.startsWith('payment_') && !lowerFile.startsWith('payment_qr'))
   ) {
     return clean || 'documents';
-  }
-
-  if (PUBLIC_MEDIA_CATEGORIES.has(clean)) {
-    return clean;
   }
 
   // Map server offload prefixes (from storageEngine/handlers) to canonical public categories
@@ -389,6 +407,51 @@ export function getActiveFirebaseAuthContext(): FirebaseRequestAuthContext {
   return firebaseAuthAls.getStore() || {};
 }
 
+/**
+ * Marks the current HTTP request's AsyncLocalStorage context as RBAC-authorized
+ * to perform tenant-scoped Cloud Firestore reads/writes for `tenantId`.
+ * MUST ONLY be called AFTER server-side authentication & RBAC verification succeeds.
+ */
+export function authorizeTenantCloudContextForCurrentRequest(tenantId: string): void {
+  const store = firebaseAuthAls.getStore();
+  const cleanTenant = String(tenantId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  if (store && cleanTenant && cleanTenant !== 'portal' && cleanTenant !== '*') {
+    store.authorizedTenantId = cleanTenant.slice(0, 128);
+  }
+}
+
+/**
+ * Marks the current HTTP request's AsyncLocalStorage context as RBAC-authorized
+ * to perform platform-wide Super Admin Cloud Firestore reads/writes using the
+ * encrypted Super Admin Firebase Auth vault binding when no live Firebase ID token
+ * is attached to the request (e.g., password-only login or server-side sync).
+ * MUST ONLY be called AFTER server-side authentication & RBAC verification succeeds.
+ */
+export function authorizeSuperAdminCloudContextForCurrentRequest(): void {
+  const store = firebaseAuthAls.getStore();
+  if (store) {
+    store.authorizedSuperAdmin = true;
+  }
+}
+
+export function hasTenantCloudWriteCapability(tenantId?: string): boolean {
+  const ctx = getActiveFirebaseAuthContext();
+  if (ctx.verified && ctx.emailVerified && ctx.verifiedAdminRole === 'master_super_admin' && ctx.firebaseIdToken) {
+    return true;
+  }
+  if (ctx.authorizedSuperAdmin && Boolean(getSuperAdminVaultBinding()?.encryptedRefreshToken)) {
+    return true;
+  }
+  const cleanTenant = sanitizeTenantId(tenantId || ctx.authorizedTenantId);
+  if (ctx.authorizedTenantId !== cleanTenant) {
+    return false;
+  }
+  const vaultEntry = getTenantVaultCredential(cleanTenant);
+  return Boolean(vaultEntry?.encryptedRefreshToken && vaultEntry?.firebaseAuthUid);
+}
+
 function sanitizeFileId(raw: string): string {
   const base = path.basename(String(raw || '').trim());
   const cleaned = base.replace(/[^a-zA-Z0-9_.-]/g, '_');
@@ -513,25 +576,215 @@ function buildRestHeaders(useAuth = true): Record<string, string> {
   return headers;
 }
 
+const TENANT_SCOPED_COLLECTIONS = new Set([
+  'tenants',
+  'settings',
+  'activities',
+  'campaigns',
+  'campaign_contributions',
+  'polls',
+  'operations',
+  'contributions',
+  'members',
+  'board_members',
+  'sub_admins',
+  'audit_logs',
+  'ui_elements',
+  'tenant_payments',
+  'setup_service_requests',
+  'ad_campaign_requests',
+  'media_files',
+  'storage_chunks',
+]);
+
+async function resolveEffectiveFirestoreAuth(params: {
+  collectionName: string;
+  tenantId?: string;
+  overrideAuth?: FirestoreOverrideAuth;
+  allowSignedInMedia?: boolean;
+  forceRefreshTenantToken?: boolean;
+}): Promise<{
+  idToken: string;
+  uid: string;
+  isTenantOverride: boolean;
+  isSuperAdminOverride?: boolean;
+  tenantId?: string;
+} | null> {
+  const { collectionName, overrideAuth, allowSignedInMedia = false, forceRefreshTenantToken = false } = params;
+  const ctx = getActiveFirebaseAuthContext();
+
+  // Platform-admin-only collections NEVER fall back to tenant vault credentials
+  if (PLATFORM_ADMIN_ONLY_COLLECTIONS.has(collectionName)) {
+    if (
+      ctx.firebaseIdToken &&
+      ctx.uid &&
+      ctx.emailVerified &&
+      ctx.verifiedAdminRole === 'master_super_admin'
+    ) {
+      return { idToken: ctx.firebaseIdToken, uid: ctx.uid, isTenantOverride: false };
+    }
+    if (overrideAuth?.idToken && overrideAuth?.uid && overrideAuth.isSuperAdminOverride) {
+      return {
+        idToken: overrideAuth.idToken,
+        uid: overrideAuth.uid,
+        isTenantOverride: false,
+        isSuperAdminOverride: true,
+      };
+    }
+    if (ctx.authorizedSuperAdmin) {
+      const saAuth = await getSuperAdminFirebaseOverrideAuth(forceRefreshTenantToken).catch(() => undefined);
+      if (saAuth?.idToken && saAuth?.uid) {
+        return {
+          idToken: saAuth.idToken,
+          uid: saAuth.uid,
+          isTenantOverride: false,
+          isSuperAdminOverride: true,
+        };
+      }
+    }
+    return null;
+  }
+
+  // 1. Explicit override token (e.g. password rotation using previousUid token or explicit Super Admin override)
+  if (overrideAuth?.idToken && overrideAuth?.uid) {
+    return {
+      idToken: overrideAuth.idToken,
+      uid: overrideAuth.uid,
+      isTenantOverride: Boolean(overrideAuth.allowUnverifiedTenantOwner),
+      isSuperAdminOverride: Boolean(overrideAuth.isSuperAdminOverride),
+      tenantId: params.tenantId ? sanitizeTenantId(params.tenantId) : ctx.authorizedTenantId,
+    };
+  }
+
+  // 2. Verified Bootstrap / Super Admin Google or Email/Password token always has full access
+  if (
+    ctx.firebaseIdToken &&
+    ctx.uid &&
+    ctx.emailVerified &&
+    ctx.verifiedAdminRole === 'master_super_admin'
+  ) {
+    return { idToken: ctx.firebaseIdToken, uid: ctx.uid, isTenantOverride: false };
+  }
+
+  // 2b. RBAC-authorized Super Admin using encrypted Firebase Auth vault binding
+  if (ctx.authorizedSuperAdmin) {
+    const saAuth = await getSuperAdminFirebaseOverrideAuth(forceRefreshTenantToken).catch(() => undefined);
+    if (saAuth?.idToken && saAuth?.uid) {
+      return {
+        idToken: saAuth.idToken,
+        uid: saAuth.uid,
+        isTenantOverride: false,
+        isSuperAdminOverride: true,
+        tenantId: params.tenantId ? sanitizeTenantId(params.tenantId) : ctx.authorizedTenantId,
+      };
+    }
+  }
+
+  // 3. Tenant-scoped collections: resolve bound association Firebase Auth token for the RBAC-authorized tenant
+  if (TENANT_SCOPED_COLLECTIONS.has(collectionName)) {
+    const candidateTenant = params.tenantId
+      ? sanitizeTenantId(params.tenantId)
+      : ctx.authorizedTenantId
+      ? sanitizeTenantId(ctx.authorizedTenantId)
+      : '';
+    // Prevent cross-tenant escalation when an authorizedTenantId is pinned on the request
+    const tenantAllowed =
+      Boolean(candidateTenant) &&
+      (!ctx.authorizedTenantId || ctx.authorizedTenantId === candidateTenant);
+    if (tenantAllowed) {
+      const vaultOverride = await getTenantFirebaseOverrideAuth(
+        candidateTenant,
+        forceRefreshTenantToken
+      ).catch(() => undefined);
+      if (vaultOverride?.idToken && vaultOverride?.uid) {
+        return {
+          idToken: vaultOverride.idToken,
+          uid: vaultOverride.uid,
+          isTenantOverride: true,
+          tenantId: candidateTenant,
+        };
+      }
+    }
+  }
+
+  // 4. Fallback to verified Firebase user on request (e.g. verified tenant_admin in /users or signed-in media)
+  if (ctx.firebaseIdToken && ctx.uid && (ctx.emailVerified || allowSignedInMedia)) {
+    return { idToken: ctx.firebaseIdToken, uid: ctx.uid, isTenantOverride: false };
+  }
+
+  return null;
+}
+
 async function fetchRawFirestoreDoc(
   collectionName: string,
-  docId: string
+  docId: string,
+  overrideAuth?: FirestoreOverrideAuth,
+  tenantIdHint?: string
 ): Promise<{ exists: boolean; raw?: any; data?: Record<string, any> }> {
   if (!PROJECT_ID || !docId) return { exists: false };
   const url = `${FIRESTORE_DOC_BASE}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+  const buildHeadersWithToken = (token?: string): Record<string, string> => {
+    const h: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    };
+    if (token) h.Authorization = `Bearer ${token}`;
+    return h;
+  };
   try {
+    const ctx = getActiveFirebaseAuthContext();
+    const initialToken = overrideAuth?.idToken || ctx.firebaseIdToken;
     const res = await fetch(url, {
       method: 'GET',
-      headers: buildRestHeaders(true),
+      headers: buildHeadersWithToken(initialToken),
       signal: AbortSignal.timeout(10000),
     });
     if (res.status === 404) {
       return { exists: false };
     }
-    if (!res.ok) {
-      // If token failed on a public read, retry without Authorization header
-      const ctx = getActiveFirebaseAuthContext();
-      if (ctx.firebaseIdToken && (res.status === 401 || res.status === 403)) {
+    if (res.ok) {
+      const raw = await res.json();
+      return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      // Retry with Super Admin vault binding if this request is RBAC-authorized as Super Admin
+      if (ctx.authorizedSuperAdmin) {
+        const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+        if (saAuth?.idToken && saAuth.idToken !== initialToken) {
+          const saRes = await fetch(url, {
+            method: 'GET',
+            headers: buildHeadersWithToken(saAuth.idToken),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (saRes.status === 404) return { exists: false };
+          if (saRes.ok) {
+            const raw = await saRes.json();
+            return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
+          }
+        }
+      }
+
+      // Retry with bound tenant override auth for private tenant docs (ui_elements, members, private media)
+      const effectiveTenant = tenantIdHint || ctx.authorizedTenantId;
+      if (effectiveTenant && TENANT_SCOPED_COLLECTIONS.has(collectionName)) {
+        const tenantAuth = await getTenantFirebaseOverrideAuth(effectiveTenant).catch(() => undefined);
+        if (tenantAuth?.idToken && tenantAuth.idToken !== initialToken) {
+          const tenantRes = await fetch(url, {
+            method: 'GET',
+            headers: buildHeadersWithToken(tenantAuth.idToken),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (tenantRes.status === 404) return { exists: false };
+          if (tenantRes.ok) {
+            const raw = await tenantRes.json();
+            return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
+          }
+        }
+      }
+
+      // If an invalid/unrelated user token failed on a public read, retry without Authorization header
+      if (initialToken) {
         const pubRes = await fetch(url, {
           method: 'GET',
           headers: buildRestHeaders(false),
@@ -542,10 +795,8 @@ async function fetchRawFirestoreDoc(
           return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
         }
       }
-      return { exists: false };
     }
-    const raw = await res.json();
-    return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
+    return { exists: false };
   } catch {
     return { exists: false };
   }
@@ -555,12 +806,37 @@ export interface FirestoreOverrideAuth {
   idToken: string;
   uid: string;
   allowUnverifiedTenantOwner?: boolean;
+  isSuperAdminOverride?: boolean;
+}
+
+function toFirestoreOverrideAuth(resolvedAuth: {
+  idToken: string;
+  uid: string;
+  isTenantOverride: boolean;
+  isSuperAdminOverride?: boolean;
+}): FirestoreOverrideAuth | undefined {
+  if (resolvedAuth.isSuperAdminOverride) {
+    return {
+      idToken: resolvedAuth.idToken,
+      uid: resolvedAuth.uid,
+      isSuperAdminOverride: true,
+    };
+  }
+  if (resolvedAuth.isTenantOverride) {
+    return {
+      idToken: resolvedAuth.idToken,
+      uid: resolvedAuth.uid,
+      allowUnverifiedTenantOwner: true,
+    };
+  }
+  return undefined;
 }
 
 async function commitFirestoreWrites(
   writes: any[],
   allowSignedInMedia = false,
-  overrideAuth?: FirestoreOverrideAuth
+  overrideAuth?: FirestoreOverrideAuth,
+  retryTenantId?: string
 ): Promise<boolean> {
   if (!PROJECT_ID || writes.length === 0) return false;
   if (isFirestoreWriteQuotaCoolingDown()) {
@@ -571,7 +847,8 @@ async function commitFirestoreWrites(
   const effectiveUid = overrideAuth?.uid || ctx.uid;
   const isAuthorized =
     Boolean(effectiveToken && effectiveUid) &&
-    (Boolean(overrideAuth?.allowUnverifiedTenantOwner) ||
+    (Boolean(overrideAuth?.isSuperAdminOverride) ||
+      Boolean(overrideAuth?.allowUnverifiedTenantOwner) ||
       allowSignedInMedia ||
       Boolean(ctx.emailVerified));
 
@@ -592,6 +869,48 @@ async function commitFirestoreWrites(
       signal: AbortSignal.timeout(30000),
     });
     if (!res.ok) {
+      // If cached Super Admin ID token expired (HTTP 401), force-refresh once and retry
+      if (res.status === 401 && overrideAuth?.isSuperAdminOverride) {
+        invalidateSuperAdminFirebaseTokenCache();
+        const freshSa = await getSuperAdminFirebaseOverrideAuth(true).catch(() => undefined);
+        if (freshSa?.idToken && freshSa.idToken !== effectiveToken) {
+          const retryRes = await fetch(url, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${freshSa.idToken}`,
+            },
+            body: JSON.stringify({ writes }),
+            signal: AbortSignal.timeout(30000),
+          });
+          if (retryRes.ok) {
+            firestoreWriteQuotaExhaustedUntilMs = 0;
+            return true;
+          }
+        }
+      }
+      // If cached tenant ID token expired (HTTP 401), force-refresh once and retry
+      if (res.status === 401 && retryTenantId && overrideAuth?.allowUnverifiedTenantOwner) {
+        invalidateTenantFirebaseTokenCache(retryTenantId);
+        const freshAuth = await getTenantFirebaseOverrideAuth(retryTenantId, true).catch(() => undefined);
+        if (freshAuth?.idToken && freshAuth.idToken !== effectiveToken) {
+          const retryRes = await fetch(url, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${freshAuth.idToken}`,
+            },
+            body: JSON.stringify({ writes }),
+            signal: AbortSignal.timeout(30000),
+          });
+          if (retryRes.ok) {
+            firestoreWriteQuotaExhaustedUntilMs = 0;
+            return true;
+          }
+        }
+      }
       const errText = await res.text().catch(() => '');
       const summary = summarizeFirestoreRestError(errText);
       const now = Date.now();
@@ -672,15 +991,25 @@ export async function persistFileToCloudFirestore(
       return false;
     }
     const ctx = getActiveFirebaseAuthContext();
-    if (!ctx.firebaseIdToken || !ctx.uid) {
-      // No Firebase Auth token on this request; browser client SDK will persist chunks if signed in
+    const tenantId = sanitizeTenantId(meta.tenantId || ctx.authorizedTenantId);
+    const resolvedAuth = await resolveEffectiveFirestoreAuth({
+      collectionName: 'media_files',
+      tenantId,
+      allowSignedInMedia: true,
+    });
+    if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
+      // No Firebase Auth token or bound tenant vault credential available on this request
       return false;
     }
+    const mediaOverride: FirestoreOverrideAuth = {
+      idToken: resolvedAuth.idToken,
+      uid: resolvedAuth.uid,
+      allowUnverifiedTenantOwner: true,
+    };
 
     const fileId = sanitizeFileId(meta.filename);
     if (!fileId) return false;
 
-    const tenantId = sanitizeTenantId(meta.tenantId);
     const category = normalizeServerMediaCategory(meta.category, fileId);
     const isPublic = isPublicMediaCategory(category, fileId);
     const totalChunks = Math.max(1, Math.ceil(buffer.length / CLOUD_CHUNK_RAW_BYTES));
@@ -689,7 +1018,7 @@ export async function persistFileToCloudFirestore(
     }
 
     // Deduplicate: skip re-writing identical media chunks already stored in Firestore
-    const existingMetaCheck = await fetchRawFirestoreDoc('media_files', fileId);
+    const existingMetaCheck = await fetchRawFirestoreDoc('media_files', fileId, mediaOverride, tenantId);
     if (
       existingMetaCheck.exists &&
       existingMetaCheck.data &&
@@ -711,7 +1040,7 @@ export async function persistFileToCloudFirestore(
         const chunkDataB64 = buffer.subarray(start, end).toString('base64');
         const chunkId = `${fileId}_chunk_${i}`.slice(0, 160);
 
-        const existingChunk = await fetchRawFirestoreDoc('storage_chunks', chunkId);
+        const existingChunk = await fetchRawFirestoreDoc('storage_chunks', chunkId, mediaOverride, tenantId);
         writes.push(
           buildUpsertWrite({
             collectionName: 'storage_chunks',
@@ -721,7 +1050,7 @@ export async function persistFileToCloudFirestore(
               id: chunkId,
               fileId,
               tenantId,
-              uploadedByUid: ctx.uid,
+              uploadedByUid: existingChunk.data?.uploadedByUid || resolvedAuth.uid,
               isPublic,
               chunkIndex: i,
               totalChunks,
@@ -731,14 +1060,14 @@ export async function persistFileToCloudFirestore(
         );
       }
 
-      const batchOk = await commitFirestoreWrites(writes, true);
+      const batchOk = await commitFirestoreWrites(writes, true, mediaOverride, tenantId);
       if (!batchOk) {
         return false;
       }
     }
 
     // Commit the authoritative media_files metadata document
-    const existingMeta = await fetchRawFirestoreDoc('media_files', fileId);
+    const existingMeta = await fetchRawFirestoreDoc('media_files', fileId, mediaOverride, tenantId);
     const mediaPayload: Record<string, any> = {
       id: fileId,
       fileName: fileId.slice(0, 255),
@@ -754,13 +1083,13 @@ export async function persistFileToCloudFirestore(
       isPublic,
       storageBackend: 'firestore_chunks',
       uploadedAt: new Date().toISOString(),
-      uploadedBy: String(meta.uploadedBy || ctx.email || 'admin').slice(0, 254),
-      uploadedByUid: ctx.uid,
+      uploadedBy: String(meta.uploadedBy || ctx.email || `tenant_admin_${tenantId}`).slice(0, 254),
+      uploadedByUid: existingMeta.data?.uploadedByUid || resolvedAuth.uid,
     };
     if (meta.recordId) mediaPayload.recordId = String(meta.recordId).slice(0, 160);
     if (meta.thumbnailUrl) mediaPayload.thumbnailUrl = String(meta.thumbnailUrl).slice(0, 2048);
     if (typeof meta.duration === 'number' && Number.isFinite(meta.duration) && meta.duration >= 0) {
-      mediaPayload.duration = meta.duration;
+      mediaPayload.duration = Math.min(86400, meta.duration);
     }
     if (meta.resolution) mediaPayload.resolution = String(meta.resolution).slice(0, 64);
 
@@ -771,7 +1100,7 @@ export async function persistFileToCloudFirestore(
       fieldsObj: mediaPayload,
     });
 
-    const metaOk = await commitFirestoreWrites([metaWrite], true);
+    const metaOk = await commitFirestoreWrites([metaWrite], true, mediaOverride, tenantId);
     if (metaOk) {
       console.log(`[FirebaseServerStorage] Persisted ${fileId} (${buffer.length} bytes, ${totalChunks} chunks, public=${isPublic}) to Cloud Firestore.`);
     }
@@ -938,12 +1267,25 @@ export async function deleteMediaFileFromCloudFirestore(
     const fileId = sanitizeFileId(safeFilename);
     if (!fileId) return { cloudDeleted: false, mirrorDeleted };
 
-    const ctx = getActiveFirebaseAuthContext();
-    if (!ctx.firebaseIdToken || !ctx.uid || isFirestoreWriteQuotaCoolingDown()) {
+    if (isFirestoreWriteQuotaCoolingDown()) {
       return { cloudDeleted: false, mirrorDeleted };
     }
+    const ctx = getActiveFirebaseAuthContext();
+    const resolvedAuth = await resolveEffectiveFirestoreAuth({
+      collectionName: 'media_files',
+      tenantId: ctx.authorizedTenantId,
+      allowSignedInMedia: true,
+    });
+    if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
+      return { cloudDeleted: false, mirrorDeleted };
+    }
+    const delOverride: FirestoreOverrideAuth = {
+      idToken: resolvedAuth.idToken,
+      uid: resolvedAuth.uid,
+      allowUnverifiedTenantOwner: true,
+    };
 
-    const metaLookup = await fetchRawFirestoreDoc('media_files', fileId);
+    const metaLookup = await fetchRawFirestoreDoc('media_files', fileId, delOverride, resolvedAuth.tenantId);
     const totalChunks = Math.min(
       MAX_CLOUD_CHUNKS,
       Math.max(0, Number(metaLookup.data?.totalChunks || 0))
@@ -970,7 +1312,7 @@ export async function deleteMediaFileFromCloudFirestore(
     let allOk = true;
     for (let i = 0; i < deleteWrites.length; i += BATCH_SIZE) {
       const batch = deleteWrites.slice(i, i + BATCH_SIZE);
-      const ok = await commitFirestoreWrites(batch, true);
+      const ok = await commitFirestoreWrites(batch, true, delOverride, resolvedAuth.tenantId);
       if (!ok) allOk = false;
     }
     cloudDeleted = allOk;
@@ -1014,6 +1356,8 @@ function deriveTenantIdFromSettingsDocId(docId: string): string {
     '_polls_meta',
     '_activities_meta',
     '_campaigns_meta',
+    '_campaigns_bundle',
+    '_sections',
   ];
   for (const suffix of knownSuffixes) {
     if (docId.endsWith(suffix)) {
@@ -1032,9 +1376,10 @@ function deriveTenantIdFromSettingsDocId(docId: string): string {
 // ============================================================================
 export async function getDocFromFirebaseServer<T = any>(
   collectionName: string,
-  docId: string
+  docId: string,
+  tenantIdHint?: string
 ): Promise<T | null> {
-  const res = await fetchRawFirestoreDoc(collectionName, docId);
+  const res = await fetchRawFirestoreDoc(collectionName, docId, undefined, tenantIdHint);
   return res.exists && res.data ? (res.data as T) : null;
 }
 
@@ -1047,39 +1392,49 @@ export async function saveDocToFirebaseServer(
   if (isFirestoreWriteQuotaCoolingDown()) {
     return false;
   }
-  const ctx = getActiveFirebaseAuthContext();
-  const canUseOverride =
-    Boolean(overrideAuth?.idToken && overrideAuth?.uid && overrideAuth?.allowUnverifiedTenantOwner) &&
-    (collectionName === 'tenants' || collectionName === 'settings');
-  const hasVerifiedCtx = Boolean(ctx.firebaseIdToken && ctx.uid && ctx.emailVerified);
 
-  if (!hasVerifiedCtx && !canUseOverride) {
+  const inferredTenantId =
+    typeof data?.tenantId === 'string' && data.tenantId.trim()
+      ? sanitizeTenantId(data.tenantId)
+      : collectionName === 'tenants' || collectionName === 'ui_elements'
+      ? sanitizeTenantId(docId)
+      : collectionName === 'settings' && docId.startsWith('tenant_')
+      ? deriveTenantIdFromSettingsDocId(docId)
+      : undefined;
+
+  const resolvedAuth = await resolveEffectiveFirestoreAuth({
+    collectionName,
+    tenantId: inferredTenantId,
+    overrideAuth,
+  });
+
+  if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
     return false;
   }
-  if (PLATFORM_ADMIN_ONLY_COLLECTIONS.has(collectionName) && ctx.verifiedAdminRole !== 'master_super_admin') {
-    return false;
-  }
 
-  // Prefer verified Bootstrap/Super Admin context when present; otherwise use tenant's own Firebase Auth ID token
-  const activeOverride = hasVerifiedCtx ? undefined : overrideAuth;
-  const effectiveUid = activeOverride?.uid || ctx.uid || '';
+  const activeOverride = toFirestoreOverrideAuth(resolvedAuth);
+  const effectiveUid = resolvedAuth.uid;
 
-  const existing = await fetchRawFirestoreDoc(collectionName, docId);
+  const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, inferredTenantId);
   let payload: Record<string, any> = {
     ...stripSecretsDeep(data),
-    id: data.id || docId,
+    ...(collectionName !== 'admins' && collectionName !== 'users' ? { id: data.id || docId } : {}),
   };
 
   // When updating an existing tenant document via the tenant owner's own Firebase Auth UID token,
   // preserve every non-allowlisted field from existing.data identically so Firestore's
   // affectedKeys().hasOnly(...) security gate passes cleanly without touching privileged fields.
-  if (collectionName === 'tenants' && existing.exists && existing.data && activeOverride) {
+  if (collectionName === 'tenants' && existing.exists && existing.data && activeOverride?.allowUnverifiedTenantOwner) {
     const TENANT_OWNER_ALLOWED_KEYS = new Set([
-      'name', 'nameFr', 'nameEn', 'description', 'tagline', 'logoUrl', 'coverUrl', 'bannerImageUrl',
-      'city', 'country', 'phone', 'whatsapp', 'email', 'website', 'primaryColor',
+      'name', 'nameFr', 'nameEn', 'description', 'tagline', 'slogan',
+      'logoUrl', 'coverUrl', 'bannerImageUrl',
+      'address', 'city', 'country', 'phone', 'whatsapp', 'email', 'website',
+      'facebook', 'instagram', 'youtube', 'twitter', 'linkedin',
+      'primaryColor', 'secondaryColor',
       'rib', 'ribBank', 'bankName', 'currency', 'defaultLanguage', 'isAutoLanguage',
       'isAutoCurrency', 'enablePublicDonations', 'associationDomains',
-      'ownerUsername', 'firebaseAuthEmail', 'firebaseAuthUid', 'firebaseAuthVersion',
+      'ownerName', 'ownerPhone', 'ownerUsername',
+      'firebaseAuthEmail', 'firebaseAuthUid', 'firebaseAuthVersion',
       'credentialsUpdatedAt', 'hasCustomPassword', '_updatedAt',
     ]);
     const mergedSafe: Record<string, any> = { ...stripSecretsDeep(existing.data) };
@@ -1119,6 +1474,9 @@ export async function saveDocToFirebaseServer(
   ) {
     payload.ownerUid = existing.data?.ownerUid || effectiveUid;
   }
+  if (collectionName === 'audit_logs' && !payload.actorUid) {
+    payload.actorUid = existing.data?.actorUid || effectiveUid;
+  }
   if (collectionName === 'platform_support_donations' && !payload.donorUid) {
     payload.donorUid = existing.data?.donorUid || effectiveUid;
   }
@@ -1128,16 +1486,31 @@ export async function saveDocToFirebaseServer(
     fieldsObj: payload,
     existingRaw: existing.raw,
   });
-  return commitFirestoreWrites([write], false, activeOverride);
+  return commitFirestoreWrites([write], false, activeOverride, resolvedAuth.tenantId);
 }
 
-export async function listCollectionFromFirebaseServer<T = any>(
+export async function listCollectionFromFirebaseServerDetailed<T = any>(
   collectionName: string
-): Promise<T[]> {
-  if (!PROJECT_ID) return [];
+): Promise<{ ok: boolean; items: T[] }> {
+  if (!PROJECT_ID) return { ok: false, items: [] };
   const results: T[] = [];
   let pageToken = '';
   let restListFailed = false;
+  let restSucceeded = false;
+
+  const ctx = getActiveFirebaseAuthContext();
+  let authHeaders = buildRestHeaders(true);
+  if (!authHeaders.Authorization && ctx.authorizedSuperAdmin) {
+    const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+    if (saAuth?.idToken) {
+      authHeaders = {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${saAuth.idToken}`,
+      };
+    }
+  }
+
   try {
     for (let page = 0; page < 10; page++) {
       const url = `${FIRESTORE_DOC_BASE}/${encodeURIComponent(collectionName)}?pageSize=200${
@@ -1145,13 +1518,14 @@ export async function listCollectionFromFirebaseServer<T = any>(
       }`;
       const res = await fetch(url, {
         method: 'GET',
-        headers: buildRestHeaders(true),
+        headers: authHeaders,
         signal: AbortSignal.timeout(10000),
       });
       if (!res.ok) {
         if (page === 0) restListFailed = true;
         break;
       }
+      restSucceeded = true;
       const json = await res.json();
       const docs = Array.isArray(json.documents) ? json.documents : [];
       for (const d of docs) {
@@ -1172,7 +1546,7 @@ export async function listCollectionFromFirebaseServer<T = any>(
       const queryUrl = `${FIRESTORE_DOC_BASE}:runQuery`;
       const qRes = await fetch(queryUrl, {
         method: 'POST',
-        headers: buildRestHeaders(true),
+        headers: authHeaders,
         body: JSON.stringify({
           structuredQuery: {
             from: [{ collectionId: collectionName }],
@@ -1182,6 +1556,7 @@ export async function listCollectionFromFirebaseServer<T = any>(
         signal: AbortSignal.timeout(12000),
       });
       if (qRes.ok) {
+        restSucceeded = true;
         const rows = await qRes.json();
         if (Array.isArray(rows)) {
           for (const row of rows) {
@@ -1197,58 +1572,476 @@ export async function listCollectionFromFirebaseServer<T = any>(
     }
   }
 
-  return results;
+  return { ok: restSucceeded, items: results };
+}
+
+export async function listCollectionFromFirebaseServer<T = any>(
+  collectionName: string
+): Promise<T[]> {
+  const { items } = await listCollectionFromFirebaseServerDetailed<T>(collectionName);
+  return items;
 }
 
 export async function deleteDocFromFirebaseServer(
   collectionName: string,
-  docId: string
+  docId: string,
+  tenantId?: string,
+  overrideAuth?: FirestoreOverrideAuth
 ): Promise<boolean> {
   if (isFirestoreWriteQuotaCoolingDown()) {
     return false;
   }
-  const ctx = getActiveFirebaseAuthContext();
-  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified) {
+  const resolvedAuth = await resolveEffectiveFirestoreAuth({
+    collectionName,
+    tenantId,
+    overrideAuth,
+  });
+  if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
     return false;
   }
-  if (PLATFORM_ADMIN_ONLY_COLLECTIONS.has(collectionName) && ctx.verifiedAdminRole !== 'master_super_admin') {
-    return false;
+  const activeOverride = toFirestoreOverrideAuth(resolvedAuth);
+  const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, resolvedAuth.tenantId);
+  if (!existing.exists) {
+    return true;
   }
-  return commitFirestoreWrites([
-    {
-      delete: `${FIRESTORE_DB_ROOT}/${collectionName}/${docId}`,
-    },
-  ]);
+  return commitFirestoreWrites(
+    [
+      {
+        delete: `${FIRESTORE_DB_ROOT}/${collectionName}/${docId}`,
+      },
+    ],
+    false,
+    activeOverride,
+    resolvedAuth.tenantId
+  );
 }
 
-export async function saveSingleTenantDocToFirebaseServer(
-  collectionName: string,
-  tenantId: string,
-  item: Record<string, any>,
-  timestamp?: string,
-  _merge: boolean = true
+export function extractStoragePathFromFirebaseUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('tenants/') || trimmed.startsWith('platform/')) {
+    return trimmed.replace(/^\/+/, '');
+  }
+  if (trimmed.startsWith('gs://')) {
+    const idx = trimmed.indexOf('/', 5);
+    return idx > 5 ? trimmed.slice(idx + 1).replace(/^\/+/, '') : null;
+  }
+  if (trimmed.includes('firebasestorage.googleapis.com/v0/b/')) {
+    const match = trimmed.match(/\/o\/([^?]+)/i);
+    if (match && match[1]) {
+      try {
+        return decodeURIComponent(match[1]).replace(/^\/+/, '');
+      } catch {
+        return match[1].replace(/^\/+/, '');
+      }
+    }
+  }
+  if (STORAGE_BUCKET && trimmed.includes(`storage.googleapis.com/${STORAGE_BUCKET}/`)) {
+    const marker = `storage.googleapis.com/${STORAGE_BUCKET}/`;
+    const idx = trimmed.indexOf(marker);
+    if (idx !== -1) {
+      const rest = trimmed.slice(idx + marker.length).split('?')[0];
+      try {
+        return decodeURIComponent(rest).replace(/^\/+/, '');
+      } catch {
+        return rest.replace(/^\/+/, '');
+      }
+    }
+  }
+  return null;
+}
+
+export function extractLocalMediaFilenameFromUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^\/api\/(?:images|videos|thumbnails)\/([^/?#]+)/i);
+  if (match && match[1]) {
+    try {
+      return path.basename(decodeURIComponent(match[1]));
+    } catch {
+      return path.basename(match[1]);
+    }
+  }
+  return null;
+}
+
+/**
+ * Deletes an object from Firebase Storage via the authenticated REST API using the caller's
+ * verified Super Admin or Tenant Admin Firebase ID token.
+ * Strictly validates that non-Super-Admin callers cannot delete paths outside `tenants/{tenantId}/`.
+ */
+export async function deleteFirebaseStorageObjectFromServer(
+  storagePathOrUrl: string,
+  tenantId?: string
 ): Promise<boolean> {
-  if (isFirestoreWriteQuotaCoolingDown()) {
+  if (!STORAGE_BUCKET || !storagePathOrUrl) return false;
+  const objectPath = extractStoragePathFromFirebaseUrl(storagePathOrUrl);
+  if (!objectPath || objectPath.includes('..')) return false;
+
+  // Enforce strict tenant isolation when tenantId is provided
+  if (tenantId) {
+    const cleanTenant = sanitizeTenantId(tenantId);
+    if (
+      cleanTenant &&
+      cleanTenant !== 'portal' &&
+      !objectPath.startsWith(`tenants/${cleanTenant}/`)
+    ) {
+      return false;
+    }
+  }
+
+  const resolvedAuth = await resolveEffectiveFirestoreAuth({
+    collectionName: 'media_files',
+    tenantId,
+    allowSignedInMedia: true,
+  });
+  if (!resolvedAuth?.idToken) {
     return false;
   }
-  const ctx = getActiveFirebaseAuthContext();
-  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified || !item?.id) {
+
+  const url = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(
+    STORAGE_BUCKET
+  )}/o/${encodeURIComponent(objectPath)}`;
+
+  try {
+    const res = await fetch(url, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Firebase ${resolvedAuth.idToken}`,
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (res.ok || res.status === 404) {
+      return true;
+    }
+    if (res.status === 401 || res.status === 403) {
+      const retryRes = await fetch(url, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${resolvedAuth.idToken}`,
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (retryRes.ok || retryRes.status === 404) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
     return false;
   }
+}
+
+/**
+ * Deletes all media referenced by URLs/paths (both `/api/images|videos|thumbnails/*` and Firebase Storage URLs)
+ * strictly within the authorized tenant scope.
+ */
+export async function deleteMediaUrlsFromServerAndCloud(
+  urls: Array<string | undefined | null>,
+  tenantId?: string
+): Promise<{ deletedStoragePaths: string[]; deletedMediaFiles: string[] }> {
+  const cleanTenant = tenantId ? sanitizeTenantId(tenantId) : undefined;
+  const storagePaths = new Set<string>();
+  const localFilenames = new Set<string>();
+
+  for (const raw of urls || []) {
+    if (!raw || typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('data:')) continue;
+    const sp = extractStoragePathFromFirebaseUrl(trimmed);
+    if (sp) {
+      if (!cleanTenant || sp.startsWith(`tenants/${cleanTenant}/`)) {
+        storagePaths.add(sp);
+      }
+    }
+    const localName = extractLocalMediaFilenameFromUrl(trimmed);
+    if (localName) {
+      localFilenames.add(localName);
+    }
+  }
+
+  const deletedStoragePaths: string[] = [];
+  const deletedMediaFiles: string[] = [];
+
+  for (const sp of storagePaths) {
+    const ok = await deleteFirebaseStorageObjectFromServer(sp, cleanTenant).catch(() => false);
+    if (ok) deletedStoragePaths.push(sp);
+    // Also remove its Firestore media_files index record if present
+    const mfId = `mf_${sp.replace(/[^a-zA-Z0-9_\-]/g, '_')}`.slice(0, 128);
+    await deleteDocFromFirebaseServer('media_files', mfId, cleanTenant).catch(() => {});
+  }
+
+  for (const filename of localFilenames) {
+    // Delete local file from images/videos/thumbnails directories & persistent mirrors + Firestore media_files/storage_chunks
+    for (const dir of [IMAGES_DIR, VIDEOS_DIR, THUMBNAILS_DIR]) {
+      const target = resolveContainedPath(dir, filename);
+      try {
+        if (target && fs.existsSync(target)) {
+          fs.unlinkSync(target);
+        }
+      } catch {}
+    }
+    await deleteMediaFileFromCloudFirestore(filename).catch(() => {});
+    deletedMediaFiles.push(filename);
+  }
+
+  return { deletedStoragePaths, deletedMediaFiles };
+}
+
+function collectStringsFromObject(obj: any, out: Set<string>, depth = 0): void {
+  if (!obj || depth > 5) return;
+  if (typeof obj === 'string') {
+    const s = obj.trim();
+    if (
+      s.startsWith('/api/images/') ||
+      s.startsWith('/api/videos/') ||
+      s.startsWith('/api/thumbnails/') ||
+      s.includes('firebasestorage.googleapis.com/') ||
+      s.startsWith('tenants/')
+    ) {
+      out.add(s);
+    }
+    return;
+  }
+  if (Array.isArray(obj)) {
+    for (const item of obj) collectStringsFromObject(item, out, depth + 1);
+    return;
+  }
+  if (typeof obj === 'object') {
+    for (const val of Object.values(obj)) {
+      collectStringsFromObject(val, out, depth + 1);
+    }
+  }
+}
+
+/**
+ * Permanently deletes an entire association (`tenantId`) and ALL of its strictly tenant-scoped
+ * Firestore documents, media_files, storage_chunks, server disk/mirror media files, and Firebase Storage objects.
+ * Refuses to touch `tenant_nour`, `portal`, `default`, `master`, or malformed IDs.
+ */
+export async function deleteTenantAllCloudDataFromFirebaseServer(
+  tenantId: string,
+  knownMediaUrls: string[] = []
+): Promise<{
+  tenantDocDeleted: boolean;
+  deletedDocsCount: number;
+  deletedStoragePaths: string[];
+  deletedMediaFiles: string[];
+  allStoragePathsFound: string[];
+}> {
   const cleanTenant = sanitizeTenantId(tenantId);
-  const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  if (
+    !cleanTenant ||
+    cleanTenant === 'tenant_nour' ||
+    cleanTenant === 'portal' ||
+    cleanTenant === 'default' ||
+    cleanTenant === 'master'
+  ) {
+    return {
+      tenantDocDeleted: false,
+      deletedDocsCount: 0,
+      deletedStoragePaths: [],
+      deletedMediaFiles: [],
+      allStoragePathsFound: [],
+    };
+  }
+
+  const resolvedAuth = await resolveEffectiveFirestoreAuth({
+    collectionName: 'tenants',
+    tenantId: cleanTenant,
+  });
+  const activeOverride = resolvedAuth ? toFirestoreOverrideAuth(resolvedAuth) : undefined;
+
+  const collectedMediaUrls = new Set<string>((knownMediaUrls || []).filter(Boolean));
+  let deletedDocsCount = 0;
+
+  // Helper: fetch full raw document names for a tenantId query so we delete the EXACT Firestore doc IDs
+  const fetchTenantDocRefs = async (collectionName: string): Promise<Array<{ docPath: string; docId: string; data?: any }>> => {
+    if (!PROJECT_ID || !resolvedAuth?.idToken) return [];
+    const url = `${FIRESTORE_DOC_BASE}:runQuery`;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${resolvedAuth.idToken}`,
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: collectionName }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'tenantId' },
+                op: 'EQUAL',
+                value: { stringValue: cleanTenant },
+              },
+            },
+            limit: 2000,
+          },
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) return [];
+      const rows = await res.json();
+      if (!Array.isArray(rows)) return [];
+      const out: Array<{ docPath: string; docId: string; data?: any }> = [];
+      for (const row of rows) {
+        if (row?.document?.name) {
+          const fullName = String(row.document.name);
+          const parsed = fromFirestoreDocument(row.document);
+          const docId = fullName.split('/').pop() || '';
+          if (docId) {
+            out.push({ docPath: fullName, docId, data: parsed || undefined });
+          }
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  // 1. Inspect tenant document first to gather any logo/banner/legalDocument media URLs
+  if (resolvedAuth?.idToken) {
+    const existingTenantDoc = await fetchRawFirestoreDoc('tenants', cleanTenant, activeOverride, cleanTenant).catch(
+      (): { exists: boolean; data?: Record<string, any> } => ({ exists: false })
+    );
+    if (existingTenantDoc.exists && existingTenantDoc.data) {
+      collectStringsFromObject(existingTenantDoc.data, collectedMediaUrls);
+    }
+  }
+
+  // 2. Delete all tenant-scoped documents across every collection
+  const TENANT_CHILD_COLLECTIONS = [
+    'activities',
+    'campaigns',
+    'campaign_contributions',
+    'polls',
+    'operations',
+    'contributions',
+    'members',
+    'board_members',
+    'sub_admins',
+    'owners',
+    'tenant_payments',
+    'setup_service_requests',
+    'ad_campaign_requests',
+    'storage_chunks',
+    'media_files',
+  ];
+
+  const allDeleteDocPaths: string[] = [];
+  for (const col of TENANT_CHILD_COLLECTIONS) {
+    const refs = await fetchTenantDocRefs(col);
+    for (const r of refs) {
+      // Double-check strict tenantId equality before queueing any delete
+      if (r.data && r.data.tenantId && sanitizeTenantId(r.data.tenantId) !== cleanTenant) {
+        continue;
+      }
+      if (r.data) {
+        collectStringsFromObject(r.data, collectedMediaUrls);
+        if (col === 'media_files' && typeof r.data.storagePath === 'string' && r.data.storagePath.startsWith(`tenants/${cleanTenant}/`)) {
+          collectedMediaUrls.add(r.data.storagePath);
+        }
+        if (col === 'media_files' && typeof r.data.fileName === 'string' && r.data.fileName) {
+          collectedMediaUrls.add(`/api/images/${r.data.fileName}`);
+        }
+      }
+      allDeleteDocPaths.push(r.docPath);
+    }
+  }
+
+  // 3. Also delete deterministic tenant-scoped settings & ui_elements docs
+  const deterministicDocs: Array<{ col: string; id: string }> = [
+    { col: 'settings', id: cleanTenant },
+    { col: 'settings', id: `${cleanTenant}_visibility` },
+    { col: 'settings', id: `${cleanTenant}_member_card` },
+    { col: 'settings', id: `${cleanTenant}_registration_fields` },
+    { col: 'settings', id: `${cleanTenant}_records_meta` },
+    { col: 'settings', id: `${cleanTenant}_polls_meta` },
+    { col: 'settings', id: `${cleanTenant}_activities_meta` },
+    { col: 'settings', id: `${cleanTenant}_campaigns_meta` },
+    { col: 'settings', id: `${cleanTenant}_campaigns_bundle` },
+    { col: 'settings', id: `${cleanTenant}_sections` },
+    { col: 'ui_elements', id: cleanTenant },
+  ];
+
+  if (resolvedAuth?.idToken) {
+    for (const det of deterministicDocs) {
+      const snap = await fetchRawFirestoreDoc(det.col, det.id, activeOverride, cleanTenant).catch(
+        (): { exists: boolean; data?: Record<string, any> } => ({ exists: false })
+      );
+      if (snap.exists) {
+        if (snap.data) collectStringsFromObject(snap.data, collectedMediaUrls);
+        allDeleteDocPaths.push(`${FIRESTORE_DB_ROOT}/${det.col}/${det.id}`);
+      }
+    }
+  }
+
+  // Commit child deletions in safe batches of 20
+  const BATCH_SIZE = 20;
+  for (let i = 0; i < allDeleteDocPaths.length; i += BATCH_SIZE) {
+    const slice = allDeleteDocPaths.slice(i, i + BATCH_SIZE);
+    const writes = slice.map((docPath) => ({ delete: docPath }));
+    const ok = await commitFirestoreWrites(writes, true, activeOverride, cleanTenant);
+    if (ok) {
+      deletedDocsCount += slice.length;
+    } else {
+      for (const w of writes) {
+        const singleOk = await commitFirestoreWrites([w], true, activeOverride, cleanTenant);
+        if (singleOk) deletedDocsCount += 1;
+      }
+    }
+  }
+
+  // 4. Delete collected media files strictly belonging to this tenant from Firebase Storage & local disk/mirrors
+  const allStoragePathsFound: string[] = [];
+  for (const raw of collectedMediaUrls) {
+    const sp = extractStoragePathFromFirebaseUrl(raw);
+    if (sp && sp.startsWith(`tenants/${cleanTenant}/`)) {
+      allStoragePathsFound.push(sp);
+    }
+  }
+  const mediaCleanup = await deleteMediaUrlsFromServerAndCloud(Array.from(collectedMediaUrls), cleanTenant);
+
+  // 5. Finally delete the primary `tenants/{cleanTenant}` document itself
+  const tenantDocDeleted = await deleteDocFromFirebaseServer('tenants', cleanTenant, cleanTenant, activeOverride);
+  if (tenantDocDeleted) {
+    deletedDocsCount += 1;
+  }
+
+  return {
+    tenantDocDeleted,
+    deletedDocsCount,
+    deletedStoragePaths: mediaCleanup.deletedStoragePaths,
+    deletedMediaFiles: mediaCleanup.deletedMediaFiles,
+    allStoragePathsFound: Array.from(new Set(allStoragePathsFound)),
+  };
+}
+
+function buildTenantItemPayload(params: {
+  collectionName: string;
+  cleanTenant: string;
+  item: Record<string, any>;
+  existingData?: Record<string, any>;
+  effectiveUid: string;
+  timestamp: string;
+}): Record<string, any> {
+  const { collectionName, cleanTenant, item, existingData, effectiveUid, timestamp } = params;
   const safeItem = stripSecretsDeep(item);
   if (collectionName === 'activities') {
     delete safeItem.proofDocumentUrl;
     delete safeItem.proofAttachment;
   }
-  const existing = await fetchRawFirestoreDoc(collectionName, docId);
   const payload: Record<string, any> = {
     ...safeItem,
     id: String(item.id),
     tenantId: cleanTenant,
-    ownerUid: existing.data?.ownerUid || ctx.uid,
-    _updatedAt: timestamp || new Date().toISOString(),
+    ownerUid: existingData?.ownerUid || effectiveUid,
+    _updatedAt: timestamp,
   };
   if (collectionName === 'activities') {
     if (payload.isActive === undefined) payload.isActive = true;
@@ -1264,7 +2057,7 @@ export async function saveSingleTenantDocToFirebaseServer(
     }
   }
   if (collectionName === 'campaign_contributions') {
-    payload.donorUid = existing.data?.donorUid || ctx.uid;
+    payload.donorUid = existingData?.donorUid || effectiveUid;
     if (typeof payload.campaignId !== 'string') payload.campaignId = String(safeItem.campaignId || '');
     payload.amount = Math.max(1, Number(payload.amount) || 1);
     if (typeof payload.status !== 'string') payload.status = 'confirmed';
@@ -1294,18 +2087,54 @@ export async function saveSingleTenantDocToFirebaseServer(
     if (typeof payload.fullName !== 'string') payload.fullName = String(payload.name || '');
     if (!payload.permissions || typeof payload.permissions !== 'object') payload.permissions = {};
   }
+  return payload;
+}
+
+export async function saveSingleTenantDocToFirebaseServer(
+  collectionName: string,
+  tenantId: string,
+  item: Record<string, any>,
+  timestamp?: string,
+  _merge: boolean = true,
+  overrideAuth?: FirestoreOverrideAuth
+): Promise<boolean> {
+  if (isFirestoreWriteQuotaCoolingDown() || !item?.id) {
+    return false;
+  }
+  const cleanTenant = sanitizeTenantId(tenantId);
+  const resolvedAuth = await resolveEffectiveFirestoreAuth({
+    collectionName,
+    tenantId: cleanTenant,
+    overrideAuth,
+  });
+  if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
+    return false;
+  }
+  const activeOverride = toFirestoreOverrideAuth(resolvedAuth);
+
+  const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, cleanTenant);
+  const payload = buildTenantItemPayload({
+    collectionName,
+    cleanTenant,
+    item,
+    existingData: existing.data,
+    effectiveUid: resolvedAuth.uid,
+    timestamp: timestamp || new Date().toISOString(),
+  });
   const write = buildUpsertWrite({
     collectionName,
     docId,
     fieldsObj: payload,
     existingRaw: existing.raw,
   });
-  return commitFirestoreWrites([write]);
+  return commitFirestoreWrites([write], false, activeOverride, cleanTenant);
 }
 
 /**
  * Syncs tenant items to Cloud Firestore safely:
- * - Upserts provided items with server timestamps & preserved ownerUid/createdAt
+ * - Resolves verified admin or bound tenant Firebase Auth once for the entire batch
+ * - Upserts provided items in fast parallel waves with preserved ownerUid/createdAt
  * - ONLY deletes IDs explicitly listed in `removedItemIds` (NEVER blind-deletes existing records!)
  * Returns true if all requested Firestore operations succeeded.
  */
@@ -1314,72 +2143,242 @@ export async function syncTenantCollectionToFirebaseServer(
   tenantId: string,
   items: any[],
   removedItemIds: string[] = [],
-  _options?: { reconcileDeletions?: boolean }
+  _options?: { reconcileDeletions?: boolean; overrideAuth?: FirestoreOverrideAuth }
 ): Promise<boolean> {
   if (isFirestoreWriteQuotaCoolingDown()) {
     return false;
   }
-  const ctx = getActiveFirebaseAuthContext();
-  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified) {
+  const cleanTenant = sanitizeTenantId(tenantId);
+  const resolvedAuth = await resolveEffectiveFirestoreAuth({
+    collectionName,
+    tenantId: cleanTenant,
+    overrideAuth: _options?.overrideAuth,
+  });
+  if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
     return false;
   }
-  const cleanTenant = sanitizeTenantId(tenantId);
+  const activeOverride = toFirestoreOverrideAuth(resolvedAuth);
+
   const nowIso = new Date().toISOString();
   const removedSet = new Set((removedItemIds || []).filter(Boolean));
+  const validItems = (items || []).filter((item) => item && item.id && !removedSet.has(String(item.id)));
+
   let allSucceeded = true;
 
-  for (const item of items || []) {
-    if (!item || !item.id || removedSet.has(String(item.id))) continue;
-    const ok = await saveSingleTenantDocToFirebaseServer(collectionName, cleanTenant, item, nowIso, true).catch(() => false);
-    if (!ok) allSucceeded = false;
+  // Prepare & commit upserts in fast batches of 10
+  const BATCH_SIZE = 10;
+  for (let i = 0; i < validItems.length; i += BATCH_SIZE) {
+    const slice = validItems.slice(i, i + BATCH_SIZE);
+    const writes = await Promise.all(
+      slice.map(async (item) => {
+        const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+        const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, cleanTenant);
+        const payload = buildTenantItemPayload({
+          collectionName,
+          cleanTenant,
+          item,
+          existingData: existing.data,
+          effectiveUid: resolvedAuth.uid,
+          timestamp: nowIso,
+        });
+        return buildUpsertWrite({
+          collectionName,
+          docId,
+          fieldsObj: payload,
+          existingRaw: existing.raw,
+        });
+      })
+    );
+    const batchOk = await commitFirestoreWrites(writes, false, activeOverride, cleanTenant);
+    if (!batchOk) {
+      // Fallback to individual item writes if a single doc in the batch failed validation
+      for (const singleWrite of writes) {
+        const singleOk = await commitFirestoreWrites([singleWrite], false, activeOverride, cleanTenant);
+        if (!singleOk) allSucceeded = false;
+      }
+    }
   }
 
-  for (const remId of removedSet) {
-    const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-    const ok = await deleteDocFromFirebaseServer(collectionName, docId).catch(() => false);
-    if (!ok) allSucceeded = false;
+  // Commit explicit tombstoned deletions in batches (skipping IDs already deleted from Firestore
+  // so Firestore security rules never evaluate resource.data.tenantId on a null/missing doc)
+  const removalList = Array.from(removedSet);
+  for (let i = 0; i < removalList.length; i += BATCH_SIZE) {
+    const slice = removalList.slice(i, i + BATCH_SIZE);
+    const checks = await Promise.all(
+      slice.map(async (remId) => {
+        const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+        const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, cleanTenant);
+        return { docId, exists: existing.exists };
+      })
+    );
+    const deleteWrites = checks
+      .filter((c) => c.exists)
+      .map((c) => ({
+        delete: `${FIRESTORE_DB_ROOT}/${collectionName}/${c.docId}`,
+      }));
+    if (deleteWrites.length === 0) continue;
+    const delOk = await commitFirestoreWrites(deleteWrites, false, activeOverride, cleanTenant);
+    if (!delOk) {
+      for (const singleDel of deleteWrites) {
+        const singleOk = await commitFirestoreWrites([singleDel], false, activeOverride, cleanTenant);
+        if (!singleOk) allSucceeded = false;
+      }
+    }
   }
 
   return allSucceeded;
 }
 
+const OWNER_UID_SCOPED_COLLECTIONS = new Set([
+  'members',
+  'sub_admins',
+  'tenant_payments',
+  'setup_service_requests',
+  'owners',
+  'ui_elements',
+]);
+
 export async function fetchTenantCollectionFromFirebaseServer<T = any>(
   collectionName: string,
-  tenantId: string
+  tenantId: string,
+  options?: { allowTenantVaultAuth?: boolean }
 ): Promise<T[]> {
   if (!PROJECT_ID) return [];
   const cleanTenant = sanitizeTenantId(tenantId);
   const url = `${FIRESTORE_DOC_BASE}:runQuery`;
-  try {
+
+  const buildQueryBody = (filterField: 'tenantId' | 'ownerUid', filterValue: string) =>
+    JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: collectionName }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: filterField },
+            op: 'EQUAL',
+            value: { stringValue: filterValue },
+          },
+        },
+        limit: 2000,
+      },
+    });
+
+  const runQueryWith = async (
+    headers: Record<string, string>,
+    filterField: 'tenantId' | 'ownerUid',
+    filterValue: string
+  ): Promise<{ ok: boolean; status: number; items: T[] }> => {
     const res = await fetch(url, {
       method: 'POST',
-      headers: buildRestHeaders(true),
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: collectionName }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'tenantId' },
-              op: 'EQUAL',
-              value: { stringValue: cleanTenant },
-            },
-          },
-          limit: 500,
-        },
-      }),
+      headers,
+      body: buildQueryBody(filterField, filterValue),
       signal: AbortSignal.timeout(10000),
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { ok: false, status: res.status, items: [] };
     const rows = await res.json();
-    if (!Array.isArray(rows)) return [];
+    if (!Array.isArray(rows)) return { ok: true, status: res.status, items: [] };
     const out: T[] = [];
     for (const row of rows) {
       if (row && row.document) {
         const parsed = fromFirestoreDocument(row.document);
-        if (parsed) out.push(parsed as T);
+        if (parsed) {
+          // Always enforce strict tenantId boundary in JS too when querying by ownerUid
+          if (filterField === 'ownerUid' && parsed.tenantId && sanitizeTenantId(parsed.tenantId) !== cleanTenant) {
+            continue;
+          }
+          out.push(parsed as T);
+        }
       }
     }
-    return out;
+    return { ok: true, status: res.status, items: out };
+  };
+
+  try {
+    const ctx = getActiveFirebaseAuthContext();
+    const isOwnerUidScoped = OWNER_UID_SCOPED_COLLECTIONS.has(collectionName);
+    const canUseTenantVault =
+      TENANT_SCOPED_COLLECTIONS.has(collectionName) &&
+      (options?.allowTenantVaultAuth === true || ctx.authorizedTenantId === cleanTenant);
+
+    // For ownerUid-scoped private collections (members, sub_admins, etc.), Firestore Security Rules
+    // require `where ownerUid == request.auth.uid` (unless caller is Bootstrap Super Admin).
+    if (isOwnerUidScoped && canUseTenantVault) {
+      const tenantAuth = await getTenantFirebaseOverrideAuth(cleanTenant).catch(() => undefined);
+      if (tenantAuth?.idToken && tenantAuth?.uid) {
+        const tenantHeaders = {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tenantAuth.idToken}`,
+        };
+        const ownerTry = await runQueryWith(tenantHeaders, 'ownerUid', tenantAuth.uid);
+        if (ownerTry.ok) return ownerTry.items;
+      }
+    }
+
+    // Also try Super Admin vault auth if authorized as Super Admin
+    if (isOwnerUidScoped && ctx.authorizedSuperAdmin) {
+      const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+      if (saAuth?.idToken) {
+        const saTry = await runQueryWith(
+          {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${saAuth.idToken}`,
+          },
+          'tenantId',
+          cleanTenant
+        );
+        if (saTry.ok) return saTry.items;
+      }
+    }
+
+    let initialHeaders = buildRestHeaders(true);
+    let initialFilterField: 'tenantId' | 'ownerUid' = 'tenantId';
+    let initialFilterValue = cleanTenant;
+
+    if (!ctx.firebaseIdToken && canUseTenantVault) {
+      const tenantAuth = await getTenantFirebaseOverrideAuth(cleanTenant).catch(() => undefined);
+      if (tenantAuth?.idToken) {
+        initialHeaders = {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tenantAuth.idToken}`,
+        };
+        if (isOwnerUidScoped && tenantAuth.uid) {
+          initialFilterField = 'ownerUid';
+          initialFilterValue = tenantAuth.uid;
+        }
+      }
+    }
+
+    const firstTry = await runQueryWith(initialHeaders, initialFilterField, initialFilterValue);
+    if (firstTry.ok) return firstTry.items;
+
+    // If first try failed with 401/403, try bound tenant auth (if allowed) or public unauthenticated read
+    if (firstTry.status === 401 || firstTry.status === 403) {
+      if (canUseTenantVault) {
+        const tenantAuth = await getTenantFirebaseOverrideAuth(cleanTenant).catch(() => undefined);
+        if (tenantAuth?.idToken) {
+          const retryField: 'tenantId' | 'ownerUid' =
+            isOwnerUidScoped && tenantAuth.uid ? 'ownerUid' : 'tenantId';
+          const retryVal = retryField === 'ownerUid' ? tenantAuth.uid : cleanTenant;
+          const tenantTry = await runQueryWith(
+            {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${tenantAuth.idToken}`,
+            },
+            retryField,
+            retryVal
+          );
+          if (tenantTry.ok) return tenantTry.items;
+        }
+      }
+      if (initialHeaders.Authorization && !isOwnerUidScoped) {
+        const pubTry = await runQueryWith(buildRestHeaders(false), 'tenantId', cleanTenant);
+        if (pubTry.ok) return pubTry.items;
+      }
+    }
+    return [];
   } catch {
     return [];
   }
@@ -1388,7 +2387,8 @@ export async function fetchTenantCollectionFromFirebaseServer<T = any>(
 // Automatically queue Cloud Firestore backup whenever `offloadBase64ToDisk` offloads an embedded image
 registerOffloadCloudBackupHook((info) => {
   const ctx = getActiveFirebaseAuthContext();
-  if (!ctx.firebaseIdToken || !ctx.uid) {
+  const effectiveTenant = ctx.authorizedTenantId || undefined;
+  if (!ctx.firebaseIdToken && !effectiveTenant) {
     return;
   }
   const task = persistFileToCloudFirestore(info.buffer, {
@@ -1397,8 +2397,9 @@ registerOffloadCloudBackupHook((info) => {
     mimeType: info.mimeType,
     size: info.buffer.length,
     url: info.url,
+    tenantId: effectiveTenant,
     category: info.category || 'images',
-    uploadedBy: ctx.email || 'admin',
+    uploadedBy: ctx.email || (effectiveTenant ? `tenant_admin_${effectiveTenant}` : 'admin'),
     uploadedByUid: ctx.uid,
   })
     .then(() => {})

@@ -131,7 +131,7 @@ export async function apiFetchCampaigns(tenantId?: string): Promise<{
         } else {
           const fsTs = extractRecordTimestampMs(fc);
           const svTs = extractRecordTimestampMs(existing);
-          if (fsTs > 0 && fsTs >= svTs) {
+          if (fsTs > 0 && fsTs > svTs) {
             byId.set(fc.id, { ...existing, ...fc });
           }
         }
@@ -198,16 +198,16 @@ export async function apiCreateCampaign(
     });
 
     const data = await res.json();
-    if (res.ok && data.success && data.campaign) {
+    if (res.ok && data.success && data.campaign && data.cloudPersisted !== false) {
       const current = getStoredCampaigns(activeTenant);
       const updated = [data.campaign, ...current.filter((c) => c.id !== data.campaign.id)];
       recordLocalMutationTimestamp(`tenant:${activeTenant}:campaigns`, data.campaign.updatedAt || Date.now());
       saveCampaigns(updated, activeTenant, false);
       // Synchronize directly with Firestore for immediate multi-client and refresh persistence
-      await firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated, getDeletedCampaignIds(activeTenant));
+      await firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated, getDeletedCampaignIds(activeTenant)).catch(() => {});
       return { success: true, campaign: data.campaign };
     }
-    return { success: false, error: data.error || 'فشل حفظ وإضافة الحملة في قاعدة البيانات.' };
+    return { success: false, error: data.error || 'فشل حفظ وإضافة الحملة في قاعدة البيانات السحابية.' };
   } catch (err: any) {
     console.warn('[CampaignsAPI] Server error creating campaign, attempting Firestore fallback:', err);
     try {
@@ -272,29 +272,20 @@ export async function apiToggleCampaignVisibility(
     });
 
     const data = await res.json();
-    if (res.ok && data.success && data.campaign) {
+    if (res.ok && data.success && data.campaign && data.cloudPersisted !== false) {
       const current = getStoredCampaigns(activeTenant);
       const updated = current.map((c) => (c.id === campaignId ? data.campaign : c));
+      recordLocalMutationTimestamp(`tenant:${activeTenant}:campaigns`, data.campaign.updatedAt || Date.now());
       saveCampaigns(updated, activeTenant, false);
-      await firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated, getDeletedCampaignIds(activeTenant));
+      await firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated, getDeletedCampaignIds(activeTenant)).catch(() => {});
       return { success: true, campaign: data.campaign, message: data.message };
     }
     return { success: false, error: data.error || 'فشل تعديل ظهور الحملة على المتجر' };
   } catch (err) {
-    const current = getStoredCampaigns(activeTenant);
-    const target = current.find((c) => c.id === campaignId);
-    if (!target) return { success: false, error: 'الحملة غير موجودة' };
-    const nextVis = explicitVisibility !== undefined ? explicitVisibility : !(target.isVisibleOnStore !== false);
-    const updated = current.map((c) =>
-      c.id === campaignId ? { ...c, isVisibleOnStore: nextVis, updatedAt: new Date().toISOString() } : c
-    );
-    saveCampaigns(updated, activeTenant, false);
-    await firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated, getDeletedCampaignIds(activeTenant));
-    const updatedCamp = updated.find((c) => c.id === campaignId);
+    console.error('[CampaignsAPI] Failed to toggle campaign visibility:', err);
     return {
-      success: true,
-      campaign: updatedCamp,
-      message: nextVis ? 'تم تفعيل ظهور الحملة على واجهة المتجر بنجاح.' : 'تم إخفاء الحملة من واجهة المتجر بنجاح.',
+      success: false,
+      error: 'تعذر حفظ تغيير ظهور الحملة في قاعدة البيانات السحابية. يرجى التحقق من الاتصال وإعادة المحاولة.',
     };
   }
 }
@@ -338,18 +329,19 @@ export async function apiUpdateCampaign(
     });
 
     const data = await res.json();
-    if (res.ok && data.success && data.campaign) {
+    if (res.ok && data.success && data.campaign && data.cloudPersisted !== false) {
       const current = getStoredCampaigns(activeTenant);
       const existsInCurrent = current.some((c) => c.id === campaignId);
       const updated = existsInCurrent
         ? current.map((c) => (c.id === campaignId ? data.campaign : c))
         : [data.campaign, ...current];
+      recordLocalMutationTimestamp(`tenant:${activeTenant}:campaigns`, data.campaign.updatedAt || Date.now());
       saveCampaigns(updated, activeTenant, false);
       // Synchronize directly with Firestore for permanent persistence
-      await firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated, getDeletedCampaignIds(activeTenant));
+      await firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated, getDeletedCampaignIds(activeTenant)).catch(() => {});
       return { success: true, campaign: data.campaign };
     }
-    return { success: false, error: data.error || 'فشل تحديث بيانات الحملة في قاعدة البيانات.' };
+    return { success: false, error: data.error || 'فشل تحديث بيانات الحملة في قاعدة البيانات السحابية.' };
   } catch (err: any) {
     console.warn('[CampaignsAPI] Server error updating campaign, attempting Firestore fallback:', err);
     try {
@@ -414,21 +406,21 @@ export async function apiToggleCampaignStatus(
     });
 
     const data = await res.json();
-    if (res.ok && data.success && data.campaign) {
+    if (res.ok && data.success && data.campaign && data.cloudPersisted !== false) {
       const current = getStoredCampaigns(activeTenant);
       const updated = current.map((c) => (c.id === campaignId ? data.campaign : c));
-      saveCampaigns(updated, activeTenant);
-      firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated).catch(() => {});
+      recordLocalMutationTimestamp(`tenant:${activeTenant}:campaigns`, data.campaign.updatedAt || Date.now());
+      saveCampaigns(updated, activeTenant, false);
+      firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated, getDeletedCampaignIds(activeTenant)).catch(() => {});
       return { success: true, campaign: data.campaign };
     }
     return { success: false, error: data.error || 'فشل تعديل حالة الحملة' };
   } catch (err) {
-    const current = getStoredCampaigns(activeTenant);
-    const updated = current.map((c) => (c.id === campaignId ? { ...c, status } : c));
-    saveCampaigns(updated, activeTenant);
-    firestoreSyncService.syncCampaignsToFirestore(activeTenant, updated).catch(() => {});
-    const camp = updated.find((c) => c.id === campaignId);
-    return { success: true, campaign: camp };
+    console.error('[CampaignsAPI] Failed to toggle campaign status:', err);
+    return {
+      success: false,
+      error: 'تعذر حفظ تغيير حالة الحملة في قاعدة البيانات السحابية. يرجى إعادة المحاولة.',
+    };
   }
 }
 
@@ -760,28 +752,25 @@ export async function apiDeleteContribution(
       },
     });
     const data = await res.json();
-    if (data.success) {
+    if (res.ok && data.success && data.cloudPersisted !== false) {
       const current = getStoredCampaignContributions(activeTenant);
       const updated = current.map((c) =>
         c.id === contributionId
           ? { ...c, status: 'unpaid' as const, isNegative: true, amountSign: '-' as const }
           : c
       );
+      recordLocalMutationTimestamp(`tenant:${activeTenant}:campaigns`, Date.now());
       saveCampaignContributions(updated, activeTenant, true);
       firestoreSyncService.syncCampaignContributionsToFirestore(activeTenant, updated).catch(() => {});
       return { success: true };
     }
-    return { success: false, error: data.error || 'فشل تحديث حالة المساهمة' };
+    return { success: false, error: data.error || 'فشل تحديث حالة المساهمة في قاعدة البيانات السحابية.' };
   } catch (err) {
-    const current = getStoredCampaignContributions(activeTenant);
-    const updated = current.map((c) =>
-      c.id === contributionId
-        ? { ...c, status: 'unpaid' as const, isNegative: true, amountSign: '-' as const }
-        : c
-    );
-    saveCampaignContributions(updated, activeTenant, true);
-    firestoreSyncService.syncCampaignContributionsToFirestore(activeTenant, updated).catch(() => {});
-    return { success: true };
+    console.error('[CampaignsAPI] Failed to delete/void contribution:', err);
+    return {
+      success: false,
+      error: 'تعذر الاتصال بالخادم لتحديث حالة المساهمة. يرجى إعادة المحاولة.',
+    };
   }
 }
 
@@ -1103,6 +1092,7 @@ export const campaignsApi = {
   saveCampaigns: async (campaigns: DonationCampaign[], tenantId?: string) => {
     const activeTenant = normalizeCampaignTenant(tenantId || getActiveTenantIdFromStorage());
     const deletedIds = getDeletedCampaignIds(activeTenant);
+    recordLocalMutationTimestamp(`tenant:${activeTenant}:campaigns`, Date.now());
     saveCampaigns(campaigns, activeTenant, false);
     const token = getEffectiveAuthTokenForTenant(activeTenant);
     if (token) {

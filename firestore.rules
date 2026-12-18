@@ -25,18 +25,12 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
-    function isTenantAdmin(tenantId) {
-      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
-      return isAdmin() || (
-        request.auth != null &&
-        request.auth.token.email_verified == true &&
-        u.role == 'tenant_admin' &&
-        u.tenantId == tenantId
-      );
-    }
-
     function isValidDocId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMediaDocId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_.\\-]+$') && !id.matches('.*\\.\\..*');
     }
 
     function isBoundTenantFirebaseUser(d) {
@@ -54,6 +48,23 @@ service cloud.firestore {
              isValidDocId(tenantId) &&
              exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
              isBoundTenantFirebaseUser(get(/databases/$(database)/documents/tenants/$(tenantId)).data);
+    }
+
+    function isTenantAdmin(tenantId) {
+      return isAdmin() ||
+             isBoundTenantAdminByTenantDoc(tenantId) ||
+             (request.auth != null &&
+              request.auth.token.email_verified == true &&
+              exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'tenant_admin' &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tenantId == tenantId);
+    }
+
+    function isSettingIdScopedToTenant(settingId, tenantId) {
+      return isValidDocId(tenantId) &&
+             (settingId == tenantId ||
+              (settingId.size() > tenantId.size() + 1 &&
+               settingId[0:tenantId.size() + 1] == tenantId + '_'));
     }
 
     function isValidTenantAuthBindingFields(d) {
@@ -153,19 +164,24 @@ service cloud.firestore {
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time && (
                          isAdmin() ||
-                          ((isTenantAdmin(tenantId) || isBoundTenantFirebaseUser(resource.data)) &&
-                           request.resource.data.status == resource.data.status &&
-                           request.resource.data.get('paymentVerified', false) == resource.data.get('paymentVerified', false) &&
-                           request.resource.data.get('isTemplate', false) == resource.data.get('isTemplate', false) &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                             'name', 'nameFr', 'nameEn', 'description', 'tagline', 'logoUrl', 'coverUrl', 'bannerImageUrl',
-                             'city', 'country', 'phone', 'whatsapp', 'email', 'website', 'primaryColor',
-                             'rib', 'ribBank', 'bankName', 'currency', 'defaultLanguage', 'isAutoLanguage',
-                             'isAutoCurrency', 'enablePublicDonations', 'associationDomains',
-                             'ownerUsername', 'firebaseAuthEmail', 'firebaseAuthUid', 'firebaseAuthVersion',
-                             'credentialsUpdatedAt', 'hasCustomPassword', 'updatedAt', '_updatedAt'
-                           ]))
-                        );
+                         ((isTenantAdmin(tenantId) || isBoundTenantFirebaseUser(resource.data)) &&
+                          request.resource.data.status == resource.data.status &&
+                          request.resource.data.get('paymentVerified', false) == resource.data.get('paymentVerified', false) &&
+                          request.resource.data.get('isTemplate', false) == resource.data.get('isTemplate', false) &&
+                          request.resource.data.get('isVisibleOnPublicPortal', true) == resource.data.get('isVisibleOnPublicPortal', true) &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                            'name', 'nameFr', 'nameEn', 'description', 'tagline', 'slogan',
+                            'logoUrl', 'coverUrl', 'bannerImageUrl',
+                            'address', 'city', 'country', 'phone', 'whatsapp', 'email', 'website',
+                            'facebook', 'instagram', 'youtube', 'twitter', 'linkedin',
+                            'primaryColor', 'secondaryColor',
+                            'rib', 'ribBank', 'bankName', 'currency', 'defaultLanguage', 'isAutoLanguage',
+                            'isAutoCurrency', 'enablePublicDonations', 'associationDomains',
+                            'ownerName', 'ownerPhone', 'ownerUsername',
+                            'firebaseAuthEmail', 'firebaseAuthUid', 'firebaseAuthVersion',
+                            'credentialsUpdatedAt', 'hasCustomPassword', 'updatedAt', '_updatedAt'
+                          ]))
+                       );
       allow delete: if isAdmin();
     }
 
@@ -194,9 +210,9 @@ service cloud.firestore {
     }
 
     match /tenant_payments/{paymentId} {
-      allow get: if isTenantAdmin(resource.data.tenantId) || (isVerified() && resource.data.ownerUid == request.auth.uid);
-      allow list: if isBootstrapAdmin() || (isVerified() && resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerified() &&
+      allow get: if isTenantAdmin(resource.data.tenantId) || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow list: if isBootstrapAdmin() || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow create: if (isVerified() || isTenantAdmin(request.resource.data.tenantId)) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'amount', 'status', 'createdAt', 'updatedAt']) &&
                        request.resource.data.amount is number && request.resource.data.amount > 0 && request.resource.data.amount <= 10000000 &&
@@ -205,12 +221,12 @@ service cloud.firestore {
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
                        (isAdmin() || (isTenantAdmin(request.resource.data.tenantId) && request.resource.data.status == 'pending'));
-      allow update: if isVerified() &&
+      allow update: if (isVerified() || isTenantAdmin(resource.data.tenantId)) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.id == resource.data.id &&
                        request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.ownerUid &&
-                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
+                       request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time && (
                          isAdmin() ||
                          (resource.data.status == 'pending' &&
@@ -243,7 +259,7 @@ service cloud.firestore {
                        request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(request.resource.data.tenantId);
+                       isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
       allow delete: if isTenantAdmin(resource.data.tenantId);
     }
 
@@ -251,60 +267,72 @@ service cloud.firestore {
       allow get, list: if true;
       allow create: if noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'title', 'targetAmount', 'collectedAmount', 'status', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.targetAmount is number && request.resource.data.targetAmount >= 0 &&
-                       request.resource.data.collectedAmount is number && request.resource.data.collectedAmount >= 0 &&
+                       request.resource.data.targetAmount is number && request.resource.data.targetAmount >= 0 && request.resource.data.targetAmount <= 1000000000 &&
+                       request.resource.data.collectedAmount is number && request.resource.data.collectedAmount >= 0 && request.resource.data.collectedAmount <= 1000000000 &&
                        request.resource.data.status in ['active', 'completed', 'paused'] &&
                        request.resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
-                       (isAdmin() || (isTenantAdmin(request.resource.data.tenantId) && request.resource.data.collectedAmount == 0));
+                       isTenantAdmin(request.resource.data.tenantId);
       allow update: if noSecrets(request.resource.data) &&
+                       request.resource.data.targetAmount is number && request.resource.data.targetAmount >= 0 && request.resource.data.targetAmount <= 1000000000 &&
+                       request.resource.data.collectedAmount is number && request.resource.data.collectedAmount >= 0 && request.resource.data.collectedAmount <= 1000000000 &&
+                       request.resource.data.status in ['active', 'completed', 'paused'] &&
                        request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
                        request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
                        request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       (isAdmin() || (isTenantAdmin(request.resource.data.tenantId) && resource.data.status != 'completed'));
+                       isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
       allow delete: if isTenantAdmin(resource.data.tenantId);
     }
 
     match /campaign_contributions/{contribId} {
       allow get, list: if true;
-      allow create: if isVerified() &&
+      allow create: if (isVerified() || isTenantAdmin(request.resource.data.tenantId)) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'campaignId', 'donorUid', 'amount', 'status', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.amount is number && request.resource.data.amount > 0 &&
+                       request.resource.data.amount is number && request.resource.data.amount > 0 && request.resource.data.amount <= 100000000 &&
+                       request.resource.data.status in ['pending', 'confirmed', 'rejected', 'approved'] &&
                        request.resource.data.donorUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
                        (isTenantAdmin(request.resource.data.tenantId) || request.resource.data.status == 'pending');
       allow update: if noSecrets(request.resource.data) &&
-                       request.resource.data.id == resource.data.id &&
-                       request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.donorUid == resource.data.donorUid &&
-                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.amount is number && request.resource.data.amount > 0 && request.resource.data.amount <= 100000000 &&
+                       request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
+                       request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
+                       request.resource.data.donorUid == resource.data.get('donorUid', request.resource.data.donorUid) &&
+                       request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(resource.data.tenantId);
-      allow delete: if isAdmin();
+                       isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
+      allow delete: if isTenantAdmin(resource.data.tenantId);
     }
 
     match /polls/{pollId} {
       allow get, list: if true;
       allow create: if noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'question', 'options', 'status', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.options is list && request.resource.data.options.size() >= 1 && request.resource.data.options.size() <= 20 &&
                        request.resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
                        isTenantAdmin(request.resource.data.tenantId);
       allow update: if noSecrets(request.resource.data) &&
-                       request.resource.data.id == resource.data.id &&
-                       request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.ownerUid &&
+                       request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
+                       request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time && (
-                         isTenantAdmin(resource.data.tenantId) ||
+                         isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId)) ||
                          (isVerified() && resource.data.status == 'active' &&
-                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['options', 'totalVotes', 'updatedAt']))
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['options', 'totalVotes', 'updatedAt']) &&
+                          request.resource.data.options is list &&
+                          request.resource.data.options.size() == resource.data.options.size() &&
+                          request.resource.data.options.size() <= 20 &&
+                          request.resource.data.totalVotes is number &&
+                          request.resource.data.totalVotes >= resource.data.get('totalVotes', 0) &&
+                          request.resource.data.totalVotes <= resource.data.get('totalVotes', 0) + 1)
                        );
       allow delete: if isTenantAdmin(resource.data.tenantId);
     }
@@ -326,16 +354,18 @@ service cloud.firestore {
                        request.resource.data.keys().hasAll(['tenantId', 'createdAt', 'updatedAt']) &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
-                       (isTenantAdmin(request.resource.data.tenantId) ||
-                        isBoundTenantAdminByTenantDoc(request.resource.data.tenantId));
+                       (isAdmin() ||
+                        (isTenantAdmin(request.resource.data.tenantId) &&
+                         isSettingIdScopedToTenant(settingId, request.resource.data.tenantId)));
       allow update: if isValidDocId(settingId) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['tenantId', 'createdAt', 'updatedAt']) &&
                        request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       (isTenantAdmin(request.resource.data.tenantId) ||
-                        isBoundTenantAdminByTenantDoc(request.resource.data.tenantId));
+                       (isAdmin() ||
+                        (isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId)) &&
+                         isSettingIdScopedToTenant(settingId, request.resource.data.tenantId)));
       allow delete: if isAdmin();
     }
 
@@ -379,7 +409,7 @@ service cloud.firestore {
       allow create: if isVerified() &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'donorUid', 'amount', 'currency', 'status', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.amount is number && request.resource.data.amount > 0 &&
+                       request.resource.data.amount is number && request.resource.data.amount > 0 && request.resource.data.amount <= 10000000 &&
                        request.resource.data.donorUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
@@ -401,21 +431,21 @@ service cloud.firestore {
     }
 
     match /setup_service_requests/{requestId} {
-      allow get: if isTenantAdmin(resource.data.tenantId) || (isVerified() && resource.data.ownerUid == request.auth.uid);
-      allow list: if isBootstrapAdmin() || (isVerified() && resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerified() &&
+      allow get: if isTenantAdmin(resource.data.tenantId) || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow list: if isBootstrapAdmin() || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow create: if (isVerified() || isTenantAdmin(request.resource.data.tenantId)) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'paymentStatus', 'serviceStatus', 'createdAt', 'updatedAt']) &&
                        request.resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
                        (isAdmin() || (isTenantAdmin(request.resource.data.tenantId) && request.resource.data.paymentStatus in ['pending', 'pending_review'] && request.resource.data.serviceStatus == 'pending'));
-      allow update: if isVerified() &&
+      allow update: if (isVerified() || isTenantAdmin(resource.data.tenantId)) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.id == resource.data.id &&
                        request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.ownerUid &&
-                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
+                       request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time && (
                          isAdmin() ||
                          (resource.data.serviceStatus == 'pending' &&
@@ -432,18 +462,19 @@ service cloud.firestore {
       allow get, list: if true;
       allow create: if noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'type', 'amount', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.amount is number && request.resource.data.amount >= 0 &&
+                       request.resource.data.amount is number && request.resource.data.amount >= 0 && request.resource.data.amount <= 1000000000 &&
                        request.resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
                        isTenantAdmin(request.resource.data.tenantId);
       allow update: if noSecrets(request.resource.data) &&
-                       request.resource.data.id == resource.data.id &&
-                       request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.auth.uid) &&
+                       request.resource.data.amount is number && request.resource.data.amount >= 0 && request.resource.data.amount <= 1000000000 &&
+                       request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
+                       request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(resource.data.tenantId);
+                       isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
       allow delete: if isTenantAdmin(resource.data.tenantId);
     }
 
@@ -451,39 +482,40 @@ service cloud.firestore {
       allow get, list: if true;
       allow create: if noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'amount', 'status', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.amount is number && request.resource.data.amount >= 0 &&
+                       request.resource.data.amount is number && request.resource.data.amount >= 0 && request.resource.data.amount <= 100000000 &&
                        request.resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
                        isTenantAdmin(request.resource.data.tenantId);
       allow update: if noSecrets(request.resource.data) &&
-                       request.resource.data.id == resource.data.id &&
-                       request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.auth.uid) &&
+                       request.resource.data.amount is number && request.resource.data.amount >= 0 && request.resource.data.amount <= 100000000 &&
+                       request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
+                       request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(resource.data.tenantId);
+                       isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
       allow delete: if isTenantAdmin(resource.data.tenantId);
     }
 
     match /members/{memberId} {
-      allow get: if isTenantAdmin(resource.data.tenantId) || (isVerified() && resource.data.ownerUid == request.auth.uid);
-      allow list: if isBootstrapAdmin() || (isVerified() && resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerified() &&
+      allow get: if isTenantAdmin(resource.data.tenantId) || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow list: if isBootstrapAdmin() || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow create: if (isVerified() || isTenantAdmin(request.resource.data.tenantId)) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'fullName', 'status', 'createdAt', 'updatedAt']) &&
                        request.resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
                        (isTenantAdmin(request.resource.data.tenantId) || request.resource.data.status == 'pending');
-      allow update: if isVerified() &&
+      allow update: if (isVerified() || isTenantAdmin(resource.data.tenantId)) &&
                        noSecrets(request.resource.data) &&
-                       request.resource.data.id == resource.data.id &&
-                       request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.auth.uid) &&
+                       request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
+                       request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time && (
-                         isTenantAdmin(resource.data.tenantId) ||
+                         isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId)) ||
                          (resource.data.ownerUid == request.auth.uid &&
                           request.resource.data.status == resource.data.status &&
                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phone', 'email', 'address', 'photoUrl', 'avatar', 'avatarUrl', 'updatedAt', '_updatedAt']))
@@ -500,17 +532,19 @@ service cloud.firestore {
                        request.resource.data.updatedAt == request.time &&
                        isTenantAdmin(request.resource.data.tenantId);
       allow update: if noSecrets(request.resource.data) &&
-                       request.resource.data.id == resource.data.id &&
-                       request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.auth.uid) &&
+                       request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
+                       request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(resource.data.tenantId);
+                       isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
       allow delete: if isTenantAdmin(resource.data.tenantId);
     }
 
+    // Sub-admins contain internal PII (names, phones, usernames, permission matrices); restrict reads to tenant/platform admins
     match /sub_admins/{subAdminId} {
-      allow get, list: if true;
+      allow get: if isTenantAdmin(resource.data.tenantId) || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow list: if isBootstrapAdmin() || (request.auth != null && resource.data.ownerUid == request.auth.uid);
       allow create: if noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'fullName', 'permissions', 'createdAt', 'updatedAt']) &&
                        request.resource.data.ownerUid == request.auth.uid &&
@@ -518,20 +552,22 @@ service cloud.firestore {
                        request.resource.data.updatedAt == request.time &&
                        isTenantAdmin(request.resource.data.tenantId);
       allow update: if noSecrets(request.resource.data) &&
-                       request.resource.data.id == resource.data.id &&
-                       request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.auth.uid) &&
+                       request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
+                       request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(resource.data.tenantId);
+                       isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
       allow delete: if isTenantAdmin(resource.data.tenantId);
     }
 
     match /audit_logs/{logId} {
       allow get: if isTenantAdmin(resource.data.tenantId);
-      allow list: if isBootstrapAdmin() || (isVerified() && resource.data.actorUid == request.auth.uid);
+      allow list: if isBootstrapAdmin() || (request.auth != null && resource.data.actorUid == request.auth.uid);
       allow create: if noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'actorUid', 'action', 'createdAt']) &&
+                       request.resource.data.id == logId &&
+                       request.resource.data.action is string && request.resource.data.action.size() >= 1 && request.resource.data.action.size() <= 200 &&
                        request.resource.data.actorUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        isTenantAdmin(request.resource.data.tenantId);
@@ -546,36 +582,44 @@ service cloud.firestore {
     }
 
     match /ui_elements/{docId} {
-      allow get: if isAdmin() || (isVerified() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tenantId == resource.data.tenantId);
-      allow list: if isBootstrapAdmin() || (isVerified() && resource.data.ownerUid == request.auth.uid);
-      allow create: if noSecrets(request.resource.data) &&
+      allow get: if isTenantAdmin(resource.data.tenantId);
+      allow list: if isBootstrapAdmin() || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidDocId(docId) &&
+                       noSecrets(request.resource.data) &&
                        request.resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(request.resource.data.tenantId);
-      allow update: if noSecrets(request.resource.data) &&
-                       request.resource.data.id == resource.data.id &&
-                       request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.auth.uid) &&
+                       (isAdmin() ||
+                        (docId == request.resource.data.tenantId &&
+                         isTenantAdmin(request.resource.data.tenantId)));
+      allow update: if isValidDocId(docId) &&
+                       noSecrets(request.resource.data) &&
+                       request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
+                       request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
-                       isTenantAdmin(resource.data.tenantId);
+                       (isAdmin() ||
+                        (docId == resource.data.get('tenantId', request.resource.data.tenantId) &&
+                         isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId))));
       allow delete: if isAdmin();
     }
 
-    // 7. Permanent Cloud Media Files & Binary Chunks (Owner-Scoped for All Authenticated Platform & Association Users)
+    // 7. Permanent Cloud Media Files & Binary Chunks (Owner-Scoped & Tenant-Admin Scoped)
     match /media_files/{fileId} {
       allow get: if resource.data.isPublic == true ||
                     (resource.data.category in [
                       'logos', 'banners', 'covers', 'activities', 'campaigns', 'tutorials',
                       'videos', 'thumbnails', 'video_thumbnails', 'cards', 'avatars', 'board',
                       'images', 'branding', 'platform_logo', 'portal_logos', 'portal_covers',
-                      'portal_hero', 'donations_cover', 'portal_watch_videos_covers'
+                      'portal_hero', 'donations_cover', 'portal_watch_videos_covers',
+                      'payment_qr', 'qr_codes', 'support_qr', 'platform_assets', 'ads', 'ad_campaigns'
                     ]) ||
                     isTenantAdmin(resource.data.tenantId) ||
                     (request.auth != null && resource.data.uploadedByUid == request.auth.uid);
       allow list: if isBootstrapAdmin() || (request.auth != null && resource.data.uploadedByUid == request.auth.uid);
       allow create: if request.auth != null &&
+                       isValidMediaDocId(fileId) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'fileName', 'tenantId', 'contentType', 'size', 'url', 'uploadedByUid', 'createdAt', 'updatedAt']) &&
                        request.resource.data.keys().hasOnly([
@@ -585,13 +629,25 @@ service cloud.firestore {
                          'storageBackend', 'uploadedAt', 'uploadedBy', 'uploadedByUid',
                          'createdAt', 'updatedAt'
                        ]) &&
+                       request.resource.data.fileName is string &&
+                       !request.resource.data.fileName.lower().matches('.*\\.(svg|svgz|html|htm|xhtml|js|mjs|cjs|php|exe|sh)$') &&
                        request.resource.data.contentType is string &&
-                       !request.resource.data.contentType.matches('.*(svg|html|javascript|ecmascript|x-msdownload).*') &&
+                       !request.resource.data.contentType.lower().matches('.*(svg|html|javascript|ecmascript|x-msdownload).*') &&
                        request.resource.data.size is number && request.resource.data.size > 0 && request.resource.data.size <= 2147483648 &&
                        request.resource.data.uploadedByUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
-                       request.resource.data.updatedAt == request.time;
+                       request.resource.data.updatedAt == request.time && (
+                         isTenantAdmin(request.resource.data.tenantId) ||
+                         (isVerified() &&
+                          request.resource.data.tenantId != 'portal' &&
+                          request.resource.data.get('isPublic', false) == false &&
+                          request.resource.data.get('category', '') in [
+                            'receipts', 'subscriptions', 'avatars', 'profiles',
+                            'donations', 'contributions', 'proofs', 'payment_proof'
+                          ])
+                       );
       allow update: if request.auth != null &&
+                       isValidMediaDocId(fileId) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasOnly([
                          'id', 'fileName', 'originalName', 'storagePath', 'bucket', 'tenantId',
@@ -600,19 +656,23 @@ service cloud.firestore {
                          'storageBackend', 'uploadedAt', 'uploadedBy', 'uploadedByUid',
                          'createdAt', 'updatedAt'
                        ]) &&
+                       request.resource.data.fileName is string &&
+                       !request.resource.data.fileName.lower().matches('.*\\.(svg|svgz|html|htm|xhtml|js|mjs|cjs|php|exe|sh)$') &&
                        request.resource.data.contentType is string &&
-                       !request.resource.data.contentType.matches('.*(svg|html|javascript|ecmascript|x-msdownload).*') &&
+                       !request.resource.data.contentType.lower().matches('.*(svg|html|javascript|ecmascript|x-msdownload).*') &&
                        request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
                        request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
                        request.resource.data.uploadedByUid == resource.data.get('uploadedByUid', request.resource.data.uploadedByUid) &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time && (
                          isAdmin() ||
+                         isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId)) ||
                          (resource.data.uploadedByUid == request.auth.uid &&
+                          request.resource.data.get('isPublic', false) == resource.data.get('isPublic', false) &&
                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                            'url', 'category', 'storagePath', 'bucket', 'recordId',
+                            'url', 'storagePath', 'bucket', 'recordId',
                             'activityId', 'thumbnailUrl', 'duration', 'resolution',
-                            'totalChunks', 'isPublic', 'storageBackend', 'uploadedAt',
+                            'totalChunks', 'storageBackend', 'uploadedAt',
                             'uploadedBy', 'updatedAt'
                           ]))
                        );
@@ -625,6 +685,7 @@ service cloud.firestore {
                     (request.auth != null && resource.data.uploadedByUid == request.auth.uid);
       allow list: if isBootstrapAdmin() || (request.auth != null && resource.data.uploadedByUid == request.auth.uid);
       allow create: if request.auth != null &&
+                       isValidMediaDocId(chunkId) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'fileId', 'tenantId', 'uploadedByUid', 'chunkIndex', 'totalChunks', 'data', 'createdAt', 'updatedAt']) &&
                        request.resource.data.keys().hasOnly([
@@ -636,8 +697,14 @@ service cloud.firestore {
                        request.resource.data.data is string && request.resource.data.data.size() > 0 && request.resource.data.data.size() <= 950000 &&
                        request.resource.data.uploadedByUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
-                       request.resource.data.updatedAt == request.time;
+                       request.resource.data.updatedAt == request.time && (
+                         isTenantAdmin(request.resource.data.tenantId) ||
+                         (isVerified() &&
+                          request.resource.data.tenantId != 'portal' &&
+                          request.resource.data.get('isPublic', false) == false)
+                       );
       allow update: if request.auth != null &&
+                       isValidMediaDocId(chunkId) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasOnly([
                          'id', 'fileId', 'tenantId', 'uploadedByUid', 'isPublic',
@@ -651,10 +718,12 @@ service cloud.firestore {
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time && (
                          isAdmin() ||
+                         isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId)) ||
                          (resource.data.uploadedByUid == request.auth.uid &&
-                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['data', 'isPublic', 'totalChunks', 'updatedAt']))
+                          request.resource.data.get('isPublic', false) == resource.data.get('isPublic', false) &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['data', 'totalChunks', 'updatedAt']))
                        );
-      allow delete: if isAdmin() || (request.auth != null && resource.data.uploadedByUid == request.auth.uid);
+      allow delete: if isTenantAdmin(resource.data.tenantId) || (request.auth != null && resource.data.uploadedByUid == request.auth.uid);
     }
 
     // 8. Platform Domains, Ad Promotion & Campaign Requests
@@ -687,21 +756,21 @@ service cloud.firestore {
     }
 
     match /ad_campaign_requests/{requestId} {
-      allow get: if isTenantAdmin(resource.data.tenantId) || (isVerified() && resource.data.ownerUid == request.auth.uid);
-      allow list: if isBootstrapAdmin() || (isVerified() && resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerified() &&
+      allow get: if isTenantAdmin(resource.data.tenantId) || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow list: if isBootstrapAdmin() || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+      allow create: if (isVerified() || isTenantAdmin(request.resource.data.tenantId)) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'status', 'paymentStatus', 'createdAt', 'updatedAt']) &&
                        request.resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
                        (isAdmin() || (isTenantAdmin(request.resource.data.tenantId) && request.resource.data.status == 'pending_payment' && request.resource.data.paymentStatus == 'unpaid'));
-      allow update: if isVerified() &&
+      allow update: if (isVerified() || isTenantAdmin(resource.data.tenantId)) &&
                        noSecrets(request.resource.data) &&
                        request.resource.data.id == resource.data.id &&
                        request.resource.data.tenantId == resource.data.tenantId &&
-                       request.resource.data.ownerUid == resource.data.ownerUid &&
-                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.ownerUid == resource.data.get('ownerUid', request.resource.data.ownerUid) &&
+                       request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time && (
                          isAdmin() ||
                          (resource.data.status in ['pending_payment', 'pending_review'] &&

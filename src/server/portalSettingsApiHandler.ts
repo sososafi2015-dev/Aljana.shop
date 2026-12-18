@@ -353,10 +353,14 @@ async function reconcilePortalSettingsWithCloud(
   try {
     const cloudDoc = await getDocFromFirebaseServer<any>('portal_settings', 'main');
     if (cloudDoc && typeof cloudDoc === 'object') {
-      const cloudTs = new Date(cloudDoc.lastUpdated || cloudDoc._updatedAt || 0).getTime();
-      const localTs = new Date(localSettings.lastUpdated || 0).getTime();
+      const cloudTs = Math.max(
+        Date.parse(String(cloudDoc.lastUpdated || '')) || 0,
+        Date.parse(String(cloudDoc._updatedAt || '')) || 0,
+        Date.parse(String(cloudDoc.updatedAt || '')) || 0
+      );
+      const localTs = isColdLocal ? 0 : Date.parse(String(localSettings.lastUpdated || '')) || 0;
 
-      if (cloudTs > localTs) {
+      if (isColdLocal || cloudTs > localTs) {
         const resolvedLogo =
           cloudDoc.logoUrl !== undefined
             ? String(cloudDoc.logoUrl)

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import firebaseConfigData from '../../firebase-applet-config.json';
@@ -167,8 +168,29 @@ export function getTenantVaultCredential(tenantId: string): TenantAuthVaultEntry
   return entry && typeof entry === 'object' ? { ...entry } : null;
 }
 
+interface CachedTenantIdToken {
+  idToken: string;
+  uid: string;
+  expiresAtMs: number;
+}
+
+const TENANT_ID_TOKEN_TTL_MS = 45 * 60 * 1000; // 45 minutes (Firebase ID tokens expire at 60m)
+const tenantIdTokenCache = new Map<string, CachedTenantIdToken>();
+
+export function invalidateTenantFirebaseTokenCache(tenantId?: string): void {
+  if (!tenantId) {
+    tenantIdTokenCache.clear();
+    return;
+  }
+  const cleanId = String(tenantId).trim();
+  if (cleanId) {
+    tenantIdTokenCache.delete(cleanId);
+  }
+}
+
 export function clearTenantVaultCacheForTests(): void {
   inMemoryVaultCache = null;
+  tenantIdTokenCache.clear();
 }
 
 export function upsertTenantVaultEntry(entry: TenantAuthVaultEntry): void {
@@ -187,6 +209,20 @@ export function upsertTenantVaultEntry(entry: TenantAuthVaultEntry): void {
     updatedAt: String(entry.updatedAt || new Date().toISOString()),
   };
   saveVaultToDisk(vault);
+  tenantIdTokenCache.delete(cleanId);
+}
+
+export function deleteTenantVaultCredential(tenantId: string): boolean {
+  const cleanId = String(tenantId || '').trim();
+  if (!cleanId || cleanId === 'tenant_nour') return false;
+  const vault = loadVaultFromDisk();
+  const existed = Boolean(vault.tenants[cleanId]);
+  if (existed) {
+    delete vault.tenants[cleanId];
+    saveVaultToDisk(vault);
+  }
+  tenantIdTokenCache.delete(cleanId);
+  return existed;
 }
 
 interface FirebaseAuthRestResult {
@@ -292,20 +328,74 @@ async function firebaseUpdatePassword(
  * under the tenant's own bound Firebase Auth UID.
  */
 export async function getTenantFirebaseOverrideAuth(
-  tenantId: string
+  tenantId: string,
+  forceRefresh = false
 ): Promise<{ idToken: string; uid: string; allowUnverifiedTenantOwner: true } | undefined> {
-  const vaultEntry = getTenantVaultCredential(tenantId);
+  const cleanId = String(tenantId || '').trim();
+  if (!cleanId) return undefined;
+
+  const vaultEntry = getTenantVaultCredential(cleanId);
   if (!vaultEntry?.encryptedRefreshToken || !vaultEntry?.firebaseAuthUid) {
+    tenantIdTokenCache.delete(cleanId);
     return undefined;
   }
+
+  const nowMs = Date.now();
+  if (!forceRefresh) {
+    const cached = tenantIdTokenCache.get(cleanId);
+    if (
+      cached &&
+      cached.uid === vaultEntry.firebaseAuthUid &&
+      cached.expiresAtMs > nowMs &&
+      cached.idToken
+    ) {
+      return {
+        idToken: cached.idToken,
+        uid: cached.uid,
+        allowUnverifiedTenantOwner: true,
+      };
+    }
+  }
+
   const decryptedRefresh = decryptVaultSecret(vaultEntry.encryptedRefreshToken);
   if (!decryptedRefresh) return undefined;
   const refreshRes = await firebaseExchangeRefreshToken(decryptedRefresh);
   const idToken = String(refreshRes.data?.id_token || '').trim();
   const uid = String(refreshRes.data?.user_id || vaultEntry.firebaseAuthUid || '').trim();
   if (!refreshRes.ok || !idToken || !uid) {
+    tenantIdTokenCache.delete(cleanId);
     return undefined;
   }
+
+  const rotatedRefresh = String(refreshRes.data?.refresh_token || '').trim();
+  if (rotatedRefresh && rotatedRefresh !== decryptedRefresh) {
+    try {
+      const encryptedRotated = encryptVaultSecret(rotatedRefresh);
+      if (encryptedRotated) {
+        const vault = loadVaultFromDisk();
+        if (vault.tenants[cleanId]) {
+          vault.tenants[cleanId] = {
+            ...vault.tenants[cleanId],
+            firebaseAuthUid: uid,
+            encryptedRefreshToken: encryptedRotated,
+            updatedAt: new Date().toISOString(),
+          };
+          saveVaultToDisk(vault);
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  const expiresInSec = Number(refreshRes.data?.expires_in || 3600);
+  const ttlMs = Math.max(60_000, Math.min(TENANT_ID_TOKEN_TTL_MS, (expiresInSec - 300) * 1000));
+  tenantIdTokenCache.set(cleanId, {
+    idToken,
+    uid,
+    expiresAtMs: nowMs + ttlMs,
+  });
+
   return {
     idToken,
     uid,
@@ -823,3 +913,453 @@ export async function verifyTenantPasswordWithFirebaseAuth(params: {
 
   return { valid: false, errorCode: 'WRONG_PASSWORD' };
 }
+
+// ============================================================================
+// Super Admin Fixed-UID Firebase Auth Vault (Encrypted Refresh Token Only)
+// Never stores plaintext passwords; enables uninterrupted Cloud Firestore sync
+// for verified Super Admin sessions across restarts and Hostinger redeploys.
+// ============================================================================
+const SUPER_ADMIN_VAULT_FILENAME = 'super_admin_auth_vault.json';
+
+export interface SuperAdminAuthVaultBinding {
+  version: number;
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  displayName?: string;
+  encryptedRefreshToken?: string;
+  providers?: string[];
+  linkedAt: string;
+  updatedAt: string;
+}
+
+let inMemorySuperAdminVault: SuperAdminAuthVaultBinding | null | undefined = undefined;
+let cachedSuperAdminIdToken: { idToken: string; uid: string; email: string; expiresAtMs: number } | null = null;
+
+function loadSuperAdminVaultFromDisk(): SuperAdminAuthVaultBinding | null {
+  if (inMemorySuperAdminVault !== undefined) {
+    return inMemorySuperAdminVault;
+  }
+  try {
+    const raw = readVaultFileWithFallback(SUPER_ADMIN_VAULT_FILENAME);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && typeof parsed.uid === 'string' && parsed.uid.trim()) {
+        inMemorySuperAdminVault = {
+          version: Number(parsed.version) || 1,
+          uid: parsed.uid.trim(),
+          email: String(parsed.email || '').trim().toLowerCase(),
+          emailVerified: Boolean(parsed.emailVerified),
+          displayName: typeof parsed.displayName === 'string' ? parsed.displayName.trim() : undefined,
+          encryptedRefreshToken:
+            typeof parsed.encryptedRefreshToken === 'string' && parsed.encryptedRefreshToken.trim()
+              ? parsed.encryptedRefreshToken.trim()
+              : undefined,
+          providers: Array.isArray(parsed.providers) ? parsed.providers.filter((p: any) => typeof p === 'string') : [],
+          linkedAt: String(parsed.linkedAt || parsed.updatedAt || new Date().toISOString()),
+          updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+        };
+        return inMemorySuperAdminVault;
+      }
+    }
+  } catch (err) {
+    console.warn('[FirebaseAuthCredentials] Failed reading super_admin_auth_vault.json:', err);
+  }
+  inMemorySuperAdminVault = null;
+  return null;
+}
+
+export function getSuperAdminVaultBinding(): SuperAdminAuthVaultBinding | null {
+  const existing = loadSuperAdminVaultFromDisk();
+  return existing ? { ...existing } : null;
+}
+
+export function invalidateSuperAdminFirebaseTokenCache(): void {
+  cachedSuperAdminIdToken = null;
+}
+
+export function saveSuperAdminFirebaseVaultBinding(params: {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  displayName?: string;
+  refreshToken?: string;
+  provider?: string;
+}): SuperAdminAuthVaultBinding | null {
+  const cleanUid = String(params.uid || '').trim();
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  if (!cleanUid || !cleanEmail) return null;
+
+  const existing = loadSuperAdminVaultFromDisk();
+  const nowIso = new Date().toISOString();
+  const encryptedRefresh =
+    params.refreshToken && String(params.refreshToken).trim()
+      ? encryptVaultSecret(String(params.refreshToken).trim())
+      : existing?.uid === cleanUid
+      ? existing.encryptedRefreshToken
+      : undefined;
+
+  const providersSet = new Set<string>(Array.isArray(existing?.providers) ? existing!.providers : []);
+  if (params.provider && String(params.provider).trim()) {
+    providersSet.add(String(params.provider).trim());
+  }
+
+  const next: SuperAdminAuthVaultBinding = {
+    version: 1,
+    uid: cleanUid,
+    email: cleanEmail,
+    emailVerified: Boolean(params.emailVerified),
+    displayName: params.displayName?.trim() || existing?.displayName || 'Super Admin',
+    ...(encryptedRefresh ? { encryptedRefreshToken: encryptedRefresh } : {}),
+    providers: Array.from(providersSet),
+    linkedAt: existing?.uid === cleanUid && existing.linkedAt ? existing.linkedAt : nowIso,
+    updatedAt: nowIso,
+  };
+
+  inMemorySuperAdminVault = next;
+  cachedSuperAdminIdToken = null;
+  try {
+    writeVaultFileWithPersistentMirror(SUPER_ADMIN_VAULT_FILENAME, JSON.stringify(next, null, 2));
+  } catch (err) {
+    console.warn('[FirebaseAuthCredentials] Failed saving super_admin_auth_vault.json:', err);
+  }
+  return { ...next };
+}
+
+/**
+ * Exchanges the Super Admin's encrypted vault refresh token for a fresh signed Firebase ID token
+ * so verified Super Admin API mutations ALWAYS commit to Cloud Firestore even when logged in
+ * via unified password or after a server/Hostinger container restart.
+ */
+export async function getSuperAdminFirebaseOverrideAuth(
+  forceRefresh = false
+): Promise<{ idToken: string; uid: string; email: string; isSuperAdminOverride: true } | undefined> {
+  const binding = loadSuperAdminVaultFromDisk();
+  if (!binding?.encryptedRefreshToken || !binding.uid || !binding.emailVerified) {
+    return undefined;
+  }
+
+  const nowMs = Date.now();
+  if (
+    !forceRefresh &&
+    cachedSuperAdminIdToken &&
+    cachedSuperAdminIdToken.uid === binding.uid &&
+    cachedSuperAdminIdToken.expiresAtMs > nowMs &&
+    cachedSuperAdminIdToken.idToken
+  ) {
+    return {
+      idToken: cachedSuperAdminIdToken.idToken,
+      uid: cachedSuperAdminIdToken.uid,
+      email: cachedSuperAdminIdToken.email,
+      isSuperAdminOverride: true,
+    };
+  }
+
+  const decryptedRefresh = decryptVaultSecret(binding.encryptedRefreshToken);
+  if (!decryptedRefresh) return undefined;
+
+  const refreshRes = await firebaseExchangeRefreshToken(decryptedRefresh);
+  const idToken = String(refreshRes.data?.id_token || '').trim();
+  const uid = String(refreshRes.data?.user_id || binding.uid || '').trim();
+  if (!refreshRes.ok || !idToken || !uid) {
+    cachedSuperAdminIdToken = null;
+    return undefined;
+  }
+
+  const rotatedRefresh = String(refreshRes.data?.refresh_token || '').trim();
+  if (rotatedRefresh && rotatedRefresh !== decryptedRefresh) {
+    saveSuperAdminFirebaseVaultBinding({
+      uid,
+      email: binding.email,
+      emailVerified: binding.emailVerified,
+      displayName: binding.displayName,
+      refreshToken: rotatedRefresh,
+    });
+  }
+
+  const expiresInSec = Number(refreshRes.data?.expires_in || 3600);
+  const ttlMs = Math.max(60_000, Math.min(TENANT_ID_TOKEN_TTL_MS, (expiresInSec - 300) * 1000));
+  cachedSuperAdminIdToken = {
+    idToken,
+    uid,
+    email: binding.email,
+    expiresAtMs: nowMs + ttlMs,
+  };
+
+  return {
+    idToken,
+    uid,
+    email: binding.email,
+    isSuperAdminOverride: true,
+  };
+}
+
+/**
+ * Signs in the Super Admin via Firebase Auth REST API (`accounts:signInWithPassword`)
+ * and returns the ID token + refresh token so the server can cryptographically verify
+ * the session and persist the encrypted refresh token in the Super Admin vault.
+ */
+export async function signInSuperAdminEmailPasswordRest(
+  email: string,
+  password: string
+): Promise<{
+  ok: boolean;
+  idToken?: string;
+  refreshToken?: string;
+  uid?: string;
+  email?: string;
+  displayName?: string;
+  errorCode?: string;
+  error?: string;
+  networkError?: boolean;
+}> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPass = String(password || '');
+  if (!cleanEmail || !cleanPass) {
+    return { ok: false, errorCode: 'MISSING_CREDENTIALS', error: 'يرجى إدخال البريد الإلكتروني وكلمة المرور.' };
+  }
+
+  const res = await firebaseSignInWithPassword(cleanEmail, cleanPass);
+  if (res.ok && res.data?.idToken && res.data?.localId) {
+    return {
+      ok: true,
+      idToken: String(res.data.idToken).trim(),
+      refreshToken: String(res.data.refreshToken || '').trim() || undefined,
+      uid: String(res.data.localId).trim(),
+      email: String(res.data.email || cleanEmail).trim().toLowerCase(),
+      displayName: typeof res.data.displayName === 'string' ? res.data.displayName.trim() : undefined,
+    };
+  }
+
+  return {
+    ok: false,
+    errorCode: res.errorCode || 'INVALID_CREDENTIALS',
+    error: mapFirebaseErrorToArabic(res.errorCode),
+    networkError: res.networkError,
+  };
+}
+
+// ============================================================================
+// Tenant-Scoped Firebase Authentication for Members & Secondary Admins
+// Ensures permanent cross-device & cold-server authentication backed directly
+// by Google Firebase Authentication, strictly isolated per Association ID.
+// ============================================================================
+
+export type ScopedAccountKind = 'member' | 'sub_admin';
+
+function buildSafeFirebasePassword(rawPassword: string, tenantId: string): string {
+  const clean = String(rawPassword || '').trim();
+  if (clean.length >= 6) return clean;
+  // Firebase Auth requires >= 6 chars; deterministically pad short legacy 4-5 char PINs scoped to tenantId
+  const tenantTag = crypto.createHash('sha256').update(String(tenantId || '')).digest('hex').slice(0, 6);
+  return `sx_${tenantTag}_${clean}`;
+}
+
+export function buildScopedAccountAuthEmail(
+  kind: ScopedAccountKind,
+  tenantId: string,
+  accountId: string,
+  version = 1
+): string {
+  const prefix = kind === 'sub_admin' ? 'subadmin' : 'member';
+  const safeTenant = getSafeTenantSlug(tenantId).slice(0, 22);
+  const safeAcc = String(accountId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 22);
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${prefix}:${tenantId}:${accountId}`)
+    .digest('hex')
+    .slice(0, 8);
+  const safeVer = Number.isFinite(version) && version > 1 ? Math.floor(version) : 1;
+  const verSuffix = safeVer > 1 ? `.v${safeVer}` : '';
+  return `${prefix}.${safeTenant}.${safeAcc || 'u'}.${digest}${verSuffix}@auth.syomax.app`;
+}
+
+export async function enrollOrUpdateScopedFirebaseAccount(params: {
+  kind: ScopedAccountKind;
+  tenantId: string;
+  accountId: string;
+  newPassword: string;
+  currentPassword?: string;
+  displayName?: string;
+  knownAuthEmail?: string;
+  knownAuthVersion?: number;
+}): Promise<{
+  success: boolean;
+  firebaseAuthEmail?: string;
+  firebaseAuthUid?: string;
+  firebaseAuthVersion?: number;
+  passwordHash: string;
+  passwordSalt: string;
+  credentialsUpdatedAt: string;
+  idToken?: string;
+  errorCode?: string;
+}> {
+  const cleanTenant = String(params.tenantId || '').trim();
+  const cleanAccId = String(params.accountId || '').trim();
+  const rawPass = String(params.newPassword || '').trim();
+  const nowIso = new Date().toISOString();
+  const { hash: passwordHash, salt: passwordSalt } = hashPasswordScrypt(rawPass);
+
+  if (!cleanTenant || !cleanAccId || !rawPass) {
+    return {
+      success: false,
+      passwordHash,
+      passwordSalt,
+      credentialsUpdatedAt: nowIso,
+      errorCode: 'INVALID_PARAMS',
+    };
+  }
+
+  const fbPass = buildSafeFirebasePassword(rawPass, cleanTenant);
+  const existingEmail = String(params.knownAuthEmail || '').trim().toLowerCase();
+  const currentVersion = Math.max(
+    Number(params.knownAuthVersion) || 0,
+    existingEmail ? parseVersionFromAuthEmail(existingEmail) : 0
+  );
+
+  // Strategy 1: If we have existingEmail + currentPassword, update password in-place
+  if (existingEmail && params.currentPassword) {
+    const oldFbPass = buildSafeFirebasePassword(params.currentPassword, cleanTenant);
+    const signInRes = await firebaseSignInWithPassword(existingEmail, oldFbPass);
+    if (signInRes.ok && signInRes.data?.idToken) {
+      const updRes = await firebaseUpdatePassword(
+        String(signInRes.data.idToken),
+        fbPass,
+        params.displayName
+      );
+      if (updRes.ok && updRes.data?.localId) {
+        return {
+          success: true,
+          firebaseAuthEmail: existingEmail,
+          firebaseAuthUid: String(updRes.data.localId),
+          firebaseAuthVersion: currentVersion || 1,
+          passwordHash,
+          passwordSalt,
+          credentialsUpdatedAt: nowIso,
+          idToken: String(updRes.data.idToken || '').trim() || undefined,
+        };
+      }
+    }
+  }
+
+  // Strategy 2: Sign up or idempotently verify deterministic tenant-scoped Firebase Auth identity
+  const startVersion = existingEmail ? Math.max(currentVersion + 1, 2) : Math.max(currentVersion, 1);
+  let lastErrorCode = '';
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const candidateVersion = startVersion + attempt;
+    const candidateEmail = buildScopedAccountAuthEmail(params.kind, cleanTenant, cleanAccId, candidateVersion);
+
+    const signUpRes = await firebaseSignUpWithPassword(candidateEmail, fbPass);
+    if (signUpRes.ok && signUpRes.data?.localId) {
+      if (params.displayName && signUpRes.data?.idToken) {
+        await callFirebaseAuthRest(`${IDENTITY_TOOLKIT_BASE}/accounts:update`, {
+          idToken: String(signUpRes.data.idToken),
+          displayName: String(params.displayName).slice(0, 120),
+          returnSecureToken: false,
+        }).catch(() => {});
+      }
+      return {
+        success: true,
+        firebaseAuthEmail: candidateEmail,
+        firebaseAuthUid: String(signUpRes.data.localId),
+        firebaseAuthVersion: candidateVersion,
+        passwordHash,
+        passwordSalt,
+        credentialsUpdatedAt: nowIso,
+        idToken: String(signUpRes.data.idToken || '').trim() || undefined,
+      };
+    }
+
+    lastErrorCode = signUpRes.errorCode || lastErrorCode;
+    if (signUpRes.errorCode === 'EMAIL_EXISTS') {
+      const checkRes = await firebaseSignInWithPassword(candidateEmail, fbPass);
+      if (checkRes.ok && checkRes.data?.localId) {
+        return {
+          success: true,
+          firebaseAuthEmail: candidateEmail,
+          firebaseAuthUid: String(checkRes.data.localId),
+          firebaseAuthVersion: candidateVersion,
+          passwordHash,
+          passwordSalt,
+          credentialsUpdatedAt: nowIso,
+          idToken: String(checkRes.data.idToken || '').trim() || undefined,
+        };
+      }
+      continue;
+    }
+
+    break;
+  }
+
+  return {
+    success: false,
+    passwordHash,
+    passwordSalt,
+    credentialsUpdatedAt: nowIso,
+    errorCode: lastErrorCode || 'FIREBASE_AUTH_ENROLL_FAILED',
+  };
+}
+
+export async function verifyScopedFirebaseAccountPassword(params: {
+  kind: ScopedAccountKind;
+  tenantId: string;
+  accountId: string;
+  password: string;
+  knownAuthEmail?: string;
+  knownAuthVersion?: number;
+}): Promise<{
+  valid: boolean;
+  firebaseAuthEmail?: string;
+  firebaseAuthUid?: string;
+  idToken?: string;
+  errorCode?: string;
+}> {
+  const cleanTenant = String(params.tenantId || '').trim();
+  const cleanAccId = String(params.accountId || '').trim();
+  const rawPass = String(params.password || '').trim();
+  if (!cleanTenant || !cleanAccId || !rawPass) {
+    return { valid: false, errorCode: 'MISSING_CREDENTIALS' };
+  }
+
+  const fbPass = buildSafeFirebasePassword(rawPass, cleanTenant);
+  const candidateEmails: string[] = [];
+  if (params.knownAuthEmail && String(params.knownAuthEmail).trim()) {
+    candidateEmails.push(String(params.knownAuthEmail).trim().toLowerCase());
+  }
+  const deterministicEmail = buildScopedAccountAuthEmail(
+    params.kind,
+    cleanTenant,
+    cleanAccId,
+    Number(params.knownAuthVersion) || 1
+  );
+  if (!candidateEmails.includes(deterministicEmail)) {
+    candidateEmails.push(deterministicEmail);
+  }
+
+  let lastErrorCode = '';
+  for (const email of candidateEmails) {
+    const res = await firebaseSignInWithPassword(email, fbPass);
+    if (res.ok && res.data?.localId) {
+      return {
+        valid: true,
+        firebaseAuthEmail: email,
+        firebaseAuthUid: String(res.data.localId),
+        idToken: String(res.data.idToken || '').trim() || undefined,
+      };
+    }
+    lastErrorCode = res.errorCode || lastErrorCode;
+    if (res.errorCode === 'TOO_MANY_ATTEMPTS_TRY_LATER' || res.errorCode === 'USER_DISABLED') {
+      return { valid: false, errorCode: res.errorCode };
+    }
+  }
+
+  return { valid: false, errorCode: lastErrorCode || 'INVALID_LOGIN_CREDENTIALS' };
+}
+
+

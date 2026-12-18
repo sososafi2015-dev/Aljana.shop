@@ -17,6 +17,8 @@ import {
   fetchTenantCollectionFromFirebaseServer,
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
+  authorizeTenantCloudContextForCurrentRequest,
+  hasTenantCloudWriteCapability,
 } from './firebaseServerStorage';
 import {
   sendSecureJson,
@@ -33,6 +35,7 @@ const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 export interface PollsDatabase {
   polls: Poll[];
+  deletedPollIds?: string[];
   lastUpdated: string;
   initializedFromMaster?: boolean;
 }
@@ -122,6 +125,9 @@ export function loadPollsDatabase(tenantId?: string | null): PollsDatabase {
 
       return {
         polls: parsed.polls.map(normalizePoll),
+        deletedPollIds: Array.isArray(parsed.deletedPollIds)
+          ? parsed.deletedPollIds.filter(Boolean).map(String)
+          : [],
         lastUpdated: parsed.lastUpdated || COLD_SEED_EPOCH,
         initializedFromMaster: parsed.initializedFromMaster ?? true,
       };
@@ -197,21 +203,29 @@ async function persistPollsDatabaseAndCloud(
   db: PollsDatabase,
   tenantId?: string | null,
   removedIds: string[] = []
-): Promise<PollsDatabase> {
+): Promise<PollsDatabase & { cloudPersisted: boolean }> {
   const cleanTenant = normalizeTenantId(tenantId);
   const nowIso = db.lastUpdated && db.lastUpdated !== COLD_SEED_EPOCH ? db.lastUpdated : new Date().toISOString();
-  const cleanPolls = Array.isArray(db.polls) ? db.polls.map(normalizePoll) : [];
+  const deletedSet = new Set<string>([
+    ...(Array.isArray(db.deletedPollIds) ? db.deletedPollIds : []),
+    ...(Array.isArray(removedIds) ? removedIds : []),
+  ].filter(Boolean));
+  const deletedPollIds = Array.from(deletedSet);
+  const cleanPolls = Array.isArray(db.polls)
+    ? db.polls.map(normalizePoll).filter((p) => p && p.id && !deletedSet.has(p.id))
+    : [];
   const cleanDb: PollsDatabase = {
     ...db,
     polls: cleanPolls,
+    deletedPollIds,
     lastUpdated: nowIso,
     initializedFromMaster: db.initializedFromMaster ?? true,
   };
   savePollsDatabase(cleanDb, cleanTenant, false);
   pollsCloudReconcileCache.set(cleanTenant, Date.now());
 
-  await Promise.all([
-    syncTenantCollectionToFirebaseServer('polls', cleanTenant, cleanPolls, removedIds, {
+  const [syncOk, metaOk] = await Promise.all([
+    syncTenantCollectionToFirebaseServer('polls', cleanTenant, cleanPolls, deletedPollIds, {
       reconcileDeletions: true,
     }),
     saveDocToFirebaseServer('settings', `${cleanTenant}_polls_meta`, {
@@ -219,9 +233,20 @@ async function persistPollsDatabaseAndCloud(
       lastUpdated: nowIso,
       _updatedAt: nowIso,
       count: cleanPolls.length,
+      deletedPollIds,
     }),
   ]);
-  return cleanDb;
+
+  const cloudPersisted = Boolean(syncOk && metaOk);
+  if (!cloudPersisted && hasTenantCloudWriteCapability(cleanTenant)) {
+    const err = new Error('تعذر حفظ تعديلات القرارات والتصويت في قاعدة البيانات السحابية. يرجى إعادة المحاولة.') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 502;
+    throw err;
+  }
+
+  return { ...cleanDb, cloudPersisted };
 }
 
 async function reconcilePollsFromCloudFirestore(
@@ -242,6 +267,17 @@ async function reconcilePollsFromCloudFirestore(
       fetchTenantCollectionFromFirebaseServer<Poll>('polls', cleanTenant),
       getDocFromFirebaseServer<any>('settings', `${cleanTenant}_polls_meta`),
     ]);
+    const mergedDeletedSet = new Set<string>(Array.isArray(localDb.deletedPollIds) ? localDb.deletedPollIds : []);
+    let deletedGrew = false;
+    if (cloudMeta && Array.isArray(cloudMeta.deletedPollIds)) {
+      for (const dId of cloudMeta.deletedPollIds) {
+        if (dId && !mergedDeletedSet.has(String(dId))) {
+          mergedDeletedSet.add(String(dId));
+          deletedGrew = true;
+        }
+      }
+    }
+
     const localTs = isColdLocal ? 0 : new Date(localDb.lastUpdated || 0).getTime();
     let maxCloudTs = cloudMeta ? new Date(cloudMeta._updatedAt || cloudMeta.lastUpdated || 0).getTime() : 0;
     if (Array.isArray(cloudPolls)) {
@@ -252,15 +288,25 @@ async function reconcilePollsFromCloudFirestore(
     }
     const hasCloudPolls = Array.isArray(cloudPolls) && cloudPolls.length > 0;
     const hasMeta = Boolean(cloudMeta && (cloudMeta._updatedAt || cloudMeta.lastUpdated));
-    if ((hasCloudPolls || hasMeta) && (isColdLocal || maxCloudTs > localTs)) {
+    if ((hasCloudPolls || hasMeta) && (isColdLocal || maxCloudTs > localTs || deletedGrew)) {
       const reconciledDb: PollsDatabase = {
         ...localDb,
-        polls: (cloudPolls || []).map(normalizePoll),
+        polls: (cloudPolls || []).map(normalizePoll).filter((p) => p && p.id && !mergedDeletedSet.has(p.id)),
+        deletedPollIds: Array.from(mergedDeletedSet),
         lastUpdated: maxCloudTs > 0 ? new Date(maxCloudTs).toISOString() : new Date().toISOString(),
         initializedFromMaster: true,
       };
       savePollsDatabase(reconciledDb, cleanTenant, false);
       return reconciledDb;
+    }
+    if (deletedGrew) {
+      const filteredLocal: PollsDatabase = {
+        ...localDb,
+        polls: (localDb.polls || []).filter((p) => p && p.id && !mergedDeletedSet.has(p.id)),
+        deletedPollIds: Array.from(mergedDeletedSet),
+      };
+      savePollsDatabase(filteredLocal, cleanTenant, false);
+      return filteredLocal;
     }
   } catch {}
 
@@ -346,22 +392,28 @@ export async function handlePollsApi(
 
       db.polls = [newPoll, ...db.polls.filter((p) => p.id !== newPoll.id)];
       db.lastUpdated = new Date().toISOString();
-      await persistPollsDatabaseAndCloud(db, tenantId);
+      const savedDb = await persistPollsDatabaseAndCloud(db, tenantId);
 
       sendJson(
         res,
         201,
         {
           success: true,
+          cloudPersisted: savedDb.cloudPersisted,
           message: 'تم إنشاء القرار والتصويت وحفظه في قاعدة البيانات بنجاح.',
           poll: newPoll,
-          polls: db.polls,
+          polls: savedDb.polls,
         },
         req
       );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل إنشاء القرار والتصويت.' }, req);
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'فشل إنشاء القرار والتصويت.' },
+        req
+      );
       return true;
     }
   }
@@ -383,16 +435,27 @@ export async function handlePollsApi(
       if (!caller) return true;
 
       const targetDb = await reconcilePollsFromCloudFirestore(targetTenant, true);
+      const deletedSet = new Set<string>(Array.isArray(targetDb.deletedPollIds) ? targetDb.deletedPollIds : []);
+      if (Array.isArray(body?.deletedPollIds)) {
+        for (const dId of body.deletedPollIds) {
+          if (dId) deletedSet.add(String(dId));
+        }
+      }
+      targetDb.deletedPollIds = Array.from(deletedSet);
+
+      let cloudPersisted = true;
       if (Array.isArray(body?.polls)) {
-        targetDb.polls = body.polls.map(normalizePoll);
+        targetDb.polls = body.polls.map(normalizePoll).filter((p: Poll) => p && p.id && !deletedSet.has(p.id));
         targetDb.lastUpdated = new Date().toISOString();
-        await persistPollsDatabaseAndCloud(targetDb, targetTenant);
+        const savedDb = await persistPollsDatabaseAndCloud(targetDb, targetTenant, targetDb.deletedPollIds);
+        cloudPersisted = savedDb.cloudPersisted;
       }
       sendJson(
         res,
         200,
         {
           success: true,
+          cloudPersisted,
           tenantId: targetTenant,
           polls: targetDb.polls,
           lastUpdated: targetDb.lastUpdated,
@@ -401,7 +464,12 @@ export async function handlePollsApi(
       );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل مزامنة الاستطلاعات.' }, req);
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'فشل مزامنة الاستطلاعات.' },
+        req
+      );
       return true;
     }
   }
@@ -427,6 +495,7 @@ export async function handlePollsApi(
 
     const caller = requireTenantMemberOrAdmin(req, res, tenantId);
     if (!caller) return true;
+    authorizeTenantCloudContextForCurrentRequest(tenantId);
 
     try {
       const body = await readLargeJsonBody(req);
@@ -507,22 +576,28 @@ export async function handlePollsApi(
 
       db.polls[pollIndex] = updatedPoll;
       db.lastUpdated = now;
-      await persistPollsDatabaseAndCloud(db, tenantId);
+      const savedDb = await persistPollsDatabaseAndCloud(db, tenantId);
 
       sendJson(
         res,
         200,
         {
           success: true,
+          cloudPersisted: savedDb.cloudPersisted,
           message: existingIdx !== -1 ? 'تم تحديث صوتك بنجاح.' : 'تم تسجيل صوتك بنجاح.',
           poll: updatedPoll,
-          polls: db.polls,
+          polls: savedDb.polls,
         },
         req
       );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'حدث خطأ أثناء حفظ التصويت.' }, req);
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'حدث خطأ أثناء حفظ التصويت.' },
+        req
+      );
       return true;
     }
   }
@@ -560,21 +635,27 @@ export async function handlePollsApi(
       };
       db.polls[pollIndex] = updatedPoll;
       db.lastUpdated = new Date().toISOString();
-      await persistPollsDatabaseAndCloud(db, tenantId);
+      const savedDb = await persistPollsDatabaseAndCloud(db, tenantId);
 
       sendJson(
         res,
         200,
         {
           success: true,
+          cloudPersisted: savedDb.cloudPersisted,
           poll: updatedPoll,
-          polls: db.polls,
+          polls: savedDb.polls,
         },
         req
       );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل تغيير حالة التصويت.' }, req);
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'فشل تغيير حالة التصويت.' },
+        req
+      );
       return true;
     }
   }
@@ -608,21 +689,27 @@ export async function handlePollsApi(
       };
       db.polls[pollIndex] = updatedPoll;
       db.lastUpdated = new Date().toISOString();
-      await persistPollsDatabaseAndCloud(db, tenantId);
+      const savedDb = await persistPollsDatabaseAndCloud(db, tenantId);
 
       sendJson(
         res,
         200,
         {
           success: true,
+          cloudPersisted: savedDb.cloudPersisted,
           poll: updatedPoll,
-          polls: db.polls,
+          polls: savedDb.polls,
         },
         req
       );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'فشل تعديل ظهور التصويت.' }, req);
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'فشل تعديل ظهور التصويت.' },
+        req
+      );
       return true;
     }
   }
@@ -659,22 +746,28 @@ export async function handlePollsApi(
 
         db.polls[pollIndex] = updatedPoll;
         db.lastUpdated = new Date().toISOString();
-        await persistPollsDatabaseAndCloud(db, tenantId);
+        const savedDb = await persistPollsDatabaseAndCloud(db, tenantId);
 
         sendJson(
           res,
           200,
           {
             success: true,
+            cloudPersisted: savedDb.cloudPersisted,
             message: 'تم تحديث القرار والتصويت بنجاح.',
             poll: updatedPoll,
-            polls: db.polls,
+            polls: savedDb.polls,
           },
           req
         );
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'فشل تحديث القرار والتصويت.' }, req);
+        sendJson(
+          res,
+          err?.statusCode || 500,
+          { success: false, cloudPersisted: false, error: err?.message || 'فشل تحديث القرار والتصويت.' },
+          req
+        );
         return true;
       }
     }
@@ -689,23 +782,30 @@ export async function handlePollsApi(
 
       try {
         db.polls = db.polls.filter((p) => p.id !== pollId);
+        db.deletedPollIds = Array.from(new Set([...(db.deletedPollIds || []), pollId]));
         db.lastUpdated = new Date().toISOString();
-        await persistPollsDatabaseAndCloud(db, tenantId, [pollId]);
-        await deleteDocFromFirebaseServer('polls', `${tenantId}_${pollId}`).catch(() => {});
+        const savedDb = await persistPollsDatabaseAndCloud(db, tenantId, [pollId]);
+        await deleteDocFromFirebaseServer('polls', `${tenantId}_${pollId}`, tenantId).catch(() => {});
 
         sendJson(
           res,
           200,
           {
             success: true,
+            cloudPersisted: savedDb.cloudPersisted,
             message: 'تم حذف القرار والتصويت نهائياً من قاعدة البيانات.',
-            polls: db.polls,
+            polls: savedDb.polls,
           },
           req
         );
         return true;
       } catch (err: any) {
-        sendJson(res, 500, { success: false, error: err?.message || 'فشل حذف القرار والتصويت.' }, req);
+        sendJson(
+          res,
+          err?.statusCode || 500,
+          { success: false, cloudPersisted: false, error: err?.message || 'فشل حذف القرار والتصويت.' },
+          req
+        );
         return true;
       }
     }

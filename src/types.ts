@@ -506,6 +506,9 @@ export interface MasterAdminSession {
   isMaster: boolean;
   role: 'super_admin' | 'secondary_admin';
   id?: string;
+  uid?: string;
+  email?: string;
+  firebaseLinked?: boolean;
   username?: string;
   fullName: string;
   phone?: string;

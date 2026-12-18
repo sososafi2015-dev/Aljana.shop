@@ -22,6 +22,11 @@ import {
   syncTenantCollectionToFirebaseServer,
   fetchTenantCollectionFromFirebaseServer,
   getDocFromFirebaseServer,
+  saveDocToFirebaseServer,
+  deleteDocFromFirebaseServer,
+  deleteMediaUrlsFromServerAndCloud,
+  awaitPendingOffloadBackups,
+  hasTenantCloudWriteCapability,
 } from './firebaseServerStorage';
 import { readTenantRecordsFromDisk, writeTenantRecordsToDisk } from './tenantRecordsApiHandler';
 import {
@@ -701,8 +706,9 @@ export function saveCampaignsDatabase(
     `campaign_${cleanTenant}`
   );
   writeJsonFileAtomicSync(dbFile, sanitized, `campaign_${cleanTenant}`);
+  lastCloudHydrationByTenant.set(cleanTenant, Date.now());
   if (syncFirestore) {
-    // Sync campaigns and campaign contributions to Firebase Firestore for real-time transparency
+    // Sync campaigns, campaign bundle, and campaign contributions to Firebase Firestore for real-time transparency
     syncTenantCollectionToFirebaseServer('campaign_contributions', cleanTenant, sanitized.contributions).catch(() => {});
     syncTenantCollectionToFirebaseServer(
       'campaigns',
@@ -710,7 +716,73 @@ export function saveCampaignsDatabase(
       sanitized.campaigns,
       sanitized.deletedCampaignIds || []
     ).catch(() => {});
+    saveDocToFirebaseServer('settings', `${cleanTenant}_campaigns_bundle`, {
+      tenantId: cleanTenant,
+      campaigns: sanitized.campaigns,
+      removedIds: sanitized.deletedCampaignIds || [],
+      lastUpdated: sanitized.lastUpdated,
+      _updatedAt: sanitized.lastUpdated,
+    }).catch(() => {});
   }
+}
+
+async function persistCampaignsDatabaseAndCloud(
+  db: CampaignsDatabase,
+  tenantId: string,
+  options?: { syncContributions?: boolean; removedContributionIds?: string[] }
+): Promise<{ db: CampaignsDatabase; cloudPersisted: boolean }> {
+  const cleanTenant = normalizeTenantId(tenantId);
+  const nowIso = db.lastUpdated && db.lastUpdated !== '1970-01-01T00:00:00.000Z'
+    ? db.lastUpdated
+    : new Date().toISOString();
+  const deletedSet = new Set<string>(Array.isArray(db.deletedCampaignIds) ? db.deletedCampaignIds : []);
+  const cleanCampaigns = (db.campaigns || []).filter((c) => c && c.id && !deletedSet.has(c.id));
+  const nextDb: CampaignsDatabase = {
+    ...db,
+    campaigns: cleanCampaigns,
+    deletedCampaignIds: Array.from(deletedSet),
+    lastUpdated: nowIso,
+  };
+
+  saveCampaignsDatabase(nextDb, cleanTenant, false);
+  lastCloudHydrationByTenant.set(cleanTenant, Date.now());
+
+  const tasks: Promise<any>[] = [
+    awaitPendingOffloadBackups(),
+    syncTenantCollectionToFirebaseServer(
+      'campaigns',
+      cleanTenant,
+      nextDb.campaigns,
+      nextDb.deletedCampaignIds || []
+    ).catch(() => false),
+    saveDocToFirebaseServer('settings', `${cleanTenant}_campaigns_bundle`, {
+      tenantId: cleanTenant,
+      campaigns: nextDb.campaigns,
+      removedIds: nextDb.deletedCampaignIds || [],
+      lastUpdated: nowIso,
+      _updatedAt: nowIso,
+    }).catch(() => false),
+  ];
+
+  if (options?.syncContributions) {
+    tasks.push(
+      syncTenantCollectionToFirebaseServer(
+        'campaign_contributions',
+        cleanTenant,
+        nextDb.contributions || [],
+        options.removedContributionIds || []
+      ).catch(() => false)
+    );
+  }
+
+  const results = await Promise.all(tasks);
+  const campaignsOk = Boolean(results[1]);
+  const bundleOk = Boolean(results[2]);
+  const contribsOk = options?.syncContributions ? Boolean(results[3]) : true;
+  return {
+    db: nextDb,
+    cloudPersisted: campaignsOk && bundleOk && contribsOk,
+  };
 }
 
 const lastCloudHydrationByTenant = new Map<string, number>();
@@ -835,9 +907,9 @@ async function ensureCampaignsHydratedFromCloud(
       }
     }
 
-    // Restore template campaigns for any tenant whose campaigns vanished without explicit deletions
-    let seededMissingCampaigns = false;
-    if (byId.size === 0 && deletedSet.size === 0) {
+    // Restore template campaigns ONLY for a brand-new tenant that has never been synced to cloud
+    // and has zero explicit deletions (NEVER resurrect after an admin intentionally deleted all campaigns!)
+    if (byId.size === 0 && deletedSet.size === 0 && !bundleDoc && isColdLocal) {
       const restoredList =
         cleanTenant === 'tenant_nour'
           ? getMasterCampaignsOnServer()
@@ -849,7 +921,6 @@ async function ensureCampaignsHydratedFromCloud(
       }
       if (byId.size > 0) {
         didChange = true;
-        seededMissingCampaigns = true;
       }
     }
 
@@ -1272,22 +1343,30 @@ export async function handleCampaignsApi(
           true
         );
         targetDb.lastUpdated = nowIso;
-        saveCampaignsDatabase(targetDb, targetTenant, false);
-        await syncTenantCollectionToFirebaseServer(
-          'campaigns',
-          targetTenant,
-          targetDb.campaigns,
-          targetDb.deletedCampaignIds
-        );
+        const { db: persistedDb, cloudPersisted } = await persistCampaignsDatabaseAndCloud(targetDb, targetTenant);
+        if (!cloudPersisted && hasTenantCloudWriteCapability(targetTenant)) {
+          sendJson(
+            res,
+            502,
+            {
+              success: false,
+              cloudPersisted: false,
+              error: 'تعذر حفظ الحملة في قاعدة البيانات السحابية (Firebase Firestore). يرجى المحاولة مرة أخرى.',
+            },
+            req
+          );
+          return true;
+        }
 
-        const savedCamp = targetDb.campaigns.find((c) => c.id === newCamp.id) || newCamp;
+        const savedCamp = persistedDb.campaigns.find((c) => c.id === newCamp.id) || newCamp;
         sendJson(
           res,
           201,
           {
             success: true,
+            cloudPersisted,
             campaign: savedCamp,
-            campaigns: targetDb.campaigns,
+            campaigns: persistedDb.campaigns,
           },
           req
         );
@@ -1315,7 +1394,7 @@ export async function handleCampaignsApi(
       });
       if (!caller) return true;
 
-      const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant);
+      const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant, true);
       const deletedSet = new Set<string>(targetDb.deletedCampaignIds || []);
 
       if (Array.isArray(body?.deletedCampaignIds)) {
@@ -1377,31 +1456,36 @@ export async function handleCampaignsApi(
         Array.isArray(body?.contributions)
       );
       targetDb.lastUpdated = new Date().toISOString();
-      saveCampaignsDatabase(targetDb, targetTenant, false);
-      await Promise.all([
-        syncTenantCollectionToFirebaseServer(
-          'campaigns',
-          targetTenant,
-          targetDb.campaigns,
-          targetDb.deletedCampaignIds
-        ),
-        syncTenantCollectionToFirebaseServer(
-          'campaign_contributions',
-          targetTenant,
-          targetDb.contributions || []
-        ),
-      ]);
+      const { db: persistedDb, cloudPersisted } = await persistCampaignsDatabaseAndCloud(
+        targetDb,
+        targetTenant,
+        { syncContributions: true }
+      );
+      if (!cloudPersisted && hasTenantCloudWriteCapability(targetTenant)) {
+        sendJson(
+          res,
+          502,
+          {
+            success: false,
+            cloudPersisted: false,
+            error: 'تعذر حفظ تعديلات الحملات في قاعدة البيانات السحابية. يرجى إعادة المحاولة.',
+          },
+          req
+        );
+        return true;
+      }
 
       sendJson(
         res,
         200,
         {
           success: true,
+          cloudPersisted,
           tenantId: targetTenant,
-          campaigns: targetDb.campaigns,
-          contributions: targetDb.contributions,
-          contributionTypes: targetDb.contributionTypes,
-          lastUpdated: targetDb.lastUpdated,
+          campaigns: persistedDb.campaigns,
+          contributions: persistedDb.contributions,
+          contributionTypes: persistedDb.contributionTypes,
+          lastUpdated: persistedDb.lastUpdated,
         },
         req
       );
@@ -1565,11 +1649,23 @@ export async function handleCampaignsApi(
         ];
         targetDb.campaigns = recalculateCampaignTotals(targetDb.campaigns, targetDb.contributions);
         targetDb.lastUpdated = now.toISOString();
-        saveCampaignsDatabase(targetDb, targetTenant, false);
-        await Promise.all([
-          syncTenantCollectionToFirebaseServer('campaign_contributions', targetTenant, targetDb.contributions),
-          syncTenantCollectionToFirebaseServer('campaigns', targetTenant, targetDb.campaigns, targetDb.deletedCampaignIds || []),
-        ]);
+        const { db: persistedDb, cloudPersisted: contribCloudPersisted } =
+          await persistCampaignsDatabaseAndCloud(targetDb, targetTenant, { syncContributions: true });
+        if (isAdminCaller && !contribCloudPersisted && hasTenantCloudWriteCapability(targetTenant)) {
+          sendJson(
+            res,
+            502,
+            {
+              success: false,
+              cloudPersisted: false,
+              error: 'تعذر حفظ المساهمة في قاعدة البيانات السحابية. يرجى إعادة المحاولة.',
+            },
+            req
+          );
+          return true;
+        }
+        targetDb.campaigns = persistedDb.campaigns;
+        targetDb.contributions = persistedDb.contributions;
 
         // Persist linked MemberContribution (and FinancialOperation ONLY if confirmed/completed by verified admin)
         if (newContribution.isFinancial !== false && Number(newContribution.amount) > 0) {
@@ -1697,11 +1793,22 @@ export async function handleCampaignsApi(
     );
     db.campaigns = recalculateCampaignTotals(db.campaigns, db.contributions, true);
     db.lastUpdated = new Date().toISOString();
-    saveCampaignsDatabase(db, tenantId, false);
-    await Promise.all([
-      syncTenantCollectionToFirebaseServer('campaign_contributions', tenantId, db.contributions),
-      syncTenantCollectionToFirebaseServer('campaigns', tenantId, db.campaigns, db.deletedCampaignIds || []),
-    ]);
+    const { db: persistedDb, cloudPersisted } = await persistCampaignsDatabaseAndCloud(db, tenantId, {
+      syncContributions: true,
+    });
+    if (!cloudPersisted && hasTenantCloudWriteCapability(tenantId)) {
+      sendJson(
+        res,
+        502,
+        {
+          success: false,
+          cloudPersisted: false,
+          error: 'تعذر حفظ إلغاء المساهمة في قاعدة البيانات السحابية. يرجى إعادة المحاولة.',
+        },
+        req
+      );
+      return true;
+    }
 
     try {
       const recordsDb = readTenantRecordsFromDisk(tenantId);
@@ -1742,8 +1849,9 @@ export async function handleCampaignsApi(
       200,
       {
         success: true,
-        contributions: db.contributions,
-        campaigns: db.campaigns,
+        cloudPersisted,
+        contributions: persistedDb.contributions,
+        campaigns: persistedDb.campaigns,
       },
       req
     );
@@ -1778,15 +1886,28 @@ export async function handleCampaignsApi(
       updatedAt: new Date().toISOString(),
     };
     db.lastUpdated = new Date().toISOString();
-    saveCampaignsDatabase(db, tenantId, false);
-    await syncTenantCollectionToFirebaseServer('campaigns', tenantId, db.campaigns, db.deletedCampaignIds || []);
+    const { db: persistedDb, cloudPersisted } = await persistCampaignsDatabaseAndCloud(db, tenantId);
+    if (!cloudPersisted && hasTenantCloudWriteCapability(tenantId)) {
+      sendJson(
+        res,
+        502,
+        {
+          success: false,
+          cloudPersisted: false,
+          error: 'تعذر حفظ حالة ظهور الحملة في قاعدة البيانات السحابية (Firebase Firestore).',
+        },
+        req
+      );
+      return true;
+    }
     sendJson(
       res,
       200,
       {
         success: true,
-        campaign: db.campaigns[idx],
-        campaigns: db.campaigns,
+        cloudPersisted,
+        campaign: persistedDb.campaigns.find((c) => c.id === campaignId) || persistedDb.campaigns[idx],
+        campaigns: persistedDb.campaigns,
         message: nextVis ? 'تم تفعيل ظهور الحملة على المتجر.' : 'تم إخفاء الحملة من المتجر.',
       },
       req
@@ -1823,15 +1944,28 @@ export async function handleCampaignsApi(
       updatedAt: new Date().toISOString(),
     };
     db.lastUpdated = new Date().toISOString();
-    saveCampaignsDatabase(db, tenantId, false);
-    await syncTenantCollectionToFirebaseServer('campaigns', tenantId, db.campaigns, db.deletedCampaignIds || []);
+    const { db: persistedDb, cloudPersisted } = await persistCampaignsDatabaseAndCloud(db, tenantId);
+    if (!cloudPersisted && hasTenantCloudWriteCapability(tenantId)) {
+      sendJson(
+        res,
+        502,
+        {
+          success: false,
+          cloudPersisted: false,
+          error: 'تعذر حفظ حالة الحملة في قاعدة البيانات السحابية (Firebase Firestore).',
+        },
+        req
+      );
+      return true;
+    }
     sendJson(
       res,
       200,
       {
         success: true,
-        campaign: db.campaigns[idx],
-        campaigns: db.campaigns,
+        cloudPersisted,
+        campaign: persistedDb.campaigns.find((c) => c.id === campaignId) || persistedDb.campaigns[idx],
+        campaigns: persistedDb.campaigns,
       },
       req
     );
@@ -1917,22 +2051,30 @@ export async function handleCampaignsApi(
         targetDb.campaigns[idx] = updatedRecord;
         targetDb.campaigns = recalculateCampaignTotals(targetDb.campaigns, targetDb.contributions || [], true);
         targetDb.lastUpdated = nowIso;
-        saveCampaignsDatabase(targetDb, targetTenant, false);
-        await syncTenantCollectionToFirebaseServer(
-          'campaigns',
-          targetTenant,
-          targetDb.campaigns,
-          targetDb.deletedCampaignIds || []
-        );
+        const { db: persistedDb, cloudPersisted } = await persistCampaignsDatabaseAndCloud(targetDb, targetTenant);
+        if (!cloudPersisted && hasTenantCloudWriteCapability(targetTenant)) {
+          sendJson(
+            res,
+            502,
+            {
+              success: false,
+              cloudPersisted: false,
+              error: 'تعذر حفظ تعديلات الحملة في قاعدة البيانات السحابية (Firebase Firestore). يرجى المحاولة مرة أخرى.',
+            },
+            req
+          );
+          return true;
+        }
 
-        const savedCamp = targetDb.campaigns.find((c) => c.id === campaignId) || targetDb.campaigns[idx];
+        const savedCamp = persistedDb.campaigns.find((c) => c.id === campaignId) || persistedDb.campaigns[idx];
         sendJson(
           res,
           200,
           {
             success: true,
+            cloudPersisted,
             campaign: savedCamp,
-            campaigns: targetDb.campaigns,
+            campaigns: persistedDb.campaigns,
           },
           req
         );
@@ -1953,33 +2095,55 @@ export async function handleCampaignsApi(
       if (!caller) return true;
 
       const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant, true);
+      const targetCampaign = targetDb.campaigns.find((c) => c.id === campaignId);
+      const removedContribs = targetDb.contributions.filter((c) => c.campaignId === campaignId);
+      const removedContribIds = removedContribs.map((c) => c.id).filter(Boolean);
+
+      const mediaUrlsToDelete: Array<string | undefined> = [
+        targetCampaign?.coverImage,
+        targetCampaign?.videoUrl,
+        ...removedContribs.flatMap((c) => [c.proofImageUrl, c.receiptUrl]),
+      ];
+
       targetDb.campaigns = targetDb.campaigns.filter((c) => c.id !== campaignId);
       targetDb.contributions = targetDb.contributions.filter((c) => c.campaignId !== campaignId);
       const deletedSet = new Set<string>(targetDb.deletedCampaignIds || []);
       deletedSet.add(campaignId);
       targetDb.deletedCampaignIds = Array.from(deletedSet);
       targetDb.lastUpdated = new Date().toISOString();
-      saveCampaignsDatabase(targetDb, targetTenant, false);
-      await Promise.all([
-        syncTenantCollectionToFirebaseServer(
-          'campaigns',
-          targetTenant,
-          targetDb.campaigns,
-          targetDb.deletedCampaignIds
-        ),
-        syncTenantCollectionToFirebaseServer(
-          'campaign_contributions',
-          targetTenant,
-          targetDb.contributions
-        ),
-      ]);
+      const { db: persistedDb, cloudPersisted } = await persistCampaignsDatabaseAndCloud(targetDb, targetTenant, {
+        syncContributions: true,
+        removedContributionIds: removedContribIds,
+      });
+      await deleteDocFromFirebaseServer(
+        'campaigns',
+        `${targetTenant}_${campaignId}`.replace(/[^a-zA-Z0-9_.-]/g, '_'),
+        targetTenant
+      ).catch(() => {});
+      if (mediaUrlsToDelete.filter(Boolean).length > 0) {
+        await deleteMediaUrlsFromServerAndCloud(mediaUrlsToDelete, targetTenant).catch(() => {});
+      }
+      if (!cloudPersisted && hasTenantCloudWriteCapability(targetTenant)) {
+        sendJson(
+          res,
+          502,
+          {
+            success: false,
+            cloudPersisted: false,
+            error: 'تعذر حذف الحملة من قاعدة البيانات السحابية (Firebase Firestore). يرجى المحاولة مرة أخرى.',
+          },
+          req
+        );
+        return true;
+      }
       sendJson(
         res,
         200,
         {
           success: true,
-          campaigns: targetDb.campaigns,
-          message: 'تم حذف الحملة بنجاح.',
+          cloudPersisted,
+          campaigns: persistedDb.campaigns,
+          message: 'تم حذف الحملة وملفاتها نهائياً بنجاح.',
         },
         req
       );

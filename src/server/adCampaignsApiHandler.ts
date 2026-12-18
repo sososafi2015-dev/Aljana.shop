@@ -20,6 +20,7 @@ import {
   requirePlatformAdmin,
   requireTenantAdmin,
   validateSafeUploadedBuffer,
+  stripSecretsDeep,
 } from './securityMiddleware';
 import { readTenantsFromDisk } from './tenantsApiHandler';
 
@@ -426,7 +427,10 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
       try {
         if (fs.existsSync(SETTINGS_FILE)) {
           const raw = fs.readFileSync(SETTINGS_FILE, 'utf-8');
-          const parsed = JSON.parse(raw);
+          const parsed = stripSecretsDeep(JSON.parse(raw));
+          if (parsed && typeof parsed === 'object' && parsed.paypal && typeof parsed.paypal === 'object') {
+            delete parsed.paypal.clientSecret;
+          }
           return sendJson(res, 200, { success: true, settings: parsed }, req);
         }
       } catch (err) {
@@ -450,13 +454,50 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
             existing = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
           } catch {}
         }
+
+        const safePatch: Record<string, any> = {};
+        const numericFeeFields = ['adCreationFeeMad', 'adCreationFeeUsd', 'exchangeRate'] as const;
+        for (const field of numericFeeFields) {
+          if (body[field] !== undefined && body[field] !== null && body[field] !== '') {
+            const num = Number(body[field]);
+            if (!Number.isFinite(num) || num <= 0 || num > 1000000) {
+              return sendJson(res, 400, { success: false, error: `قيمة الحقل ${field} غير صالحة.` }, req);
+            }
+            safePatch[field] = num;
+          }
+        }
+
+        const allowedStringFields = [
+          'currency',
+          'bankAccountName',
+          'bankName',
+          'iban',
+          'rib',
+          'notes',
+          'instructions',
+          'contactWhatsapp',
+          'contactEmail',
+        ] as const;
+        for (const field of allowedStringFields) {
+          if (typeof body[field] === 'string') {
+            safePatch[field] = body[field].trim().slice(0, 1000);
+          }
+        }
+
+        const allowedBoolFields = ['bankTransferEnabled', 'paypalEnabled'] as const;
+        for (const field of allowedBoolFields) {
+          if (typeof body[field] === 'boolean') {
+            safePatch[field] = body[field];
+          }
+        }
+
         const updated = {
           ...existing,
-          ...body,
+          ...safePatch,
           lastUpdated: new Date().toISOString(),
           updatedBy: caller.displayName || 'الإدارة العامة للمنصة',
         };
-        fs.writeFileSync(SETTINGS_FILE, JSON.stringify(updated, null, 2), 'utf-8');
+        writeJsonFileAtomicSync(SETTINGS_FILE, updated);
 
         // Keep platform_ad_promotion_config.json price synchronized when updated via ad-campaigns/settings
         try {
@@ -473,11 +514,15 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
             promoRaw.updatedAt = updated.lastUpdated;
             promoRaw.updatedBy = updated.updatedBy;
             promoRaw.version = (Number(promoRaw.version) || 1) + 1;
-            fs.writeFileSync(promoCfgFile, JSON.stringify(promoRaw, null, 2), 'utf-8');
+            writeJsonFileAtomicSync(promoCfgFile, promoRaw);
           }
         } catch {}
 
-        return sendJson(res, 200, { success: true, settings: updated, message: 'تم حفظ مبلغ وإعدادات إنشاء الإعلان بنجاح.' }, req);
+        const safeResponseSettings = stripSecretsDeep(updated);
+        if (safeResponseSettings?.paypal && typeof safeResponseSettings.paypal === 'object') {
+          delete safeResponseSettings.paypal.clientSecret;
+        }
+        return sendJson(res, 200, { success: true, settings: safeResponseSettings, message: 'تم حفظ مبلغ وإعدادات إنشاء الإعلان بنجاح.' }, req);
       } catch (err) {
         console.error('[adCampaignsApiHandler] Error saving settings:', err);
         return sendJson(res, 500, { success: false, error: 'فشل في حفظ إعدادات الإعلان' }, req);

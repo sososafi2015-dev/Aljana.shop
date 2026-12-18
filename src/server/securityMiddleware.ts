@@ -10,7 +10,11 @@ import {
   type AuthTokenRole,
 } from './authCrypto';
 import { readVaultFileWithFallback } from './persistentSecretsVault';
-import { getActiveFirebaseAuthContext } from './firebaseServerStorage';
+import {
+  getActiveFirebaseAuthContext,
+  authorizeTenantCloudContextForCurrentRequest,
+  authorizeSuperAdminCloudContextForCurrentRequest,
+} from './firebaseServerStorage';
 import { getTenantVaultCredential } from './firebaseAuthCredentials';
 import type {
   AdminSectionKey,
@@ -76,10 +80,10 @@ export function isAllowedCorsOrigin(origin?: string | null, hostHeader?: string 
 
     if (isLocalHttp) return true;
 
-    // Allow custom tenant domain when matching same Host header
+    // Allow custom tenant domain when matching same Host header (HTTPS only; localhost HTTP handled above)
     if (hostHeader) {
       const reqHost = String(hostHeader).split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
-      if (reqHost && hostname === reqHost && (isHttps || parsed.protocol === 'http:')) {
+      if (reqHost && hostname === reqHost && isHttps) {
         return true;
       }
     }
@@ -88,13 +92,10 @@ export function isAllowedCorsOrigin(origin?: string | null, hostHeader?: string 
     if (
       hostname === 'syomax.com' ||
       hostname.endsWith('.syomax.com') ||
-      hostname.endsWith('.ai.studio') ||
-      hostname.endsWith('.google.com') ||
-      hostname.endsWith('.googleusercontent.com') ||
-      hostname.endsWith('.web.app') ||
-      hostname.endsWith('.firebaseapp.com') ||
-      hostname.endsWith('.vercel.app') ||
-      hostname.endsWith('.netlify.app')
+      hostname === 'gen-lang-client-0919287105.web.app' ||
+      hostname === 'gen-lang-client-0919287105.firebaseapp.com' ||
+      hostname === 'aistudio.google.com' ||
+      hostname.endsWith('.ai.studio')
     ) {
       return true;
     }
@@ -433,6 +434,7 @@ export function requireMasterSuperAdmin(req: IncomingMessage, res: ServerRespons
     });
     return null;
   }
+  authorizeSuperAdminCloudContextForCurrentRequest();
   return caller;
 }
 
@@ -451,6 +453,7 @@ export function requirePlatformAdmin(
     return null;
   }
   if (caller.role === 'master_super_admin') {
+    authorizeSuperAdminCloudContextForCurrentRequest();
     return caller;
   }
   if (caller.role !== 'platform_sub_admin') {
@@ -474,6 +477,7 @@ export function requirePlatformAdmin(
       return null;
     }
   }
+  authorizeSuperAdminCloudContextForCurrentRequest();
   return caller;
 }
 
@@ -516,13 +520,18 @@ export function requireTenantAdmin(
     return null;
   }
 
+  const cleanTarget = String(targetTenantId || '').trim();
+
   if (caller.role === 'master_super_admin' && options?.allowMaster !== false) {
+    authorizeSuperAdminCloudContextForCurrentRequest();
+    if (cleanTarget) authorizeTenantCloudContextForCurrentRequest(cleanTarget);
     return caller;
   }
 
   if (caller.role === 'platform_sub_admin' && options?.allowMaster !== false) {
     const perm = options?.allowPlatformSubAdminPermission || 'associations_manage';
     if (caller.platformPermissions?.[perm] || caller.platformPermissions?.associations_manage) {
+      if (cleanTarget) authorizeTenantCloudContextForCurrentRequest(cleanTarget);
       return caller;
     }
     const permErr = 'ممنوع: لا تملك صلاحية إدارة الجمعيات.';
@@ -535,7 +544,6 @@ export function requireTenantAdmin(
     return null;
   }
 
-  const cleanTarget = String(targetTenantId || '').trim();
   if ((caller.role === 'admin' || caller.role === 'sub_admin') && caller.tenantId === cleanTarget) {
     if (caller.role === 'sub_admin' && options?.section) {
       const action = options.action || 'canEdit';
@@ -550,6 +558,7 @@ export function requireTenantAdmin(
         return null;
       }
     }
+    authorizeTenantCloudContextForCurrentRequest(cleanTarget);
     return caller;
   }
 

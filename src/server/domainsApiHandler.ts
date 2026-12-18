@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import fs from 'fs';
 import path from 'path';
 import dns from 'dns';
+import net from 'net';
 import tls from 'tls';
 import http from 'http';
 import https from 'https';
@@ -275,7 +276,54 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallbackValue: T): Prom
   });
 }
 
-async function probeTlsCertificate(hostname: string, timeoutMs = 5500): Promise<{
+function createSafePinnedLookup(pinnedIp?: string) {
+  return (
+    hostname: string,
+    options: any,
+    callback?: any
+  ) => {
+    const cb = typeof options === 'function' ? options : callback;
+    const opts = typeof options === 'function' ? {} : (options || {});
+    if (pinnedIp) {
+      const family = net.isIP(pinnedIp);
+      if ((family === 4 || family === 6) && !isPrivateOrReservedIp(pinnedIp)) {
+        if (opts && opts.all) {
+          cb(null, [{ address: pinnedIp, family }]);
+        } else {
+          cb(null, pinnedIp, family);
+        }
+        return;
+      }
+      cb(new Error('Blocked private or invalid pinned IP address'));
+      return;
+    }
+
+    dns.lookup(hostname, { all: true }, (err, addresses) => {
+      if (err) {
+        cb(err);
+        return;
+      }
+      const list = Array.isArray(addresses) ? addresses : [];
+      if (list.length === 0) {
+        cb(new Error('No DNS records resolved'));
+        return;
+      }
+      for (const entry of list) {
+        if (isPrivateOrReservedIp(entry.address)) {
+          cb(new Error('Blocked private or reserved IP address during lookup'));
+          return;
+        }
+      }
+      if (opts && opts.all) {
+        cb(null, list);
+      } else {
+        cb(null, list[0].address, list[0].family);
+      }
+    });
+  };
+}
+
+async function probeTlsCertificate(hostname: string, timeoutMs = 5500, pinnedIp?: string): Promise<{
   sslEnabled: boolean;
   sslAuthorized: boolean;
   issuer?: string;
@@ -307,6 +355,7 @@ async function probeTlsCertificate(hostname: string, timeoutMs = 5500): Promise<
           servername: hostname,
           rejectUnauthorized: false,
           timeout: timeoutMs,
+          lookup: createSafePinnedLookup(pinnedIp) as any,
         },
         () => {
           try {
@@ -383,7 +432,12 @@ async function probeTlsCertificate(hostname: string, timeoutMs = 5500): Promise<
   });
 }
 
-async function probeHttpReachability(hostname: string, useHttps: boolean, timeoutMs = 5500): Promise<{
+async function probeHttpReachability(
+  hostname: string,
+  useHttps: boolean,
+  timeoutMs = 5500,
+  pinnedIp?: string
+): Promise<{
   reachable: boolean;
   statusCode: number | null;
   error?: string;
@@ -406,6 +460,7 @@ async function probeHttpReachability(hostname: string, useHttps: boolean, timeou
           path: '/',
           method: 'HEAD',
           timeout: timeoutMs,
+          lookup: createSafePinnedLookup(pinnedIp) as any,
           headers: {
             Host: hostname,
             'User-Agent': 'PlatformDomainVerifier/1.0',
@@ -697,11 +752,14 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     statusCode: null,
   };
 
+  const pinnedRootIp = resolvedARecords[0] || resolvedAaaaRecords[0];
+  const pinnedWwwIp = wwwResolvedARecords[0];
+
   if (hasAnyDnsResolution && !hasPrivateResolvedIp) {
-    tlsCheck = await probeTlsCertificate(domain, 5500);
-    httpProbe = await probeHttpReachability(domain, tlsCheck.sslEnabled, 5500);
+    tlsCheck = await probeTlsCertificate(domain, 5500, pinnedRootIp);
+    httpProbe = await probeHttpReachability(domain, tlsCheck.sslEnabled, 5500, pinnedRootIp);
     if (!httpProbe.reachable && tlsCheck.sslEnabled) {
-      httpProbe = await probeHttpReachability(domain, false, 4500);
+      httpProbe = await probeHttpReachability(domain, false, 4500, pinnedRootIp);
     }
   }
 
@@ -709,7 +767,7 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
   if (hasAnyDnsResolution && !hasWwwResolution) {
     issuesAr.push(`النطاق الفرعي ${wwwHost} غير موجّه بعد بسجل CNAME أو A.`);
   } else if (hasWwwResolution && !hasPrivateResolvedIp) {
-    const wwwTls = await probeTlsCertificate(wwwHost, 4500);
+    const wwwTls = await probeTlsCertificate(wwwHost, 4500, pinnedWwwIp);
     if (!wwwTls.sslEnabled) {
       issuesAr.push(`شهادة SSL للنطاق الفرعي ${wwwHost} غير مفعلة أو غير مكتملة (${wwwTls.error || 'خطأ TLS'}).`);
     }

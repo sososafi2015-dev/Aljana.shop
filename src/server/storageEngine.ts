@@ -188,10 +188,12 @@ export type OffloadCloudBackupHook = (params: {
   category: string;
 }) => void;
 
-let offloadCloudBackupHook: OffloadCloudBackupHook | null = null;
+function getOffloadCloudBackupHook(): OffloadCloudBackupHook | null {
+  return ((globalThis as any)['__syomax_offload_cloud_backup_hook__'] as OffloadCloudBackupHook | null) || null;
+}
 
 export function registerOffloadCloudBackupHook(hook: OffloadCloudBackupHook): void {
-  offloadCloudBackupHook = hook;
+  (globalThis as any)['__syomax_offload_cloud_backup_hook__'] = hook;
 }
 
 /**
@@ -245,7 +247,7 @@ export function offloadBase64ToDisk(dataUrl: string, prefix = 'media'): string {
       mirrorBinaryFileToVault('videos', filename, buffer);
       const videoUrl = `/api/videos/stream/${videoId}`;
       try {
-        offloadCloudBackupHook?.({
+        getOffloadCloudBackupHook()?.({
           filename,
           buffer,
           mimeType: check.mime,
@@ -270,7 +272,7 @@ export function offloadBase64ToDisk(dataUrl: string, prefix = 'media'): string {
 
     const imageUrl = `/api/images/${filename}`;
     try {
-      offloadCloudBackupHook?.({
+      getOffloadCloudBackupHook()?.({
         filename,
         buffer,
         mimeType: check.mime,

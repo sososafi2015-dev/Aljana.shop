@@ -12,6 +12,9 @@ import {
 import {
   getDocFromFirebaseServer,
   saveDocToFirebaseServer,
+  listCollectionFromFirebaseServer,
+  getActiveFirebaseAuthContext,
+  authorizeSuperAdminCloudContextForCurrentRequest,
 } from './firebaseServerStorage';
 import {
   applyCorsAndSecurityHeaders,
@@ -59,6 +62,67 @@ export function writeSupportDonationsToDisk(donations: SupportDonationRecord[]):
   } catch (err) {
     console.error('[platformSupportApiHandler] Error writing donations file:', err);
   }
+}
+
+let lastSupportDonationsCloudReconcileAt = 0;
+
+function supportDonationTimestampMs(rec?: Partial<SupportDonationRecord> & { _updatedAt?: string; updatedAt?: string }): number {
+  const candidates = [rec?.reviewedAt, rec?._updatedAt, rec?.updatedAt, rec?.submittedAt, rec?.createdAt];
+  let best = 0;
+  for (const c of candidates) {
+    if (!c) continue;
+    const ms = Date.parse(String(c));
+    if (Number.isFinite(ms) && ms > best) best = ms;
+  }
+  return best;
+}
+
+async function reconcileSupportDonationsWithCloud(force = false): Promise<SupportDonationRecord[]> {
+  const local = readSupportDonationsFromDisk();
+  const now = Date.now();
+  if (!force && local.length > 0 && now - lastSupportDonationsCloudReconcileAt < 30000) {
+    return local;
+  }
+  lastSupportDonationsCloudReconcileAt = now;
+  try {
+    const cloudDocs = await listCollectionFromFirebaseServer<SupportDonationRecord>('platform_support_donations');
+    if (!Array.isArray(cloudDocs) || cloudDocs.length === 0) {
+      return local;
+    }
+    const mergedMap = new Map<string, SupportDonationRecord>();
+    for (const item of local) {
+      if (item && item.id) mergedMap.set(item.id, item);
+    }
+    let changed = false;
+    for (const cloudItem of cloudDocs) {
+      if (!cloudItem || !cloudItem.id) continue;
+      const existing = mergedMap.get(cloudItem.id);
+      if (!existing || supportDonationTimestampMs(cloudItem as any) >= supportDonationTimestampMs(existing as any)) {
+        mergedMap.set(cloudItem.id, { ...(existing || {}), ...cloudItem });
+        changed = true;
+      }
+    }
+    const merged = Array.from(mergedMap.values()).sort(
+      (a, b) => supportDonationTimestampMs(b as any) - supportDonationTimestampMs(a as any)
+    );
+    if (changed || merged.length !== local.length) {
+      writeSupportDonationsToDisk(merged);
+    }
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
+async function persistSupportDonationToCloud(donation: SupportDonationRecord): Promise<boolean> {
+  if (!donation?.id) return false;
+  const ctx = getActiveFirebaseAuthContext();
+  return saveDocToFirebaseServer('platform_support_donations', donation.id, {
+    ...donation,
+    id: donation.id,
+    donorUid: (donation as any).donorUid || ctx.uid || 'super_admin',
+    _updatedAt: new Date().toISOString(),
+  }).catch(() => false);
 }
 
 export const DEFAULT_PLATFORM_SUPPORT_SETTINGS: PlatformSupportSettings = {
@@ -325,7 +389,6 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
     // ==================== PLATFORM SUPPORT DONATIONS ENDPOINTS ====================
     // 1. GET /api/platform-support/donations
     if (method === 'GET' && (url === '/api/platform-support/donations' || url.startsWith('/api/platform-support/donations?'))) {
-      const donations = readSupportDonationsFromDisk();
       const caller = resolveVerifiedCaller(req);
       const isPlatformAdmin = Boolean(
         caller &&
@@ -336,6 +399,10 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
                 caller.platformPermissions?.platform_support_manage ||
                 caller.platformPermissions?.reports_view)))
       );
+      if (isPlatformAdmin) {
+        authorizeSuperAdminCloudContextForCurrentRequest();
+      }
+      const donations = await reconcileSupportDonationsWithCloud(isPlatformAdmin);
 
       if (isPlatformAdmin) {
         return sendJson(res, 200, {
@@ -416,9 +483,11 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
 
       donations.unshift(newDonation);
       writeSupportDonationsToDisk(donations);
+      const cloudPersisted = await persistSupportDonationToCloud(newDonation);
 
       return sendJson(res, 201, {
         success: true,
+        cloudPersisted,
         message: 'تم تسجيل مساهمة دعم المنصة بنجاح في حساب دعم المنصة.',
         donation: newDonation,
       }, req);
@@ -433,7 +502,7 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
       const adminName = caller.displayName || 'الإدارة العامة للمنصة';
       const now = new Date().toISOString();
 
-      const donations = readSupportDonationsFromDisk();
+      const donations = await reconcileSupportDonationsWithCloud(true);
       const idx = donations.findIndex((d) => d.id === donationId);
 
       if (idx === -1) {
@@ -448,9 +517,11 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
       };
 
       writeSupportDonationsToDisk(donations);
+      const cloudPersisted = await persistSupportDonationToCloud(donations[idx]);
 
       return sendJson(res, 200, {
         success: true,
+        cloudPersisted,
         message: 'تم تأكيد استلام دعم المنصة بنجاح وتوثيقه في حساب دعم المنصة.',
         donation: donations[idx],
       }, req);
@@ -467,7 +538,7 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
       const reason = body?.reason || 'تعذر التحقق من صحة معلومات الدفع أو الإشعار المرفق.';
       const now = new Date().toISOString();
 
-      const donations = readSupportDonationsFromDisk();
+      const donations = await reconcileSupportDonationsWithCloud(true);
       const idx = donations.findIndex((d) => d.id === donationId);
 
       if (idx === -1) {
@@ -483,9 +554,11 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
       };
 
       writeSupportDonationsToDisk(donations);
+      const cloudPersisted = await persistSupportDonationToCloud(donations[idx]);
 
       return sendJson(res, 200, {
         success: true,
+        cloudPersisted,
         message: 'تم رفض عملية الدعم وتوثيق السبب.',
         donation: donations[idx],
       }, req);
@@ -498,6 +571,9 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
       const body = await readBody(req);
       if (Array.isArray(body.donations)) {
         writeSupportDonationsToDisk(body.donations);
+        await Promise.all(
+          body.donations.slice(0, 100).map((d: SupportDonationRecord) => persistSupportDonationToCloud(d))
+        ).catch(() => {});
         return sendJson(res, 200, { success: true, count: body.donations.length }, req);
       }
       return sendJson(res, 400, { success: false, error: 'بيانات التبرعات غير صالحة.' }, req);

@@ -1,5 +1,6 @@
 import type { Plugin } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'http';
+import crypto from 'crypto';
 import { loadServerEnvOnce } from './persistentSecretsVault';
 import {
   hydrateAssistantApiKeyFromCloudVaultIfMissing,
@@ -327,7 +328,7 @@ export function associationApiPlugin(): Plugin {
             return;
           }
 
-          // POST /api/operations -> Requires verified canAdd permission
+          // POST /api/operations -> Strictly append-only creation with collision-free unique ID
           if (req.method === 'POST') {
             const body = await readLargeJsonBody(req);
             const resolvedTenant = normalizeTenantId(body?.tenantId || body?.associationId || tenantId);
@@ -337,22 +338,35 @@ export function associationApiPlugin(): Plugin {
             });
             if (!caller) return;
             const sanitizedOp = offloadEmbeddedMediaDeep(body, `op_${resolvedTenant}`);
-            const id = sanitizedOp.id || `op-${Date.now()}`;
+            const nowIso = new Date().toISOString();
+            const db = await reconcileTenantRecordsFromCloudFirestore(resolvedTenant, true);
+            const existingOpIds = new Set(
+              (Array.isArray(db.operations) ? db.operations : [])
+                .map((o: any) => (o && o.id ? String(o.id) : ''))
+                .filter(Boolean)
+            );
+            const generateUniqueOpId = () => `op-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+            const rawRequestedId =
+              typeof sanitizedOp.id === 'string' && sanitizedOp.id.trim() ? sanitizedOp.id.trim() : '';
+            const id = !rawRequestedId || existingOpIds.has(rawRequestedId)
+              ? generateUniqueOpId()
+              : rawRequestedId;
+
             const newOperation = {
               ...sanitizedOp,
               id,
               tenantId: resolvedTenant,
               associationId: resolvedTenant,
-              createdAt: sanitizedOp.createdAt || new Date().toISOString(),
+              createdAt: sanitizedOp.createdAt || nowIso,
+              updatedAt: nowIso,
+              _updatedAt: nowIso,
             };
 
-            const db = await reconcileTenantRecordsFromCloudFirestore(resolvedTenant, true);
-            const existingIdx = db.operations.findIndex((o: any) => o && o.id === id);
-            if (existingIdx >= 0) {
-              db.operations[existingIdx] = { ...db.operations[existingIdx], ...newOperation };
-            } else {
-              db.operations.unshift(newOperation);
+            if (Array.isArray(db.deletedOperationIds) && db.deletedOperationIds.includes(id)) {
+              db.deletedOperationIds = db.deletedOperationIds.filter((delId: string) => delId !== id);
             }
+            db.operations = [newOperation, ...(Array.isArray(db.operations) ? db.operations : [])];
+
             const savedDb = await writeTenantRecordsToDiskAndCloud(db, resolvedTenant, new Set(['operations', 'contributions']));
             const persistedOp = savedDb.operations.find((o: any) => o && o.id === id) || newOperation;
 
@@ -361,7 +375,9 @@ export function associationApiPlugin(): Plugin {
               status: 'ok',
               message: 'Operation creation authorized and persisted to database',
               operation: persistedOp,
-            });
+              operations: savedDb.operations,
+              contributions: savedDb.contributions,
+            }, req);
             return;
           }
 
@@ -389,14 +405,17 @@ export function associationApiPlugin(): Plugin {
             const targetId = body.id || url.replace('/api/operations/', '').split('?')[0];
             const db = await reconcileTenantRecordsFromCloudFirestore(resolvedTenant, true);
             const idx = db.operations.findIndex((o: any) => o && o.id === targetId);
+            let savedDb = db;
             if (idx >= 0) {
+              const nowIso = new Date().toISOString();
               const updatedOp = {
                 ...db.operations[idx],
                 ...sanitizedUpdates,
                 id: targetId,
                 tenantId: resolvedTenant,
                 associationId: resolvedTenant,
-                updatedAt: new Date().toISOString(),
+                updatedAt: nowIso,
+                _updatedAt: nowIso,
               };
               db.operations[idx] = updatedOp;
 
@@ -413,12 +432,14 @@ export function associationApiPlugin(): Plugin {
                       : updatedOp.title || c.notes,
                     tenantId: resolvedTenant,
                     associationId: resolvedTenant,
+                    updatedAt: nowIso,
+                    _updatedAt: nowIso,
                   };
                 }
                 return c;
               });
 
-              await writeTenantRecordsToDiskAndCloud(db, resolvedTenant, new Set(['operations', 'contributions']));
+              savedDb = await writeTenantRecordsToDiskAndCloud(db, resolvedTenant, new Set(['operations', 'contributions']));
             }
 
             sendJson(res, 200, {
@@ -427,6 +448,8 @@ export function associationApiPlugin(): Plugin {
               message: 'In-place operation update authorized and persisted to database',
               id: targetId,
               updatedData: sanitizedUpdates,
+              operations: savedDb.operations,
+              contributions: savedDb.contributions,
             }, req);
             return;
           }
@@ -440,10 +463,10 @@ export function associationApiPlugin(): Plugin {
             if (!caller) return;
 
             const targetId = decodeURIComponent(url.replace('/api/operations/', '').split('?')[0]);
+            let savedDb = await reconcileTenantRecordsFromCloudFirestore(tenantId, true);
             if (targetId) {
-              const db = await reconcileTenantRecordsFromCloudFirestore(tenantId, true);
-              const opToDelete = db.operations.find((o: any) => o && o.id === targetId);
-              const linkedContribIds = (db.contributions || [])
+              const opToDelete = savedDb.operations.find((o: any) => o && o.id === targetId);
+              const linkedContribIds = (savedDb.contributions || [])
                 .filter(
                   (c: any) =>
                     c &&
@@ -453,21 +476,23 @@ export function associationApiPlugin(): Plugin {
                 )
                 .map((c: any) => c.id);
 
-              db.deletedOperationIds = Array.from(new Set([...(db.deletedOperationIds || []), targetId]));
-              db.deletedContributionIds = Array.from(
-                new Set([...(db.deletedContributionIds || []), `contrib-op-${targetId}`, ...linkedContribIds])
+              savedDb.deletedOperationIds = Array.from(new Set([...(savedDb.deletedOperationIds || []), targetId]));
+              savedDb.deletedContributionIds = Array.from(
+                new Set([...(savedDb.deletedContributionIds || []), `contrib-op-${targetId}`, ...linkedContribIds])
               );
-              db.operations = db.operations.filter((o: any) => o && o.id !== targetId);
-              db.contributions = (db.contributions || []).filter(
+              savedDb.operations = savedDb.operations.filter((o: any) => o && o.id !== targetId);
+              savedDb.contributions = (savedDb.contributions || []).filter(
                 (c: any) => c && !linkedContribIds.includes(c.id) && c.id !== `contrib-op-${targetId}`
               );
-              await writeTenantRecordsToDiskAndCloud(db, tenantId, new Set(['operations', 'contributions']));
+              savedDb = await writeTenantRecordsToDiskAndCloud(savedDb, tenantId, new Set(['operations', 'contributions']));
             }
 
             sendJson(res, 200, {
               success: true,
               status: 'ok',
               message: 'Operation deletion authorized and persisted to database',
+              operations: savedDb.operations,
+              contributions: savedDb.contributions,
             }, req);
             return;
           }

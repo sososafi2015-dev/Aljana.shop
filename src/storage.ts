@@ -516,15 +516,24 @@ export const saveMembers = (
   members: Member[],
   tenantId?: string,
   syncBackend: boolean = true,
-  removedIds?: string[]
+  removedIds?: string[],
+  transientCredentialsByMemberId?: Record<string, { password?: string; currentPassword?: string }>
 ): Promise<boolean> => {
   const target = tenantId || getActiveTenantIdFromStorage();
   const cleanTenant = !target || target === 'portal' ? 'tenant_nour' : target;
   const sanitized = (members || []).map(sanitizeMemberRecord);
+  // NEVER write plaintext passwords to localStorage — always store sanitized records locally
   saveData(getScopedKey(KEYS.MEMBERS, cleanTenant), sanitized);
   if (syncBackend) {
     setMembersTimestamp(Date.now(), cleanTenant);
-    return persistTenantCollectionToBackend('members', sanitized, cleanTenant, { removedIds });
+    const payloadForBackend =
+      transientCredentialsByMemberId && Object.keys(transientCredentialsByMemberId).length > 0
+        ? sanitized.map((m) => {
+            const creds = transientCredentialsByMemberId[m.id];
+            return creds ? { ...m, ...creds } : m;
+          })
+        : sanitized;
+    return persistTenantCollectionToBackend('members', payloadForBackend, cleanTenant, { removedIds });
   }
   return Promise.resolve(true);
 };
@@ -1310,6 +1319,10 @@ export const saveContributionsAndOperations = async (
   const target = tenantId || getActiveTenantIdFromStorage();
   const cleanTenant = !target || target === 'portal' ? 'tenant_nour' : target;
 
+  // Guard both scopes against stale realtime snapshots during save
+  recordLocalMutationTimestamp(`tenant:${cleanTenant}:operations`);
+  recordLocalMutationTimestamp(`tenant:${cleanTenant}:contributions`);
+
   const explicitManualRemovedOpIds = removedOperationIds.filter(
     (opId) => opId && !String(opId).startsWith('op-unpaid-deduction-')
   );
@@ -1320,15 +1333,49 @@ export const saveContributionsAndOperations = async (
     recordDeletedContributionId(cId, cleanTenant);
   }
 
+  const deletedOpSet = new Set([...explicitManualRemovedOpIds, ...getDeletedOperationIds(cleanTenant)]);
+  const deletedContribSet = new Set([...removedContributionIds, ...getDeletedContributionIds(cleanTenant)]);
+
+  // Non-destructive local union: never let a partial caller array wipe previously stored non-deleted operations
+  const existingStoredOps = getStoredOperations(cleanTenant);
+  const mergedOpsMap = new Map<string, FinancialOperation>();
+  for (const ex of existingStoredOps) {
+    if (!ex || !ex.id || deletedOpSet.has(ex.id)) continue;
+    if (ex.isUnpaidContributionDeduction || String(ex.id).startsWith('op-unpaid-deduction-')) continue;
+    mergedOpsMap.set(ex.id, ex);
+  }
+  for (const op of operations || []) {
+    if (!op || !op.id || deletedOpSet.has(op.id)) continue;
+    if (op.isUnpaidContributionDeduction || String(op.id).startsWith('op-unpaid-deduction-')) continue;
+    const prev = mergedOpsMap.get(op.id);
+    mergedOpsMap.set(op.id, prev ? { ...prev, ...op } : op);
+  }
+
+  const existingStoredContribs = getStoredContributions(cleanTenant);
+  const mergedContribsMap = new Map<string, MemberContribution>();
+  for (const ex of existingStoredContribs) {
+    if (!ex || !ex.id || deletedContribSet.has(ex.id)) continue;
+    mergedContribsMap.set(ex.id, ex);
+  }
+  for (const c of contributions || []) {
+    if (!c || !c.id || deletedContribSet.has(c.id)) continue;
+    const prev = mergedContribsMap.get(c.id);
+    mergedContribsMap.set(c.id, prev ? { ...prev, ...c } : c);
+  }
+
   const {
     reconciledContributions,
     reconciledOperations,
     removedOperationIds: autoRemovedIds,
-  } = reconcileUnpaidContributionDeductions(contributions, operations, cleanTenant);
+  } = reconcileUnpaidContributionDeductions(
+    Array.from(mergedContribsMap.values()),
+    Array.from(mergedOpsMap.values()),
+    cleanTenant
+  );
 
-  const allRemovedIds = Array.from(new Set([...explicitManualRemovedOpIds, ...getDeletedOperationIds(cleanTenant)]));
+  const allRemovedIds = Array.from(deletedOpSet);
   const firestoreRemovedIds = Array.from(new Set([...allRemovedIds, ...autoRemovedIds]));
-  const allRemovedContribIds = Array.from(new Set([...removedContributionIds, ...getDeletedContributionIds(cleanTenant)]));
+  const allRemovedContribIds = Array.from(deletedContribSet);
 
   saveData(getScopedKey(KEYS.CONTRIBUTIONS, cleanTenant), reconciledContributions);
   saveData(getScopedKey(KEYS.OPERATIONS, cleanTenant), reconciledOperations);
@@ -1367,11 +1414,13 @@ export const saveContributionsAndOperations = async (
     }
     const isEffectiveAdmin = Boolean(adminSession) || currentRole === 'admin';
     const loggedInMemberId = getStoredLoggedInMemberId(cleanTenant);
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-tenant-id': cleanTenant,
       'x-user-role': isEffectiveAdmin ? 'admin' : (currentRole || 'member'),
+      ...fbHeaders,
     };
     const authToken = getEffectiveAuthTokenForTenant(cleanTenant);
     if (authToken) {
@@ -1400,10 +1449,30 @@ export const saveContributionsAndOperations = async (
     const json = await res.json().catch(() => null);
     if (json?.success && json.records) {
       if (Array.isArray(json.records.contributions)) {
-        saveData(getScopedKey(KEYS.CONTRIBUTIONS, cleanTenant), json.records.contributions);
+        const finalContribMap = new Map<string, MemberContribution>();
+        for (const c of reconciledContributions) {
+          if (c && c.id && !deletedContribSet.has(c.id)) finalContribMap.set(c.id, c);
+        }
+        for (const c of json.records.contributions) {
+          if (c && c.id && !deletedContribSet.has(c.id)) {
+            const prev = finalContribMap.get(c.id);
+            finalContribMap.set(c.id, prev ? { ...prev, ...c } : c);
+          }
+        }
+        saveData(getScopedKey(KEYS.CONTRIBUTIONS, cleanTenant), Array.from(finalContribMap.values()));
       }
       if (Array.isArray(json.records.operations)) {
-        saveData(getScopedKey(KEYS.OPERATIONS, cleanTenant), json.records.operations);
+        const finalOpMap = new Map<string, FinancialOperation>();
+        for (const op of reconciledOperations) {
+          if (op && op.id && !deletedOpSet.has(op.id)) finalOpMap.set(op.id, op);
+        }
+        for (const op of json.records.operations) {
+          if (op && op.id && !deletedOpSet.has(op.id)) {
+            const prev = finalOpMap.get(op.id);
+            finalOpMap.set(op.id, prev ? { ...prev, ...op } : op);
+          }
+        }
+        saveData(getScopedKey(KEYS.OPERATIONS, cleanTenant), calculateFinancials(Array.from(finalOpMap.values())).processedOperations);
       }
     }
     return Boolean(json?.success);
@@ -2828,13 +2897,23 @@ export const getStoredSubAdmins = (tenantId?: string): SubAdmin[] => {
 export const saveSubAdmins = (subAdmins: SubAdmin[], updateTimestamp: boolean = true, tenantId?: string) => {
   const current = tenantId || getActiveTenantIdFromStorage();
   const cleanTenant = !current || current === 'portal' ? 'tenant_nour' : current;
-  saveData(getScopedKey(KEYS.SUB_ADMINS, cleanTenant), subAdmins);
+  const sanitized = (subAdmins || []).map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const clone: any = { ...item };
+    delete clone.plainPassword;
+    delete clone.password;
+    delete clone.newPassword;
+    delete clone.passwordHash;
+    delete clone.passwordSalt;
+    return clone as SubAdmin;
+  });
+  saveData(getScopedKey(KEYS.SUB_ADMINS, cleanTenant), sanitized);
   try {
-    saveData(`chayef_tenant_${cleanTenant}_sub_admins`, subAdmins);
+    saveData(`chayef_tenant_${cleanTenant}_sub_admins`, sanitized);
   } catch {}
   if (updateTimestamp) {
     setSubAdminsTimestamp();
-    persistTenantCollectionToBackend('subAdmins', subAdmins, cleanTenant).catch(() => {});
+    persistTenantCollectionToBackend('subAdmins', sanitized, cleanTenant).catch(() => {});
   }
 };
 

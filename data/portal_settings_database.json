@@ -32,8 +32,8 @@
     "catalogDescription": "تُعرض حصريًا «جمعية النور للتنمية والتضامن» كقالب أساسي معتمد.",
     "donationsSectionTitle": "تبرع وشارك في مشاريع التنمية",
     "donationsSectionDesc": "ساهم وشارك في الخير.",
-    "donationsSectionCoverImage": "/donations-cover.jpg",
-    "donationsSectionCoverOverlayOpacity": 70,
+    "donationsSectionCoverImage": "/api/images/img-9cec4edf611cf310.jpg",
+    "donationsSectionCoverOverlayOpacity": 75,
     "searchPlaceholder": "ابحث عن جمعية بالاسم أو المدينة...",
     "pillarsTitle": "ماذا تحصل كل جمعية عند إنشائها؟",
     "pillarsSubtitle": "كل جمعية تنضم للمنصة تحصل تلقائياً على نسخة مستقلة كاملة",
@@ -51,7 +51,7 @@
     "pillar6Desc": "استفد من تبرعات مالية ومساهمات المنخرطين الجدد والمحسنين، واستقطب دعم القطاع الخاص والجالية المقيمة بالخارج، لبناء شراكات وتمويل مشاريعك الخيرية والتنموية وتحقيق أثر أكبر في المجتمع.",
     "footerBrandName": "SYOMAX منصة العمل الجمعوي - Smart Multi-Association Platform",
     "footerCopyrightText": "جميع الحقوق محفوظة © 2026",
-    "platformLogoUrl": "/syomax-logo.jpg",
+    "platformLogoUrl": "/api/images/img-c455e797fcb99310.png",
     "heroBackgroundImage": "",
     "heroBackgroundOverlayOpacity": 85
   },
@@ -85,7 +85,7 @@
     "iconColor": "#ffffff",
     "interactiveAccentColor": "#ff6b00"
   },
-  "logoUrl": "/syomax-logo.jpg",
-  "lastUpdated": "2026-12-14T16:45:50.883Z",
+  "logoUrl": "/api/images/img-c455e797fcb99310.png",
+  "lastUpdated": "2026-12-18T11:01:59.237Z",
   "updatedBy": "الإدارة العامة للمنصة"
 }

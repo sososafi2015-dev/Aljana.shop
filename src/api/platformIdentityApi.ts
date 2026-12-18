@@ -1,10 +1,15 @@
 import { useState, useEffect } from 'react';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { signOut } from 'firebase/auth';
 import {
   db,
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
   signInWithGoogleForSuperAdmin,
+  signInSuperAdminWithEmailPassword,
+  sendSuperAdminPasswordReset,
+  resendSuperAdminEmailVerification,
+  resetDirectBucketRestriction,
   uploadToFirebaseStorage,
   getFirebaseIdTokenHeader,
   getFreshDocSnap,
@@ -391,6 +396,10 @@ export interface UnifiedLoginResult {
   role?: 'super_admin' | 'secondary_admin';
   session?: MasterAdminSession;
   admin?: any;
+  superAdminUid?: string;
+  superAdminEmail?: string;
+  firebaseLinked?: boolean;
+  emailNotVerified?: boolean;
   message?: string;
   error?: string;
   errorCode?: string;
@@ -487,12 +496,31 @@ export async function apiUnifiedMasterAdminLogin(password: string): Promise<Unif
       setMasterAuthToken(authToken);
     }
 
+    // When Super Admin logs in with the unified password method, also establish browser Firebase Auth
+    // on the exact SAME Super Admin account (non-blocking) so direct Firebase Storage & Firestore work immediately.
+    if (data.role === 'super_admin') {
+      resetDirectBucketRestriction();
+      if (!auth.currentUser) {
+        const targetEmail = String(data.superAdminEmail || data.session?.email || BOOTSTRAP_ADMIN_EMAIL).trim();
+        signInSuperAdminWithEmailPassword(targetEmail, trimmed)
+          .then(() => {
+            ensurePlatformAssetsInFirebaseStorage(data.session).catch(() => {});
+          })
+          .catch(() => {});
+      } else {
+        ensurePlatformAssetsInFirebaseStorage(data.session).catch(() => {});
+      }
+    }
+
     return {
       success: true,
       verified: true,
       role: data.role,
       session: data.session,
       admin: data.admin,
+      superAdminUid: data.superAdminUid,
+      superAdminEmail: data.superAdminEmail,
+      firebaseLinked: Boolean(data.firebaseLinked),
       message: data.message,
     };
   } catch {
@@ -609,6 +637,213 @@ export async function apiFirebaseSuperAdminLogin(): Promise<UnifiedLoginResult> 
     return {
       success: false,
       error: err?.message || 'تعذر تسجيل الدخول عبر حساب Google المعتمد.',
+    };
+  }
+}
+
+/**
+ * Super Admin Email + Password login backed by Firebase Authentication.
+ * Authenticates in Firebase Auth (establishing browser Firestore & Firebase Storage access on the fixed UID),
+ * verifies Super Admin authorization on the server, and issues a signed Master Super Admin JWT session.
+ */
+export async function apiEmailPasswordMasterAdminLogin(
+  email: string,
+  password: string
+): Promise<UnifiedLoginResult> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPassword = sanitizeClientPassword(password);
+
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return {
+      success: false,
+      errorCode: 'INVALID_EMAIL',
+      error: 'يرجى إدخال بريد إلكتروني صحيح.',
+    };
+  }
+  if (!cleanPassword) {
+    return {
+      success: false,
+      errorCode: 'EMPTY_PASSWORD',
+      error: 'يرجى إدخال كلمة المرور أولاً.',
+    };
+  }
+
+  let clientIdToken = '';
+  let signedInBrowser = false;
+
+  try {
+    const fbRes = await signInSuperAdminWithEmailPassword(cleanEmail, cleanPassword);
+    clientIdToken = fbRes.idToken;
+    signedInBrowser = true;
+
+    if (!fbRes.user.emailVerified) {
+      return {
+        success: false,
+        errorCode: 'EMAIL_NOT_VERIFIED',
+        emailNotVerified: true,
+        error:
+          'حساب المشرف العام يحتاج إلى تفعيل البريد الإلكتروني أولاً. يرجى تأكيد البريد الإلكتروني عبر الرابط المرسل ثم إعادة المحاولة.',
+      };
+    }
+  } catch (fbErr: any) {
+    const code = String(fbErr?.code || '');
+    if (code === 'auth/too-many-requests') {
+      return {
+        success: false,
+        errorCode: 'TOO_MANY_ATTEMPTS',
+        error: 'تم تقييد محاولات الدخول مؤقتاً بسبب كثرة المحاولات. يرجى الانتظار قليلاً ثم المحاولة مجدداً.',
+      };
+    }
+    if (code === 'auth/user-disabled') {
+      return {
+        success: false,
+        errorCode: 'ACCOUNT_DISABLED',
+        error: 'حساب المشرف العام معطّل حالياً في Firebase Authentication.',
+      };
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        success: false,
+        errorCode: 'EMAIL_PASSWORD_DISABLED',
+        error:
+          'طريقة الدخول بالبريد الإلكتروني وكلمة المرور غير مفعّلة بعد في Firebase Console (Authentication → Sign-in method → Email/Password).',
+      };
+    }
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found' ||
+      code === 'auth/invalid-email'
+    ) {
+      return {
+        success: false,
+        errorCode: 'WRONG_CREDENTIALS',
+        error:
+          'البريد الإلكتروني أو كلمة المرور غير صحيحة. تأكد من بيانات حساب المشرف العام أو استخدم استعادة كلمة المرور.',
+      };
+    }
+    // For transient browser network errors, allow server verification fallback below
+  }
+
+  try {
+    const res = await fetch('/api/platform-admin/email-login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(clientIdToken ? { 'x-firebase-id-token': clientIdToken } : {}),
+      },
+      body: JSON.stringify({
+        email: cleanEmail,
+        password: cleanPassword,
+        idToken: clientIdToken || undefined,
+      }),
+    });
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      if (signedInBrowser && (res.status === 403 || data?.errorCode === 'ACCESS_DENIED')) {
+        await signOut(auth).catch(() => {});
+      }
+      return {
+        success: false,
+        httpStatus: res.status,
+        errorCode: data?.errorCode || 'AUTH_FAILED',
+        emailNotVerified: data?.errorCode === 'EMAIL_NOT_VERIFIED',
+        error:
+          data?.error ||
+          'تعذر التحقق من صلاحية المشرف العام بهذا البريد الإلكتروني وكلمة المرور.',
+      };
+    }
+
+    const authToken = data.authToken || data.session?.token;
+    if (authToken) {
+      setMasterAuthToken(authToken);
+    }
+
+    resetDirectBucketRestriction();
+    ensurePlatformAssetsInFirebaseStorage(data.session).catch(() => {});
+
+    return {
+      success: true,
+      verified: true,
+      role: 'super_admin',
+      session: data.session,
+      superAdminUid: data.superAdminUid,
+      superAdminEmail: data.superAdminEmail,
+      firebaseLinked: Boolean(data.firebaseLinked ?? true),
+      message: data.message,
+    };
+  } catch {
+    return {
+      success: false,
+      errorCode: 'NETWORK_ERROR',
+      error: 'تعذر الاتصال بخادم المصادقة. يرجى التحقق من الاتصال بالإنترنت والمحاولة مرة أخرى.',
+    };
+  }
+}
+
+/**
+ * Triggers Firebase Authentication password reset email for the Super Admin account.
+ */
+export async function apiSendSuperAdminPasswordReset(
+  email: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return {
+      success: false,
+      error: 'يرجى إدخال البريد الإلكتروني المعتمد للمشرف العام أولاً.',
+    };
+  }
+  try {
+    await sendSuperAdminPasswordReset(cleanEmail);
+    return {
+      success: true,
+      message:
+        'تم إرسال رابط استعادة كلمة المرور إلى البريد الإلكتروني بنجاح. يرجى فحص صندوق الوارد (أو الرسائل غير المرغوب فيها).',
+    };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'auth/too-many-requests') {
+      return {
+        success: false,
+        error: 'تم إرسال عدة طلبات مؤخراً. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.',
+      };
+    }
+    if (code === 'auth/invalid-email') {
+      return {
+        success: false,
+        error: 'صيغة البريد الإلكتروني غير صحيحة.',
+      };
+    }
+    return {
+      success: false,
+      error:
+        err?.message ||
+        'تعذر إرسال رابط استعادة كلمة المرور حالياً. تأكد من تفعيل Email/Password في Firebase Authentication.',
+    };
+  }
+}
+
+/**
+ * Re-sends Firebase email verification link for the currently signed-in Super Admin.
+ */
+export async function apiResendSuperAdminEmailVerification(): Promise<{
+  success: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    await resendSuperAdminEmailVerification();
+    return {
+      success: true,
+      message: 'تم إرسال رابط تفعيل البريد الإلكتروني بنجاح. افتح الرابط ثم أعد تسجيل الدخول.',
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'تعذر إرسال رابط التفعيل حالياً. يرجى المحاولة بعد قليل.',
     };
   }
 }

@@ -369,8 +369,129 @@
       "associationId": "tenant_nour",
       "_updatedAt": "2026-12-02T18:39:08.412Z",
       "updatedAt": "2024-02-01T10:00:00.000Z"
+    },
+    {
+      "id": "subadmin-e2eB-1797607772781",
+      "fullName": "أدمن ثانوي الجمعية ب",
+      "username": "subb772781",
+      "phone": "0688776655",
+      "status": "active",
+      "tenantId": "tenant_e2e_memB_1797607772781",
+      "permissions": {
+        "activities": {
+          "canView": true,
+          "canAdd": true,
+          "canEdit": false,
+          "canDelete": false
+        }
+      },
+      "passwordHash": "scrypt$ead2dab63779313b9c090c23ddb56539ed2ba671357f6235f3f4cedbf36a9a95ab4b122642619264e5195c86a5061340e14f28b6d516be5da70b48c39afec871",
+      "passwordSalt": "89bab6814578827408d9f20c9bfc73d7",
+      "firebaseAuthEmail": "subadmin.tenant_e2e_memb_179760.subadmin-e2eb-17976077.bd3008cc@auth.syomax.app",
+      "firebaseAuthUid": "rkLsY31Wqmc066rbMLBJoOjFmXy1",
+      "firebaseAuthVersion": 1,
+      "credentialsUpdatedAt": "2026-12-18T15:29:58.762Z",
+      "createdAt": "2026-12-18T15:29:59.699Z"
+    },
+    {
+      "id": "subadmin-e2eB-1797607374948",
+      "fullName": "أدمن ثانوي الجمعية ب",
+      "username": "subb374948",
+      "phone": "0688776655",
+      "status": "active",
+      "tenantId": "tenant_e2e_memB_1797607374948",
+      "permissions": {
+        "activities": {
+          "canView": true,
+          "canAdd": true,
+          "canEdit": false,
+          "canDelete": false
+        }
+      },
+      "passwordHash": "scrypt$4de2e98906b7d6bf21dacee5ede83f58547e56933007f6290bf5c3c7ee68881aa4eed71ec7a533d8e335d3a15209e08b9350a66e461462afb56d967bafba2233",
+      "passwordSalt": "1a368007d9bb28428df0e7a8993637b6",
+      "createdAt": "2026-12-18T15:23:19.372Z"
+    },
+    {
+      "id": "subadmin-e2eA-1797607374948",
+      "fullName": "أدمن ثانوي اختبار الجمعية أ",
+      "username": "suba374948",
+      "phone": "0677889900",
+      "status": "active",
+      "tenantId": "tenant_e2e_memA_1797607374948",
+      "permissions": {
+        "activities": {
+          "canView": true,
+          "canAdd": true,
+          "canEdit": false,
+          "canDelete": false
+        },
+        "members": {
+          "canView": true,
+          "canAdd": false,
+          "canEdit": false,
+          "canDelete": false
+        },
+        "operations": {
+          "canView": false,
+          "canAdd": false,
+          "canEdit": false,
+          "canDelete": false
+        },
+        "subAdmins": {
+          "canView": false,
+          "canAdd": false,
+          "canEdit": false,
+          "canDelete": false
+        }
+      },
+      "passwordHash": "scrypt$3cefe3e67a91043d154bff0a82bbacc8ef0997d3b7a8459cf80dbc874183e84477ade590d3917debb17a0882f29287d9f9eca43cc12dd80a178a418c2b365a32",
+      "passwordSalt": "83f990437442be0285330a650a83397c",
+      "createdAt": "2026-12-18T15:23:18.850Z"
+    },
+    {
+      "id": "subadmin-e2eA-1797607772781",
+      "fullName": "أدمن ثانوي اختبار الجمعية أ",
+      "username": "suba772781",
+      "phone": "0677889900",
+      "status": "inactive",
+      "tenantId": "tenant_e2e_memA_1797607772781",
+      "permissions": {
+        "activities": {
+          "canView": true,
+          "canAdd": true,
+          "canEdit": false,
+          "canDelete": false
+        },
+        "members": {
+          "canView": true,
+          "canAdd": false,
+          "canEdit": false,
+          "canDelete": false
+        },
+        "operations": {
+          "canView": false,
+          "canAdd": false,
+          "canEdit": false,
+          "canDelete": false
+        },
+        "subAdmins": {
+          "canView": false,
+          "canAdd": false,
+          "canEdit": false,
+          "canDelete": false
+        }
+      },
+      "firebaseAuthEmail": "subadmin.tenant_e2e_mema_179760.subadmin-e2ea-17976077.3fedd628@auth.syomax.app",
+      "firebaseAuthUid": "QVtlrwCjQcPtepdaz3MEGajttGf2",
+      "firebaseAuthVersion": 1,
+      "credentialsUpdatedAt": "2026-12-18T15:30:04.504Z",
+      "ownerUid": "gau6KvKDIEONl638QRcqcN2OY9O2",
+      "_updatedAt": "2026-12-18T15:29:58.301Z",
+      "createdAt": "2026-12-18T15:29:58.669Z",
+      "updatedAt": "2026-12-18T15:30:04.504Z"
     }
   ],
   "deletedSubAdminIds": [],
-  "lastUpdated": "2026-12-14T14:08:17.396Z"
+  "lastUpdated": "2026-12-18T15:30:04.504Z"
 }

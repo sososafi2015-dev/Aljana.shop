@@ -11,14 +11,26 @@ import {
   writeTenantRecordsToDisk,
   reconcileTenantRecordsFromCloudFirestore,
 } from './tenantRecordsApiHandler';
-import { loadSubAdminsDatabase, hydrateSubAdminsFromFirestore } from './subAdminsApiHandler';
+import {
+  loadSubAdminsDatabase,
+  saveSubAdminsDatabase,
+  hydrateSubAdminsFromFirestore,
+  hydrateTenantSubAdminsFromFirestore,
+} from './subAdminsApiHandler';
 import { offloadBase64ToDisk, readLargeJsonBody, writeJsonFileAtomicSync, readJsonFileSync } from './storageEngine';
 import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
-  listCollectionFromFirebaseServer,
+  listCollectionFromFirebaseServerDetailed,
+  syncTenantCollectionToFirebaseServer,
   deleteDocFromFirebaseServer,
+  deleteTenantAllCloudDataFromFirebaseServer,
 } from './firebaseServerStorage';
+import {
+  writeVaultFileWithPersistentMirror,
+  readAllVaultFileCandidates,
+  getPersistentMirrorDirs,
+} from './persistentSecretsVault';
 import {
   normalizeLoginUsername,
   sanitizePasswordInput,
@@ -30,6 +42,8 @@ import {
   sanitizePublicTenant,
   sanitizePublicOwner,
   signAuthSessionToken,
+  verifyAuthSessionToken,
+  extractBearerTokenFromHeaders,
 } from './authCrypto';
 import {
   sendSecureJson,
@@ -40,6 +54,7 @@ import {
   requireTenantAdmin,
   enforceRateLimit,
   resolveContainedPath,
+  stripSecretsDeep,
 } from './securityMiddleware';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
 import { getCurrencyByCode, getCurrencyForCountry, resolveAssociationCurrency } from '../utils/currencyEngine';
@@ -49,6 +64,9 @@ import {
   verifyTenantPasswordWithFirebaseAuth,
   getTenantVaultCredential,
   getTenantFirebaseOverrideAuth,
+  deleteTenantVaultCredential,
+  enrollOrUpdateScopedFirebaseAccount,
+  verifyScopedFirebaseAccountPassword,
 } from './firebaseAuthCredentials';
 import { calculateUnifiedAssociationFinancials } from '../utils/transparencyUtils';
 
@@ -68,14 +86,34 @@ const explicitlyDeletedTenantIds = new Set<string>();
 function loadDeletedTenantIdsFromDisk(): Set<string> {
   ensureDataDir();
   try {
-    if (fs.existsSync(DELETED_TENANTS_FILE)) {
-      const raw = fs.readFileSync(DELETED_TENANTS_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        for (const id of parsed) {
+    // Union ALL candidates (primary data/ + persistent mirrors) so a redeploy/cold container never loses tombstones
+    const candidates = readAllVaultFileCandidates('deleted_tenants_database.json');
+    for (const candidate of candidates) {
+      try {
+        const parsed = JSON.parse(candidate.content);
+        const ids = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.deletedTenantIds)
+          ? parsed.deletedTenantIds
+          : [];
+        for (const id of ids) {
           if (typeof id === 'string' && id.trim() && id !== 'tenant_nour') {
             explicitlyDeletedTenantIds.add(id.trim());
           }
+        }
+      } catch {}
+    }
+    if (fs.existsSync(DELETED_TENANTS_FILE)) {
+      const raw = fs.readFileSync(DELETED_TENANTS_FILE, 'utf-8');
+      const parsed = JSON.parse(raw);
+      const ids = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.deletedTenantIds)
+        ? parsed.deletedTenantIds
+        : [];
+      for (const id of ids) {
+        if (typeof id === 'string' && id.trim() && id !== 'tenant_nour') {
+          explicitlyDeletedTenantIds.add(id.trim());
         }
       }
     }
@@ -89,21 +127,48 @@ function saveDeletedTenantIdsToDisk(): void {
   ensureDataDir();
   try {
     const arr = Array.from(explicitlyDeletedTenantIds).filter((id) => id && id !== 'tenant_nour');
-    fs.writeFileSync(DELETED_TENANTS_FILE, JSON.stringify(arr, null, 2), 'utf-8');
+    const serialized = JSON.stringify(arr, null, 2);
+    fs.writeFileSync(DELETED_TENANTS_FILE, serialized, 'utf-8');
+    writeVaultFileWithPersistentMirror('deleted_tenants_database.json', serialized);
   } catch (err) {
     console.warn('[tenantsApiHandler] Could not write deleted_tenants_database.json:', err);
   }
 }
 
-function addDeletedTenantIdOnServer(tenantId: string): void {
-  if (!tenantId || tenantId === 'tenant_nour') return;
+async function syncDeletedTenantRegistryFromCloud(): Promise<Set<string>> {
   loadDeletedTenantIdsFromDisk();
+  try {
+    const deletedRegistry = await getDocFromFirebaseServer<any>('settings', 'deleted_tenants_registry');
+    if (deletedRegistry && Array.isArray(deletedRegistry.deletedTenantIds)) {
+      let addedDeleted = false;
+      for (const delId of deletedRegistry.deletedTenantIds) {
+        if (
+          typeof delId === 'string' &&
+          delId.trim() &&
+          delId !== 'tenant_nour' &&
+          !explicitlyDeletedTenantIds.has(delId.trim())
+        ) {
+          explicitlyDeletedTenantIds.add(delId.trim());
+          addedDeleted = true;
+        }
+      }
+      if (addedDeleted) saveDeletedTenantIdsToDisk();
+    }
+  } catch {}
+  return explicitlyDeletedTenantIds;
+}
+
+async function addDeletedTenantIdOnServer(tenantId: string): Promise<boolean> {
+  if (!tenantId || tenantId === 'tenant_nour') return false;
+  await syncDeletedTenantRegistryFromCloud();
   explicitlyDeletedTenantIds.add(tenantId);
   saveDeletedTenantIdsToDisk();
-  saveDocToFirebaseServer('settings', 'deleted_tenants_registry', {
+  const saved = await saveDocToFirebaseServer('settings', 'deleted_tenants_registry', {
+    tenantId: 'platform',
     deletedTenantIds: Array.from(explicitlyDeletedTenantIds),
     _updatedAt: new Date().toISOString(),
-  }).catch(() => {});
+  }).catch(() => false);
+  return saved;
 }
 
 function removeDeletedTenantIdOnServer(tenantId: string): void {
@@ -354,10 +419,11 @@ async function reconcileTenantsFromCloudFirestore(force = false): Promise<any[]>
   tenantsCloudReconcileLastTs = Date.now();
 
   try {
-    const [cloudTenants, deletedRegistry] = await Promise.all([
-      listCollectionFromFirebaseServer<any>('tenants'),
+    const [cloudResult, deletedRegistry] = await Promise.all([
+      listCollectionFromFirebaseServerDetailed<any>('tenants'),
       getDocFromFirebaseServer<any>('settings', 'deleted_tenants_registry'),
     ]);
+    const cloudTenants = cloudResult.items;
 
     const deletedIds = loadDeletedTenantIdsFromDisk();
     if (deletedRegistry && Array.isArray(deletedRegistry.deletedTenantIds)) {
@@ -371,15 +437,33 @@ async function reconcileTenantsFromCloudFirestore(force = false): Promise<any[]>
       if (addedDeleted) saveDeletedTenantIdsToDisk();
     }
 
-    if (Array.isArray(cloudTenants) && cloudTenants.length > 0) {
+    // If cloud list succeeded and returned tenants, treat Cloud Firestore as authoritative:
+    // drop any local tenant that was deleted in Firestore (absent from cloudTenants) unless just created (< 30s)
+    // OR explicitly tombstoned in deleted_tenants_registry.
+    if (cloudResult.ok && Array.isArray(cloudTenants) && cloudTenants.length > 0) {
+      const cloudIdSet = new Set(
+        cloudTenants.filter((ct) => ct && ct.id && !explicitlyDeletedTenantIds.has(ct.id)).map((ct) => ct.id)
+      );
+      const nowMs = Date.now();
       const mergedMap = new Map<string, any>();
+      let changed = false;
+
       for (const lt of localTenants) {
-        if (lt && lt.id && !explicitlyDeletedTenantIds.has(lt.id)) {
+        if (!lt || !lt.id) continue;
+        if (explicitlyDeletedTenantIds.has(lt.id)) {
+          changed = true;
+          continue;
+        }
+        const createdMs = new Date(lt.createdAt || 0).getTime() || 0;
+        const isBrandNewPendingUpload = lt.id !== 'tenant_nour' && createdMs > 0 && nowMs - createdMs < 30_000;
+        if (lt.id === 'tenant_nour' || cloudIdSet.has(lt.id) || isBrandNewPendingUpload) {
           mergedMap.set(lt.id, lt);
+        } else {
+          // Removed from Cloud Firestore by another device/session — do NOT keep stale local copy!
+          changed = true;
         }
       }
 
-      let changed = false;
       for (const ct of cloudTenants) {
         if (!ct || !ct.id || !ct.name || explicitlyDeletedTenantIds.has(ct.id)) continue;
         const existing = mergedMap.get(ct.id);
@@ -1089,11 +1173,16 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       const norm = normalizeOwnerUsername(username);
       const tenants = readTenantsFromDisk();
 
+      const requestedTenantId = String(body.tenantId || '').trim();
       for (const t of tenants) {
         if (!t || !t.id) continue;
         try {
-          const rec = readTenantRecordsFromDisk(t.id);
-          const membersList = Array.isArray(rec.members) ? rec.members : [];
+          let rec = readTenantRecordsFromDisk(t.id);
+          let membersList = Array.isArray(rec.members) ? rec.members : [];
+          if (membersList.length === 0 && requestedTenantId && t.id === requestedTenantId) {
+            rec = await reconcileTenantRecordsFromCloudFirestore(t.id, true);
+            membersList = Array.isArray(rec.members) ? rec.members : [];
+          }
           for (const m of membersList) {
             if (!m) continue;
             if (excludeMemberId && m.id === excludeMemberId) continue;
@@ -1116,7 +1205,24 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
     // 00. GET /api/tenants/verify-session -> Authoritative server check of active tenant/master admin session
     if (method === 'GET' && pathname === '/api/tenants/verify-session') {
-      const caller = resolveVerifiedCaller(req);
+      let caller = resolveVerifiedCaller(req);
+      // Cold-server recovery: if a cryptographically valid sub_admin Bearer JWT arrives before
+      // local subadmins_database.json is hydrated, hydrate that tenant's sub_admins from Cloud Firestore and re-verify
+      if (!caller) {
+        const rawBearer = extractBearerTokenFromHeaders(req.headers as Record<string, any>);
+        const tokenPayload = rawBearer ? verifyAuthSessionToken(rawBearer) : null;
+        if (
+          tokenPayload &&
+          tokenPayload.role === 'sub_admin' &&
+          tokenPayload.tenantId &&
+          tokenPayload.tenantId !== '*' &&
+          tokenPayload.tenantId !== 'portal'
+        ) {
+          await hydrateTenantSubAdminsFromFirestore(tokenPayload.tenantId).catch(() => {});
+          caller = resolveVerifiedCaller(req);
+        }
+      }
+
       if (!caller || caller.role === 'member') {
         return sendJson(res, 401, {
           success: false,
@@ -1131,6 +1237,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         return sendJson(res, 403, {
           success: false,
           valid: false,
+          errorCode: 'TENANT_MISMATCH',
           error: 'الجلسة الحالية مرتبطة بجمعية أخرى مستقلة.',
         });
       }
@@ -1145,6 +1252,22 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         });
       }
 
+      let liveSubAdminPayload: any = undefined;
+      if (caller.role === 'sub_admin') {
+        try {
+          const subDb = loadSubAdminsDatabase();
+          const matchedSub = (subDb.subAdmins || []).find(
+            (s) =>
+              s &&
+              s.id === caller!.subjectId &&
+              (s.tenantId || s.associationId || 'tenant_nour') === caller!.tenantId
+          );
+          if (matchedSub) {
+            liveSubAdminPayload = stripSecretsDeep(matchedSub);
+          }
+        } catch {}
+      }
+
       return sendJson(res, 200, {
         success: true,
         valid: true,
@@ -1153,6 +1276,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         subjectId: caller.subjectId,
         displayName: caller.displayName,
         isMaster: caller.role === 'master_super_admin',
+        ...(liveSubAdminPayload ? { subAdmin: liveSubAdminPayload } : {}),
         ...(refreshedToken ? { authToken: refreshedToken } : {}),
       });
     }
@@ -1404,7 +1528,8 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           pinCheck.needsUpgrade ||
           pinCheck.needsFirebaseEnrollment ||
           !targetTenant.passwordHash ||
-          (pinCheck.firebaseAuthEmail && !targetTenant.firebaseAuthEmail)
+          (pinCheck.firebaseAuthEmail && !targetTenant.firebaseAuthEmail) ||
+          (pinCheck.firebaseAuthUid && targetTenant.firebaseAuthUid !== pinCheck.firebaseAuthUid)
         ) {
           await persistUpgradedScryptCredentials(
             targetTenant,
@@ -1609,7 +1734,8 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
             if (
               verifiedNeedsUpgrade ||
               verifiedNeedsFirebaseEnrollment ||
-              (verifiedFirebaseMeta?.firebaseAuthEmail && !tenant.firebaseAuthEmail)
+              (verifiedFirebaseMeta?.firebaseAuthEmail && !tenant.firebaseAuthEmail) ||
+              (verifiedFirebaseMeta?.firebaseAuthUid && tenant.firebaseAuthUid !== verifiedFirebaseMeta.firebaseAuthUid)
             ) {
               await persistUpgradedScryptCredentials(
                 tenant,
@@ -1696,20 +1822,60 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
         let allSubAdminsToSearch = collectAllSubAdmins();
         if (!allSubAdminsToSearch.some(({ sub }) => doesSubAdminMatchIdentifier(sub))) {
+          if (scopedAdminTenantId && scopedAdminTenantId !== 'portal') {
+            await hydrateTenantSubAdminsFromFirestore(scopedAdminTenantId).catch(() => {});
+            allSubAdminsToSearch = collectAllSubAdmins();
+          }
+        }
+        if (!allSubAdminsToSearch.some(({ sub }) => doesSubAdminMatchIdentifier(sub))) {
           await hydrateSubAdminsFromFirestore().catch(() => {});
+          for (const t of tenants) {
+            if (!t || !t.id || t.id === 'portal' || t.id === scopedAdminTenantId) continue;
+            await hydrateTenantSubAdminsFromFirestore(t.id).catch(() => {});
+          }
           allSubAdminsToSearch = collectAllSubAdmins();
         }
+
+        const verifySubAdminPasswordCloudOrLocal = async (
+          rawPassword: string,
+          subAdminObj: any,
+          tenantIdForSub: string
+        ): Promise<{ valid: boolean; needsFirebaseEnroll: boolean }> => {
+          const fbCheck = await verifyScopedFirebaseAccountPassword({
+            kind: 'sub_admin',
+            tenantId: tenantIdForSub,
+            accountId: subAdminObj.id,
+            password: rawPassword,
+            knownAuthEmail: subAdminObj.firebaseAuthEmail,
+            knownAuthVersion: subAdminObj.firebaseAuthVersion,
+          });
+          if (fbCheck.valid) {
+            return { valid: true, needsFirebaseEnroll: false };
+          }
+          const localCheck = verifyOwnerPasswordServer(rawPassword, subAdminObj);
+          if (localCheck.valid) {
+            return { valid: true, needsFirebaseEnroll: !subAdminObj.firebaseAuthUid };
+          }
+          return { valid: false, needsFirebaseEnroll: false };
+        };
 
         for (const { sub: matchedSubAdmin, tenantId: subTenantId } of allSubAdminsToSearch) {
           if (doesSubAdminMatchIdentifier(matchedSubAdmin)) {
             hadSubAdminIdentifierMatch = true;
-            const subCheck = verifyOwnerPasswordServer(password, matchedSubAdmin);
+            const subCheck = await verifySubAdminPasswordCloudOrLocal(password, matchedSubAdmin, subTenantId);
             if (subCheck.valid) {
-              if (scopedAdminTenantId && subTenantId && subTenantId !== scopedAdminTenantId) {
+              const boundAssociationId = String(
+                matchedSubAdmin.tenantId || matchedSubAdmin.associationId || subTenantId || ''
+              ).trim();
+              if (
+                scopedAdminTenantId &&
+                ((subTenantId && subTenantId !== scopedAdminTenantId) ||
+                  (boundAssociationId && boundAssociationId !== scopedAdminTenantId))
+              ) {
                 return sendJson(res, 403, {
                   success: false,
                   errorCode: 'TENANT_MISMATCH',
-                  error: 'عذراً، هذا الحساب الإداري مرتبط بجمعية أخرى مستقلة.',
+                  error: 'عذراً، هذا الحساب الإداري مرتبط بجمعية أخرى مستقلة ولا يمكن تسجيل الدخول إلا من خلال صفحتها.',
                 });
               }
               if (matchedSubAdmin.status !== 'active') {
@@ -1719,28 +1885,65 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                   error: 'تم تعطيل هذا الحساب الإداري من طرف الأدمن الرئيسي. لا يمكنك تسجيل الدخول.',
                 });
               }
+
+              // Auto-enroll legacy sub-admins into Firebase Auth on valid login so future cold-server logins work
+              let finalSubAdmin: any = matchedSubAdmin;
+              if (subCheck.needsFirebaseEnroll) {
+                const enrolled = await enrollOrUpdateScopedFirebaseAccount({
+                  kind: 'sub_admin',
+                  tenantId: subTenantId,
+                  accountId: matchedSubAdmin.id,
+                  newPassword: password,
+                  displayName: matchedSubAdmin.fullName || matchedSubAdmin.username,
+                });
+                if (enrolled.success) {
+                  finalSubAdmin = {
+                    ...matchedSubAdmin,
+                    passwordHash: enrolled.passwordHash || matchedSubAdmin.passwordHash,
+                    passwordSalt: enrolled.passwordSalt || matchedSubAdmin.passwordSalt,
+                    firebaseAuthEmail: enrolled.firebaseAuthEmail,
+                    firebaseAuthUid: enrolled.firebaseAuthUid,
+                    firebaseAuthVersion: enrolled.firebaseAuthVersion,
+                  };
+                  try {
+                    const sdb = loadSubAdminsDatabase();
+                    sdb.subAdmins = sdb.subAdmins.map((s) => (s.id === finalSubAdmin.id ? finalSubAdmin : s));
+                    saveSubAdminsDatabase(sdb);
+                    const scopedSubs = sdb.subAdmins.filter(
+                      (s) => (s.tenantId || 'tenant_nour') === subTenantId
+                    );
+                    await syncTenantCollectionToFirebaseServer(
+                      'sub_admins',
+                      subTenantId,
+                      stripSecretsDeep(scopedSubs)
+                    ).catch(() => {});
+                  } catch {}
+                }
+              }
+
               const tenant = tenants.find((t) => t.id === subTenantId) || tenants[0];
               const authToken = signAuthSessionToken({
                 role: 'sub_admin',
                 tenantId: tenant?.id || subTenantId,
-                subjectId: matchedSubAdmin.id,
+                subjectId: finalSubAdmin.id,
                 loginOrigin: adminLoginOrigin,
               });
+              const safeSubAdmin = stripSecretsDeep(finalSubAdmin);
               return sendJson(res, 200, {
                 success: true,
                 role: 'admin',
-                subAdmin: matchedSubAdmin,
+                subAdmin: safeSubAdmin,
                 tenant: sanitizePublicTenant(tenant),
                 authToken,
                 session: {
                   type: 'sub_admin',
                   role: 'secondary_admin',
-                  id: matchedSubAdmin.id,
-                  username: matchedSubAdmin.username,
-                  fullName: matchedSubAdmin.fullName,
-                  phone: matchedSubAdmin.phone,
+                  id: safeSubAdmin.id,
+                  username: safeSubAdmin.username,
+                  fullName: safeSubAdmin.fullName,
+                  phone: safeSubAdmin.phone,
                   tenantId: tenant?.id,
-                  subAdmin: matchedSubAdmin,
+                  subAdmin: safeSubAdmin,
                   token: authToken,
                 },
               });
@@ -1768,7 +1971,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                   (Boolean(normUsernameQuery) && normalizeOwnerUsername(m.username) === normUsernameQuery))
             );
             if (!hasLocalMatch) {
-              rec = await reconcileTenantRecordsFromCloudFirestore(t.id, false);
+              rec = await reconcileTenantRecordsFromCloudFirestore(t.id, true);
               membersList = Array.isArray(rec.members) ? rec.members : [];
             }
             for (const m of membersList) {
@@ -1785,6 +1988,37 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           } catch {}
         }
         return list;
+      };
+
+      const verifyMemberPasswordCloudOrLocal = async (
+        rawPassword: string,
+        memberObj: any,
+        tenantIdForMember: string
+      ): Promise<{ valid: boolean; needsUpgrade: boolean; needsFirebaseEnroll: boolean }> => {
+        const fbCheck = await verifyScopedFirebaseAccountPassword({
+          kind: 'member',
+          tenantId: tenantIdForMember,
+          accountId: memberObj.id,
+          password: rawPassword,
+          knownAuthEmail: memberObj.firebaseAuthEmail,
+          knownAuthVersion: memberObj.firebaseAuthVersion,
+        });
+        if (fbCheck.valid) {
+          return {
+            valid: true,
+            needsUpgrade: !String(memberObj.passwordHash || '').startsWith('scrypt$'),
+            needsFirebaseEnroll: !memberObj.firebaseAuthUid,
+          };
+        }
+        const localCheck = verifyMemberPasswordServer(rawPassword, memberObj);
+        if (localCheck.valid) {
+          return {
+            valid: true,
+            needsUpgrade: localCheck.needsUpgrade || !String(memberObj.passwordHash || '').startsWith('scrypt$'),
+            needsFirebaseEnroll: !memberObj.firebaseAuthUid,
+          };
+        }
+        return { valid: false, needsUpgrade: false, needsFirebaseEnroll: false };
       };
 
       if (isMainPortalOrAdminOnly && !isMemberLoginPath) {
@@ -1813,11 +2047,13 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         if (scopedMemberCandidates.length > 0) {
           let verifiedMemberCand: { member: any; tenant: any } | undefined;
           let memberNeedsUpgrade = false;
+          let memberNeedsFirebaseEnroll = false;
           for (const mc of scopedMemberCandidates) {
-            const mCheck = verifyMemberPasswordServer(password, mc.member);
+            const mCheck = await verifyMemberPasswordCloudOrLocal(password, mc.member, mc.tenant.id);
             if (mCheck.valid) {
               verifiedMemberCand = mc;
-              memberNeedsUpgrade = mCheck.needsUpgrade || !String(mc.member.passwordHash || '').startsWith('scrypt$');
+              memberNeedsUpgrade = mCheck.needsUpgrade;
+              memberNeedsFirebaseEnroll = mCheck.needsFirebaseEnroll;
               break;
             }
           }
@@ -1849,6 +2085,24 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               tenantId: matchedMember.tenantId || memberTenant.id,
               lastLoginDate: new Date().toISOString(),
             };
+            if (memberNeedsFirebaseEnroll) {
+              const fbEnroll = await enrollOrUpdateScopedFirebaseAccount({
+                kind: 'member',
+                tenantId: memberTenant.id,
+                accountId: finalMember.id,
+                newPassword: password,
+                displayName: finalMember.fullName || finalMember.username,
+                knownAuthEmail: finalMember.firebaseAuthEmail,
+                knownAuthVersion: finalMember.firebaseAuthVersion,
+              });
+              if (fbEnroll.success) {
+                finalMember.firebaseAuthEmail = fbEnroll.firebaseAuthEmail;
+                finalMember.firebaseAuthUid = fbEnroll.firebaseAuthUid;
+                finalMember.firebaseAuthVersion = fbEnroll.firebaseAuthVersion;
+                finalMember.passwordHash = fbEnroll.passwordHash || finalMember.passwordHash;
+                finalMember.passwordSalt = fbEnroll.passwordSalt || finalMember.passwordSalt;
+              }
+            }
             if (memberNeedsUpgrade || !finalMember.passwordHash || !finalMember.passwordSalt) {
               const upgraded = hashPasswordScrypt(password);
               finalMember.passwordSalt = upgraded.salt;
@@ -1861,6 +2115,13 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               const rec = readTenantRecordsFromDisk(memberTenant.id);
               rec.members = (rec.members || []).map((m: any) => (m.id === finalMember.id ? finalMember : m));
               writeTenantRecordsToDisk(rec, memberTenant.id);
+              if (memberNeedsFirebaseEnroll && finalMember.firebaseAuthUid) {
+                await syncTenantCollectionToFirebaseServer(
+                  'members',
+                  memberTenant.id,
+                  stripSecretsDeep(rec.members)
+                ).catch(() => {});
+              }
             } catch {}
 
             const safeMemberForClient = { ...finalMember };
@@ -1895,13 +2156,16 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         // Not found in the current association: check other associations solely to return a clear TENANT_MISMATCH block
         const otherTenants = tenants.filter((t) => t && t.id && t.id !== expectedTenantId && t.id !== 'portal');
         const crossTenantCandidates = await findMembersMatchingIdentifier(otherTenants);
-        if (crossTenantCandidates.some((mc) => verifyMemberPasswordServer(password, mc.member).valid)) {
-          return sendJson(res, 403, {
-            success: false,
-            errorCode: 'TENANT_MISMATCH',
-            error:
-              'عذراً، هذا الحساب مسجل لدى جمعية أخرى ولا يمكنك تسجيل الدخول إلا عبر واجهة الجمعية التي انخرطت فيها.',
-          }, req);
+        for (const mc of crossTenantCandidates) {
+          const crossCheck = await verifyMemberPasswordCloudOrLocal(password, mc.member, mc.tenant.id);
+          if (crossCheck.valid) {
+            return sendJson(res, 403, {
+              success: false,
+              errorCode: 'TENANT_MISMATCH',
+              error:
+                'عذراً، هذا الحساب مسجل لدى جمعية أخرى ولا يمكنك تسجيل الدخول إلا عبر واجهة الجمعية التي انخرطت فيها.',
+            }, req);
+          }
         }
       }
 
@@ -2460,15 +2724,44 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               allowUnverifiedTenantOwner: true as const,
             }
           : undefined;
-      await saveDocToFirebaseServer(
-        'tenants',
-        newTenant.id,
-        {
+      let tenantCloudSaved = false;
+      if (isPlatformAdmin) {
+        tenantCloudSaved = await saveDocToFirebaseServer('tenants', newTenant.id, {
           ...newTenant,
           _updatedAt: newTenant.updatedAt || nowIso,
-        },
-        createOverrideAuth
-      ).catch(() => {});
+        }).catch(() => false);
+      }
+      if (!tenantCloudSaved && createOverrideAuth) {
+        tenantCloudSaved = await saveDocToFirebaseServer(
+          'tenants',
+          newTenant.id,
+          {
+            ...newTenant,
+            _updatedAt: newTenant.updatedAt || nowIso,
+          },
+          createOverrideAuth
+        ).catch(() => false);
+        // If Super Admin created an active association without an active Firebase Admin ID token,
+        // still bootstrap the bound tenant document in Firestore with rules-permitted fields so
+        // `isBoundTenantAdminByTenantDoc(tenantId)` authorizes all cloud writes immediately.
+        if (!tenantCloudSaved && newTenant.id !== 'tenant_nour') {
+          tenantCloudSaved = await saveDocToFirebaseServer(
+            'tenants',
+            newTenant.id,
+            {
+              ...newTenant,
+              status: 'pending_subscription',
+              paymentVerified: false,
+              isTemplate: false,
+              isVisibleOnPublicPortal: false,
+              ownerUid: createdFirebaseAuthUid,
+              firebaseAuthUid: createdFirebaseAuthUid,
+              _updatedAt: newTenant.updatedAt || nowIso,
+            },
+            createOverrideAuth
+          ).catch(() => false);
+        }
+      }
 
       try {
         initializeTenantCampaigns(newTenantId);
@@ -2558,14 +2851,26 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       if (!caller) return true;
 
       const body = await readBody(req);
-      loadDeletedTenantIdsFromDisk();
+      // ALWAYS reconcile cloud deleted_tenants_registry FIRST so stale offline tabs NEVER resurrect deleted tenants
+      await syncDeletedTenantRegistryFromCloud();
       if (Array.isArray(body.deletedTenantIds)) {
+        let addedAny = false;
         for (const delId of body.deletedTenantIds) {
           if (typeof delId === 'string' && delId.trim() && delId !== 'tenant_nour') {
-            explicitlyDeletedTenantIds.add(delId.trim());
+            if (!explicitlyDeletedTenantIds.has(delId.trim())) {
+              explicitlyDeletedTenantIds.add(delId.trim());
+              addedAny = true;
+            }
           }
         }
-        saveDeletedTenantIdsToDisk();
+        if (addedAny) {
+          saveDeletedTenantIdsToDisk();
+          await saveDocToFirebaseServer('settings', 'deleted_tenants_registry', {
+            tenantId: 'platform',
+            deletedTenantIds: Array.from(explicitlyDeletedTenantIds),
+            _updatedAt: new Date().toISOString(),
+          }).catch(() => {});
+        }
       }
       const diskTenants = readTenantsFromDisk();
       const diskOwners = readOwnersFromDisk();
@@ -2697,7 +3002,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       const nowIso = new Date().toISOString();
 
       const safeBody = sanitizePublicTenant(body);
-      // Prevent association admins from self-activating unpaid subscriptions or altering billing plans
+      // Prevent association admins from self-activating unpaid subscriptions or altering billing/auth fields
       if (!isPlatformAdmin) {
         delete safeBody.status;
         delete safeBody.paymentVerified;
@@ -2709,6 +3014,16 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         delete safeBody.subscriptionStartedAt;
         delete safeBody.subscriptionExpiresAt;
         delete safeBody.subscriptionStatusHistory;
+        delete safeBody.ownerUid;
+        delete safeBody.ownerId;
+        delete safeBody.firebaseAuthEmail;
+        delete safeBody.firebaseAuthUid;
+        delete safeBody.firebaseAuthVersion;
+        delete safeBody.isVisibleOnPublicPortal;
+        delete safeBody.createdAt;
+        delete safeBody.stats;
+        delete safeBody.credentialsUpdatedAt;
+        delete safeBody.hasCustomPassword;
       }
       if (isSubAdmin) {
         delete safeBody.ownerUsername;
@@ -2941,7 +3256,17 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
       const now = new Date().toISOString();
       const currentStatus = tenants[index].status;
-      const requestedStatus = body?.status;
+      const VALID_TENANT_STATUSES = new Set([
+        'active',
+        'inactive',
+        'suspended',
+        'pending_subscription',
+        'pending_activation',
+      ]);
+      const requestedStatus = body?.status !== undefined ? String(body.status).trim() : undefined;
+      if (requestedStatus !== undefined && !VALID_TENANT_STATUSES.has(requestedStatus)) {
+        return sendJson(res, 400, { success: false, error: 'قيمة حالة الجمعية غير صالحة.' }, req);
+      }
       const nextStatus = requestedStatus || (currentStatus === 'active' ? 'inactive' : 'active');
       tenants[index].status = nextStatus;
       if (nextStatus === 'active') {
@@ -2988,30 +3313,110 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       }, req);
     }
 
-    // 5. DELETE /api/tenants/:id -> Delete tenant permanently (Master Super Admin Only)
+    // 5. DELETE /api/tenants/:id -> Delete tenant permanently across Firestore, Storage, disk & mirrors (Master Super Admin Only)
     if (method === 'DELETE' && pathname.startsWith('/api/tenants/')) {
       const caller = requireMasterSuperAdmin(req, res);
       if (!caller) return true;
 
       const id = decodeURIComponent(pathname.replace('/api/tenants/', '').split('?')[0]).trim();
 
-      if (!id || id === 'tenant_nour') {
+      if (!id || id === 'tenant_nour' || id === 'portal' || id === 'default' || id === 'master') {
         return sendJson(res, 403, {
           success: false,
           error: 'لا يمكن حذف القالب الأساسي للمنصة (جمعية النور للتنمية والتضامن).',
         }, req);
       }
 
-      addDeletedTenantIdOnServer(id);
-      await deleteDocFromFirebaseServer('tenants', id).catch(() => {});
+      const cleanId = id.replace(/[^a-zA-Z0-9_\-]/g, '').trim();
+      if (!cleanId || cleanId === 'tenant_nour') {
+        return sendJson(res, 400, {
+          success: false,
+          error: 'معرف الجمعية غير صالح.',
+        }, req);
+      }
 
-      const tenants = readTenantsFromDisk();
-      const filtered = tenants.filter((t) => t.id !== id);
+      // 1. Collect all known media URLs from local tenant record & isolated local JSON files BEFORE deleting them
+      const knownMediaUrls = new Set<string>();
+      const collectMediaDeep = (val: any, depth = 0) => {
+        if (!val || depth > 5) return;
+        if (typeof val === 'string') {
+          const s = val.trim();
+          if (
+            s.startsWith('/api/images/') ||
+            s.startsWith('/api/videos/') ||
+            s.startsWith('/api/thumbnails/') ||
+            s.includes('firebasestorage.googleapis.com/') ||
+            s.startsWith(`tenants/${cleanId}/`)
+          ) {
+            knownMediaUrls.add(s);
+          }
+          return;
+        }
+        if (Array.isArray(val)) {
+          for (const item of val) collectMediaDeep(item, depth + 1);
+          return;
+        }
+        if (typeof val === 'object') {
+          for (const v of Object.values(val)) collectMediaDeep(v, depth + 1);
+        }
+      };
+
+      const tenantsBeforeDelete = readTenantsFromDisk();
+      const targetTenantObj = tenantsBeforeDelete.find((t) => t && t.id === id);
+      if (targetTenantObj) {
+        collectMediaDeep(targetTenantObj);
+      }
+
+      const isolatedFiles = [
+        `tenant_records_database_${cleanId}.json`,
+        `settings_database_${cleanId}.json`,
+        `activities_database_${cleanId}.json`,
+        `campaigns_database_${cleanId}.json`,
+        `polls_database_${cleanId}.json`,
+        `ui_elements_database_${cleanId}.json`,
+        `card_settings_database_${cleanId}.json`,
+        `visibility_database_${cleanId}.json`,
+      ];
+      for (const fileName of isolatedFiles) {
+        const targetPath = resolveContainedPath(DATA_DIR, fileName);
+        if (targetPath && fs.existsSync(targetPath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf-8'));
+            collectMediaDeep(parsed);
+          } catch {}
+        }
+      }
+
+      // 2. Record permanent tombstone locally + mirrors + Cloud Firestore `settings/deleted_tenants_registry` FIRST
+      const registryUpdated = await addDeletedTenantIdOnServer(id);
+
+      // 3. Cascading permanent deletion in Cloud Firestore (all tenant collections + media_files + storage_chunks + tenants/{id})
+      //    and Firebase Storage + server disk/mirror media files strictly scoped to `cleanId`
+      const cloudCascade = await deleteTenantAllCloudDataFromFirebaseServer(
+        id,
+        Array.from(knownMediaUrls)
+      );
+
+      // 4. Remove tenant from local databases & persistent mirrors
+      const filtered = tenantsBeforeDelete.filter((t) => t && t.id !== id);
       writeTenantsToDisk(filtered, false);
 
       const owners = readOwnersFromDisk();
-      const filteredOwners = owners.filter((o) => o.tenantId !== id);
+      const filteredOwners = owners.filter((o) => o && o.tenantId !== id);
       writeOwnersToDisk(filteredOwners);
+
+      // Remove tenant's encrypted auth vault entry so it cannot authenticate or sync again
+      deleteTenantVaultCredential(id);
+
+      // Remove tenant's payments from local payments mirror
+      try {
+        const { reconcilePaymentsFromCloudFirestore, writePaymentsToDisk } = await import('./platformPaymentsApiHandler');
+        const allPayments = await reconcilePaymentsFromCloudFirestore(false);
+        const remainingPayments = allPayments.filter((p: any) => p && p.tenantId !== id);
+        if (remainingPayments.length !== allPayments.length) {
+          writePaymentsToDisk(remainingPayments, false);
+        }
+      } catch {}
 
       if (fs.existsSync(SUBADMINS_FILE)) {
         try {
@@ -3029,34 +3434,45 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         } catch {}
       }
 
-      const cleanId = id.replace(/[^a-zA-Z0-9_\-]/g, '').trim();
-      if (cleanId && cleanId !== 'tenant_nour' && cleanId !== 'portal' && cleanId !== 'default' && cleanId !== 'master') {
-        const isolatedFiles = [
-          `tenant_records_database_${cleanId}.json`,
-          `settings_database_${cleanId}.json`,
-          `activities_database_${cleanId}.json`,
-          `campaigns_database_${cleanId}.json`,
-          `polls_database_${cleanId}.json`,
-          `ui_elements_database_${cleanId}.json`,
-          `card_settings_database_${cleanId}.json`,
-          `visibility_database_${cleanId}.json`,
-        ];
-        for (const fileName of isolatedFiles) {
-          const targetPath = resolveContainedPath(DATA_DIR, fileName);
-          try {
-            if (targetPath && fs.existsSync(targetPath)) {
-              fs.unlinkSync(targetPath);
-            }
-          } catch {}
+      // 5. Delete isolated tenant JSON files from BOTH primary DATA_DIR AND all persistent mirror directories
+      const mirrorDirs = getPersistentMirrorDirs();
+      for (const fileName of isolatedFiles) {
+        const targetPath = resolveContainedPath(DATA_DIR, fileName);
+        try {
+          if (targetPath && fs.existsSync(targetPath)) {
+            fs.unlinkSync(targetPath);
+          }
+        } catch {}
+        for (const baseDir of mirrorDirs) {
+          for (const mirrorCandidate of [
+            path.join(baseDir, fileName),
+            path.join(baseDir, 'vault_data', fileName),
+            path.join(baseDir, 'data', fileName),
+          ]) {
+            try {
+              if (fs.existsSync(mirrorCandidate)) {
+                fs.unlinkSync(mirrorCandidate);
+              }
+            } catch {}
+          }
         }
       }
+
+      // Force immediate fresh cloud check on next request
+      tenantsCloudReconcileLastTs = 0;
 
       return sendJson(res, 200, {
         success: true,
         deletedId: id,
+        cloudDeleted: cloudCascade.tenantDocDeleted,
+        registryUpdated,
+        deletedDocsCount: cloudCascade.deletedDocsCount,
+        deletedStoragePaths: cloudCascade.deletedStoragePaths,
+        allStoragePathsFound: cloudCascade.allStoragePathsFound,
+        deletedMediaFiles: cloudCascade.deletedMediaFiles,
         tenants: filtered.map((t) => sanitizePublicTenant(t)),
         deletedTenantIds: Array.from(explicitlyDeletedTenantIds),
-        message: 'تم حذف منصة الجمعية وجميع بياناتها نهائياً من قاعدة البيانات بنجاح.',
+        message: 'تم حذف منصة الجمعية وجميع بياناتها وملفاتها نهائياً من قاعدة البيانات السحابية بنجاح.',
       }, req);
     }
 

@@ -9,6 +9,8 @@ export interface ApiResponse<T = any> {
   success: boolean;
   statusCode?: number;
   data?: T;
+  operations?: FinancialOperation[];
+  contributions?: any[];
   error?: string;
   message?: string;
 }
@@ -92,7 +94,7 @@ export async function apiVerifyViewPermission(
 }
 
 /**
- * Create a new operation through the backend API with permission enforcement and duplicate detection
+ * Create a new operation through the backend API with permission enforcement and collision-free unique ID
  */
 export async function apiCreateOperation(
   newOpData: Omit<FinancialOperation, 'id' | 'balanceAfter' | 'createdAt'>,
@@ -119,15 +121,19 @@ export async function apiCreateOperation(
     } catch {}
   }
 
-  const id = (newOpData as any).id || `op-${Date.now()}`;
-  const createdAt = (newOpData as any).createdAt || new Date().toISOString();
+  const randomSuffix = Math.random().toString(36).slice(2, 10);
+  const id = (newOpData as any).id || `op-${Date.now()}-${randomSuffix}`;
+  const nowIso = new Date().toISOString();
+  const createdAt = (newOpData as any).createdAt || nowIso;
   const operationPayload: FinancialOperation = {
     ...newOpData,
     id,
     createdAt,
+    updatedAt: nowIso,
+    _updatedAt: nowIso,
     tenantId: resolvedTenant,
     associationId: resolvedTenant,
-  };
+  } as FinancialOperation;
 
   // 2. Call backend endpoint
   try {
@@ -137,7 +143,7 @@ export async function apiCreateOperation(
       headers,
       body: JSON.stringify(operationPayload),
     });
-    const json = await res.json();
+    const json = await res.json().catch(() => ({}));
     if (!res.ok) {
       return {
         success: false,
@@ -156,11 +162,17 @@ export async function apiCreateOperation(
           tenantId: json.operation.tenantId || resolvedTenant,
           associationId: json.operation.associationId || resolvedTenant,
         },
+        operations: Array.isArray(json.operations) ? json.operations : undefined,
+        contributions: Array.isArray(json.contributions) ? json.contributions : undefined,
         message: 'تم تسجيل العملية المالية بنجاح.',
       };
     }
-  } catch (e) {
-    // Fallback if network fails, logic layer continues
+  } catch (e: any) {
+    return {
+      success: false,
+      statusCode: 503,
+      error: e?.message || 'تعذر الاتصال بالخادم لحفظ العملية المالية. يرجى إعادة المحاولة.',
+    };
   }
 
   return {

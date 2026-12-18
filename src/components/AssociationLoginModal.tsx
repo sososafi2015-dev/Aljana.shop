@@ -290,6 +290,7 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                 <div className="relative">
                   <input
                     type="text"
+                    autoComplete="username"
                     value={identifier}
                     onChange={(e) => {
                       setIdentifier(e.target.value);
@@ -328,13 +329,15 @@ export const AssociationLoginModal: React.FC<AssociationLoginModalProps> = ({
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    dir="ltr"
                     value={password}
                     onChange={(e) => {
                       setPassword(e.target.value);
                       if (errorMessage) setErrorMessage(null);
                     }}
                     placeholder="••••••••"
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-hidden focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all placeholder:text-slate-500 ps-10 pe-11"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm text-start focus:outline-hidden focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all placeholder:text-slate-500 ps-10 pe-11"
                     disabled={isLoading}
                   />
                   <div className="absolute top-3.5 start-3 text-slate-500 pointer-events-none">

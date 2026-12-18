@@ -14,6 +14,7 @@ import {
 import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
+  hasTenantCloudWriteCapability,
 } from './firebaseServerStorage';
 import {
   sendSecureJson,
@@ -138,17 +139,23 @@ export function writeUIElementsToDisk(
 async function persistUIElementsAndCloud(
   elements: UIElementConfig[],
   tenantId?: string | null
-): Promise<void> {
+): Promise<boolean> {
   const cleanTenant = normalizeTenantId(tenantId);
   writeUIElementsToDisk(elements, cleanTenant, false);
   const nowIso = new Date().toISOString();
   const cleaned = readUIElementsFromDisk(cleanTenant);
-  await saveDocToFirebaseServer('ui_elements', cleanTenant, {
+  const savedOk = await saveDocToFirebaseServer('ui_elements', cleanTenant, {
     tenantId: cleanTenant,
     elements: cleaned,
     updatedAt: nowIso,
     _updatedAt: nowIso,
-  });
+  }).catch(() => false);
+  if (!savedOk && hasTenantCloudWriteCapability(cleanTenant)) {
+    const err: any = new Error('تعذر حفظ إعدادات عناصر الواجهة في قاعدة البيانات السحابية (Firebase Firestore).');
+    err.statusCode = 502;
+    throw err;
+  }
+  return savedOk;
 }
 
 async function reconcileUIElementsFromCloudFirestore(
@@ -484,11 +491,13 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
     return sendJson(res, 404, { success: false, error: 'Endpoint not found' }, req);
   } catch (err: any) {
     console.error('[uiElementsApiHandler] Error:', err);
+    const status = Number(err?.statusCode) === 502 ? 502 : 500;
     return sendJson(
       res,
-      500,
+      status,
       {
         success: false,
+        cloudPersisted: false,
         error: err?.message || 'حدث خطأ في خادم إعدادات عناصر الواجهة.',
       },
       req

@@ -4,9 +4,11 @@ import { normalizeAssociationDomains } from '../utils/associationDomains';
 import { getEffectiveAuthTokenForTenant, setTenantAuthToken } from '../authSessionClient';
 import { getFirebaseIdTokenHeader } from '../firebase';
 import { dedupeInFlight, extractAuthoritativeTimestampMs } from '../utils/cacheSyncManager';
+import { recordLocalMutationTimestamp } from '../utils/mediaPersistenceGuard';
 
 export interface SettingsApiResponse {
   success: boolean;
+  cloudPersisted?: boolean;
   settings?: AssociationSettings;
   message?: string;
   error?: string;
@@ -59,7 +61,7 @@ export async function apiFetchSettingsWithMeta(tenantId?: string): Promise<Setti
           );
           const fbTs = extractAuthoritativeTimestampMs(firestoreSettings);
 
-          if (firestoreSettings && fbTs > 0 && fbTs >= serverTs) {
+          if (firestoreSettings && fbTs > 0 && fbTs > serverTs) {
             const merged = { ...data.settings, ...firestoreSettings };
             merged.ribBank =
               (firestoreSettings.ribBank && String(firestoreSettings.ribBank).trim()) ||
@@ -164,15 +166,24 @@ export async function apiSyncSettings(
       success: false,
       error: 'استجابة غير صالحة من الخادم أثناء حفظ الإعدادات.',
     }));
-    if (res.ok && data?.success) {
+    if (res.ok && data?.success && data?.cloudPersisted !== false) {
       if (data.authToken && typeof data.authToken === 'string') {
         setTenantAuthToken(activeTenant, data.authToken);
       }
+      recordLocalMutationTimestamp(
+        `tenant:${activeTenant}:settings`,
+        (data.settings as any)?._updatedAt || (data.settings as any)?.updatedAt || Date.now()
+      );
       if (data.settings) {
         await firestoreSyncService.saveSettingsToFirestore(activeTenant, data.settings).catch(() => false);
       }
+      return data;
     }
-    return data;
+    return {
+      ...data,
+      success: false,
+      error: data?.error || 'تعذر حفظ إعدادات الجمعية في قاعدة البيانات السحابية. يرجى إعادة المحاولة.',
+    };
   } catch (err: any) {
     console.error('[SettingsApi] Error syncing settings to server:', err);
     return {

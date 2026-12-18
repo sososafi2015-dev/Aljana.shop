@@ -418,11 +418,14 @@ export interface SubAdminAuthResult {
  * so authentication and session checks never miss newly created or persisted sub-admins.
  */
 function getEffectiveSubAdminsList(passedSubAdmins: SubAdmin[] = [], tenantId?: string | null): SubAdmin[] {
+  const cleanTenant = tenantId && tenantId !== 'portal' ? tenantId : 'tenant_nour';
   const map = new Map<string, SubAdmin>();
   const addList = (list: any[]) => {
     if (!Array.isArray(list)) return;
     for (const item of list) {
       if (item && typeof item === 'object' && item.id) {
+        const itemTenant = item.tenantId || item.associationId;
+        if (itemTenant && itemTenant !== cleanTenant) continue;
         const existing = map.get(item.id);
         map.set(item.id, existing ? { ...existing, ...item } : item);
       }
@@ -433,14 +436,13 @@ function getEffectiveSubAdminsList(passedSubAdmins: SubAdmin[] = [], tenantId?: 
 
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
-      const cleanTenant = tenantId && tenantId !== 'portal' ? tenantId : 'tenant_nour';
-      const candidateKeys = [
+      const candidateKeys =
         cleanTenant === 'tenant_nour'
-          ? 'chayef_assoc_sub_admins_v1'
-          : `chayef_tenant_${cleanTenant}_chayef_assoc_sub_admins_v1`,
-        `chayef_tenant_${cleanTenant}_sub_admins`,
-        'chayef_assoc_sub_admins_v1',
-      ];
+          ? ['chayef_assoc_sub_admins_v1', 'chayef_tenant_tenant_nour_sub_admins']
+          : [
+              `chayef_tenant_${cleanTenant}_chayef_assoc_sub_admins_v1`,
+              `chayef_tenant_${cleanTenant}_sub_admins`,
+            ];
       for (const k of candidateKeys) {
         const raw = localStorage.getItem(k);
         if (raw) {

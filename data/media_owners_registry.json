@@ -1,0 +1,92 @@
+{
+  "img-0c5e0c7a705b02c1.png": {
+    "tenantId": "tenant_e2e_1797603581238",
+    "uploadedByUid": "owner_e2e_1797603581238",
+    "category": "activities",
+    "updatedAt": "2026-12-18T14:19:51.002Z"
+  },
+  "img-dffacfc687e04666.png": {
+    "tenantId": "tenant_e2e_1797603581238",
+    "uploadedByUid": "owner_e2e_1797603581238",
+    "category": "activities",
+    "updatedAt": "2026-12-18T14:19:52.250Z"
+  },
+  "img-a7aa1f717eb1f2b2.png": {
+    "tenantId": "tenant_e2e_1797603581238",
+    "uploadedByUid": "owner_e2e_1797603581238",
+    "category": "activities",
+    "updatedAt": "2026-12-18T14:19:53.485Z"
+  },
+  "img-8cd0368e81e80980.png": {
+    "tenantId": "tenant_e2e_1797603581238",
+    "uploadedByUid": "owner_e2e_1797603581238",
+    "category": "campaigns",
+    "updatedAt": "2026-12-18T14:19:54.722Z"
+  },
+  "img-3a9d154839df5476.png": {
+    "tenantId": "tenant_e2e_1797603581238",
+    "uploadedByUid": "owner_e2e_1797603581238",
+    "category": "banners",
+    "updatedAt": "2026-12-18T14:19:55.951Z"
+  },
+  "img-c60dd8041ba32a7d.png": {
+    "tenantId": "tenant_e2e_1797603770872",
+    "uploadedByUid": "owner_e2e_1797603770872",
+    "category": "activities",
+    "updatedAt": "2026-12-18T14:23:02.864Z"
+  },
+  "img-ff17f6964fc1f234.png": {
+    "tenantId": "tenant_e2e_1797603770872",
+    "uploadedByUid": "owner_e2e_1797603770872",
+    "category": "activities",
+    "updatedAt": "2026-12-18T14:23:04.135Z"
+  },
+  "img-fe2a40fb4c061d14.png": {
+    "tenantId": "tenant_e2e_1797603770872",
+    "uploadedByUid": "owner_e2e_1797603770872",
+    "category": "activities",
+    "updatedAt": "2026-12-18T14:23:05.387Z"
+  },
+  "img-cd4a0ed840f61356.png": {
+    "tenantId": "tenant_e2e_1797603770872",
+    "uploadedByUid": "owner_e2e_1797603770872",
+    "category": "campaigns",
+    "updatedAt": "2026-12-18T14:23:06.624Z"
+  },
+  "img-d71512f5af8b3002.png": {
+    "tenantId": "tenant_e2e_1797603770872",
+    "uploadedByUid": "owner_e2e_1797603770872",
+    "category": "banners",
+    "updatedAt": "2026-12-18T14:23:08.535Z"
+  },
+  "img-ce2601d789400bc4.png": {
+    "tenantId": "tenant_e2e_1797604058268",
+    "uploadedByUid": "owner_e2e_1797604058268",
+    "category": "activities",
+    "updatedAt": "2026-12-18T14:27:49.470Z"
+  },
+  "img-d72a4161158e8847.png": {
+    "tenantId": "tenant_e2e_1797604058268",
+    "uploadedByUid": "owner_e2e_1797604058268",
+    "category": "activities",
+    "updatedAt": "2026-12-18T14:27:50.737Z"
+  },
+  "img-812adef359d20d1f.png": {
+    "tenantId": "tenant_e2e_1797604058268",
+    "uploadedByUid": "owner_e2e_1797604058268",
+    "category": "activities",
+    "updatedAt": "2026-12-18T14:27:52.005Z"
+  },
+  "img-ab43a50c1dcb51ca.png": {
+    "tenantId": "tenant_e2e_1797604058268",
+    "uploadedByUid": "owner_e2e_1797604058268",
+    "category": "campaigns",
+    "updatedAt": "2026-12-18T14:27:53.948Z"
+  },
+  "img-18e231212915cae7.png": {
+    "tenantId": "tenant_e2e_1797604058268",
+    "uploadedByUid": "owner_e2e_1797604058268",
+    "category": "banners",
+    "updatedAt": "2026-12-18T14:27:55.224Z"
+  }
+}

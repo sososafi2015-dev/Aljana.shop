@@ -7,6 +7,7 @@ import {
   THUMBNAILS_DIR,
   CHUNKS_DIR,
   ensureStorageDirectories,
+  normalizeTenantId,
   readJsonFileSync,
   writeJsonFileAtomicSync,
   readLargeJsonBody,
@@ -16,6 +17,8 @@ import {
   persistFileToCloudFirestore,
   restoreFileFromCloudFirestore,
   deleteMediaFileFromCloudFirestore,
+  getDocFromFirebaseServer,
+  authorizeTenantCloudContextForCurrentRequest,
 } from './firebaseServerStorage';
 import {
   applyCorsAndSecurityHeaders,
@@ -29,6 +32,8 @@ import {
 
 export interface StoredVideoRecord {
   id: string;
+  tenantId?: string;
+  uploadedByUid?: string;
   activityId?: string;
   originalName: string;
   mimeType: string;
@@ -103,6 +108,71 @@ function sendJson(res: ServerResponse, statusCode: number, data: any, req?: Inco
   sendSecureJson(req, res, statusCode, data);
 }
 
+function isPlatformVideoCaller(caller: VerifiedCaller): boolean {
+  return caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin';
+}
+
+function resolveVideoCallerTenant(
+  caller: VerifiedCaller,
+  req: IncomingMessage,
+  bodyTenant?: unknown
+): string {
+  if (!isPlatformVideoCaller(caller)) {
+    return normalizeTenantId(caller.tenantId);
+  }
+  const raw = String(bodyTenant || req.headers['x-tenant-id'] || 'tenant_nour').trim();
+  return raw === 'portal' ? 'portal' : normalizeTenantId(raw || 'tenant_nour');
+}
+
+function readChunkOwnerTenant(videoChunkDir: string): string | null {
+  try {
+    const ownerFile = path.join(videoChunkDir, '.owner.json');
+    if (!fs.existsSync(ownerFile)) return null;
+    const parsed = JSON.parse(fs.readFileSync(ownerFile, 'utf-8'));
+    if (parsed && typeof parsed.tenantId === 'string' && parsed.tenantId.trim()) {
+      const t = parsed.tenantId.trim();
+      return t === 'portal' ? 'portal' : normalizeTenantId(t);
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return null;
+}
+
+function writeChunkOwnerTenant(videoChunkDir: string, tenantId: string, uploadedByUid: string): void {
+  try {
+    const ownerFile = path.join(videoChunkDir, '.owner.json');
+    if (!fs.existsSync(ownerFile)) {
+      fs.writeFileSync(
+        ownerFile,
+        JSON.stringify({ tenantId, uploadedByUid, createdAt: new Date().toISOString() }),
+        'utf-8'
+      );
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function canCallerMutateExistingVideo(
+  caller: VerifiedCaller,
+  existingRecord?: StoredVideoRecord | null,
+  chunkOwnerTenant?: string | null
+): boolean {
+  if (isPlatformVideoCaller(caller)) return true;
+  const callerTenant = normalizeTenantId(caller.tenantId);
+  if (existingRecord) {
+    if (!existingRecord.tenantId) return false;
+    const ownerTenant =
+      existingRecord.tenantId === 'portal' ? 'portal' : normalizeTenantId(existingRecord.tenantId);
+    return ownerTenant !== 'portal' && ownerTenant === callerTenant;
+  }
+  if (chunkOwnerTenant) {
+    return chunkOwnerTenant !== 'portal' && chunkOwnerTenant === callerTenant;
+  }
+  return true;
+}
+
 function requireVideoManageAuth(req: IncomingMessage, res: ServerResponse): VerifiedCaller | null {
   const caller = resolveVerifiedCaller(req);
   if (!caller) {
@@ -110,6 +180,13 @@ function requireVideoManageAuth(req: IncomingMessage, res: ServerResponse): Veri
     return null;
   }
   if (caller.role === 'master_super_admin' || caller.role === 'admin') {
+    const reqTenantHeader = typeof req.headers['x-tenant-id'] === 'string'
+      ? decodeURIComponent(req.headers['x-tenant-id'])
+      : '';
+    const effectiveTenant = caller.role === 'admin' ? caller.tenantId : (reqTenantHeader || 'tenant_nour');
+    if (effectiveTenant && effectiveTenant !== '*' && effectiveTenant !== 'portal') {
+      authorizeTenantCloudContextForCurrentRequest(effectiveTenant);
+    }
     return caller;
   }
   if (caller.role === 'platform_sub_admin') {
@@ -130,6 +207,9 @@ function requireVideoManageAuth(req: IncomingMessage, res: ServerResponse): Veri
       hasTenantSectionPermission(caller, 'campaigns', 'canEdit') ||
       hasTenantSectionPermission(caller, 'campaigns', 'canDelete')
     ) {
+      if (caller.tenantId && caller.tenantId !== '*' && caller.tenantId !== 'portal') {
+        authorizeTenantCloudContextForCurrentRequest(caller.tenantId);
+      }
       return caller;
     }
   }
@@ -208,6 +288,24 @@ export async function handleVideoApi(
       }
 
       const safeVideoId = rawVideoId;
+      const effectiveTenant = resolveVideoCallerTenant(caller, req, parsed.tenantId);
+      const existingRecords = loadVideosRegistry();
+      const existingIdx = existingRecords.findIndex((r) => r.id === safeVideoId);
+      const existingRecord = existingIdx !== -1 ? existingRecords[existingIdx] : null;
+      const existingChunkDir = resolveContainedPath(CHUNKS_DIR, safeVideoId);
+      const chunkOwner = existingChunkDir && fs.existsSync(existingChunkDir)
+        ? readChunkOwnerTenant(existingChunkDir)
+        : null;
+      if (!canCallerMutateExistingVideo(caller, existingRecord, chunkOwner)) {
+        sendJson(
+          res,
+          403,
+          { success: false, error: 'ممنوع: لا يمكن تعديل الصورة المصغرة لفيديو يخص جمعية أخرى.' },
+          req
+        );
+        return true;
+      }
+
       const base64Match = dataUrl.match(/^data:([^;]+);base64,(.+)$/i);
       const declaredMime = base64Match ? base64Match[1] : 'image/jpeg';
       const base64Data = base64Match ? base64Match[2] : dataUrl.split(',')[1];
@@ -238,12 +336,10 @@ export async function handleVideoApi(
 
       const thumbnailUrl = `/api/videos/thumbnail/${safeVideoId}`;
 
-      const records = loadVideosRegistry();
-      const idx = records.findIndex((r) => r.id === safeVideoId);
-      if (idx !== -1) {
-        records[idx].thumbnailUrl = thumbnailUrl;
-        records[idx].thumbnailFileName = thumbFileName;
-        saveVideosRegistry(records);
+      if (existingIdx !== -1) {
+        existingRecords[existingIdx].thumbnailUrl = thumbnailUrl;
+        existingRecords[existingIdx].thumbnailFileName = thumbFileName;
+        saveVideosRegistry(existingRecords);
       }
 
       const cloudPersisted = await persistFileToCloudFirestore(thumbBuffer, {
@@ -252,7 +348,7 @@ export async function handleVideoApi(
         mimeType: imgCheck.mime,
         size: thumbBuffer.length,
         url: thumbnailUrl,
-        tenantId: String(req.headers['x-tenant-id'] || parsed.tenantId || 'tenant_nour'),
+        tenantId: effectiveTenant,
         category: 'video_thumbnails',
         recordId: safeVideoId,
         uploadedBy: caller.displayName,
@@ -310,9 +406,17 @@ export async function handleVideoApi(
         sendJson(res, 400, { success: false, error: 'معرف الفيديو غير صالح.' }, req);
         return true;
       }
+      const effectiveTenant = resolveVideoCallerTenant(caller, req);
+      const existingRecord = loadVideosRegistry().find((r) => r.id === videoId) || null;
+      const existingChunkOwner = fs.existsSync(videoChunkDir) ? readChunkOwnerTenant(videoChunkDir) : null;
+      if (!canCallerMutateExistingVideo(caller, existingRecord, existingChunkOwner)) {
+        sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن الكتابة فوق فيديو يخص جمعية أخرى.' }, req);
+        return true;
+      }
       if (!fs.existsSync(videoChunkDir)) {
         fs.mkdirSync(videoChunkDir, { recursive: true });
       }
+      writeChunkOwnerTenant(videoChunkDir, effectiveTenant, caller.subjectId);
 
       const chunkFilePath = resolveContainedPath(
         videoChunkDir,
@@ -404,6 +508,14 @@ export async function handleVideoApi(
         return true;
       }
 
+      const effectiveTenant = resolveVideoCallerTenant(caller, req, body.tenantId);
+      const existingRecord = loadVideosRegistry().find((r) => r.id === videoId) || null;
+      const chunkOwner = readChunkOwnerTenant(videoChunkDir);
+      if (!canCallerMutateExistingVideo(caller, existingRecord, chunkOwner)) {
+        sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن إتمام رفع فيديو يخص جمعية أخرى.' }, req);
+        return true;
+      }
+
       const ext = getExtensionFromMime(mimeType, originalName);
       const fileName = `${videoId}${ext}`;
       const finalFilePath = resolveContainedPath(VIDEOS_DIR, fileName);
@@ -469,6 +581,8 @@ export async function handleVideoApi(
 
       const record: StoredVideoRecord = {
         id: videoId,
+        tenantId: effectiveTenant,
+        uploadedByUid: caller.subjectId,
         activityId,
         originalName,
         mimeType: vidCheck.mime,
@@ -508,7 +622,7 @@ export async function handleVideoApi(
             mimeType: record.mimeType,
             size: totalAssembledBytes,
             url: streamUrl,
-            tenantId: String(req.headers['x-tenant-id'] || body.tenantId || 'tenant_nour'),
+            tenantId: effectiveTenant,
             category: 'videos',
             recordId: activityId || videoId,
             thumbnailUrl: record.thumbnailUrl,
@@ -552,6 +666,13 @@ export async function handleVideoApi(
       const videoId = rawId || `vid-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       if (!SAFE_VIDEO_ID_REGEX.test(videoId)) {
         sendJson(res, 400, { success: false, error: 'معرف الفيديو غير صالح.' }, req);
+        return true;
+      }
+
+      const effectiveTenant = resolveVideoCallerTenant(caller, req);
+      const existingRecord = loadVideosRegistry().find((r) => r.id === videoId) || null;
+      if (!canCallerMutateExistingVideo(caller, existingRecord, null)) {
+        sendJson(res, 403, { success: false, error: 'ممنوع: لا يمكن الكتابة فوق فيديو يخص جمعية أخرى.' }, req);
         return true;
       }
 
@@ -640,6 +761,8 @@ export async function handleVideoApi(
 
           const record: StoredVideoRecord = {
             id: videoId,
+            tenantId: effectiveTenant,
+            uploadedByUid: caller.subjectId,
             activityId,
             originalName,
             mimeType: vidCheck.mime,
@@ -679,7 +802,7 @@ export async function handleVideoApi(
                 mimeType: record.mimeType,
                 size: totalBytes,
                 url: streamUrl,
-                tenantId: String(req.headers['x-tenant-id'] || 'tenant_nour'),
+                tenantId: effectiveTenant,
                 category: String(req.headers['x-storage-category'] || 'videos'),
                 recordId: activityId || videoId,
                 thumbnailUrl: record.thumbnailUrl,
@@ -981,10 +1104,36 @@ export async function handleVideoApi(
       return true;
     }
     const records = loadVideosRegistry();
-    const target = records.find((r) => r.id === videoId);
+    const target = records.find((r) => r.id === videoId || r.fileName === videoId);
     const physical = !target ? findPhysicalVideoFile(videoId) : null;
-
     const videoFileName = target?.fileName || physical?.fileName || (videoId.includes('.') ? videoId : `${videoId}.mp4`);
+
+    // Cross-tenant IDOR guard: tenant-scoped callers may ONLY delete videos owned by their own tenant
+    if (!isPlatformVideoCaller(caller)) {
+      const callerTenant = normalizeTenantId(caller.tenantId);
+      let ownerTenant = target?.tenantId
+        ? target.tenantId === 'portal'
+          ? 'portal'
+          : normalizeTenantId(target.tenantId)
+        : '';
+      if (!ownerTenant) {
+        const cloudDoc = await getDocFromFirebaseServer('media_files', videoFileName).catch(() => null);
+        if (cloudDoc && typeof cloudDoc.tenantId === 'string' && cloudDoc.tenantId.trim()) {
+          const ct = cloudDoc.tenantId.trim();
+          ownerTenant = ct === 'portal' ? 'portal' : normalizeTenantId(ct);
+        }
+      }
+      if (!ownerTenant || ownerTenant === 'portal' || ownerTenant !== callerTenant) {
+        sendJson(
+          res,
+          403,
+          { success: false, error: 'ممنوع: لا يمكن حذف فيديو يخص جمعية أخرى أو البوابة الرئيسية.' },
+          req
+        );
+        return true;
+      }
+    }
+
     const baseThumbStem = videoId.replace(/\.[^.]+$/, '');
     const thumbCandidates = target?.thumbnailFileName
       ? [target.thumbnailFileName]

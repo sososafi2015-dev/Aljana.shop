@@ -279,13 +279,14 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
+                  dir="ltr"
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
                     if (errorMessage) setErrorMessage(null);
                   }}
                   placeholder="••••••••"
-                  className="w-full pe-11 ps-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm outline-none transition bg-slate-50/60 focus:bg-white text-slate-900"
+                  className="w-full pe-11 ps-10 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 text-sm text-start outline-none transition bg-slate-50/60 focus:bg-white text-slate-900"
                   autoComplete="current-password"
                 />
                 <div className="absolute start-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">

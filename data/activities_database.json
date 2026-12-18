@@ -41,12 +41,12 @@
         "https://images.unsplash.com/photo-1509062522246-3755977927d7?auto=format&fit=crop&w=800&q=80",
         "/api/images/img-7cbeab66690e8d15.jpg"
       ],
-      "_updatedAt": "2026-12-15T17:07:36.796Z",
+      "_updatedAt": "2026-12-17T18:25:10.095Z",
       "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "financialOperationId": "op-exp-3",
       "createdAt": "2026-12-12T18:05:11.650Z",
-      "updatedAt": "2026-12-15T17:07:37.545Z",
-      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?auto=format&fit=crop&w=600&q=80",
-      "financialOperationId": "op-exp-3"
+      "updatedAt": "2026-12-17T18:25:10.338Z",
+      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224154-26032ffc0d07?auto=format&fit=crop&w=600&q=80"
     },
     {
       "date": "2024-06-02",
@@ -64,12 +64,12 @@
       "isFeatured": false,
       "associationId": "tenant_nour",
       "galleryImages": [],
-      "_updatedAt": "2026-12-15T17:07:36.796Z",
+      "_updatedAt": "2026-12-17T18:25:10.095Z",
       "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "financialOperationId": "op-exp-2",
       "createdAt": "2026-12-12T18:05:11.958Z",
-      "updatedAt": "2026-12-15T17:07:38.533Z",
-      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80",
-      "financialOperationId": "op-exp-2"
+      "updatedAt": "2026-12-17T18:25:10.338Z",
+      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80"
     },
     {
       "date": "2024-05-10",
@@ -113,16 +113,16 @@
         "/api/images/img-cf80ae3e1e05e30c.jpg",
         "/api/images/img-c0c9d7dbc649347b.jpg"
       ],
-      "_updatedAt": "2026-12-15T17:07:36.796Z",
+      "_updatedAt": "2026-12-17T18:25:10.095Z",
       "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
+      "financialOperationId": "op-exp-1",
       "createdAt": "2026-12-12T18:05:12.272Z",
-      "updatedAt": "2026-12-15T17:07:39.546Z",
-      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80",
-      "financialOperationId": "op-exp-1"
+      "updatedAt": "2026-12-17T18:25:10.338Z",
+      "proofDocumentUrl": "https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=600&q=80"
     }
   ],
   "referenceVersionId": "v1.0.0",
   "referencePublishedAt": "2026-12-09T11:10:07.181Z",
   "referencePublishedBy": "إدارة جمعية النور للتنمية والتضامن (النموذج المعتمد)",
-  "lastUpdated": "2026-12-15T17:07:36.796Z"
+  "lastUpdated": "2026-12-17T18:25:10.778Z"
 }

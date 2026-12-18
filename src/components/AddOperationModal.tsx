@@ -27,7 +27,7 @@ import { useLanguage } from '../context/LanguageContext';
 interface AddOperationModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (operation: Omit<FinancialOperation, 'id' | 'balanceAfter' | 'createdAt'>) => void;
+  onSave: (operation: Omit<FinancialOperation, 'id' | 'balanceAfter' | 'createdAt'>) => Promise<any> | void;
   members: Member[];
   settings?: AssociationSettings;
   lang?: Language;
@@ -66,6 +66,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
   const [fileError, setFileError] = useState<string | null>(null);
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -126,8 +127,9 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!title || !amount || Number(amount) <= 0) return;
 
     const opCode = type === 'income' 
@@ -138,27 +140,44 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
     const resolvedOpStatus = type === 'income' ? paymentStatus : 'completed';
     const isPaidIncome = resolvedOpStatus === 'completed';
 
-    onSave({
-      code: opCode,
-      title,
-      description,
-      type,
-      category: category as any,
-      paymentMethod,
-      amount: Number(amount),
-      date,
-      memberId: memberId || undefined,
-      memberName: selectedMember ? selectedMember.fullName : undefined,
-      proofUrls: proofFile ? [proofFile.dataUrl] : [],
-      addedBy: addedBy || 'إدارة الجمعية',
-      status: resolvedOpStatus,
-      isPaid: isPaidIncome,
-      paymentStatus: isPaidIncome ? 'paid' : resolvedOpStatus,
-      isNegative: resolvedOpStatus === 'unpaid',
-      amountSign: resolvedOpStatus === 'unpaid' ? '-' : '+',
-    } as any);
+    setIsSubmitting(true);
+    try {
+      const result = await onSave({
+        code: opCode,
+        title,
+        description,
+        type,
+        category: category as any,
+        paymentMethod,
+        amount: Number(amount),
+        date,
+        memberId: memberId || undefined,
+        memberName: selectedMember ? selectedMember.fullName : undefined,
+        proofUrls: type === 'income' && proofFile ? [proofFile.dataUrl] : [],
+        addedBy: addedBy || 'إدارة الجمعية',
+        status: resolvedOpStatus,
+        isPaid: isPaidIncome,
+        paymentStatus: isPaidIncome ? 'paid' : resolvedOpStatus,
+        isNegative: resolvedOpStatus === 'unpaid',
+        amountSign: resolvedOpStatus === 'unpaid' ? '-' : '+',
+      } as any);
 
-    onClose();
+      if (result && result.success === false) {
+        return;
+      }
+
+      // Reset form inputs cleanly for the next consecutive operation
+      setTitle('');
+      setDescription('');
+      setAmount('');
+      setMemberId('');
+      setProofFile(null);
+      setFileError(null);
+      setIsPreviewModalOpen(false);
+      onClose();
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -193,6 +212,9 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
               type="button"
               onClick={() => {
                 setType('expense');
+                setProofFile(null);
+                setFileError(null);
+                setIsPreviewModalOpen(false);
                 if (category === 'membership_fee' || category === 'donation') {
                   setCategory('tree_planting');
                 }
@@ -382,7 +404,8 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
             />
           </div>
 
-          {/* Proof Document / Invoice Direct Upload (بدل رابط الصورة / الوصل) */}
+          {/* Proof Document / Invoice Direct Upload (Income only — removed from charitable expense registration) */}
+          {type === 'income' && (
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs sm:text-sm font-bold text-slate-800 flex items-center gap-1.5">
@@ -544,6 +567,7 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Form Actions */}
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">
@@ -556,21 +580,22 @@ export const AddOperationModal: React.FC<AddOperationModalProps> = ({
             </button>
             <button
               type="submit"
-              className={`px-6 py-2.5 rounded-xl text-white font-bold text-sm shadow-md transition-colors ${
+              disabled={isSubmitting}
+              className={`px-6 py-2.5 rounded-xl text-white font-bold text-sm shadow-md transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
                 type === 'expense'
                   ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/20'
                   : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
               }`}
             >
-              {t.save}
+              {isSubmitting ? tr('جاري الحفظ...', lang) : t.save}
             </button>
           </div>
         </form>
       </motion.div>
 
-      {/* Proof Lightbox Preview Modal before saving */}
+      {/* Proof Lightbox Preview Modal before saving (Income only) */}
       <AnimatePresence>
-        {isPreviewModalOpen && proofFile && (
+        {type === 'income' && isPreviewModalOpen && proofFile && (
           <div
             className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-xs"
             onClick={() => setIsPreviewModalOpen(false)}

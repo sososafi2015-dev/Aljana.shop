@@ -22,7 +22,8 @@ import {
   getDocFromFirebaseServer,
   awaitPendingOffloadBackups,
   restoreFileFromCloudFirestore,
-  getActiveFirebaseAuthContext,
+  hasTenantCloudWriteCapability,
+  deleteMediaUrlsFromServerAndCloud,
 } from './firebaseServerStorage';
 import { reconcileTenantRecordsFromCloudFirestore } from './tenantRecordsApiHandler';
 import { reconcileActivityExpensesWithOperations } from '../utils/activityExpenseReconciler';
@@ -48,6 +49,7 @@ const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 export interface ActivitiesDatabase {
   activities: ActivityItem[];
+  deletedActivityIds?: string[];
   referenceVersionId: string;
   referencePublishedAt: string;
   referencePublishedBy: string;
@@ -211,6 +213,9 @@ export function loadActivitiesDatabase(tenantId?: string | null): ActivitiesData
 
       return {
         activities: parsed.activities.map((a) => sanitizeActivityMedia(a, cleanTenant)),
+        deletedActivityIds: Array.isArray(parsed.deletedActivityIds)
+          ? parsed.deletedActivityIds.filter(Boolean).map(String)
+          : [],
         referenceVersionId: parsed.referenceVersionId || 'v1.0.0',
         referencePublishedAt: parsed.referencePublishedAt || new Date().toISOString(),
         referencePublishedBy: parsed.referencePublishedBy || 'إدارة جمعية النور للتنمية والتضامن',
@@ -290,32 +295,40 @@ async function persistActivitiesDatabaseAndCloud(
   tenantId?: string | null,
   removedIds: string[] = [],
   reconcileDeletions = true
-): Promise<ActivitiesDatabase> {
+): Promise<ActivitiesDatabase & { cloudPersisted: boolean }> {
   const cleanTenant = normalizeTenantId(tenantId);
   const nowIso = db.lastUpdated && db.lastUpdated !== COLD_SEED_EPOCH ? db.lastUpdated : new Date().toISOString();
+  const deletedSet = new Set<string>([
+    ...(Array.isArray(db.deletedActivityIds) ? db.deletedActivityIds : []),
+    ...(Array.isArray(removedIds) ? removedIds : []),
+  ].filter(Boolean));
   const sanitizedActivities = Array.isArray(db.activities)
-    ? db.activities.map((a) => ({
-        ...sanitizeActivityMedia(a, cleanTenant),
-        tenantId: cleanTenant,
-        associationId: cleanTenant,
-      }))
+    ? db.activities
+        .filter((a) => a && a.id && !deletedSet.has(a.id))
+        .map((a) => ({
+          ...sanitizeActivityMedia(a, cleanTenant),
+          tenantId: cleanTenant,
+          associationId: cleanTenant,
+        }))
     : [];
+  const deletedActivityIds = Array.from(deletedSet);
   const cleanDb: ActivitiesDatabase = {
     ...db,
     activities: sanitizedActivities,
+    deletedActivityIds,
     lastUpdated: nowIso,
   };
 
   saveActivitiesDatabase(cleanDb, cleanTenant, false, false);
   activitiesCloudReconcileCache.set(cleanTenant, Date.now());
 
-  await Promise.all([
-    awaitPendingOffloadBackups(),
+  await awaitPendingOffloadBackups();
+  const [syncOk, metaOk] = await Promise.all([
     syncTenantCollectionToFirebaseServer(
       'activities',
       cleanTenant,
       sanitizedActivities.map(redactActivityProof),
-      removedIds,
+      deletedActivityIds,
       {
         reconcileDeletions,
       }
@@ -325,10 +338,20 @@ async function persistActivitiesDatabaseAndCloud(
       lastUpdated: nowIso,
       _updatedAt: nowIso,
       count: sanitizedActivities.length,
+      deletedActivityIds,
     }),
   ]);
 
-  return cleanDb;
+  const cloudPersisted = Boolean(syncOk && metaOk);
+  if (!cloudPersisted && hasTenantCloudWriteCapability(cleanTenant)) {
+    const err = new Error('تعذر حفظ تعديلات الأنشطة في قاعدة البيانات السحابية. يرجى إعادة المحاولة.') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 502;
+    throw err;
+  }
+
+  return { ...cleanDb, cloudPersisted };
 }
 
 async function applyServerExpenseReconciliation(
@@ -356,8 +379,7 @@ async function applyServerExpenseReconciliation(
           ? db.lastUpdated
           : new Date().toISOString(),
     };
-    const authCtx = getActiveFirebaseAuthContext();
-    const canSyncCloud = Boolean(authCtx.firebaseIdToken && authCtx.uid && authCtx.emailVerified);
+    const canSyncCloud = hasTenantCloudWriteCapability(cleanTenant);
     saveActivitiesDatabase(updatedDb, cleanTenant, canSyncCloud, false);
     return updatedDb;
   } catch {
@@ -384,6 +406,17 @@ async function reconcileActivitiesFromCloudFirestore(
       getDocFromFirebaseServer<any>('settings', `${cleanTenant}_activities_meta`),
     ]);
 
+    const mergedDeletedSet = new Set<string>(Array.isArray(localDb.deletedActivityIds) ? localDb.deletedActivityIds : []);
+    let deletedGrew = false;
+    if (cloudMeta && Array.isArray(cloudMeta.deletedActivityIds)) {
+      for (const dId of cloudMeta.deletedActivityIds) {
+        if (dId && !mergedDeletedSet.has(String(dId))) {
+          mergedDeletedSet.add(String(dId));
+          deletedGrew = true;
+        }
+      }
+    }
+
     const localTs = isColdLocal ? 0 : new Date(localDb.lastUpdated || 0).getTime();
     let maxCloudTs = cloudMeta
       ? new Date(cloudMeta._updatedAt || cloudMeta.lastUpdated || 0).getTime()
@@ -399,7 +432,7 @@ async function reconcileActivitiesFromCloudFirestore(
     const hasCloudActivities = Array.isArray(cloudActivities) && cloudActivities.length > 0;
     const hasAuthoritativeMeta = Boolean(cloudMeta && (cloudMeta._updatedAt || cloudMeta.lastUpdated));
 
-    if ((hasCloudActivities || hasAuthoritativeMeta) && (isColdLocal || maxCloudTs > localTs)) {
+    if ((hasCloudActivities || hasAuthoritativeMeta) && (isColdLocal || maxCloudTs > localTs || deletedGrew)) {
       const localProofMap = new Map<
         string,
         { proofDocumentUrl?: string; proofAttachment?: ActivityItem['proofAttachment'] }
@@ -413,7 +446,7 @@ async function reconcileActivitiesFromCloudFirestore(
         }
       }
       const cleaned = (cloudActivities || [])
-        .filter((a) => a && a.id)
+        .filter((a) => a && a.id && !mergedDeletedSet.has(a.id))
         .map((a) => {
           const localProof = localProofMap.get(a.id);
           const merged: ActivityItem = {
@@ -427,10 +460,20 @@ async function reconcileActivitiesFromCloudFirestore(
       const reconciledDb: ActivitiesDatabase = {
         ...localDb,
         activities: cleaned,
+        deletedActivityIds: Array.from(mergedDeletedSet),
         lastUpdated: maxCloudTs > 0 ? new Date(maxCloudTs).toISOString() : new Date().toISOString(),
       };
       saveActivitiesDatabase(reconciledDb, cleanTenant, false, false);
       return applyServerExpenseReconciliation(reconciledDb, cleanTenant);
+    }
+    if (deletedGrew) {
+      const filteredLocal: ActivitiesDatabase = {
+        ...localDb,
+        activities: (localDb.activities || []).filter((a) => a && a.id && !mergedDeletedSet.has(a.id)),
+        deletedActivityIds: Array.from(mergedDeletedSet),
+      };
+      saveActivitiesDatabase(filteredLocal, cleanTenant, false, false);
+      return applyServerExpenseReconciliation(filteredLocal, cleanTenant);
     }
   } catch {}
 
@@ -692,6 +735,7 @@ export async function handleActivitiesApi(
           200,
           {
             success: true,
+            cloudPersisted: savedDb.cloudPersisted,
             tenantId: targetTenant,
             activity: savedDb.activities.find((a) => a.id === incomingAct.id) || incomingAct,
             activities: savedDb.activities,
@@ -707,34 +751,44 @@ export async function handleActivitiesApi(
         return true;
       }
 
+      const deletedSet = new Set<string>(Array.isArray(targetDb.deletedActivityIds) ? targetDb.deletedActivityIds : []);
+      if (Array.isArray(body.deletedActivityIds)) {
+        for (const dId of body.deletedActivityIds) {
+          if (dId) deletedSet.add(String(dId));
+        }
+      }
+      targetDb.deletedActivityIds = Array.from(deletedSet);
+
       const prevById = new Map(targetDb.activities.map((a) => [a.id, a]));
       const nowIso = new Date().toISOString();
-      targetDb.activities = body.activities.map((a: ActivityItem) => {
-        const sanitized = sanitizeActivityMedia(
-          { ...a, updatedAt: (a as any)?.updatedAt || nowIso } as ActivityItem,
-          targetTenant
-        );
-        const prev = prevById.get(sanitized.id);
-        if (!prev) return sanitized;
-        return {
-          ...prev,
-          ...sanitized,
-          financialOperationId:
-            sanitized.financialOperationId !== undefined
-              ? sanitized.financialOperationId
-              : prev.financialOperationId,
-          spentAmountZeroExplicit:
-            sanitized.spentAmountZeroExplicit !== undefined
-              ? sanitized.spentAmountZeroExplicit
-              : prev.spentAmountZeroExplicit,
-          coverImage: sanitized.coverImage !== undefined ? sanitized.coverImage : prev.coverImage,
-          galleryImages: sanitized.galleryImages !== undefined ? sanitized.galleryImages : prev.galleryImages,
-          videoUrl: sanitized.videoUrl !== undefined ? sanitized.videoUrl : prev.videoUrl,
-          videoMetadata: sanitized.videoMetadata !== undefined ? sanitized.videoMetadata : prev.videoMetadata,
-          proofDocumentUrl: sanitized.proofDocumentUrl !== undefined ? sanitized.proofDocumentUrl : prev.proofDocumentUrl,
-          proofAttachment: sanitized.proofAttachment !== undefined ? sanitized.proofAttachment : prev.proofAttachment,
-        };
-      });
+      targetDb.activities = body.activities
+        .filter((a: ActivityItem) => a && a.id && !deletedSet.has(a.id))
+        .map((a: ActivityItem) => {
+          const sanitized = sanitizeActivityMedia(
+            { ...a, updatedAt: (a as any)?.updatedAt || nowIso } as ActivityItem,
+            targetTenant
+          );
+          const prev = prevById.get(sanitized.id);
+          if (!prev) return sanitized;
+          return {
+            ...prev,
+            ...sanitized,
+            financialOperationId:
+              sanitized.financialOperationId !== undefined
+                ? sanitized.financialOperationId
+                : prev.financialOperationId,
+            spentAmountZeroExplicit:
+              sanitized.spentAmountZeroExplicit !== undefined
+                ? sanitized.spentAmountZeroExplicit
+                : prev.spentAmountZeroExplicit,
+            coverImage: sanitized.coverImage !== undefined ? sanitized.coverImage : prev.coverImage,
+            galleryImages: sanitized.galleryImages !== undefined ? sanitized.galleryImages : prev.galleryImages,
+            videoUrl: sanitized.videoUrl !== undefined ? sanitized.videoUrl : prev.videoUrl,
+            videoMetadata: sanitized.videoMetadata !== undefined ? sanitized.videoMetadata : prev.videoMetadata,
+            proofDocumentUrl: sanitized.proofDocumentUrl !== undefined ? sanitized.proofDocumentUrl : prev.proofDocumentUrl,
+            proofAttachment: sanitized.proofAttachment !== undefined ? sanitized.proofAttachment : prev.proofAttachment,
+          };
+        });
       targetDb.lastUpdated = nowIso;
       if (body.referenceVersionId) {
         targetDb.referenceVersionId = body.referenceVersionId;
@@ -743,13 +797,14 @@ export async function handleActivitiesApi(
         targetDb.referencePublishedBy = body.referencePublishedBy;
       }
 
-      const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
+      const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, targetDb.deletedActivityIds, true);
 
       sendJson(
         res,
         200,
         {
           success: true,
+          cloudPersisted: savedDb.cloudPersisted,
           tenantId: targetTenant,
           activities: savedDb.activities,
           lastUpdated: savedDb.lastUpdated,
@@ -758,7 +813,12 @@ export async function handleActivitiesApi(
       );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to sync activities' }, req);
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'Failed to sync activities' },
+        req
+      );
       return true;
     }
   }
@@ -797,6 +857,7 @@ export async function handleActivitiesApi(
         200,
         {
           success: true,
+          cloudPersisted: savedMaster.cloudPersisted,
           referenceVersionId: savedMaster.referenceVersionId,
           referencePublishedAt: savedMaster.referencePublishedAt,
           referencePublishedBy: savedMaster.referencePublishedBy,
@@ -806,7 +867,12 @@ export async function handleActivitiesApi(
       );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to publish reference' }, req);
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'Failed to publish reference' },
+        req
+      );
       return true;
     }
   }
@@ -861,6 +927,7 @@ export async function handleActivitiesApi(
         200,
         {
           success: true,
+          cloudPersisted: savedDb.cloudPersisted,
           tenantId: targetTenant,
           activityId,
           isActive: nextIsActive,
@@ -872,7 +939,12 @@ export async function handleActivitiesApi(
       );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to update activity visibility status' }, req);
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'Failed to update activity visibility status' },
+        req
+      );
       return true;
     }
   }
@@ -952,6 +1024,7 @@ export async function handleActivitiesApi(
         200,
         {
           success: true,
+          cloudPersisted: savedDb.cloudPersisted,
           tenantId: targetTenant,
           activityId,
           galleryImages: mergedGallery,
@@ -963,7 +1036,12 @@ export async function handleActivitiesApi(
       );
       return true;
     } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err?.message || 'Failed to append gallery images' }, req);
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'Failed to append gallery images' },
+        req
+      );
       return true;
     }
   }
@@ -1015,6 +1093,7 @@ export async function handleActivitiesApi(
         return idx !== targetIndex;
       });
 
+      const removedPhotoUrl = targetUrl || (targetIndex >= 0 ? currentGallery[targetIndex] : undefined);
       let updatedCover = targetDb.activities[actIndex].coverImage;
       if (
         (targetUrl && updatedCover === targetUrl) ||
@@ -1030,41 +1109,68 @@ export async function handleActivitiesApi(
         updatedAt: nowIso,
       } as ActivityItem;
       targetDb.lastUpdated = nowIso;
-      const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
-
-      sendJson(
-        res,
-        200,
-        {
-          success: true,
-          activityId,
-          galleryImages: updatedGallery,
-          activity: savedDb.activities[actIndex],
-        },
-        req
-      );
+      try {
+        const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
+        if (removedPhotoUrl) {
+          await deleteMediaUrlsFromServerAndCloud([removedPhotoUrl], targetTenant).catch(() => {});
+        }
+        sendJson(
+          res,
+          200,
+          {
+            success: true,
+            cloudPersisted: savedDb.cloudPersisted,
+            activityId,
+            galleryImages: updatedGallery,
+            activity: savedDb.activities[actIndex],
+          },
+          req
+        );
+      } catch (err: any) {
+        sendJson(
+          res,
+          err?.statusCode || 500,
+          { success: false, cloudPersisted: false, error: err?.message || 'تعذر حفظ حذف الصورة في قاعدة البيانات السحابية.' },
+          req
+        );
+      }
       return true;
     }
 
+    const allGalleryToDelete = Array.isArray(targetDb.activities[actIndex].galleryImages)
+      ? [...targetDb.activities[actIndex].galleryImages!]
+      : [];
     targetDb.activities[actIndex] = {
       ...targetDb.activities[actIndex],
       galleryImages: [],
       updatedAt: nowIso,
     } as ActivityItem;
     targetDb.lastUpdated = nowIso;
-    const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
-
-    sendJson(
-      res,
-      200,
-      {
-        success: true,
-        activityId,
-        galleryImages: [],
-        activity: savedDb.activities[actIndex],
-      },
-      req
-    );
+    try {
+      const savedDb = await persistActivitiesDatabaseAndCloud(targetDb, targetTenant, [], true);
+      if (allGalleryToDelete.length > 0) {
+        await deleteMediaUrlsFromServerAndCloud(allGalleryToDelete, targetTenant).catch(() => {});
+      }
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          cloudPersisted: savedDb.cloudPersisted,
+          activityId,
+          galleryImages: [],
+          activity: savedDb.activities[actIndex],
+        },
+        req
+      );
+    } catch (err: any) {
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'تعذر حفظ مسح المعرض في قاعدة البيانات السحابية.' },
+        req
+      );
+    }
     return true;
   }
 
@@ -1113,25 +1219,37 @@ export async function handleActivitiesApi(
       updatedAt: nowIso,
     } as ActivityItem;
     db.lastUpdated = nowIso;
-    const savedDb = await persistActivitiesDatabaseAndCloud(db, tenantId, [], true);
-
-    sendJson(
-      res,
-      200,
-      {
-        success: true,
-        activityId,
-        removedIndex: targetIndex,
-        removedUrl,
-        galleryImages: updatedGallery,
-        activity: savedDb.activities[actIndex],
-      },
-      req
-    );
+    try {
+      const savedDb = await persistActivitiesDatabaseAndCloud(db, tenantId, [], true);
+      if (removedUrl) {
+        await deleteMediaUrlsFromServerAndCloud([removedUrl], tenantId).catch(() => {});
+      }
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          cloudPersisted: savedDb.cloudPersisted,
+          activityId,
+          removedIndex: targetIndex,
+          removedUrl,
+          galleryImages: updatedGallery,
+          activity: savedDb.activities[actIndex],
+        },
+        req
+      );
+    } catch (err: any) {
+      sendJson(
+        res,
+        err?.statusCode || 500,
+        { success: false, cloudPersisted: false, error: err?.message || 'تعذر حفظ حذف الصورة في قاعدة البيانات السحابية.' },
+        req
+      );
+    }
     return true;
   }
 
-  // 6. DELETE /api/activities/:id -> Permanently delete an activity
+  // 6. DELETE /api/activities/:id -> Permanently delete an activity and its associated media
   const deleteActivityMatch = cleanPath.match(/^\/api\/activities\/([^/]+)$/);
   if (req.method === 'DELETE' && deleteActivityMatch) {
     const activityId = decodeURIComponent(deleteActivityMatch[1]);
@@ -1147,9 +1265,15 @@ export async function handleActivitiesApi(
     if (!caller) return true;
 
     const db = await reconcileActivitiesFromCloudFirestore(tenantId, true);
+    const deletedSet = new Set<string>(Array.isArray(db.deletedActivityIds) ? db.deletedActivityIds : []);
+    deletedSet.add(activityId);
+    db.deletedActivityIds = Array.from(deletedSet);
+
     const actIndex = db.activities.findIndex((a) => a.id === activityId);
     if (actIndex === -1) {
-      await deleteDocFromFirebaseServer('activities', `${tenantId}_${activityId}`).catch(() => {});
+      db.lastUpdated = new Date().toISOString();
+      await persistActivitiesDatabaseAndCloud(db, tenantId, [activityId], true).catch(() => {});
+      await deleteDocFromFirebaseServer('activities', `${tenantId}_${activityId}`, tenantId).catch(() => {});
       sendJson(
         res,
         200,
@@ -1166,31 +1290,43 @@ export async function handleActivitiesApi(
     }
 
     const deletedActivity = db.activities[actIndex];
+    const mediaUrlsToDelete: Array<string | undefined> = [
+      deletedActivity.coverImage,
+      ...(Array.isArray(deletedActivity.galleryImages) ? deletedActivity.galleryImages : []),
+      deletedActivity.videoUrl,
+      deletedActivity.videoMetadata?.thumbnailUrl,
+      deletedActivity.proofDocumentUrl,
+      deletedActivity.proofAttachment?.url,
+    ];
+
     db.activities = db.activities.filter((a) => a.id !== activityId);
     db.lastUpdated = new Date().toISOString();
 
     try {
       const savedDb = await persistActivitiesDatabaseAndCloud(db, tenantId, [activityId], true);
-      await deleteDocFromFirebaseServer('activities', `${tenantId}_${activityId}`).catch(() => {});
+      await deleteDocFromFirebaseServer('activities', `${tenantId}_${activityId}`, tenantId).catch(() => {});
+      await deleteMediaUrlsFromServerAndCloud(mediaUrlsToDelete, tenantId).catch(() => {});
       sendJson(
         res,
         200,
         {
           success: true,
+          cloudPersisted: savedDb.cloudPersisted,
           deletedId: activityId,
           deletedActivity,
           activities: savedDb.activities,
           lastUpdated: savedDb.lastUpdated,
-          message: 'تم حذف النشاط نهائيًا من قاعدة البيانات بنجاح.',
+          message: 'تم حذف النشاط وملفاته نهائيًا من قاعدة البيانات بنجاح.',
         },
         req
       );
     } catch (err: any) {
       sendJson(
         res,
-        500,
+        err?.statusCode || 500,
         {
           success: false,
+          cloudPersisted: false,
           error: err?.message || 'فشل حذف النشاط من قاعدة البيانات على الخادم.',
         },
         req

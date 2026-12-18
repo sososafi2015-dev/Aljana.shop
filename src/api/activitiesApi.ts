@@ -124,9 +124,9 @@ export async function apiAddGalleryPhotos(
   }
 
   return {
-    success: true,
+    success: false,
     galleryImages: localUpdatedGallery,
-    message: 'تم حفظ الصور الإضافية في معرض النشاط بنجاح.',
+    message: 'تعذر تأكيد حفظ الصور الإضافية في قاعدة البيانات السحابية.',
     activity: actIndex !== -1 ? currentActivities[actIndex] : undefined,
   };
 }
@@ -302,9 +302,10 @@ export async function apiDeleteActivity(
 
     const data = await res.json().catch(() => null);
 
-    if (res.ok && data && data.success) {
+    if (res.ok && data && data.success && data.cloudPersisted !== false) {
       // Record tombstone in persistent storage and await Firestore deletion
       recordDeletedActivityId(activityId, activeTenant);
+      recordLocalMutationTimestamp(`tenant:${activeTenant}:activities`, Date.now());
       await firestoreSyncService.deleteActivityFromFirestore(activeTenant, activityId).catch(() => {});
 
       // Reconcile and save updated local storage immediately
@@ -383,10 +384,11 @@ export async function apiToggleActivityStatus(
 
     if (res.ok) {
       const data = await res.json();
-      if (data && data.success) {
+      if (data && data.success && data.cloudPersisted !== false) {
         const authoritativeList: ActivityItem[] = Array.isArray(data.activities)
           ? data.activities
           : optimisticList;
+        recordLocalMutationTimestamp(`tenant:${cleanTenant}:activities`, data.lastUpdated || Date.now());
         saveActivities(authoritativeList, true, cleanTenant);
         await firestoreSyncService.syncActivitiesToFirestore(cleanTenant, authoritativeList).catch(() => {});
         return {
@@ -396,6 +398,15 @@ export async function apiToggleActivityStatus(
           activities: authoritativeList,
         };
       }
+    } else if (res.status === 401 || res.status === 403 || res.status === 502) {
+      const errData = await res.json().catch(() => ({}));
+      saveActivities(currentLocal, true, cleanTenant);
+      return {
+        success: false,
+        isActive: !isActive,
+        activities: currentLocal,
+        error: errData.error || 'تعذر حفظ تغيير حالة النشاط في قاعدة البيانات السحابية.',
+      };
     }
   } catch (err) {
     console.warn('[activitiesApi] Fallback to full sync for status toggle:', err);
@@ -403,12 +414,20 @@ export async function apiToggleActivityStatus(
 
   // Fallback to full sync + Firestore sync
   const syncRes = await apiSyncActivities(optimisticList, session, cleanTenant);
+  if (!syncRes.success) {
+    saveActivities(currentLocal, true, cleanTenant);
+    return {
+      success: false,
+      isActive: !isActive,
+      activities: currentLocal,
+      error: syncRes.error || 'تعذر حفظ تغيير حالة النشاط في قاعدة البيانات السحابية.',
+    };
+  }
   await firestoreSyncService.syncActivitiesToFirestore(cleanTenant, syncRes.activities || optimisticList).catch(() => {});
   return {
-    success: syncRes.success,
+    success: true,
     isActive,
     activities: syncRes.activities || optimisticList,
-    error: syncRes.error,
   };
 }
 
@@ -435,7 +454,8 @@ export async function apiSyncActivities(
 
     if (res.ok) {
       const data = await res.json();
-      if (data.success && Array.isArray(data.activities)) {
+      if (data.success && Array.isArray(data.activities) && data.cloudPersisted !== false) {
+        recordLocalMutationTimestamp(`tenant:${activeTenant}:activities`, data.lastUpdated || Date.now());
         saveActivities(data.activities, true, activeTenant);
         await firestoreSyncService.syncActivitiesToFirestore(activeTenant, data.activities).catch(() => {});
         return {
@@ -444,6 +464,11 @@ export async function apiSyncActivities(
           message: data.message,
         };
       }
+      return {
+        success: false,
+        activities,
+        error: data?.error || 'تعذر تأكيد حفظ الأنشطة في قاعدة البيانات السحابية.',
+      };
     } else {
       const errData = await res.json().catch(() => ({}));
       return {
@@ -460,8 +485,6 @@ export async function apiSyncActivities(
       error: err?.message || 'تعذر الاتصال بالخادم لحفظ الأنشطة',
     };
   }
-
-  return { success: true, activities };
 }
 
 export interface ActivitiesWithMeta {
@@ -551,7 +574,7 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
                     serverDbTime
                   );
 
-                  if (faItemTime > 0 && faItemTime >= serverItemTime) {
+                  if (faItemTime > 0 && faItemTime > serverItemTime) {
                     const { _updatedAt, ...cleanFa } = normalizedFa as any;
                     const preserveRecoveredExpense =
                       (Number(cleanFa.spentAmount) || 0) <= 0 &&
@@ -819,17 +842,20 @@ export async function apiPublishReferenceVersion(
     });
     if (res.ok) {
       const data = await res.json();
-      return {
-        success: true,
-        version: data.version,
-        versionId: data.versionId,
-        message: data.message,
-      };
+      if (data.success && data.cloudPersisted !== false) {
+        return {
+          success: true,
+          version: data.version,
+          versionId: data.versionId,
+          message: data.message,
+        };
+      }
+      return { success: false, message: data?.error || 'تعذر حفظ النسخة المرجعية في السحابة.' };
     }
   } catch (err) {
     console.warn('[activitiesApi] Failed to publish reference version:', err);
   }
-  return { success: true };
+  return { success: false, message: 'تعذر نشر النسخة المرجعية على الخادم.' };
 }
 
 /**

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   ShieldCheck, 
   Lock, 
+  Mail,
   Eye, 
   EyeOff, 
   AlertTriangle, 
@@ -13,7 +14,9 @@ import {
 } from 'lucide-react';
 import {
   apiUnifiedMasterAdminLogin,
-  apiFirebaseSuperAdminLogin,
+  apiEmailPasswordMasterAdminLogin,
+  apiSendSuperAdminPasswordReset,
+  apiResendSuperAdminEmailVerification,
   apiBootstrapClaimSuperAdmin,
   fetchPlatformIdentity,
   DEFAULT_PLATFORM_LOGO_URL,
@@ -39,30 +42,46 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
   const { lang, dir } = useLanguage();
   const { identity: platformIdentity } = usePlatformIdentity();
 
+  const [loginMode, setLoginMode] = useState<'password' | 'email'>('password');
   const [password, setPassword] = useState('');
+  const [email, setEmail] = useState('');
+  const [emailPassword, setEmailPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [showBootstrapSetup, setShowBootstrapSetup] = useState(false);
   const [serverNeedsSetup, setServerNeedsSetup] = useState(false);
   const [bootstrapPassword, setBootstrapPassword] = useState('');
   const [bootstrapConfirm, setBootstrapConfirm] = useState('');
+  const [showResetForm, setShowResetForm] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [isSendingReset, setIsSendingReset] = useState(false);
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [isResendingVerification, setIsResendingVerification] = useState(false);
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
   // Reset, refresh authoritative server identity state, and focus when modal opens
   useEffect(() => {
     if (isOpen) {
+      setLoginMode('password');
       setPassword('');
+      setEmail('');
+      setEmailPassword('');
       setShowPassword(false);
       setError(null);
+      setNotice(null);
       setIsLoading(false);
-      setIsGoogleLoading(false);
       setShowBootstrapSetup(false);
       setServerNeedsSetup(false);
       setBootstrapPassword('');
       setBootstrapConfirm('');
+      setShowResetForm(false);
+      setResetEmail('');
+      setIsSendingReset(false);
+      setNeedsEmailVerification(false);
+      setIsResendingVerification(false);
 
       fetchPlatformIdentity()
         .then((fresh) => {
@@ -81,23 +100,25 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
   // Handle ESC key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen && !isLoading && !isGoogleLoading) {
+      if (e.key === 'Escape' && isOpen && !isLoading) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isLoading, isGoogleLoading, onClose]);
+  }, [isOpen, isLoading, onClose]);
 
   if (!isOpen) return null;
 
-  const isBusy = isLoading || isGoogleLoading;
+  const isBusy = isLoading;
   const needsSetup = Boolean(serverNeedsSetup || platformIdentity?.needsMasterPasswordSetup);
 
   // Unified Single Password Login Submission
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
+    setNeedsEmailVerification(false);
     const trimmed = password.trim();
 
     if (!trimmed) {
@@ -130,26 +151,83 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
     }
   };
 
-  // Verified Google / Firebase Auth Login for Super Admin
-  const handleGoogleSuperAdminLogin = async () => {
+  // Email + Password Super Admin Login via Firebase Authentication
+  const handleEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError(null);
-    setIsGoogleLoading(true);
+    setNotice(null);
+    setNeedsEmailVerification(false);
+
+    const cleanEmail = email.trim();
+    const cleanPass = emailPassword.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError(tr('يرجى إدخال البريد الإلكتروني المعتمد للمشرف العام.', lang));
+      return;
+    }
+    if (!cleanPass) {
+      setError(tr('يرجى إدخال كلمة المرور أولاً.', lang));
+      return;
+    }
+
+    setIsLoading(true);
     try {
-      const res = await apiFirebaseSuperAdminLogin();
+      const res = await apiEmailPasswordMasterAdminLogin(cleanEmail, cleanPass);
       if (res.success && res.session) {
         setMasterAdminSession(res.session);
         onShowToast?.(
-          res.message || tr('تم تسجيل الدخول بحساب المشرف العام المعتمد ومزامنة التخزين السحابي بنجاح', lang),
+          res.message || tr('تم تسجيل الدخول إلى الإدارة العامة للمنصة بنجاح بالبريد الإلكتروني', lang),
           'success'
         );
         onSuccess();
       } else {
-        setError(tr(res.error || 'تعذر التحقق من حساب المشرف العام عبر Google.', lang));
+        if (res.emailNotVerified || res.errorCode === 'EMAIL_NOT_VERIFIED') {
+          setNeedsEmailVerification(true);
+        }
+        setError(tr(res.error || 'البريد الإلكتروني أو كلمة المرور غير صحيحة.', lang));
       }
     } catch {
-      setError(tr('تعذر تسجيل الدخول عبر حساب Google المعتمد.', lang));
+      setError(tr('تعذر الاتصال بخادم المصادقة. يرجى التحقق من الاتصال بالإنترنت والمحاولة مرة أخرى.', lang));
     } finally {
-      setIsGoogleLoading(false);
+      setIsLoading(false);
+    }
+  };
+
+  const handlePasswordResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const targetEmail = (resetEmail || email).trim();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      setError(tr('يرجى إدخال البريد الإلكتروني المعتمد للمشرف العام.', lang));
+      return;
+    }
+    setIsSendingReset(true);
+    try {
+      const res = await apiSendSuperAdminPasswordReset(targetEmail);
+      if (res.success) {
+        setNotice(tr(res.message || 'تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح.', lang));
+        setShowResetForm(false);
+      } else {
+        setError(tr(res.error || 'تعذر إرسال رابط استعادة كلمة المرور.', lang));
+      }
+    } finally {
+      setIsSendingReset(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setError(null);
+    setNotice(null);
+    setIsResendingVerification(true);
+    try {
+      const res = await apiResendSuperAdminEmailVerification();
+      if (res.success) {
+        setNotice(tr(res.message || 'تم إرسال رابط تفعيل البريد الإلكتروني بنجاح.', lang));
+      } else {
+        setError(tr(res.error || 'تعذر إرسال رابط التفعيل حالياً.', lang));
+      }
+    } finally {
+      setIsResendingVerification(false);
     }
   };
 
@@ -256,23 +334,92 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
         {error && (
           <div 
             id="master-auth-error-box"
-            className="mb-5 p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2.5 shadow-xs"
+            className="mb-5 p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs sm:text-sm font-bold space-y-2 shadow-xs"
             role="alert"
           >
-            <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-600" />
-            <span>{error}</span>
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-600" />
+              <span>{error}</span>
+            </div>
+            {needsEmailVerification && (
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={isResendingVerification}
+                className="text-xs font-black text-emerald-700 hover:text-emerald-800 underline cursor-pointer disabled:opacity-60"
+              >
+                {isResendingVerification
+                  ? tr('جارٍ إرسال رابط التفعيل...', lang)
+                  : tr('إعادة إرسال رابط تفعيل البريد الإلكتروني', lang)}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Success / Info Notification */}
+        {notice && (
+          <div
+            className="mb-5 p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2.5 shadow-xs"
+            role="status"
+          >
+            <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-emerald-600" />
+            <span>{notice}</span>
+          </div>
+        )}
+
+        {/* Dual Login Mode Selector: Existing Unified Password OR Super Admin Email + Password (Firebase Auth) */}
+        {!(showBootstrapSetup && needsSetup) && (
+          <div className="grid grid-cols-2 gap-1.5 p-1 mb-5 bg-slate-100 rounded-xl border border-slate-200/80">
+            <button
+              type="button"
+              disabled={isBusy || isSendingReset}
+              onClick={() => {
+                setLoginMode('password');
+                setShowResetForm(false);
+                setError(null);
+                setNotice(null);
+                setNeedsEmailVerification(false);
+              }}
+              className={`py-2 px-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                loginMode === 'password'
+                  ? 'bg-white text-emerald-700 shadow-xs border border-emerald-200/70'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{tr('كلمة المرور', lang)}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy || isSendingReset}
+              onClick={() => {
+                setLoginMode('email');
+                setShowResetForm(false);
+                setError(null);
+                setNotice(null);
+                setNeedsEmailVerification(false);
+              }}
+              className={`py-2 px-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                loginMode === 'email'
+                  ? 'bg-white text-emerald-700 shadow-xs border border-emerald-200/70'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>{tr('البريد الإلكتروني', lang)}</span>
+            </button>
           </div>
         )}
 
         {/* Cold Server Notice & One-Time Activation Option (only when no master password exists yet) */}
-        {needsSetup && !showBootstrapSetup && (
+        {needsSetup && !showBootstrapSetup && loginMode === 'password' && (
           <div className="mb-4 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-2">
             <div className="font-bold flex items-center gap-1.5">
               <KeyRound className="w-4 h-4 text-amber-600 shrink-0" />
               <span>{tr('لم يتم حفظ كلمة مرور المشرف العام على هذا الخادم بعد', lang)}</span>
             </div>
             <p className="text-[11px] text-amber-800 leading-relaxed">
-              {tr('يمكنك تسجيل الدخول بحساب Google المعتمد للمشرف العام أدناه، أو إعادة تعيين كلمة مرورك المعتمدة لمرة واحدة.', lang)}
+              {tr('يمكنك الدخول بكلمة مرورك المعتمدة مباشرة أو تفعيل وحفظ كلمة مرور المشرف العام لمرة واحدة.', lang)}
             </p>
             <button
               type="button"
@@ -358,6 +505,175 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
               {tr('العودة إلى تسجيل الدخول العادي', lang)}
             </button>
           </form>
+        ) : loginMode === 'email' ? (
+          showResetForm ? (
+            <form onSubmit={handlePasswordResetSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {tr('البريد الإلكتروني للمشرف العام', lang)}
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
+                    <Mail className="w-5 h-5" />
+                  </div>
+                  <input
+                    type="email"
+                    required
+                    autoFocus
+                    dir="ltr"
+                    disabled={isSendingReset}
+                    value={resetEmail}
+                    onChange={(e) => {
+                      setResetEmail(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="name@example.com"
+                    className="w-full pr-11 pl-4 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none text-left"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-400 mt-2 leading-relaxed">
+                  {tr('سيتم إرسال رابط استعادة كلمة المرور عبر Firebase Authentication إلى البريد الإلكتروني المعتمد.', lang)}
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={isSendingReset}
+                className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-black text-sm rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {isSendingReset ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>{tr('جارٍ إرسال رابط الاستعادة...', lang)}</span>
+                  </>
+                ) : (
+                  <>
+                    <Mail className="w-4 h-4" />
+                    <span>{tr('إرسال رابط استعادة كلمة المرور', lang)}</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowResetForm(false);
+                  setError(null);
+                }}
+                disabled={isSendingReset}
+                className="w-full py-2 text-xs font-bold text-slate-500 hover:text-slate-700 cursor-pointer"
+              >
+                {tr('العودة إلى تسجيل الدخول بالبريد الإلكتروني', lang)}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleEmailSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {tr('البريد الإلكتروني للمشرف العام', lang)}
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
+                    <Mail className="w-5 h-5" />
+                  </div>
+                  <input
+                    type="email"
+                    required
+                    autoFocus
+                    autoComplete="email"
+                    dir="ltr"
+                    disabled={isBusy}
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="name@example.com"
+                    className="w-full pr-11 pl-4 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all outline-none text-left"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    {tr('كلمة المرور', lang)}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetEmail(email);
+                      setShowResetForm(true);
+                      setError(null);
+                      setNotice(null);
+                    }}
+                    className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                  >
+                    {tr('نسيت كلمة المرور؟', lang)}
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <div className="absolute inset-y-0 start-0 ps-3.5 flex items-center pointer-events-none text-slate-400">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    disabled={isBusy}
+                    value={emailPassword}
+                    onChange={(e) => {
+                      setEmailPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder={tr('أدخل كلمة مرور حساب المشرف العام', lang)}
+                    dir="ltr"
+                    className={`w-full pr-11 pl-11 py-3 text-sm bg-slate-50 border rounded-xl focus:bg-white transition-all outline-none text-left font-mono ${
+                      error
+                        ? 'border-rose-400 focus:border-rose-500 focus:ring-4 focus:ring-rose-500/10'
+                        : 'border-slate-200 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    disabled={isBusy}
+                    className="absolute inset-y-0 end-0 pe-3.5 ps-2 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                    title={showPassword ? tr('إخفاء كلمة المرور', lang) : tr('إظهار كلمة المرور', lang)}
+                  >
+                    {showPassword ? (
+                      <EyeOff className="w-5 h-5 text-emerald-600" />
+                    ) : (
+                      <Eye className="w-5 h-5" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="text-[11px] text-slate-400 mt-2 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>{tr('مصادقة Firebase Authentication • مرتبطة بنفس هوية المشرف العام الثابتة (UID)', lang)}</span>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isBusy}
+                className="w-full py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-black text-sm rounded-xl shadow-lg shadow-emerald-600/20 hover:shadow-emerald-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+              >
+                {isLoading ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>{tr('جارٍ التحقق عبر Firebase Authentication...', lang)}</span>
+                  </>
+                ) : (
+                  <>
+                    <Mail className="w-4 h-4" />
+                    <span>{tr('دخول بالبريد الإلكتروني للمشرف العام', lang)}</span>
+                    <ArrowRight className={`w-4 h-4 ${lang === 'ar' ? 'rotate-180' : ''}`} />
+                  </>
+                )}
+              </button>
+            </form>
+          )
         ) : (
           /* Unified Login Form: Single Password Field */
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -445,36 +761,6 @@ export const MasterAdminAuthModal: React.FC<MasterAdminAuthModalProps> = ({
             </button>
           </form>
         )}
-
-        {/* Verified Google / Firebase Auth Option for Super Admin */}
-        <div className="mt-4">
-          <div className="relative flex items-center py-2">
-            <div className="flex-grow border-t border-slate-200" />
-            <span className="flex-shrink mx-3 text-[11px] font-bold text-slate-400">
-              {tr('أو الدخول السحابي المعتمد', lang)}
-            </span>
-            <div className="flex-grow border-t border-slate-200" />
-          </div>
-          <button
-            id="btn-google-super-admin-auth-modal"
-            type="button"
-            onClick={handleGoogleSuperAdminLogin}
-            disabled={isBusy}
-            className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-200 hover:border-emerald-300 text-slate-700 font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-          >
-            {isGoogleLoading ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin text-emerald-600" />
-                <span>{tr('جارٍ التحقق عبر حساب Google المعتمد...', lang)}</span>
-              </>
-            ) : (
-              <>
-                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>{tr('الدخول بحساب Google المعتمد للمشرف العام', lang)}</span>
-              </>
-            )}
-          </button>
-        </div>
 
         {/* Footer cancel / back */}
         <div className="mt-5 pt-4 border-t border-slate-100 text-center">

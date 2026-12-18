@@ -43,8 +43,16 @@ import { cloneReferenceActivitiesForNewTenant } from './utils/referenceContentVe
 import { calculateUnifiedAssociationFinancials } from './utils/transparencyUtils';
 import { firestoreSyncService } from './services/firestoreSyncService';
 import { campaignsApi } from './api/campaignsApi';
-import { db, getAllFromFirestore, getFirebaseIdTokenHeader } from './firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  getAllFromFirestore,
+  getFromFirestore,
+  getFirebaseIdTokenHeader,
+  deleteFromFirebaseStorage,
+  deleteTenantStorageFolder,
+} from './firebase';
+import { doc, getDoc, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { ensurePermanentImageUrl } from './api/imageApi';
 import {
   extractRecordTimestampMs,
@@ -561,24 +569,110 @@ export function saveAllTenants(tenants: AssociationTenant[]): void {
 }
 
 /**
- * Applies live Cloud Firestore tenant snapshot updates to local cache & UI without triggering write-back loops
- * and strictly rejecting older snapshots so newly uploaded logos/banners are never reverted.
+ * Applies realtime updates from Firestore `settings/deleted_tenants_registry` so every open device/tab
+ * immediately purges deleted associations from localStorage & UI without waiting for refresh.
  */
-export function applyRealtimeTenants(incomingTenants: AssociationTenant[]): void {
+export function applyRealtimeDeletedTenantIds(incomingDeletedIds: string[]): void {
+  if (!Array.isArray(incomingDeletedIds) || incomingDeletedIds.length === 0) return;
+  const deletedIds = getDeletedTenantIds();
+  let addedAny = false;
+  const newlyRemoved: string[] = [];
+
+  for (const rawId of incomingDeletedIds) {
+    const id = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!id || id === MASTER_TEMPLATE_TENANT_ID) continue;
+    if (!deletedIds.has(id)) {
+      deletedIds.add(id);
+      addedAny = true;
+      newlyRemoved.push(id);
+    }
+  }
+
+  if (addedAny) {
+    saveData(TENANT_STORAGE_KEYS.DELETED_TENANT_IDS, Array.from(deletedIds));
+  }
+
+  const currentTenants = loadData<AssociationTenant[]>(TENANT_STORAGE_KEYS.ALL_TENANTS, defaultTenants);
+  const filteredTenants = (Array.isArray(currentTenants) ? currentTenants : defaultTenants).filter(
+    (t) => t && t.id && !deletedIds.has(t.id)
+  );
+  const removedFromList = filteredTenants.length !== (Array.isArray(currentTenants) ? currentTenants.length : 0);
+
+  if (removedFromList) {
+    saveData(TENANT_STORAGE_KEYS.ALL_TENANTS, filteredTenants);
+    const currentOwners = loadData<AssociationOwner[]>(TENANT_STORAGE_KEYS.ALL_OWNERS, defaultOwners);
+    const filteredOwners = (Array.isArray(currentOwners) ? currentOwners : defaultOwners).filter(
+      (o) => o && !deletedIds.has(o.tenantId)
+    );
+    saveData(TENANT_STORAGE_KEYS.ALL_OWNERS, filteredOwners);
+  }
+
+  for (const delId of newlyRemoved) {
+    cleanIsolatedTenantLocalStorage(delId);
+    if (getActiveTenantId() === delId) {
+      setActiveTenantId('portal');
+    }
+  }
+
+  if ((removedFromList || addedAny) && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: filteredTenants }));
+  }
+}
+
+/**
+ * Applies live Cloud Firestore tenant snapshot updates to local cache & UI without triggering write-back loops.
+ * Treats authoritative server snapshots from Firestore as the source of truth so tenants deleted on another
+ * device are IMMEDIATELY removed from localStorage and UI instead of staying alive and resurrecting later.
+ */
+export function applyRealtimeTenants(
+  incomingTenants: AssociationTenant[],
+  options?: { authoritative?: boolean }
+): void {
   if (!Array.isArray(incomingTenants) || incomingTenants.length === 0) return;
+  const isAuthoritative = options?.authoritative !== false;
   const deletedIds = getDeletedTenantIds();
   const currentTenants = getAllTenants();
+  const currentById = new Map<string, AssociationTenant>();
+  for (const existing of currentTenants) {
+    if (existing && existing.id) {
+      currentById.set(existing.id, existing);
+    }
+  }
+
+  const incomingIds = new Set(
+    incomingTenants
+      .filter((t) => t && t.id && t.name && !deletedIds.has(t.id))
+      .map((t) => t.id)
+  );
+  const nowMs = Date.now();
   const mergedMap = new Map<string, AssociationTenant>();
 
+  // If NOT authoritative, keep existing non-deleted tenants;
+  // if authoritative (server-confirmed Firestore snapshot), ONLY keep tenants present in Firestore
+  // OR brand-new local creations (< 25s) still committing to cloud, OR master template.
   for (const existing of currentTenants) {
-    if (existing && existing.id && !deletedIds.has(existing.id)) {
+    if (!existing || !existing.id || deletedIds.has(existing.id)) continue;
+    if (!isAuthoritative || existing.id === MASTER_TEMPLATE_TENANT_ID || incomingIds.has(existing.id)) {
       mergedMap.set(existing.id, existing);
+    } else {
+      const createdMs = new Date(existing.createdAt || 0).getTime() || 0;
+      const localMutMs = getLocalMutationTimestamp(`tenant_meta:${existing.id}`);
+      const isFreshCreation = createdMs > 0 && nowMs - createdMs < 25_000 && localMutMs > 0 && nowMs - localMutMs < 25_000;
+      if (isFreshCreation) {
+        mergedMap.set(existing.id, existing);
+      } else {
+        // Deleted in Cloud Firestore — purge isolated local storage cache immediately
+        cleanIsolatedTenantLocalStorage(existing.id);
+        if (getActiveTenantId() === existing.id) {
+          setActiveTenantId('portal');
+        }
+      }
     }
   }
 
   for (const incoming of incomingTenants) {
     if (!incoming || !incoming.id || !incoming.name || deletedIds.has(incoming.id)) continue;
-    const prev = mergedMap.get(incoming.id);
+    const prev = mergedMap.get(incoming.id) || currentById.get(incoming.id);
     if (!prev) {
       mergedMap.set(incoming.id, incoming);
     } else {
@@ -590,6 +684,7 @@ export function applyRealtimeTenants(incomingTenants: AssociationTenant[]): void
       );
       if (prevTs > 0 && (incomingTs <= 0 || incomingTs + 500 < prevTs)) {
         // Stale Firestore snapshot — keep newer local logoUrl / bannerImageUrl and fields
+        mergedMap.set(incoming.id, prev);
         continue;
       }
       mergedMap.set(incoming.id, {
@@ -631,9 +726,10 @@ export async function syncTenantsFromBackend(force = false): Promise<Association
         tenantHeaders['x-tenant-id'] = activeTenant;
       }
 
-      const [tenantsRes, firestoreTenants, ownersRes] = await Promise.all([
+      const [tenantsRes, firestoreTenants, cloudDeletedRegistry, ownersRes] = await Promise.all([
         fetch(`/api/tenants${q}`, { cache: 'no-store', headers: tenantHeaders }).catch(() => null),
         getAllFromFirestore<AssociationTenant>('tenants').catch(() => [] as AssociationTenant[]),
+        getFromFirestore<{ deletedTenantIds?: string[] }>('settings', 'deleted_tenants_registry').catch(() => null),
         masterTok
           ? fetch(`/api/tenants/owners?_t=${Date.now()}`, {
               cache: 'no-store',
@@ -645,24 +741,36 @@ export async function syncTenantsFromBackend(force = false): Promise<Association
           : Promise.resolve(null),
       ]);
 
+      let deletedChanged = false;
+      if (cloudDeletedRegistry && Array.isArray(cloudDeletedRegistry.deletedTenantIds)) {
+        for (const delId of cloudDeletedRegistry.deletedTenantIds) {
+          if (typeof delId === 'string' && delId.trim() && delId !== MASTER_TEMPLATE_TENANT_ID && !deletedIds.has(delId.trim())) {
+            deletedIds.add(delId.trim());
+            deletedChanged = true;
+            cleanIsolatedTenantLocalStorage(delId.trim());
+          }
+        }
+      }
+
       let serverTenants: AssociationTenant[] | null = null;
       if (tenantsRes && tenantsRes.ok) {
         const data = await tenantsRes.json().catch(() => null);
         if (data && Array.isArray(data.deletedTenantIds)) {
-          let deletedChanged = false;
           for (const delId of data.deletedTenantIds) {
             if (typeof delId === 'string' && delId.trim() && delId !== MASTER_TEMPLATE_TENANT_ID && !deletedIds.has(delId.trim())) {
               deletedIds.add(delId.trim());
               deletedChanged = true;
+              cleanIsolatedTenantLocalStorage(delId.trim());
             }
-          }
-          if (deletedChanged) {
-            saveData(TENANT_STORAGE_KEYS.DELETED_TENANT_IDS, Array.from(deletedIds));
           }
         }
         if (data && Array.isArray(data.tenants)) {
           serverTenants = data.tenants;
         }
+      }
+
+      if (deletedChanged) {
+        saveData(TENANT_STORAGE_KEYS.DELETED_TENANT_IDS, Array.from(deletedIds));
       }
 
       const hasFirestoreData = Array.isArray(firestoreTenants) && firestoreTenants.length > 0;
@@ -677,12 +785,23 @@ export async function syncTenantsFromBackend(force = false): Promise<Association
           }
         }
 
+        const firestoreIdSet = new Set(
+          (firestoreTenants || [])
+            .filter((ft) => ft && ft.id && ft.name && !deletedIds.has(ft.id))
+            .map((ft) => ft.id)
+        );
+        const nowMs = Date.now();
         const remoteMap = new Map<string, AssociationTenant>();
 
-        // 1. Apply server tenants
+        // 1. Apply server tenants (when Firestore returned authoritative data, drop stale server tenants absent from Firestore)
         if (Array.isArray(serverTenants)) {
           for (const st of serverTenants) {
             if (!st || !st.id || deletedIds.has(st.id)) continue;
+            if (hasFirestoreData && st.id !== MASTER_TEMPLATE_TENANT_ID && !firestoreIdSet.has(st.id)) {
+              const createdMs = new Date(st.createdAt || 0).getTime() || 0;
+              const isVeryNew = createdMs > 0 && nowMs - createdMs < 25_000;
+              if (!isVeryNew) continue;
+            }
             remoteMap.set(st.id, st);
           }
         }
@@ -1475,9 +1594,15 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
 
   const registrationOutcomePromise: Promise<TenantRegistrationOutcome> = (async () => {
     try {
+      const masterToken = getMasterAuthToken();
+      const fbHeaders = await getFirebaseIdTokenHeader();
       const tenantRes = await fetch('/api/tenants', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+          ...fbHeaders,
+        },
         body: JSON.stringify({
           ...newTenant,
           ownerUsername: cleanUsername || undefined,
@@ -1828,17 +1953,27 @@ export function deleteTenant(tenantId: string): boolean {
     window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: getAllTenants() }));
   }
 
-  // 5. Sync deletion with backend database (Master Admin Bearer token)
+  // 5. Sync deletion with backend database + Cloud Firestore + Storage (Master Admin Bearer + Firebase ID token)
   try {
     const masterTok = getMasterAuthToken();
     if (masterTok) {
-      fetch(`/api/tenants/${encodeURIComponent(tenantId)}`, {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${masterTok}`,
-        },
-      }).catch(() => {});
+      getFirebaseIdTokenHeader()
+        .catch(() => ({}))
+        .then((fbHeaders) =>
+          fetch(`/api/tenants/${encodeURIComponent(tenantId)}`, {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${masterTok}`,
+              ...fbHeaders,
+            },
+          })
+        )
+        .catch(() => {});
+    }
+    if (auth.currentUser) {
+      deleteDoc(doc(db, 'tenants', tenantId)).catch(() => {});
+      deleteTenantStorageFolder(tenantId).catch(() => {});
     }
   } catch {}
 
@@ -1846,8 +1981,9 @@ export function deleteTenant(tenantId: string): boolean {
 }
 
 /**
- * Deletes an association permanently from both the backend database and local storage,
- * restricted strictly to the Super Admin, while protecting all other associations and their data.
+ * Deletes an association permanently from Firebase Firestore, Firebase Storage,
+ * backend database/mirrors, and local storage — restricted strictly to the Super Admin,
+ * while protecting all other associations and their files/data.
  */
 export async function deleteTenantFromDatabase(
   tenantId: string
@@ -1869,12 +2005,108 @@ export async function deleteTenantFromDatabase(
     };
   }
 
-  // 1. Mark tenant as deleted locally & clean isolated keys
-  addDeletedTenantId(tenantId);
+  const masterTok = getMasterAuthToken();
+  const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...fbHeaders,
+  };
+  if (masterTok) {
+    headers['Authorization'] = `Bearer ${masterTok}`;
+  }
 
-  const currentTenants = loadData<AssociationTenant[]>(TENANT_STORAGE_KEYS.ALL_TENANTS, defaultTenants);
+  // 1. Execute authoritative permanent DELETE on backend (Firestore cascade + Storage + disk + mirrors) FIRST
+  let serverCloudDeleted = false;
+  let serverStoragePaths: string[] = [];
+  let serverTenantsAfter: AssociationTenant[] | null = null;
+  let serverDeletedIds: string[] = [];
+
+  try {
+    const res = await fetch(`/api/tenants/${encodeURIComponent(tenantId)}`, {
+      method: 'DELETE',
+      headers,
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      return {
+        success: false,
+        tenants: getAllTenants(),
+        error: payload?.error || 'غير مصرح بتنفيذ عملية الحذف.',
+      };
+    }
+    if (!res.ok) {
+      return {
+        success: false,
+        tenants: getAllTenants(),
+        error: payload?.error || 'تعذر تنفيذ الحذف النهائي للجمعية من الخادم.',
+      };
+    }
+    serverCloudDeleted = Boolean(payload?.cloudDeleted);
+    if (Array.isArray(payload?.allStoragePathsFound)) {
+      serverStoragePaths = payload.allStoragePathsFound;
+    }
+    if (Array.isArray(payload?.tenants)) {
+      serverTenantsAfter = payload.tenants;
+    }
+    if (Array.isArray(payload?.deletedTenantIds)) {
+      serverDeletedIds = payload.deletedTenantIds;
+    }
+  } catch (err) {
+    console.warn('[tenantStorage] Backend DELETE request warning:', err);
+  }
+
+  // 2. Direct browser-side Cloud Firestore + Firebase Storage verification & cleanup (when Super Admin Firebase Auth is active)
+  let clientCloudDeleted = false;
+  if (auth.currentUser) {
+    try {
+      // Update cloud `settings/deleted_tenants_registry` directly so all devices immediately receive the tombstone
+      const registryRef = doc(db, 'settings', 'deleted_tenants_registry');
+      const existingReg = await getDoc(registryRef).catch(() => null);
+      const existingIds = Array.isArray(existingReg?.data()?.deletedTenantIds)
+        ? (existingReg!.data()!.deletedTenantIds as string[])
+        : [];
+      const mergedDeletedIds = Array.from(
+        new Set([...existingIds, ...Array.from(getDeletedTenantIds()), ...serverDeletedIds, tenantId])
+      ).filter((id) => id && id !== MASTER_TEMPLATE_TENANT_ID);
+      await setDoc(registryRef, {
+        id: 'deleted_tenants_registry',
+        tenantId: 'platform',
+        deletedTenantIds: mergedDeletedIds,
+        createdAt: existingReg?.exists() ? existingReg.data()?.createdAt || serverTimestamp() : serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        _updatedAt: new Date().toISOString(),
+      }).catch(() => {});
+
+      // Delete primary tenant doc directly in Firestore
+      await deleteDoc(doc(db, 'tenants', tenantId));
+      clientCloudDeleted = true;
+    } catch (fbErr) {
+      console.warn('[tenantStorage] Client Firestore tenant delete notice:', fbErr);
+    }
+
+    // Recursively clean ALL files under `tenants/{tenantId}/` in Firebase Storage (strictly isolated to this tenant!)
+    await deleteTenantStorageFolder(tenantId).catch(() => []);
+    for (const sp of serverStoragePaths) {
+      if (sp.startsWith(`tenants/${tenantId}/`)) {
+        await deleteFromFirebaseStorage(sp).catch(() => false);
+      }
+    }
+  }
+
+  if (!serverCloudDeleted && !clientCloudDeleted) {
+    // If neither server nor browser had verified Firebase Auth to delete the cloud record, warn clearly
+    console.warn('[tenantStorage] Tenant deleted locally/server, but Cloud Firestore delete could not be verified — ensure Super Admin Firebase Auth is signed in.');
+  }
+
+  // 3. Mark tenant as deleted locally, purge localStorage & isolated keys
+  addDeletedTenantId(tenantId);
+  for (const dId of serverDeletedIds) {
+    if (dId && dId !== MASTER_TEMPLATE_TENANT_ID) addDeletedTenantId(dId);
+  }
+
   const deletedSet = getDeletedTenantIds();
-  const filteredTenants = (Array.isArray(currentTenants) ? currentTenants : defaultTenants).filter(
+  const baseTenants = serverTenantsAfter || loadData<AssociationTenant[]>(TENANT_STORAGE_KEYS.ALL_TENANTS, defaultTenants);
+  const filteredTenants = (Array.isArray(baseTenants) ? baseTenants : defaultTenants).filter(
     (t) => t && t.id !== tenantId && !deletedSet.has(t.id)
   );
   saveData(TENANT_STORAGE_KEYS.ALL_TENANTS, filteredTenants);
@@ -1890,29 +2122,6 @@ export async function deleteTenantFromDatabase(
   }
 
   cleanIsolatedTenantLocalStorage(tenantId);
-
-  // 2. Execute DELETE on backend database and sync state
-  try {
-    const masterTok = getMasterAuthToken();
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (masterTok) {
-      headers['Authorization'] = `Bearer ${masterTok}`;
-    }
-    const res = await fetch(`/api/tenants/${encodeURIComponent(tenantId)}`, {
-      method: 'DELETE',
-      headers,
-    });
-    if (res.status === 401 || res.status === 403) {
-      const errData = await res.json().catch(() => ({}));
-      return {
-        success: false,
-        tenants: getAllTenants(),
-        error: errData.error || 'غير مصرح بتنفيذ عملية الحذف.',
-      };
-    }
-  } catch (err) {
-    console.warn('[tenantStorage] Backend DELETE request warning:', err);
-  }
 
   const updatedList = getAllTenants();
   if (typeof window !== 'undefined') {

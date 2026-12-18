@@ -32,7 +32,7 @@ import type {
 } from '../types';
 import { applyRealtimePlatformIdentity } from '../api/platformIdentityApi';
 import { applyRealtimePortalSettings } from '../portalSettingsStorage';
-import { applyRealtimeTenants } from '../tenantStorage';
+import { applyRealtimeTenants, applyRealtimeDeletedTenantIds } from '../tenantStorage';
 import { applyRealtimeAdCampaigns } from '../adCampaignStorage';
 import { applyRealtimeAdPromotionConfig } from '../adPromotionConfigStorage';
 import {
@@ -41,6 +41,7 @@ import {
 } from '../paymentStorage';
 import { applyRealtimePlatformSupportSettings } from '../platformSupportStorage';
 import { applyRealtimeSetupServiceConfig } from '../setupServiceStorage';
+import { applyRealtimeAssociationSectionsConfig } from '../associationSectionsStorage';
 import { applyRealtimeTutorials } from '../api/tutorialsApi';
 import { MAIN_PORTAL_WATCH_VIDEOS_SCOPE } from '../initialTutorials';
 import {
@@ -180,11 +181,31 @@ export function subscribePlatformRealtime(): Unsubscribe {
     )
   );
 
-  // 3. Tenants Collection (associations directory, logos, banners, activation status)
+  // 3a. Deleted Tenants Registry (ensures all open devices immediately purge permanently deleted associations)
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'settings', 'deleted_tenants_registry'),
+      (snap) => {
+        if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+        if (!snap.exists()) return;
+        const data = snap.data() as { deletedTenantIds?: string[] };
+        const ids = Array.isArray(data?.deletedTenantIds)
+          ? data.deletedTenantIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          : [];
+        if (ids.length === 0) return;
+        if (!shouldEmit('deleted_tenants_registry', ids)) return;
+        applyRealtimeDeletedTenantIds(ids);
+      },
+      (error) => reportListenerError(error, 'settings/deleted_tenants_registry')
+    )
+  );
+
+  // 3b. Tenants Collection (associations directory, logos, banners, activation status)
   unsubscribers.push(
     onSnapshot(
       collection(db, 'tenants'),
       (snap) => {
+        if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
         if (snap.empty) return;
         const tenantsList: AssociationTenant[] = [];
         snap.forEach((docSnap) => {
@@ -195,7 +216,7 @@ export function subscribePlatformRealtime(): Unsubscribe {
         });
         if (tenantsList.length === 0) return;
         if (!shouldEmit('tenants', tenantsList)) return;
-        applyRealtimeTenants(tenantsList);
+        applyRealtimeTenants(tenantsList, { authoritative: !snap.metadata.fromCache });
       },
       (error) => reportListenerError(error, 'tenants')
     )
@@ -342,6 +363,20 @@ export function subscribePlatformRealtime(): Unsubscribe {
     )
   );
 
+  // 4f. Association Dashboard Sections Global Visibility Config (Live across all devices)
+  unsubscribers.push(
+    onSnapshot(
+      doc(db, 'portal_settings', 'association_sections_config'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        if (!shouldEmit('portal_settings/association_sections_config', data)) return;
+        applyRealtimeAssociationSectionsConfig(data);
+      },
+      (error) => reportListenerError(error, 'portal_settings/association_sections_config')
+    )
+  );
+
   // Attach initial auth-scoped listeners and re-evaluate whenever Firebase Auth changes
   attachAuthScopedListeners();
   const unsubAuth = onAuthStateChanged(auth, () => {
@@ -399,6 +434,7 @@ export function subscribeTenantRealtime(
       onSnapshot(
         doc(db, 'settings', cleanTenant),
         (snap) => {
+          if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
           if (!snap.exists()) return;
           const data = snap.data() as Record<string, any>;
           if (!shouldEmit(path, data)) return;
@@ -409,45 +445,83 @@ export function subscribeTenantRealtime(
     );
   }
 
-  // 2. Activities & Photo Galleries (Live additions, edits, photo uploads & deletions)
+  // 2. Activities & Photo Galleries (Live additions, edits, photo uploads & permanent deletions)
   if (handlers.onActivities) {
     const path = `activities[tenantId=${cleanTenant}]`;
     const q = query(collection(db, 'activities'), where('tenantId', '==', cleanTenant));
+    const metaRef = doc(db, 'settings', `${cleanTenant}_activities_meta`);
+
+    let latestActivitiesDocs: ActivityItem[] = [];
+    let activitiesCollectionLoaded = false;
+    let hasActivitiesMeta = false;
+    let cloudDeletedActivityIds = new Set<string>();
+
+    const emitActivities = () => {
+      if (!activitiesCollectionLoaded) return;
+      const deletedIds = new Set<string>([
+        ...getDeletedActivityIds(cleanTenant),
+        ...Array.from(cloudDeletedActivityIds),
+      ]);
+      const list = latestActivitiesDocs.filter((item) => item && item.id && !deletedIds.has(item.id));
+      if (list.length > 0) {
+        sawNonEmpty.add(path);
+      } else if (!sawNonEmpty.has(path) && !hasActivitiesMeta && deletedIds.size === 0) {
+        return;
+      }
+      list.sort(
+        (a, b) =>
+          new Date(b.date || (b as any).createdAt || 0).getTime() -
+          new Date(a.date || (a as any).createdAt || 0).getTime()
+      );
+      if (!shouldEmit(path, list)) return;
+      handlers.onActivities?.(list);
+    };
+
+    unsubscribers.push(
+      onSnapshot(
+        metaRef,
+        (snap) => {
+          if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+          if (!snap.exists()) return;
+          hasActivitiesMeta = true;
+          const data = snap.data() as { deletedActivityIds?: string[] };
+          cloudDeletedActivityIds = new Set(
+            Array.isArray(data?.deletedActivityIds)
+              ? data.deletedActivityIds.filter(Boolean).map(String)
+              : []
+          );
+          emitActivities();
+        },
+        (error) => reportListenerError(error, `settings/${cleanTenant}_activities_meta`)
+      )
+    );
+
     unsubscribers.push(
       onSnapshot(
         q,
         (snap) => {
-          const deletedIds = new Set(getDeletedActivityIds(cleanTenant));
-          const list: ActivityItem[] = [];
+          if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+          activitiesCollectionLoaded = true;
+          const docs: ActivityItem[] = [];
           snap.forEach((docSnap) => {
             const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...publicData } = (docSnap.data() || {}) as any;
             const data = publicData as ActivityItem;
-            if (data && data.id && !deletedIds.has(data.id)) {
-              list.push({
+            if (data && data.id) {
+              docs.push({
                 ...data,
                 isActive: data.isActive !== false && (data as any).isActive !== 'false',
               });
             }
           });
-          if (list.length > 0) {
-            sawNonEmpty.add(path);
-          } else if (!sawNonEmpty.has(path)) {
-            return;
-          }
-          list.sort(
-            (a, b) =>
-              new Date(b.date || (b as any).createdAt || 0).getTime() -
-              new Date(a.date || (a as any).createdAt || 0).getTime()
-          );
-          if (!shouldEmit(path, list)) return;
-          handlers.onActivities?.(list);
+          latestActivitiesDocs = docs;
+          emitActivities();
         },
         (error) => reportListenerError(error, path)
       )
     );
   }
 
-  // 3. Donation Campaigns (Live cover images, videos, collected amounts, additions/deletions)
+  // 3. Donation Campaigns (Live cover images, videos, collected amounts, additions/permanent deletions)
   if (handlers.onCampaigns) {
     const path = `campaigns[tenantId=${cleanTenant}]`;
     const q = query(collection(db, 'campaigns'), where('tenantId', '==', cleanTenant));
@@ -456,6 +530,7 @@ export function subscribeTenantRealtime(
     let latestCollectionDocs: DonationCampaign[] = [];
     let latestBundleCampaigns: DonationCampaign[] = [];
     let latestBundleRemovedIds: string[] = [];
+    let sawBundleExists = false;
 
     const seedCovers = new Set([
       'https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=1200&q=80',
@@ -510,7 +585,12 @@ export function subscribeTenantRealtime(
       const list = Array.from(byId.values());
       if (list.length > 0) {
         sawNonEmpty.add(path);
-      } else if (!sawNonEmpty.has(path) && latestBundleRemovedIds.length === 0) {
+      } else if (
+        !sawNonEmpty.has(path) &&
+        !sawBundleExists &&
+        latestBundleRemovedIds.length === 0 &&
+        deletedIds.size === 0
+      ) {
         return;
       }
 
@@ -527,6 +607,7 @@ export function subscribeTenantRealtime(
       onSnapshot(
         q,
         (snap) => {
+          if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
           const docs: DonationCampaign[] = [];
           snap.forEach((docSnap) => {
             const data = docSnap.data() as DonationCampaign;
@@ -545,10 +626,12 @@ export function subscribeTenantRealtime(
       onSnapshot(
         bundleRef,
         (snap) => {
+          if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
           if (!snap.exists()) {
             latestBundleCampaigns = [];
             return;
           }
+          sawBundleExists = true;
           const bData = snap.data() as { campaigns?: DonationCampaign[]; removedIds?: string[] };
           latestBundleCampaigns = Array.isArray(bData?.campaigns) ? bData.campaigns : [];
           latestBundleRemovedIds = Array.isArray(bData?.removedIds)
@@ -563,6 +646,133 @@ export function subscribeTenantRealtime(
 
   // 4-7 & 9. Protected tenant collections (members, board_members, operations, contributions, ui_elements)
   // Attached dynamically via onAuthStateChanged so restoring Firebase Auth after mount always subscribes live.
+  // Cloud deletion tombstones from `settings/{cleanTenant}_records_meta` are tracked live to prevent resurrection.
+  let hasRecordsMeta = false;
+  let cloudDeletedMemberIds = new Set<string>();
+  let cloudDeletedBoardIds = new Set<string>();
+  let cloudDeletedOpIds = new Set<string>();
+  let cloudDeletedContribIds = new Set<string>();
+
+  let latestMembersDocs: Member[] = [];
+  let membersLoaded = false;
+  let latestBoardDocs: BoardMember[] = [];
+  let boardLoaded = false;
+  let latestOpsDocs: FinancialOperation[] = [];
+  let opsLoaded = false;
+  let latestContribsDocs: MemberContribution[] = [];
+  let contribsLoaded = false;
+
+  const emitMembers = () => {
+    if (!handlers.onMembers || !membersLoaded) return;
+    const path = `members[tenantId=${cleanTenant}]`;
+    const list = latestMembersDocs.filter((m) => m && m.id && !cloudDeletedMemberIds.has(m.id));
+    if (list.length > 0) {
+      sawNonEmpty.add(path);
+    } else if (!sawNonEmpty.has(path) && !hasRecordsMeta && cloudDeletedMemberIds.size === 0) {
+      return;
+    }
+    if (!shouldEmit(path, list)) return;
+    handlers.onMembers?.(list);
+  };
+
+  const emitBoardMembers = () => {
+    if (!handlers.onBoardMembers || !boardLoaded) return;
+    const path = `board_members[tenantId=${cleanTenant}]`;
+    const list = latestBoardDocs.filter((b) => b && b.id && !cloudDeletedBoardIds.has(b.id));
+    if (list.length > 0) {
+      sawNonEmpty.add(path);
+    } else if (!sawNonEmpty.has(path) && !hasRecordsMeta && cloudDeletedBoardIds.size === 0) {
+      return;
+    }
+    if (!shouldEmit(path, list)) return;
+    handlers.onBoardMembers?.(list);
+  };
+
+  const emitOperations = () => {
+    if (!handlers.onOperations || !opsLoaded) return;
+    const path = `operations[tenantId=${cleanTenant}]`;
+    const deletedIds = new Set<string>([
+      ...getDeletedOperationIds(cleanTenant),
+      ...Array.from(cloudDeletedOpIds),
+    ]);
+    const list = latestOpsDocs.filter((op) => op && op.id && !deletedIds.has(op.id));
+    if (list.length > 0) {
+      sawNonEmpty.add(path);
+    } else if (!sawNonEmpty.has(path) && !hasRecordsMeta && deletedIds.size === 0) {
+      return;
+    }
+    list.sort(
+      (a, b) =>
+        new Date(b.date || b.createdAt || 0).getTime() -
+        new Date(a.date || a.createdAt || 0).getTime()
+    );
+    if (!shouldEmit(path, list)) return;
+    handlers.onOperations?.(list);
+  };
+
+  const emitContributions = () => {
+    if (!handlers.onContributions || !contribsLoaded) return;
+    const path = `contributions[tenantId=${cleanTenant}]`;
+    const deletedIds = new Set<string>([
+      ...getDeletedContributionIds(cleanTenant),
+      ...Array.from(cloudDeletedContribIds),
+    ]);
+    const list = latestContribsDocs.filter((c) => c && c.id && !deletedIds.has(c.id));
+    if (list.length > 0) {
+      sawNonEmpty.add(path);
+    } else if (!sawNonEmpty.has(path) && !hasRecordsMeta && deletedIds.size === 0) {
+      return;
+    }
+    list.sort(
+      (a, b) =>
+        new Date(b.createdAt || b.date || 0).getTime() -
+        new Date(a.createdAt || a.date || 0).getTime()
+    );
+    if (!shouldEmit(path, list)) return;
+    handlers.onContributions?.(list);
+  };
+
+  if (
+    handlers.onMembers ||
+    handlers.onBoardMembers ||
+    handlers.onOperations ||
+    handlers.onContributions
+  ) {
+    unsubscribers.push(
+      onSnapshot(
+        doc(db, 'settings', `${cleanTenant}_records_meta`),
+        (snap) => {
+          if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+          if (!snap.exists()) return;
+          hasRecordsMeta = true;
+          const data = snap.data() as {
+            deletedMemberIds?: string[];
+            deletedBoardMemberIds?: string[];
+            deletedOperationIds?: string[];
+            deletedContributionIds?: string[];
+          };
+          cloudDeletedMemberIds = new Set(
+            Array.isArray(data?.deletedMemberIds) ? data.deletedMemberIds.filter(Boolean).map(String) : []
+          );
+          cloudDeletedBoardIds = new Set(
+            Array.isArray(data?.deletedBoardMemberIds) ? data.deletedBoardMemberIds.filter(Boolean).map(String) : []
+          );
+          cloudDeletedOpIds = new Set(
+            Array.isArray(data?.deletedOperationIds) ? data.deletedOperationIds.filter(Boolean).map(String) : []
+          );
+          cloudDeletedContribIds = new Set(
+            Array.isArray(data?.deletedContributionIds) ? data.deletedContributionIds.filter(Boolean).map(String) : []
+          );
+          emitMembers();
+          emitBoardMembers();
+          emitOperations();
+          emitContributions();
+        },
+        (error) => reportListenerError(error, `settings/${cleanTenant}_records_meta`)
+      )
+    );
+  }
+
   let protectedUnsubs: Unsubscribe[] = [];
   let lastProtectedAuthKey = '';
 
@@ -591,6 +801,8 @@ export function subscribeTenantRealtime(
         onSnapshot(
           q,
           (snap) => {
+            if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+            membersLoaded = true;
             const list: Member[] = [];
             snap.forEach((docSnap) => {
               const data = docSnap.data() as Member;
@@ -598,13 +810,8 @@ export function subscribeTenantRealtime(
                 list.push(data);
               }
             });
-            if (list.length > 0) {
-              sawNonEmpty.add(path);
-            } else if (!sawNonEmpty.has(path)) {
-              return;
-            }
-            if (!shouldEmit(path, list)) return;
-            handlers.onMembers?.(list);
+            latestMembersDocs = list;
+            emitMembers();
           },
           (error) => reportListenerError(error, path)
         )
@@ -619,6 +826,8 @@ export function subscribeTenantRealtime(
         onSnapshot(
           q,
           (snap) => {
+            if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+            boardLoaded = true;
             const list: BoardMember[] = [];
             snap.forEach((docSnap) => {
               const data = docSnap.data() as BoardMember;
@@ -626,13 +835,8 @@ export function subscribeTenantRealtime(
                 list.push(data);
               }
             });
-            if (list.length > 0) {
-              sawNonEmpty.add(path);
-            } else if (!sawNonEmpty.has(path)) {
-              return;
-            }
-            if (!shouldEmit(path, list)) return;
-            handlers.onBoardMembers?.(list);
+            latestBoardDocs = list;
+            emitBoardMembers();
           },
           (error) => reportListenerError(error, path)
         )
@@ -647,26 +851,17 @@ export function subscribeTenantRealtime(
         onSnapshot(
           q,
           (snap) => {
-            const deletedIds = new Set(getDeletedOperationIds(cleanTenant));
+            if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+            opsLoaded = true;
             const list: FinancialOperation[] = [];
             snap.forEach((docSnap) => {
               const data = docSnap.data() as FinancialOperation;
-              if (data && data.id && !deletedIds.has(data.id)) {
+              if (data && data.id) {
                 list.push(data);
               }
             });
-            if (list.length > 0) {
-              sawNonEmpty.add(path);
-            } else if (!sawNonEmpty.has(path)) {
-              return;
-            }
-            list.sort(
-              (a, b) =>
-                new Date(b.date || b.createdAt || 0).getTime() -
-                new Date(a.date || a.createdAt || 0).getTime()
-            );
-            if (!shouldEmit(path, list)) return;
-            handlers.onOperations?.(list);
+            latestOpsDocs = list;
+            emitOperations();
           },
           (error) => reportListenerError(error, path)
         )
@@ -681,26 +876,17 @@ export function subscribeTenantRealtime(
         onSnapshot(
           q,
           (snap) => {
-            const deletedIds = new Set(getDeletedContributionIds(cleanTenant));
+            if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+            contribsLoaded = true;
             const list: MemberContribution[] = [];
             snap.forEach((docSnap) => {
               const data = docSnap.data() as MemberContribution;
-              if (data && data.id && !deletedIds.has(data.id)) {
+              if (data && data.id) {
                 list.push(data);
               }
             });
-            if (list.length > 0) {
-              sawNonEmpty.add(path);
-            } else if (!sawNonEmpty.has(path)) {
-              return;
-            }
-            list.sort(
-              (a, b) =>
-                new Date(b.createdAt || b.date || 0).getTime() -
-                new Date(a.createdAt || a.date || 0).getTime()
-            );
-            if (!shouldEmit(path, list)) return;
-            handlers.onContributions?.(list);
+            latestContribsDocs = list;
+            emitContributions();
           },
           (error) => reportListenerError(error, path)
         )
@@ -714,6 +900,7 @@ export function subscribeTenantRealtime(
         onSnapshot(
           doc(db, 'ui_elements', cleanTenant),
           (snap) => {
+            if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
             if (!snap.exists()) return;
             const data = snap.data() as { elements?: UIElementConfig[] };
             if (!Array.isArray(data?.elements) || data.elements.length === 0) return;
@@ -731,14 +918,52 @@ export function subscribeTenantRealtime(
     attachProtectedListeners();
   });
 
-  // 8. Polls & Live Member Voting
+  // 8. Polls & Live Member Voting (with cloud deletion tombstone guard)
   if (handlers.onPolls) {
     const path = `polls[tenantId=${cleanTenant}]`;
     const q = query(collection(db, 'polls'), where('tenantId', '==', cleanTenant));
+    const pollsMetaRef = doc(db, 'settings', `${cleanTenant}_polls_meta`);
+
+    let latestPollsDocs: Poll[] = [];
+    let pollsCollectionLoaded = false;
+    let hasPollsMeta = false;
+    let cloudDeletedPollIds = new Set<string>();
+
+    const emitPolls = () => {
+      if (!pollsCollectionLoaded) return;
+      const list = latestPollsDocs.filter((p) => p && p.id && !cloudDeletedPollIds.has(p.id));
+      if (list.length > 0) {
+        sawNonEmpty.add(path);
+      } else if (!sawNonEmpty.has(path) && !hasPollsMeta && cloudDeletedPollIds.size === 0) {
+        return;
+      }
+      if (!shouldEmit(path, list)) return;
+      handlers.onPolls?.(list);
+    };
+
+    unsubscribers.push(
+      onSnapshot(
+        pollsMetaRef,
+        (snap) => {
+          if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+          if (!snap.exists()) return;
+          hasPollsMeta = true;
+          const data = snap.data() as { deletedPollIds?: string[] };
+          cloudDeletedPollIds = new Set(
+            Array.isArray(data?.deletedPollIds) ? data.deletedPollIds.filter(Boolean).map(String) : []
+          );
+          emitPolls();
+        },
+        (error) => reportListenerError(error, `settings/${cleanTenant}_polls_meta`)
+      )
+    );
+
     unsubscribers.push(
       onSnapshot(
         q,
         (snap) => {
+          if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
+          pollsCollectionLoaded = true;
           const list: Poll[] = [];
           snap.forEach((docSnap) => {
             const data = docSnap.data() as Poll;
@@ -746,13 +971,8 @@ export function subscribeTenantRealtime(
               list.push(data);
             }
           });
-          if (list.length > 0) {
-            sawNonEmpty.add(path);
-          } else if (!sawNonEmpty.has(path)) {
-            return;
-          }
-          if (!shouldEmit(path, list)) return;
-          handlers.onPolls?.(list);
+          latestPollsDocs = list;
+          emitPolls();
         },
         (error) => reportListenerError(error, path)
       )
@@ -766,6 +986,7 @@ export function subscribeTenantRealtime(
       onSnapshot(
         doc(db, 'settings', `${cleanTenant}_member_card`),
         (snap) => {
+          if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
           if (!snap.exists()) return;
           const data = snap.data() as Partial<MemberCardSettings>;
           if (!shouldEmit(path, data)) return;
