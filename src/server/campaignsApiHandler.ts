@@ -1438,8 +1438,76 @@ export async function handleCampaignsApi(
 
         targetDb.campaigns = mergedList;
       }
+      const rawDeletedCampContribIds = [
+        ...(Array.isArray(body?.deletedContributionIds) ? body.deletedContributionIds : []),
+        ...(Array.isArray(body?.removedContributionIds) ? body.removedContributionIds : []),
+      ].filter(Boolean);
+      if (rawDeletedCampContribIds.length > 0 && caller.role !== 'master_super_admin') {
+        sendJson(
+          res,
+          403,
+          {
+            success: false,
+            errorCode: 'CONTRIBUTION_DELETION_FORBIDDEN',
+            error: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
+          },
+          req
+        );
+        return true;
+      }
       if (Array.isArray(body?.contributions)) {
-        targetDb.contributions = body.contributions;
+        if (caller.role === 'master_super_admin') {
+          targetDb.contributions = body.contributions;
+        } else {
+          const hasSoftDeleteAttempt = body.contributions.some(
+            (inc: any) => inc && (inc.isDeleted === true || inc.deleted === true)
+          );
+          if (hasSoftDeleteAttempt) {
+            sendJson(
+              res,
+              403,
+              {
+                success: false,
+                errorCode: 'CONTRIBUTION_DELETION_FORBIDDEN',
+                error: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
+              },
+              req
+            );
+            return true;
+          }
+          // Strictly non-destructive ID-preserving merge: association admins can NEVER drop existing contributions
+          const existingContribMap = new Map<string, CampaignContribution>();
+          for (const ex of targetDb.contributions || []) {
+            if (ex && ex.id) existingContribMap.set(ex.id, ex);
+          }
+          const mergedContribs: CampaignContribution[] = [];
+          const seenContribIds = new Set<string>();
+          for (const inc of body.contributions) {
+            if (!inc || !inc.id || seenContribIds.has(inc.id)) continue;
+            seenContribIds.add(inc.id);
+            const prev = existingContribMap.get(inc.id);
+            mergedContribs.push(
+              prev
+                ? {
+                    ...prev,
+                    ...inc,
+                    tenantId: prev.tenantId || targetTenant,
+                    associationId: prev.associationId || targetTenant,
+                  }
+                : {
+                    ...inc,
+                    tenantId: inc.tenantId || targetTenant,
+                    associationId: inc.associationId || targetTenant,
+                  }
+            );
+          }
+          for (const [id, ex] of existingContribMap.entries()) {
+            if (!seenContribIds.has(id)) {
+              mergedContribs.push(ex);
+            }
+          }
+          targetDb.contributions = mergedContribs;
+        }
       }
       if (Array.isArray(body?.contributionTypes)) {
         // Only platform admins can overwrite global contribution types
@@ -1777,6 +1845,21 @@ export async function handleCampaignsApi(
       allowPlatformSubAdminPermission: 'content_manage',
     });
     if (!caller) return true;
+
+    // Strictly forbid association admins (primary & secondary) from deleting contributions across all associations
+    if (caller.role !== 'master_super_admin') {
+      sendJson(
+        res,
+        403,
+        {
+          success: false,
+          errorCode: 'CONTRIBUTION_DELETION_FORBIDDEN',
+          error: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
+        },
+        req
+      );
+      return true;
+    }
 
     const contribId = decodeURIComponent(contribIdMatch[1]).trim();
     db.contributions = db.contributions.map((c) =>

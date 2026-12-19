@@ -486,6 +486,10 @@ export function hasTenantSectionPermission(
   section: AdminSectionKey,
   action: 'canView' | 'canAdd' | 'canEdit' | 'canDelete'
 ): boolean {
+  // Association admins (primary & secondary) are strictly forbidden from deleting contributions or memberships across all associations
+  if (section === 'contributions' && action === 'canDelete' && caller.role !== 'master_super_admin') {
+    return false;
+  }
   if (caller.role === 'master_super_admin' || caller.role === 'admin') return true;
   if (caller.role === 'platform_sub_admin') {
     return Boolean(caller.platformPermissions?.associations_manage);

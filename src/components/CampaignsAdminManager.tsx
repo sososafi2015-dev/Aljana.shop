@@ -481,54 +481,15 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
     }
   };
 
-  const handleDeleteContribution = (contrib: CampaignContribution) => {
-    if (!effectiveCanDelete) {
-      addToast('error', tr('ليس لديك صلاحية أمنية لحذف مساهمات التبرع.', lang));
-      return;
-    }
-    setContribToDelete(contrib);
+  const handleDeleteContribution = (_contrib: CampaignContribution) => {
+    addToast('error', tr('تم منع حذف المساهمات والانخراطات نهائياً لأدمن الجمعية حفاظاً على سلامة السجل المالي.', lang));
+    return;
   };
 
   const handleConfirmDeleteContribution = async () => {
-    if (!contribToDelete) return;
-    setIsDeletingContribution(true);
-    try {
-      const res = await apiDeleteContribution(contribToDelete.id, currentSession);
-      if (res.success) {
-        const updatedContribs = contributions.map((c) =>
-          c.id === contribToDelete.id
-            ? { ...c, status: 'unpaid' as const, isNegative: true, amountSign: '-' as const }
-            : c
-        );
-        onContributionsUpdated(updatedContribs);
-
-        // Recalculate campaigns (strictly paid & completed only)
-        const camp = campaigns.find((c) => c.id === contribToDelete.campaignId);
-        if (camp) {
-          const campContribs = updatedContribs.filter(
-            (c) => c.campaignId === camp.id && isPaidCompletedContribution(c)
-          );
-          const newCollected = campContribs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
-          const rawPct = camp.targetAmount > 0 ? (newCollected / camp.targetAmount) * 100 : 0;
-          const updatedCamp: DonationCampaign = {
-            ...camp,
-            collectedAmount: newCollected,
-            progressPercentage: Math.round(rawPct * 10) / 10,
-          };
-          onCampaignsUpdated(campaigns.map((c) => (c.id === camp.id ? updatedCamp : c)));
-        }
-
-        window.dispatchEvent(new CustomEvent('transparency_records_updated'));
-        addToast('success', `${tr('تم تحويل حالة المساهمة إلى «لم يتم الدفع» وتحديث سجل الشفافية بنجاح:', lang)} «${contribToDelete.donorName}»`);
-        setContribToDelete(null);
-      } else {
-        addToast('error', res.error || tr('تعذر تحديث حالة المساهمة.', lang));
-      }
-    } catch (err: any) {
-      addToast('error', tr('حدث خطأ غير متوقع أثناء تحديث المساهمة.', lang));
-    } finally {
-      setIsDeletingContribution(false);
-    }
+    addToast('error', tr('تم منع حذف المساهمات والانخراطات نهائياً لأدمن الجمعية.', lang));
+    setContribToDelete(null);
+    return;
   };
 
   // Manual Contribution handler
@@ -1422,7 +1383,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                           </td>
                           <td className="p-3.5 text-center">
                             <div className="flex items-center justify-center gap-1.5">
-                              {proofUrl && (
+                              {proofUrl ? (
                                 <button
                                   type="button"
                                   onClick={() => setPreviewProofContribution(c)}
@@ -1431,15 +1392,9 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                                 >
                                   <Eye className="w-4 h-4" />
                                 </button>
+                              ) : (
+                                <span className="text-slate-400 text-xs">—</span>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteContribution(c)}
-                                className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                                title={tr('حذف المساهمة وإعادة الخصم', lang)}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
                             </div>
                           </td>
                         </tr>

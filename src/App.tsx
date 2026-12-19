@@ -3375,6 +3375,22 @@ export default function App() {
 
   const handleDeleteOperation = async (id: string) => {
     const cleanTenant = !activeTenantId || activeTenantId === 'portal' ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
+    const currentContribsList = contributionsRef.current || contributions;
+    const isProtectedContribOp =
+      id.startsWith('op-fee-') ||
+      id.startsWith('op-camp-') ||
+      currentContribsList.some(
+        (c) =>
+          c.financialOperationId === id &&
+          (c.category === 'membership_fee' ||
+            c.id.startsWith('contrib-fee-') ||
+            c.id.startsWith('contrib-don-'))
+      );
+    if (isProtectedContribOp) {
+      addToast('error', 'تم منع حذف المساهمات والانخراطات نهائياً لأدمن الجمعية حفاظاً على سلامة السجل المالي.');
+      return;
+    }
+
     const res = await apiDeleteOperation(id, currentAdminSession, subAdmins);
     if (!res.success) {
       addToast('error', res.error || 'تم رفض حذف العملية أمنياً: لا تملك صلاحية حذف العمليات المالية.');
@@ -3386,54 +3402,14 @@ export default function App() {
     }
 
     const currentOpsList = operationsRef.current || operations;
-    const currentContribsList = contributionsRef.current || contributions;
     const opToDelete = currentOpsList.find((op) => op.id === id);
-    const removedContribIds = currentContribsList
-      .filter(
-        (c) =>
-          c.financialOperationId === id ||
-          c.id === `contrib-op-${id}` ||
-          (opToDelete?.memberId && c.id === `contrib-fee-${opToDelete.memberId}`)
-      )
-      .map((c) => c.id);
 
     recordDeletedOperationId(id, cleanTenant);
-    for (const cId of removedContribIds) {
-      recordDeletedContributionId(cId, cleanTenant);
-    }
 
     const updatedOps = currentOpsList.filter((op) => op.id !== id);
-    const updatedContribs = currentContribsList.filter((c) => !removedContribIds.includes(c.id));
-
-    // Also synchronize linked CampaignContribution if an `op-camp-*` operation is removed
-    const linkedCampCcId = id.startsWith('op-camp-') ? id.replace('op-camp-', '') : null;
-    if (linkedCampCcId && campaignContributions.some((cc) => cc.id === linkedCampCcId)) {
-      const nowIso = new Date().toISOString();
-      const updatedCc = campaignContributions.map((cc) =>
-        cc.id === linkedCampCcId
-          ? {
-              ...cc,
-              status: 'unpaid' as const,
-              isNegative: true,
-              amountSign: '-' as const,
-              paymentStatus: 'unpaid' as const,
-              isPaid: false,
-              updatedAt: nowIso,
-              _updatedAt: nowIso,
-            }
-          : cc
-      );
-      setCampaignContributions(updatedCc);
-      saveCampaignContributions(updatedCc, cleanTenant);
-      const recalcCampaigns = recalculateCampaignsFromContributions(campaigns, updatedCc);
-      setCampaigns(recalcCampaigns);
-      saveCampaigns(recalcCampaigns, cleanTenant);
-      campaignsApi.saveContributions(updatedCc, cleanTenant).catch(() => {});
-      campaignsApi.saveCampaigns(recalcCampaigns, cleanTenant).catch(() => {});
-    }
 
     const reconciled = reconcileUnpaidContributionDeductions(
-      updatedContribs,
+      currentContribsList,
       updatedOps,
       cleanTenant
     );
@@ -3448,7 +3424,7 @@ export default function App() {
       reconciled.reconciledOperations,
       cleanTenant,
       [id, ...reconciled.removedOperationIds],
-      removedContribIds
+      []
     );
     if (!savedOk) {
       addToast('error', 'تعذر حذف العملية المالية من قاعدة البيانات الدائمة. يرجى إعادة المحاولة.');
@@ -3759,48 +3735,16 @@ export default function App() {
     const memberToDelete = members.find((m) => m.id === id);
     const updatedMembers = members.filter((m) => m.id !== id);
 
-    // Remove any linked financial operations and contributions for this member cleanly
-    const feeOpId = `op-fee-${id}`;
-    const feeContribId = `contrib-fee-${id}`;
+    // Preserve historical contributions & membership fees in «سجل المساهمات والانخراطات» (strictly non-deletable)
     const currentTenantId = (!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
-    const removedOps = operations.filter((op) => op.id === feeOpId || op.memberId === id);
-    const removedContribs = contributions.filter((c) => c.id === feeContribId || c.memberId === id);
-    const removedOpIds = removedOps.map((o) => o.id).filter(Boolean);
-    const removedContribIds = removedContribs.map((c) => c.id).filter(Boolean);
-    removedOpIds.forEach((opId) => recordDeletedOperationId(opId, currentTenantId));
-    removedContribIds.forEach((cId) => recordDeletedContributionId(cId, currentTenantId));
+    const okMembers = await saveMembers(updatedMembers, currentTenantId, true, [id]);
 
-    const updatedOps = operations.filter(
-      (op) => op.id !== feeOpId && op.memberId !== id
-    );
-    const updatedContribs = contributions.filter(
-      (c) => c.id !== feeContribId && c.memberId !== id
-    );
-
-    const reconciledDel = reconcileUnpaidContributionDeductions(
-      updatedContribs,
-      updatedOps,
-      currentTenantId
-    );
-    const [okMembers, okFin] = await Promise.all([
-      saveMembers(updatedMembers, currentTenantId, true, [id]),
-      saveContributionsAndOperations(
-        reconciledDel.reconciledContributions,
-        reconciledDel.reconciledOperations,
-        currentTenantId,
-        Array.from(new Set([...removedOpIds, ...reconciledDel.removedOperationIds])),
-        removedContribIds
-      ),
-    ]);
-
-    if (!okMembers || !okFin) {
+    if (!okMembers) {
       addToast('error', 'تعذر حذف المنخرط من قاعدة البيانات الدائمة. يرجى إعادة المحاولة.');
       return;
     }
 
     setMembers(updatedMembers);
-    setContributions(reconciledDel.reconciledContributions);
-    setOperations(reconciledDel.reconciledOperations);
 
     const updatedLogs = addAuditLog(
       'delete',
@@ -5281,136 +5225,9 @@ export default function App() {
     }
   };
 
-  const handleDeleteContribution = async (id: string) => {
-    const permCheck = checkAdminPermission(currentAdminSession, subAdmins, 'contributions', 'canDelete');
-    if (!permCheck.allowed) {
-      addToast('error', permCheck.reason || 'تم رفض العملية أمنياً: لا تملك صلاحية حذف المساهمات.');
-      return;
-    }
-
-    const targetTenant =
-      !activeTenantId || activeTenantId === 'portal' ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
-    const nowIso = new Date().toISOString();
-
-    const contribToDelete = contributions.find(
-      (c) =>
-        c.id === id ||
-        c.id === `contrib-don-${id}` ||
-        c.financialOperationId === `op-camp-${id}`
-    );
-
-    if (!contribToDelete) {
-      const ccToMarkUnpaid = campaignContributions.find((cc) => cc.id === id);
-      if (!ccToMarkUnpaid) return;
-      const updatedCc = campaignContributions.map((cc) =>
-        cc.id === ccToMarkUnpaid.id
-          ? {
-              ...cc,
-              status: 'unpaid' as const,
-              isNegative: true,
-              amountSign: '-' as const,
-              paymentStatus: 'unpaid' as const,
-              isPaid: false,
-              updatedAt: nowIso,
-              _updatedAt: nowIso,
-            }
-          : cc
-      );
-      setCampaignContributions(updatedCc);
-      saveCampaignContributions(updatedCc, targetTenant);
-      const recalcCampaigns = recalculateCampaignsFromContributions(campaigns, updatedCc);
-      setCampaigns(recalcCampaigns);
-      saveCampaigns(recalcCampaigns, targetTenant);
-      await Promise.all([
-        campaignsApi.saveContributions(updatedCc, targetTenant).catch(() => {}),
-        campaignsApi.saveCampaigns(recalcCampaigns, targetTenant).catch(() => {}),
-      ]);
-      addToast('info', 'تم تحويل حالة العملية إلى «لم يتم الدفع» وتحديث إشارة المبلغ إلى (-) في سجل الشفافية المباشر.');
-      return;
-    }
-
-    const resolvedId = contribToDelete.id;
-
-    const unpaidPatch: Partial<MemberContribution> & { status: ContributionStatus } = {
-      status: 'unpaid' as const,
-      isNegative: true,
-      amountSign: '-' as const,
-      paymentStatus: 'unpaid' as const,
-      isPaid: false,
-      updatedAt: nowIso,
-      _updatedAt: nowIso,
-      tenantId: targetTenant,
-      associationId: targetTenant,
-    };
-
-    registerPendingContributionStatusUpdate(targetTenant, resolvedId, unpaidPatch, nowIso);
-
-    // Preserve all original contribution data and transition status to 'unpaid' («لم يتم الدفع») with '-' sign
-    const updatedContribs = contributions.map((c) =>
-      c.id === resolvedId
-        ? {
-            ...c,
-            ...unpaidPatch,
-          }
-        : c
-    );
-
-    // Also transition any linked CampaignContribution (`contrib-don-${cc.id}`) to 'unpaid' with '-' sign and persist to backend & Firebase
-    const linkedCcId = resolvedId.startsWith('contrib-don-')
-      ? resolvedId.replace('contrib-don-', '')
-      : contribToDelete.financialOperationId?.startsWith('op-camp-')
-      ? contribToDelete.financialOperationId.replace('op-camp-', '')
-      : resolvedId;
-
-    const hasLinkedCc = campaignContributions.some((cc) => cc.id === linkedCcId);
-    const linkedTasks: Promise<any>[] = [];
-    if (hasLinkedCc) {
-      const updatedCc = campaignContributions.map((cc) =>
-        cc.id === linkedCcId
-          ? {
-              ...cc,
-              status: 'unpaid' as const,
-              isNegative: true,
-              amountSign: '-' as const,
-              paymentStatus: 'unpaid' as const,
-              isPaid: false,
-              updatedAt: nowIso,
-              _updatedAt: nowIso,
-            }
-          : cc
-      );
-      setCampaignContributions(updatedCc);
-      saveCampaignContributions(updatedCc, targetTenant);
-      const recalcCampaigns = recalculateCampaignsFromContributions(campaigns, updatedCc);
-      setCampaigns(recalcCampaigns);
-      saveCampaigns(recalcCampaigns, targetTenant);
-      linkedTasks.push(
-        campaignsApi.saveContributions(updatedCc, targetTenant).catch(() => {}),
-        campaignsApi.saveCampaigns(recalcCampaigns, targetTenant).catch(() => {})
-      );
-    }
-
-    const {
-      reconciledContributions,
-      reconciledOperations,
-      removedOperationIds,
-    } = reconcileUnpaidContributionDeductions(updatedContribs, operations, targetTenant);
-
-    setContributions(reconciledContributions);
-    setOperations(reconciledOperations);
-
-    const [savedOk] = await Promise.all([
-      saveContributionsAndOperations(
-        reconciledContributions,
-        reconciledOperations,
-        targetTenant,
-        removedOperationIds
-      ),
-      ...linkedTasks,
-    ]);
-
-    markPendingContributionStatusSettled(targetTenant, resolvedId, nowIso, Boolean(savedOk));
-    addToast('info', 'تم تحويل حالة العملية إلى «لم يتم الدفع» وتحديث إشارة المبلغ إلى (-) في سجل الشفافية المباشر.');
+  const handleDeleteContribution = async (_id: string) => {
+    addToast('error', 'تم منع حذف المساهمات والانخراطات نهائياً لأدمن الجمعية حفاظاً على سلامة السجل المالي.');
+    return;
   };
 
   const handleRefreshTransparencyRecords = async () => {

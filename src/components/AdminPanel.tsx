@@ -342,6 +342,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!isSectionGloballyEnabled(sectionKey)) {
       return false;
     }
+    // 1.5 Contributions & memberships ledger records are strictly non-deletable for all association admins
+    if (sectionKey === 'contributions' && action === 'canDelete') {
+      return false;
+    }
     if (isSuperAdmin || isPlatformSuperAdmin) return true;
     if (sectionKey === 'subAdmins') return false;
     if (!currentSubAdmin || currentSubAdmin.status !== 'active' || !currentSubAdmin.permissions) return false;
@@ -2038,7 +2042,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           lang={lang}
           canAdd={hasPermission('contributions', 'canAdd')}
           canEdit={hasPermission('contributions', 'canEdit')}
-          canDelete={hasPermission('contributions', 'canDelete')}
+          canDelete={false}
           onAddContribution={(contribution) => {
             if (!hasPermission('contributions', 'canAdd')) return;
             if (onAddContribution) {
@@ -2049,12 +2053,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             if (!hasPermission('contributions', 'canEdit')) return;
             if (onUpdateContributionStatus) {
               onUpdateContributionStatus(id, status);
-            }
-          }}
-          onDeleteContribution={(id) => {
-            if (!hasPermission('contributions', 'canDelete')) return;
-            if (onDeleteContribution) {
-              onDeleteContribution(id);
             }
           }}
           onPrintReceipt={(contribution) => {

@@ -10,7 +10,6 @@ import {
   CheckCircle2, 
   Clock, 
   AlertCircle, 
-  Trash2, 
   Edit3, 
   User, 
   Calendar, 
@@ -65,7 +64,7 @@ interface ManageContributionsProps {
   lang: Language;
   onAddContribution: (contribution: Omit<MemberContribution, 'id' | 'createdAt'>) => void;
   onUpdateContributionStatus: (id: string, status: ContributionStatus) => void;
-  onDeleteContribution: (id: string) => void;
+  onDeleteContribution?: (id: string) => void;
   onPrintReceipt: (contribution: MemberContribution) => void;
   canAdd?: boolean;
   canEdit?: boolean;
@@ -85,11 +84,9 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
   lang,
   onAddContribution,
   onUpdateContributionStatus,
-  onDeleteContribution,
   onPrintReceipt,
   canAdd = true,
   canEdit = true,
-  canDelete = false,
 }) => {
   const t = translations[lang] as any;
   const isRtl = lang === 'ar';
@@ -106,7 +103,6 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
 
   // Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [contributionToDelete, setContributionToDelete] = useState<MemberContribution | null>(null);
   const [previewProofContrib, setPreviewProofContrib] = useState<MemberContribution | null>(null);
 
   // Add Contribution Form State
@@ -730,18 +726,6 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                           >
                             <Printer className="w-4 h-4" />
                           </button>
-                          {canDelete && (
-                            <button
-                              onClick={() => {
-                                if (!canDelete) return;
-                                setContributionToDelete(item);
-                              }}
-                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                              title={tr('حذف من السجل', lang)}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
                         </div>
                       </td>
                     </tr>
@@ -934,53 +918,6 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                   </button>
                 </div>
               </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Delete Confirmation Modal */}
-      <AnimatePresence>
-        {canDelete && contributionToDelete && (
-          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4"
-            >
-              <div className="flex items-center gap-3 text-rose-600">
-                <div className="w-10 h-10 rounded-xl bg-rose-50 flex items-center justify-center">
-                  <Trash2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h4 className="font-bold text-slate-900 text-base">{tr('تأكيد حذف المساهمة', lang)}</h4>
-                  <p className="text-xs text-slate-500">{tr('حذف هذه العملية من سجل مساهمات الجمعية', lang)}</p>
-                </div>
-              </div>
-
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                {tr('هل أنت متأكد من حذف مساهمة المنخرط', lang)} <strong className="text-slate-900">{contributionToDelete.memberName}</strong> ({contributionToDelete.amount.toLocaleString()} {currLabel}) — {contributionToDelete.date}؟
-              </p>
-
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <button
-                  onClick={() => setContributionToDelete(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50 transition"
-                >
-                  {tr('إلغاء', lang)}
-                </button>
-                <button
-                  onClick={() => {
-                    onDeleteContribution(contributionToDelete.id);
-                    setContributionToDelete(null);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition flex items-center gap-1.5"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>{tr('تأكيد الحذف', lang)}</span>
-                </button>
-              </div>
             </motion.div>
           </div>
         )}

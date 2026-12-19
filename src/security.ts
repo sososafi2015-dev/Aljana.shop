@@ -947,6 +947,15 @@ export function checkAdminPermission(
     };
   }
 
+  // Contributions & memberships ledger records are strictly non-deletable for all association admins
+  if (sectionKey === 'contributions' && action === 'canDelete') {
+    return {
+      allowed: false,
+      reason: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
+      statusCode: 403,
+    };
+  }
+
   // Super Admin / Main Admin has access to all enabled sections
   if (session.type === 'super_admin' || session.role === 'main_admin') {
     return { allowed: true, statusCode: 200 };

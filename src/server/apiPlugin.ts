@@ -466,25 +466,51 @@ export function associationApiPlugin(): Plugin {
             let savedDb = await reconcileTenantRecordsFromCloudFirestore(tenantId, true);
             if (targetId) {
               const opToDelete = savedDb.operations.find((o: any) => o && o.id === targetId);
-              const linkedContribIds = (savedDb.contributions || [])
-                .filter(
+              const isLinkedToProtectedContribution =
+                targetId.startsWith('op-fee-') ||
+                targetId.startsWith('op-camp-') ||
+                (savedDb.contributions || []).some(
                   (c: any) =>
                     c &&
                     (c.financialOperationId === targetId ||
-                      c.id === `contrib-op-${targetId}` ||
-                      (opToDelete?.memberId && c.id === `contrib-fee-${opToDelete.memberId}`))
-                )
-                .map((c: any) => c.id);
+                      (opToDelete?.memberId && c.id === `contrib-fee-${opToDelete.memberId}`)) &&
+                    (c.category === 'membership_fee' ||
+                      String(c.id).startsWith('contrib-fee-') ||
+                      String(c.id).startsWith('contrib-don-'))
+                );
+
+              if (isLinkedToProtectedContribution && caller.role !== 'master_super_admin') {
+                sendJson(res, 403, {
+                  success: false,
+                  errorCode: 'CONTRIBUTION_DELETION_FORBIDDEN',
+                  error: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
+                }, req);
+                return;
+              }
 
               savedDb.deletedOperationIds = Array.from(new Set([...(savedDb.deletedOperationIds || []), targetId]));
-              savedDb.deletedContributionIds = Array.from(
-                new Set([...(savedDb.deletedContributionIds || []), `contrib-op-${targetId}`, ...linkedContribIds])
-              );
               savedDb.operations = savedDb.operations.filter((o: any) => o && o.id !== targetId);
-              savedDb.contributions = (savedDb.contributions || []).filter(
-                (c: any) => c && !linkedContribIds.includes(c.id) && c.id !== `contrib-op-${targetId}`
-              );
-              savedDb = await writeTenantRecordsToDiskAndCloud(savedDb, tenantId, new Set(['operations', 'contributions']));
+
+              if (caller.role === 'master_super_admin') {
+                const linkedContribIds = (savedDb.contributions || [])
+                  .filter(
+                    (c: any) =>
+                      c &&
+                      (c.financialOperationId === targetId ||
+                        c.id === `contrib-op-${targetId}` ||
+                        (opToDelete?.memberId && c.id === `contrib-fee-${opToDelete.memberId}`))
+                  )
+                  .map((c: any) => c.id);
+                savedDb.deletedContributionIds = Array.from(
+                  new Set([...(savedDb.deletedContributionIds || []), `contrib-op-${targetId}`, ...linkedContribIds])
+                );
+                savedDb.contributions = (savedDb.contributions || []).filter(
+                  (c: any) => c && !linkedContribIds.includes(c.id) && c.id !== `contrib-op-${targetId}`
+                );
+                savedDb = await writeTenantRecordsToDiskAndCloud(savedDb, tenantId, new Set(['operations', 'contributions']));
+              } else {
+                savedDb = await writeTenantRecordsToDiskAndCloud(savedDb, tenantId, new Set(['operations']));
+              }
             }
 
             sendJson(res, 200, {

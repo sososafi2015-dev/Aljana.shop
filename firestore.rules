@@ -306,7 +306,7 @@ service cloud.firestore {
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
                        isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
-      allow delete: if isTenantAdmin(resource.data.tenantId);
+      allow delete: if isAdmin();
     }
 
     match /polls/{pollId} {
@@ -495,7 +495,7 @@ service cloud.firestore {
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time &&
                        isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
-      allow delete: if isTenantAdmin(resource.data.tenantId);
+      allow delete: if isAdmin();
     }
 
     match /members/{memberId} {

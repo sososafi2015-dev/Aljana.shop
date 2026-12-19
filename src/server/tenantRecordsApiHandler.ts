@@ -1879,6 +1879,32 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       }, req);
     }
 
+    // 1.6 DELETE /api/tenant-records/contributions/:id -> Strictly forbidden for all association admins
+    if (
+      method === 'DELETE' &&
+      (url === '/api/tenant-records/contributions' || url.startsWith('/api/tenant-records/contributions/'))
+    ) {
+      const preDiskDb = readTenantRecordsFromDisk(tenantId);
+      const delAccess = resolveTenantRecordsAccess(req, tenantId, preDiskDb);
+      if (!delAccess.isAdmin) {
+        return sendJson(res, 401, {
+          success: false,
+          error: 'غير مصرح بالوصول.',
+        }, req);
+      }
+      if (delAccess.role !== 'master_super_admin') {
+        return sendJson(res, 403, {
+          success: false,
+          errorCode: 'CONTRIBUTION_DELETION_FORBIDDEN',
+          error: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
+        }, req);
+      }
+      return sendJson(res, 405, {
+        success: false,
+        error: 'Method not allowed.',
+      }, req);
+    }
+
     // 2. POST or PUT /api/tenant-records -> Save/Update one or more collections for the tenant
     if ((method === 'POST' || method === 'PUT') && url === '/api/tenant-records') {
       const body = await readLargeJsonBody(req);
@@ -1968,12 +1994,22 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
           ].filter((id) => Boolean(id) && !String(id).startsWith('op-unpaid-deduction-'))
         : [];
 
-      const incomingDeletedContribIds: string[] = hasValidAdminSession
-        ? [
-            ...(Array.isArray(body.removedContributionIds) ? body.removedContributionIds : []),
-            ...(Array.isArray(body.deletedContributionIds) ? body.deletedContributionIds : []),
-          ].filter(Boolean)
-        : [];
+      const rawRequestedDeletedContribIds: string[] = [
+        ...(Array.isArray(body.removedContributionIds) ? body.removedContributionIds : []),
+        ...(Array.isArray(body.deletedContributionIds) ? body.deletedContributionIds : []),
+      ].filter(Boolean);
+
+      // Strictly forbid association admins (primary & secondary) from deleting any contributions or membership fees
+      if (rawRequestedDeletedContribIds.length > 0 && access.role !== 'master_super_admin') {
+        return sendJson(res, 403, {
+          success: false,
+          errorCode: 'CONTRIBUTION_DELETION_FORBIDDEN',
+          error: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
+        }, req);
+      }
+
+      const incomingDeletedContribIds: string[] =
+        access.role === 'master_super_admin' ? rawRequestedDeletedContribIds : [];
 
       const incomingDeletedMemberIds: string[] = hasValidAdminSession
         ? [
@@ -2282,6 +2318,18 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
           const mergeNowIso = new Date().toISOString();
           for (const item of incomingData) {
             if (!item || !item.id || delSet.has(item.id) || addedIds.has(item.id)) continue;
+            // Strictly block soft-deletion tampering on contributions by association admins
+            if (
+              col === 'contributions' &&
+              access.role !== 'master_super_admin' &&
+              (item.isDeleted === true || item.deleted === true)
+            ) {
+              rejectedError = {
+                status: 403,
+                error: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
+              };
+              return;
+            }
             const prev = existingById.get(item.id);
             const statusChanged = Boolean(prev && col === 'contributions' && item.status !== prev.status);
             let nextItem: any = prev
