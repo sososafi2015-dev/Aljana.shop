@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import {
   buildCanonicalUrl,
   buildCrawlerSemanticHtml,
@@ -14,8 +15,24 @@ import {
   resolveRouteInfoFromUrl,
   type SeoLang,
 } from '../seo/seoRegistry';
+import { BoundedLruCache, getGlobalProjectionVersion } from './concurrencyEngine';
 
 const TENANTS_DB_FILE = path.resolve(process.cwd(), 'data', 'tenants_database.json');
+
+interface CachedHtmlEntry {
+  utf8: Buffer;
+  gzip: Buffer;
+  html: string;
+}
+
+const seoHtmlCache = new BoundedLruCache<CachedHtmlEntry>({
+  maxEntries: 256,
+  maxBytes: 16 * 1024 * 1024, // 16 MB cap
+});
+let cachedShowcaseTenants: PublicShowcaseTenantEntry[] = [];
+let cachedShowcaseTenantsAt = 0;
+let cachedShowcaseTenantsVer = -1;
+const SHOWCASE_TENANTS_TTL_MS = 15_000;
 
 interface PublicShowcaseTenantEntry {
   slug: string;
@@ -27,8 +44,18 @@ interface PublicShowcaseTenantEntry {
 }
 
 function getSafePublicShowcaseTenants(): PublicShowcaseTenantEntry[] {
+  const now = Date.now();
+  const ver = getGlobalProjectionVersion();
+  if (cachedShowcaseTenantsVer === ver && now - cachedShowcaseTenantsAt < SHOWCASE_TENANTS_TTL_MS) {
+    return cachedShowcaseTenants;
+  }
   try {
-    if (!fs.existsSync(TENANTS_DB_FILE)) return [];
+    if (!fs.existsSync(TENANTS_DB_FILE)) {
+      cachedShowcaseTenants = [];
+      cachedShowcaseTenantsAt = now;
+      cachedShowcaseTenantsVer = ver;
+      return [];
+    }
     const raw = fs.readFileSync(TENANTS_DB_FILE, 'utf8');
     const parsed = JSON.parse(raw);
     const list: any[] = Array.isArray(parsed)
@@ -51,9 +78,12 @@ function getSafePublicShowcaseTenants(): PublicShowcaseTenantEntry[] {
         updatedAt: typeof t.updatedAt === 'string' ? t.updatedAt : undefined,
       });
     }
+    cachedShowcaseTenants = out;
+    cachedShowcaseTenantsAt = now;
+    cachedShowcaseTenantsVer = ver;
     return out;
   } catch {
-    return [];
+    return cachedShowcaseTenants;
   }
 }
 
@@ -267,17 +297,49 @@ export function applySeoRobotsHeader(
   }
 }
 
+export function renderCachedSeoHtmlBuffers(
+  baseHtml: string,
+  rawUrl = '/',
+  req?: IncomingMessage
+): CachedHtmlEntry {
+  const [rawPath = '/', rawSearch = ''] = String(rawUrl || '/').split('?');
+  const lang = detectSeoLanguageFromRequest(req, rawSearch);
+  const isPrivate = isUrlPrivateForRobots(rawUrl);
+  const resolved = resolveRouteInfoFromUrl(rawPath, rawSearch);
+  const ver = getGlobalProjectionVersion();
+  const routeKey = resolved.tenantSlug
+    ? `t:${resolved.tenantSlug.toLowerCase()}`
+    : `p:${resolved.publicPage}`;
+  const cacheKey = `${baseHtml.length}:${lang}:${isPrivate ? 1 : 0}:${routeKey}:${ver}`;
+  const cached = seoHtmlCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const rendered = computeSeoInjectedHtml(baseHtml, rawUrl, lang, isPrivate, resolved);
+  const utf8 = Buffer.from(rendered, 'utf8');
+  const gzip = zlib.gzipSync(utf8, { level: 6 });
+  const entry: CachedHtmlEntry = { utf8, gzip, html: rendered };
+  seoHtmlCache.set(cacheKey, entry, { ttlMs: 30_000, bytes: utf8.length + gzip.length });
+  return entry;
+}
+
 export function injectSeoIntoHtml(
   baseHtml: string,
   rawUrl = '/',
   req?: IncomingMessage
 ): string {
-  const [rawPath = '/', rawSearch = ''] = String(rawUrl || '/').split('?');
-  const resolved = resolveRouteInfoFromUrl(rawPath, rawSearch);
-  const lang = detectSeoLanguageFromRequest(req, rawSearch);
-  const dir = lang === 'ar' ? 'rtl' : 'ltr';
-  const isPrivate = isUrlPrivateForRobots(rawUrl);
+  return renderCachedSeoHtmlBuffers(baseHtml, rawUrl, req).html;
+}
 
+function computeSeoInjectedHtml(
+  baseHtml: string,
+  rawUrl: string,
+  lang: SeoLang,
+  isPrivate: boolean,
+  resolved: ReturnType<typeof resolveRouteInfoFromUrl>
+): string {
+  const dir = lang === 'ar' ? 'rtl' : 'ltr';
   let html = baseHtml;
 
   // 1. Sync <html lang="..." dir="...">

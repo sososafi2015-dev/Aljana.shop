@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -16,7 +17,7 @@ import { applyCorsAndSecurityHeaders } from './src/server/securityMiddleware';
 import {
   applySeoRobotsHeader,
   handleSeoEndpoints,
-  injectSeoIntoHtml,
+  renderCachedSeoHtmlBuffers,
 } from './src/server/seoHandler';
 
 loadServerEnvOnce();
@@ -149,22 +150,57 @@ async function startServer() {
     );
   }
 
-  // SPA fallback with server-side SEO meta, JSON-LD & semantic crawler HTML injection
+  // SPA fallback with cached index.html + pre-gzipped SEO meta, JSON-LD & semantic crawler HTML injection
+  let cachedIndexHtml: string | null = null;
+  let cachedIndexMtime = 0;
+  let cachedIndexCheckedAt = 0;
+  let cachedIndexExists = false;
+
+  const loadCachedIndexHtml = (): string | null => {
+    const now = Date.now();
+    if (cachedIndexCheckedAt > 0 && now - cachedIndexCheckedAt < 5000) {
+      return cachedIndexExists ? cachedIndexHtml : null;
+    }
+    cachedIndexCheckedAt = now;
+    if (!fs.existsSync(indexHtmlPath)) {
+      cachedIndexExists = false;
+      cachedIndexHtml = null;
+      return null;
+    }
+    const st = fs.statSync(indexHtmlPath);
+    cachedIndexExists = true;
+    if (!cachedIndexHtml || st.mtimeMs !== cachedIndexMtime) {
+      cachedIndexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+      cachedIndexMtime = st.mtimeMs;
+    }
+    return cachedIndexHtml;
+  };
+
   app.use((req, res, next) => {
     if (req.url.startsWith('/api/')) {
       next();
       return;
     }
-    if (fs.existsSync(indexHtmlPath)) {
+    const rawHtml = loadCachedIndexHtml();
+    if (rawHtml) {
       try {
-        const rawHtml = fs.readFileSync(indexHtmlPath, 'utf8');
-        const seoHtml = injectSeoIntoHtml(rawHtml, req.originalUrl || req.url, req);
+        const rendered = renderCachedSeoHtmlBuffers(rawHtml, req.originalUrl || req.url, req);
+        const acceptEncoding = String(req.headers['accept-encoding'] || '');
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Pragma', 'no-cache');
         res.setHeader('Expires', '0');
         res.setHeader('Surrogate-Control', 'no-store');
-        res.status(200).send(seoHtml);
+        res.setHeader('Vary', 'Accept-Encoding, Accept-Language');
+        res.statusCode = 200;
+        if (acceptEncoding.includes('gzip')) {
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Content-Length', rendered.gzip.length);
+          res.end(rendered.gzip);
+        } else {
+          res.setHeader('Content-Length', rendered.utf8.length);
+          res.end(rendered.utf8);
+        }
       } catch {
         res.status(200).sendFile(indexHtmlPath);
       }
@@ -173,7 +209,13 @@ async function startServer() {
     }
   });
 
-  app.listen(port, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 30_000;
+  server.maxConnections = 25_000;
+
+  server.listen(port, '0.0.0.0', 2048, () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
   });
 }

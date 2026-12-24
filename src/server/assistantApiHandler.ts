@@ -11,6 +11,8 @@ import type {
   AssistantEntryStatus,
   AssistantEntryType,
   AssistantKbEntry,
+  AssistantTutorialVideo,
+  AssistantTutorialVideoTopic,
 } from '../types';
 import {
   ASSISTANT_CATEGORIES,
@@ -51,6 +53,270 @@ const VALID_CATEGORIES = new Set<string>(ASSISTANT_CATEGORIES.map((c) => c.key))
 const VALID_AUDIENCES = new Set<string>(['all', 'visitor', 'member', 'association_admin']);
 const VALID_STATUSES = new Set<string>(['published', 'draft']);
 const VALID_TYPES = new Set<string>(['faq', 'guide']);
+
+const SYOMAX_VISITOR_VIDEO_ID = 'u90SHlxx3RU';
+const SYOMAX_VISITOR_VIDEO_URL = 'https://youtu.be/u90SHlxx3RU';
+const SYOMAX_VISITOR_VIDEO_THUMBNAIL = `https://img.youtube.com/vi/${SYOMAX_VISITOR_VIDEO_ID}/hqdefault.jpg`;
+
+const SYOMAX_ASSOCIATION_VIDEO_ID = '21LOAsOXzCQ';
+const SYOMAX_ASSOCIATION_VIDEO_URL = 'https://youtu.be/21LOAsOXzCQ';
+const SYOMAX_ASSOCIATION_VIDEO_THUMBNAIL = `https://img.youtube.com/vi/${SYOMAX_ASSOCIATION_VIDEO_ID}/hqdefault.jpg`;
+
+const VISITOR_TUTORIAL_TOPICS = new Set<AssistantTutorialVideoTopic>([
+  'discover_associations',
+  'donate_associations',
+  'join_association_member',
+]);
+
+const ASSOCIATION_TUTORIAL_TOPICS = new Set<AssistantTutorialVideoTopic>([
+  'create_association_platform',
+  'platform_usage_and_services',
+]);
+
+const VALID_TUTORIAL_TOPICS = new Set<AssistantTutorialVideoTopic>([
+  'discover_associations',
+  'donate_associations',
+  'join_association_member',
+  'create_association_platform',
+  'platform_usage_and_services',
+]);
+
+const VISITOR_VIDEO_PROMPT_BY_LANG: Record<string, string> = {
+  ar: 'شاهد هذا الفيديو للتعرف على كيفية استخدام المنصة خطوة بخطوة',
+  fr: 'Regardez cette vidéo pour découvrir comment utiliser la plateforme étape par étape',
+  en: 'Watch this video to learn how to use the platform step by step',
+  es: 'Mira este video para aprender cómo usar la plataforma paso a paso',
+  de: 'Schau dir dieses Video an, um Schritt für Schritt zu erfahren, wie du die Plattform nutzt',
+  nl: 'Bekijk deze video om stap voor stap te leren hoe je het platform gebruikt',
+};
+
+const ASSOCIATION_VIDEO_PROMPT_BY_LANG: Record<string, string> = {
+  ar: 'شاهد هذا الفيديو للتعرف على كيفية إنشاء منصة جمعيتك واستخدامها خطوة بخطوة.',
+  fr: 'Regardez cette vidéo pour découvrir comment créer et utiliser la plateforme de votre association étape par étape.',
+  en: 'Watch this video to learn how to create and use your association platform step by step.',
+  es: 'Mira este video para aprender cómo crear y usar la plataforma de tu asociación paso a paso.',
+  de: 'Schau dir dieses Video an, um Schritt für Schritt zu erfahren, wie du die Plattform deines Vereins erstellst und nutzt.',
+  nl: 'Bekijk deze video om stap voor stap te leren hoe je het platform van je vereniging aanmaakt en gebruikt.',
+};
+
+function detectReplyLanguageForVideoPrompt(replyText: string, uiLanguage?: string): string {
+  const sample = String(replyText || '');
+  // Arabic / Moroccan Darija script takes precedence whenever reply is written in Arabic script
+  if (/[\u0600-\u06FF]/.test(sample)) {
+    return 'ar';
+  }
+  const lower = sample.toLowerCase();
+  if (/\b(association|comment|plateforme|don|membre|adhérer|étape|cliquez|inscription|créer)\b/.test(lower)) {
+    return 'fr';
+  }
+  if (/\b(asociación|donar|plataforma|miembro|paso|haz clic|inscripción|crear)\b/.test(lower)) {
+    return 'es';
+  }
+  if (/\b(verein|spenden|plattform|mitglied|schritt|klicken|anmelden|erstellen)\b/.test(lower)) {
+    return 'de';
+  }
+  if (/\b(vereniging|doneren|platform|lid|stap|klik|inschrijven|aanmaken)\b/.test(lower)) {
+    return 'nl';
+  }
+  if (/\b(association|donate|platform|member|step|click|register|create)\b/.test(lower)) {
+    return 'en';
+  }
+  const normUi = String(uiLanguage || 'ar').toLowerCase().slice(0, 2);
+  return VISITOR_VIDEO_PROMPT_BY_LANG[normUi] ? normUi : 'ar';
+}
+
+function buildTutorialVideoAttachment(
+  topic: AssistantTutorialVideoTopic,
+  replyText: string,
+  uiLanguage?: string
+): AssistantTutorialVideo {
+  const langKey = detectReplyLanguageForVideoPrompt(replyText, uiLanguage);
+  if (ASSOCIATION_TUTORIAL_TOPICS.has(topic)) {
+    return {
+      url: SYOMAX_ASSOCIATION_VIDEO_URL,
+      videoId: SYOMAX_ASSOCIATION_VIDEO_ID,
+      thumbnailUrl: SYOMAX_ASSOCIATION_VIDEO_THUMBNAIL,
+      promptText: ASSOCIATION_VIDEO_PROMPT_BY_LANG[langKey] || ASSOCIATION_VIDEO_PROMPT_BY_LANG.ar,
+      topic,
+    };
+  }
+  return {
+    url: SYOMAX_VISITOR_VIDEO_URL,
+    videoId: SYOMAX_VISITOR_VIDEO_ID,
+    thumbnailUrl: SYOMAX_VISITOR_VIDEO_THUMBNAIL,
+    promptText: VISITOR_VIDEO_PROMPT_BY_LANG[langKey] || VISITOR_VIDEO_PROMPT_BY_LANG.ar,
+    topic,
+  };
+}
+
+/**
+ * Extracts the semantic [[SYOMAX_GUIDE_VIDEO:<topic>]] marker from the model's reply,
+ * removes any stray raw video URL or duplicate prompt line from the text body,
+ * and enforces that tutorial video cards appear ONLY for the authorized topics:
+ * Group 1 (https://youtu.be/u90SHlxx3RU):
+ *   1) discover_associations (كيفية التعرف على الجمعيات)
+ *   2) donate_associations (طريقة التبرع للجمعيات)
+ *   3) join_association_member (كيفية الانخراط والتسجيل كعضو في جمعية)
+ * Group 2 (https://youtu.be/21LOAsOXzCQ):
+ *   4) create_association_platform (كيفية إنشاء منصة رقمية جديدة للجمعية)
+ *   5) platform_usage_and_services (شرح طريقة استخدام المنصة والاستفادة من خدماتها)
+ */
+function extractAndResolveTutorialVideo(params: {
+  rawReply: string;
+  userMessage: string;
+  config: AssistantConfig;
+  isFallback: boolean;
+  uiLanguage?: string;
+}): { cleanedReply: string; tutorialVideo?: AssistantTutorialVideo } {
+  const { rawReply, userMessage, config, isFallback, uiLanguage } = params;
+  let detectedTopic: AssistantTutorialVideoTopic | null = null;
+
+  // 1. Parse and strip explicit semantic markers emitted by Gemini
+  let cleaned = String(rawReply || '').replace(
+    /\[\[\s*SYOMAX_GUIDE_VIDEO\s*:\s*([a-zA-Z0-9_\-]+)\s*\]\]/gi,
+    (_match, rawTopic: string) => {
+      const normalizedTopic = String(rawTopic || '').trim().toLowerCase() as AssistantTutorialVideoTopic;
+      if (VALID_TUTORIAL_TOPICS.has(normalizedTopic) && !detectedTopic) {
+        detectedTopic = normalizedTopic;
+      }
+      return '';
+    }
+  );
+
+  // Strip any accidental raw URL lines or duplicate motivational prompt lines for either official tutorial video
+  const hadVisitorRawUrl = /https?:\/\/(?:www\.)?(?:youtu\.be\/u90SHlxx3RU|youtube\.com\/watch\?v=u90SHlxx3RU)\S*/i.test(
+    cleaned
+  );
+  const hadAssociationRawUrl = /https?:\/\/(?:www\.)?(?:youtu\.be\/21LOAsOXzCQ|youtube\.com\/watch\?v=21LOAsOXzCQ)\S*/i.test(
+    cleaned
+  );
+
+  if (hadVisitorRawUrl || hadAssociationRawUrl) {
+    cleaned = cleaned
+      .replace(/^[ \t]*[^\n]*شاهد هذا الفيديو للتعرف على كيفية استخدام المنصة خطوة بخطوة[^\n]*$/gim, '')
+      .replace(/^[ \t]*[^\n]*شاهد هذا الفيديو للتعرف على كيفية إنشاء منصة جمعيتك واستخدامها خطوة بخطوة[^\n]*$/gim, '')
+      .replace(/^[ \t]*[^\n]*(?:youtu\.be\/(?:u90SHlxx3RU|21LOAsOXzCQ)|youtube\.com\/watch\?v=(?:u90SHlxx3RU|21LOAsOXzCQ))[^\n]*$/gim, '')
+      .replace(/https?:\/\/(?:www\.)?(?:youtu\.be\/(?:u90SHlxx3RU|21LOAsOXzCQ)|youtube\.com\/watch\?v=(?:u90SHlxx3RU|21LOAsOXzCQ))\S*/gi, '');
+  }
+
+  cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
+
+  // 2. Strict negative guards: NEVER show video on fallback, off-topic refusal, or very short greetings
+  const normReply = normalizeForSearch(cleaned);
+  const normOffTopic = normalizeForSearch(config.offTopicMessageAr);
+  const isOffTopic =
+    (normOffTopic.length > 20 && normReply.includes(normOffTopic.slice(0, 40))) ||
+    normReply.includes('مهمتي تقتصر علي مساعدتك في خدمات وميزات منصه syomax') ||
+    normReply.includes('خارج نطاق منصه syomax');
+
+  if (isFallback || isOffTopic || cleaned.length < 40) {
+    return { cleanedReply: cleaned };
+  }
+
+  // 3. Guard against narrow dashboard sub-task / non-eligible topics
+  // (in case a fallback model accidentally emitted a tag or raw URL on an ineligible topic)
+  const normUser = normalizeForSearch(userMessage);
+  const isClearlyExcludedTopic =
+    normReply.includes('اضافه حمله التبرع جديده') ||
+    normReply.includes('انشاء وتفعيل الحمله') ||
+    normReply.includes('اضافه ادمن من الدرجه الثانيه') ||
+    normReply.includes('تعديل وصل بطاقه المنخرط') ||
+    normReply.includes('بيانات الجمعيه والاعدادات') ||
+    normReply.includes('فتح قسم اداره الصور') ||
+    normReply.includes('انشاء قرار تصويت جديد') ||
+    normReply.includes('اضافه نشاط خيري جديد') ||
+    normReply.includes('اضافه عضو المكتب') ||
+    normReply.includes('اضافه للمكتب المسير') ||
+    normReply.includes('جميع العمليات الماليه المداخيل والمصاريف') ||
+    normReply.includes('سجل المساهمات والانخراطات') ||
+    normReply.includes('قائمه المنخرطين والاشتراكات') ||
+    normReply.includes('اجعل منصتك ظاهره للعموم');
+
+  if (isClearlyExcludedTopic) {
+    return { cleanedReply: cleaned };
+  }
+
+  // Guard: if visitor video topic was tagged on an association-creation answer, route to association video instead
+  const isAssociationCreationContent =
+    normReply.includes('انشاء منصه احترافيه للجمعيه الان') ||
+    normReply.includes('تاكيد وانشاء المنصه') ||
+    normReply.includes('رسوم التفعيل والاستضافه');
+
+  if (detectedTopic && VISITOR_TUTORIAL_TOPICS.has(detectedTopic) && isAssociationCreationContent) {
+    detectedTopic = 'create_association_platform';
+  }
+
+  // 4. High-precision fallback detector ONLY if Gemini did not emit the tag
+  // (e.g., when lite fallback model answers one of the exact 5 official flows)
+  if (!detectedTopic) {
+    const isCreateAssociationGuide =
+      isAssociationCreationContent ||
+      (hadAssociationRawUrl &&
+        /(انشاء منصه|انشئ منصه|منصه للجمعيه|موقع للجمعيه|نصاوب منصه|تسجيل جمعيه|create.*association|creer.*association)/.test(
+          normUser
+        ));
+
+    const isDonationGuide =
+      (normReply.includes('تبرع الان') &&
+        (normReply.includes('تاكيد التبرع والمساهمه') ||
+          normReply.includes('فاعل خير') ||
+          normReply.includes('مبلغ اخر') ||
+          normReply.includes('انواع المساهمات'))) ||
+      (hadVisitorRawUrl && /(تبرع|نتبرع|مساهمه|صدقه|زكاه|donat|faire un don)/.test(normUser));
+
+    const isJoinMemberGuide =
+      (normReply.includes('تسجيل منخرط جديد') &&
+        (normReply.includes('تاكيد وارسال طلب الانخراط') ||
+          normReply.includes('مبلغ الانخراط') ||
+          normReply.includes('72 ساعه'))) ||
+      (hadVisitorRawUrl &&
+        /(منخرط جديد|انخراط|انضم|عضو|ننخرط|نتسجل|adher|devenir membre|join|register.*member)/.test(
+          normUser
+        ));
+
+    const isDiscoverAssociationsGuide =
+      (normReply.includes('تبرع وشارك في مشاريع التنميه') &&
+        normReply.includes('تصفح مشاريع الجمعيه') &&
+        !normReply.includes('تبرع الان')) ||
+      (hadVisitorRawUrl &&
+        /(اكتشاف الجمعيات|التعرف علي الجمعيات|الجمعيات القريبه|جمعيه في مدينتي|نلقي جمعيه|trouver une association|discover associations|find associations)/.test(
+          normUser
+        ));
+
+    const isPlatformUsageGuide =
+      (normReply.includes('منصه رقميه متخصصه في اداره الجمعيات') &&
+        ((normReply.includes('الزائر') &&
+          normReply.includes('المنخرط') &&
+          normReply.includes('مسؤول الجمعيه')) ||
+          normReply.includes('انواع من المستخدمين') ||
+          normReply.includes('تتيح المنصه لكل جمعيه'))) ||
+      (hadAssociationRawUrl &&
+        /(استخدام المنصه|استعمال المنصه|خدمات المنصه|كيف تعمل المنصه|الاستفاده من خدمات|ما هي منصه syomax|شنو هي syomax|comment utiliser|how to use|platform services)/.test(
+          normUser
+        ));
+
+    if (isCreateAssociationGuide) {
+      detectedTopic = 'create_association_platform';
+    } else if (isDonationGuide) {
+      detectedTopic = 'donate_associations';
+    } else if (isJoinMemberGuide) {
+      detectedTopic = 'join_association_member';
+    } else if (isDiscoverAssociationsGuide) {
+      detectedTopic = 'discover_associations';
+    } else if (isPlatformUsageGuide) {
+      detectedTopic = 'platform_usage_and_services';
+    }
+  }
+
+  if (!detectedTopic) {
+    return { cleanedReply: cleaned };
+  }
+
+  return {
+    cleanedReply: cleaned,
+    tutorialVideo: buildTutorialVideoAttachment(detectedTopic, cleaned, uiLanguage),
+  };
+}
 
 interface AssistantDatabase {
   config: AssistantConfig;
@@ -437,6 +703,22 @@ function readAssistantDb(): AssistantDatabase {
           .filter((item: AssistantKbEntry | null): item is AssistantKbEntry => Boolean(item))
       : INITIAL_OFFICIAL_KB_ENTRIES.map((e) => ({ ...e }));
 
+    // Ensure the official SYOMAX rules & conditional tutorial video policy entries exist on upgraded volumes
+    const requiredPolicyIds = [
+      'kb_syomax_guide_video_and_rules',
+      'kb_syomax_association_creation_video_guide',
+    ];
+    for (const requiredId of requiredPolicyIds) {
+      if (!entries.some((e) => e.id === requiredId)) {
+        const seedEntry = INITIAL_OFFICIAL_KB_ENTRIES.find((e) => e.id === requiredId);
+        if (seedEntry) {
+          entries.unshift({ ...seedEntry });
+          config.kbVersion = Math.max(config.kbVersion + 1, 12);
+          migrated = true;
+        }
+      }
+    }
+
     if (migrated) {
       try {
         writeAssistantDb({ config, entries });
@@ -663,7 +945,17 @@ ${hadSensitiveData ? '- تنبيه أمني فوري: قام المستخدم ب
    - لا تدّعِ أبداً أنك نفذت تعديلاً إدارياً أو مالياً أو أنشأت حساباً أو عدلت بيانات؛ أنت ترشد المستخدم خطوة بخطوة ليقوم بالإجراء بنفسه ضمن صلاحياته.
 7. أسلوب الإجابة والتنسيق:
    - أعطِ إجابات واضحة ومباشرة ومهنية، واشرح الخطوات بالتسلسل (1، 2، 3...) مع ذكر المسار الصحيح وأسماء الأقسام والأزرار المعتمدة.
-   - لا تذكر مصطلحات تقنية داخلية مثل "KB-1" أو "system prompt" أو اسم النموذج اللغوي.
+   - لا تذكر مصطلحات تقنية داخلية مثل "KB-1" أو "system prompt" أو اسم النموذج اللغوي أو الوسوم المخفية.
+8. قاعدة إظهار الفيديوهات التوضيحية تلقائياً (حصرية للمواضيع المحددة فقط — التزام صارم):
+   - المجموعة الأولى (فيديو الزوار والتبرع والانخراط — يظهر مع عبارة «شاهد هذا الفيديو للتعرف على كيفية استخدام المنصة خطوة بخطوة»):
+     أ) كيفية التعرف على الجمعيات واستكشاف أنشطتها ومشاريعها (مثل: البحث عن جمعية، الجمعيات القريبة، تصفح مشاريع الجمعية) → الوسم: [[SYOMAX_GUIDE_VIDEO:discover_associations]]
+     ب) طريقة التبرع للجمعيات والمساهمة في حملاتها الخيرية كمتبرع/زائر (مثل: كيف أتبرع، التحويل البنكي، فاعل خير، مبلغ آخر) → الوسم: [[SYOMAX_GUIDE_VIDEO:donate_associations]]
+     ج) كيفية الانخراط والتسجيل كعضو/منخرط جديد في جمعية (مثل: تسجيل منخرط جديد، الانضمام لجمعية، إرسال طلب الانخراط) → الوسم: [[SYOMAX_GUIDE_VIDEO:join_association_member]]
+   - المجموعة الثانية (فيديو إنشاء منصة الجمعية وشرح استخدام المنصة وخدماتها — يظهر مع عبارة «شاهد هذا الفيديو للتعرف على كيفية إنشاء منصة جمعيتك واستخدامها خطوة بخطوة.»):
+     د) كيفية إنشاء منصة رقمية جديدة للجمعية (إنشاء حساب المسؤول، معلومات الجمعية، وثيقة الترخيص، التفعيل والاستضافة بـ 18 دولاراً، النموذج الجاهز) → الوسم: [[SYOMAX_GUIDE_VIDEO:create_association_platform]]
+     هـ) شرح طريقة استخدام منصة SYOMAX والاستفادة من خدماتها وأقسامها العامة (التعريف الشامل بالمنصة، كيف تعمل، كيف أستفيد من خدماتها، أنواع المستخدمين وأقسامها) → الوسم: [[SYOMAX_GUIDE_VIDEO:platform_usage_and_services]]
+   - عند الإجابة عن أحد هذه المواضيع المؤهلة فقط (بأي لغة أو لهجة أو حتى بأخطاء إملائية)، لا تكتب رابط اليوتيوب داخل نص الإجابة بنفسك، بل أضف في نهاية إجابتك على سطر مستقل الوسم المطابق فقط (وسماً واحداً فقط) لكي تعرض الواجهة تلقائياً بطاقة الفيديو التوضيحي القابلة للنقر مع معاينة مصغرة والعبارة التحفيزية المعتمدة.
+   - يُمنع منعاً باتاً إضافة أي وسم أو ذكر أي رابط فيديو (لا https://youtu.be/u90SHlxx3RU ولا https://youtu.be/21LOAsOXzCQ) في أي موضوع آخر غير المواضيع المذكورة أعلاه، بما في ذلك: تعديل بيانات الجمعية أو الصور، تعديل بطاقة المنخرط، إدارة المنخرطين أو سجل المساهمات من لوحة التحكم، إنشاء حملة تبرع من لوحة التحكم، إضافة أدمن مساعد، إضافة نشاط خيري، أعضاء المكتب، التصويت والقرارات، العمليات المالية والمحاسبة، تسجيل الدخول لحساب موجود فقط، سجل الشفافية فقط، التحيات، الأسئلة الخارجة عن النطاق، أو ردود عدم توفر المعلومة.
 
 === قاعدة المعرفة الرسمية المعتمدة لمنصة SYOMAX (الإصدار ${config.kbVersion}) ===
 ${kbSerialized || 'لا توجد مقالات منشورة حالياً في قاعدة المعرفة.'}
@@ -927,7 +1219,21 @@ export async function handleAssistantApi(
       }
 
       const { ai } = getServerGeminiClient();
-      const replyText = await callGeminiWithRetry(ai, systemInstruction, contents);
+      const rawReplyText = await callGeminiWithRetry(ai, systemInstruction, contents);
+
+      const isFallback =
+        rawReplyText.includes(db.config.fallbackMessageAr) ||
+        rawReplyText.includes(OFFICIAL_FALLBACK_MESSAGE_AR) ||
+        rawReplyText.includes('هذه المعلومة غير متوفرة حالياً') ||
+        rawReplyText.includes('هذه المعلومة غير متوفرة لدي حالياً');
+
+      const { cleanedReply: replyText, tutorialVideo } = extractAndResolveTutorialVideo({
+        rawReply: rawReplyText,
+        userMessage: safeUserMessage,
+        config: db.config,
+        isFallback,
+        uiLanguage: context.uiLanguage,
+      });
 
       // Compute top matching KB source references for transparency (max 3)
       const normQuery = normalizeForSearch(safeUserMessage);
@@ -947,12 +1253,6 @@ export async function handleAssistantApi(
           appPath: e.appPath,
         }));
 
-      const isFallback =
-        replyText.includes(db.config.fallbackMessageAr) ||
-        replyText.includes(OFFICIAL_FALLBACK_MESSAGE_AR) ||
-        replyText.includes('هذه المعلومة غير متوفرة حالياً') ||
-        replyText.includes('هذه المعلومة غير متوفرة لدي حالياً');
-
       sendSecureJson(req, res, 200, {
         ok: true,
         success: true,
@@ -960,6 +1260,7 @@ export async function handleAssistantApi(
         sources: isFallback ? [] : matchedSources,
         isFallback,
         isSecurityNotice: hadSensitiveData,
+        tutorialVideo,
         kbVersion: db.config.kbVersion,
         mode: isSandboxDraft ? 'sandbox_draft' : isSandboxLive ? 'sandbox_live' : 'live',
         entriesUsedCount: selectedEntries.length,

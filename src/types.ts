@@ -728,6 +728,7 @@ export interface AssociationTenant {
   nameFr?: string;
   nameEn?: string;
   country: string; // الدولة (e.g. "المغرب")
+  countryCode?: string; // الرمز الدولي ISO-2 للدولة (e.g. "MA", "ES", "SA")
   city: string; // المدينة (e.g. "الدار البيضاء")
   currency?: SupportedCurrency; // العملة الرسمية المعتمدة تلقائياً حسب دولة الجمعية
   defaultLanguage?: Language; // اللغة الافتراضية للجمعية حسب الدولة
@@ -863,6 +864,10 @@ export interface PlatformPortalTextSettings {
   pillar5Desc?: string;
   pillar6Title?: string;
   pillar6Desc?: string;
+  pillar7Title?: string;
+  pillar7Desc?: string;
+  pillar8Title?: string;
+  pillar8Desc?: string;
   footerBrandName: string;
   footerCopyrightText: string;
 }
@@ -1400,7 +1405,7 @@ export interface PlatformDomainConfig {
   id: string;
   domainName: string;
   targetUrl: string;
-  providerPreset: 'hostinger' | 'custom';
+  providerPreset: 'google_cloud_dns' | 'custom' | 'hostinger';
   nameservers: string[]; // [NS1, NS2, ...additional]
   dnsRecords: DnsRecordItem[];
   status: DomainConnectionStatus;
@@ -1521,6 +1526,21 @@ export interface AssistantConfig {
   updatedBy: string;
 }
 
+export type AssistantTutorialVideoTopic =
+  | 'discover_associations'
+  | 'donate_associations'
+  | 'join_association_member'
+  | 'create_association_platform'
+  | 'platform_usage_and_services';
+
+export interface AssistantTutorialVideo {
+  url: string;
+  videoId: string;
+  thumbnailUrl: string;
+  promptText: string;
+  topic: AssistantTutorialVideoTopic;
+}
+
 export interface AssistantChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -1529,6 +1549,7 @@ export interface AssistantChatMessage {
   sources?: Array<{ id: string; title: string; category: AssistantCategoryKey; appPath?: string }>;
   isFallback?: boolean;
   isSecurityNotice?: boolean;
+  tutorialVideo?: AssistantTutorialVideo;
 }
 
 export interface AssistantContextInfo {

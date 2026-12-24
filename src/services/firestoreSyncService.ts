@@ -894,6 +894,7 @@ class FirestoreSyncService {
   }
 
   public async fetchMembersFromFirestore(tenantId: string): Promise<Member[]> {
+    if (!auth.currentUser?.emailVerified) return [];
     try {
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const col = collection(db, 'members');
@@ -947,6 +948,7 @@ class FirestoreSyncService {
   }
 
   public async fetchSubAdminsFromFirestore(tenantId: string): Promise<SubAdmin[]> {
+    if (!auth.currentUser?.emailVerified) return [];
     try {
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const col = collection(db, 'sub_admins');

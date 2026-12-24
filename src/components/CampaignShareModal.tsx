@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Check, Copy, Link2, Share2, Target, X } from 'lucide-react';
 import type { AssociationSettings, DonationCampaign, Language } from '../types';
 import { tr } from '../i18n/tr';
-import { getLocalizedAssociationName, getLocalizedText } from '../utils/languageEngine';
+import { getLocalizedAssociationName, getLocalizedText, hasArabicText } from '../utils/languageEngine';
+import { useDynamicTranslations } from '../hooks/useDynamicTranslation';
 
 interface CampaignShareModalProps {
   campaign: DonationCampaign | null;
@@ -108,22 +109,43 @@ export const CampaignShareModal: React.FC<CampaignShareModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [campaign, onClose]);
 
+  const dynTr = useDynamicTranslations(
+    [campaign?.title, campaign?.targetProject],
+    lang
+  );
+
   if (!campaign) return null;
 
   const isRtl = lang === 'ar';
   const assocName = getLocalizedAssociationName(settings, lang) || settings.name || '';
-  const campaignTitle = getLocalizedText(
+  const rawCampaignTitle = getLocalizedText(
     lang,
     campaign.title,
     (campaign as any).titleFr,
     (campaign as any).titleEn
   );
-  const targetProject = getLocalizedText(
+  const rawTargetProject = getLocalizedText(
     lang,
     campaign.targetProject,
     (campaign as any).targetProjectFr,
     (campaign as any).targetProjectEn
   );
+  const campaignTitle =
+    lang === 'ar'
+      ? rawCampaignTitle
+      : !hasArabicText(tr(campaign.title, lang))
+      ? tr(campaign.title, lang)
+      : hasArabicText(rawCampaignTitle)
+      ? dynTr(rawCampaignTitle)
+      : rawCampaignTitle;
+  const targetProject =
+    lang === 'ar'
+      ? rawTargetProject
+      : campaign.targetProject && !hasArabicText(tr(campaign.targetProject, lang))
+      ? tr(campaign.targetProject, lang)
+      : hasArabicText(rawTargetProject)
+      ? dynTr(rawTargetProject)
+      : rawTargetProject;
 
   const directUrl = buildCampaignDirectUrl(campaign, activeTenantId);
   const shareableImageUrl = resolveShareableImageUrl(campaign.coverImage);

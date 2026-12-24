@@ -34,11 +34,12 @@ import type {
 import {
   deletePlatformDomain,
   fetchPlatformDomains,
-  HOSTINGER_DEFAULT_NAMESERVERS,
+  GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS,
   isValidDomainNameClient,
   normalizeDomainNameClient,
   normalizeTargetUrlClient,
   savePlatformDomain,
+  VERIFIED_HOSTINGER_HOSTING_IP,
   verifyPlatformDomain,
 } from '../api/domainsApi';
 
@@ -154,8 +155,8 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
   // Domain & Nameservers Form State
   const [domainName, setDomainName] = useState<string>('');
   const [targetUrl, setTargetUrl] = useState<string>(getDefaultTargetUrl);
-  const [providerPreset, setProviderPreset] = useState<'hostinger' | 'custom'>('hostinger');
-  const [nameservers, setNameservers] = useState<string[]>([...HOSTINGER_DEFAULT_NAMESERVERS]);
+  const [providerPreset, setProviderPreset] = useState<'google_cloud_dns' | 'custom' | 'hostinger'>('google_cloud_dns');
+  const [nameservers, setNameservers] = useState<string[]>([...GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS]);
   const [dnsRecords, setDnsRecords] = useState<DnsRecordItem[]>([]);
   const [isDnsEditingUnlocked, setIsDnsEditingUnlocked] = useState<boolean>(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -202,8 +203,8 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
       setSelectedDomainId(null);
       setDomainName('');
       setTargetUrl(getDefaultTargetUrl());
-      setProviderPreset('hostinger');
-      setNameservers([...HOSTINGER_DEFAULT_NAMESERVERS]);
+      setProviderPreset('google_cloud_dns');
+      setNameservers([...GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS]);
       setDnsRecords([]);
       setIsDnsEditingUnlocked(true);
       setShowRecordForm(false);
@@ -214,13 +215,10 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
     setSelectedDomainId(dom.id);
     setDomainName(dom.domainName);
     setTargetUrl(dom.targetUrl);
-    setProviderPreset(dom.providerPreset || 'hostinger');
+    setProviderPreset(dom.providerPreset || 'google_cloud_dns');
     const nsList = Array.isArray(dom.nameservers) && dom.nameservers.length >= 2
       ? [...dom.nameservers]
-      : [
-          dom.nameservers?.[0] || HOSTINGER_DEFAULT_NAMESERVERS[0],
-          dom.nameservers?.[1] || HOSTINGER_DEFAULT_NAMESERVERS[1],
-        ];
+      : [...GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS];
     setNameservers(nsList);
     setDnsRecords(Array.isArray(dom.dnsRecords) ? [...dom.dnsRecords] : []);
     setIsDnsEditingUnlocked(false);
@@ -280,12 +278,14 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
     }
   };
 
-  const handleApplyHostingerPreset = () => {
-    setProviderPreset('hostinger');
-    const extras = nameservers.slice(2);
-    setNameservers([...HOSTINGER_DEFAULT_NAMESERVERS, ...extras]);
+  const handleApplyGoogleCloudDnsPreset = () => {
+    setProviderPreset('google_cloud_dns');
+    setNameservers([...GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS]);
     setIsDnsEditingUnlocked(true);
-    onShowToast('تم تعبئة خوادم أسماء Hostinger الافتراضية. يمكنك تعديلها أو حفظها الآن.', 'info');
+    onShowToast(
+      'تم تطبيق خوادم أسماء Google Cloud DNS الرسمية لـ syomax.com (دون حذف سجلات DNS الحالية). اضغط «حفظ إعدادات الدومين» لتثبيتها.',
+      'info'
+    );
   };
 
   const handleNameserverChange = (index: number, value: string) => {
@@ -574,7 +574,7 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                إدارة وربط الدومينات الخارجية (خصوصاً دومينات Hostinger) بموقع المنصة، وإدارة سجلات DNS، والتحقق الفعلي من حالة الاتصال وشهادة SSL مع الحفظ الدائم في Firebase Firestore.
+                إدارة ومتابعة النطاق الرسمي عبر <strong>Google Cloud DNS</strong> كمصدر أساسي وحيد لسجلات DNS (A / AAAA / CNAME / MX / TXT)، مع إبقاء <strong>Hostinger</strong> للاستضافة وتشغيل ملفات الموقع فقط، والتحقق الفعلي من DNS وشهادة SSL.
               </p>
             </div>
           </div>
@@ -708,7 +708,7 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
               </span>
             ) : (
               <span>
-                هذا الدومين في وضع المسودة. بعد حفظه وتطبيق إعدادات DNS لدى Hostinger، يمكنك التحقق من حالة الربط الفعلي.
+                هذا الدومين في وضع المسودة. بعد حفظه وتطبيق إعدادات DNS داخل Google Cloud DNS ومسجّل النطاق، يمكنك التحقق من حالة الربط الفعلي.
               </span>
             )}
           </div>
@@ -729,17 +729,17 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
               <span>إعدادات الدومين وخوادم الأسماء (Nameservers)</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              إدخال اسم الدومين المستهدف، رابط المنصة، وإعدادات خوادم DNS مع قالب Hostinger الجاهز القابل للتعديل.
+              إدخال اسم الدومين المستهدف، رابط المنصة، وخوادم أسماء Google Cloud DNS الرسمية (Hostinger للاستضافة فقط).
             </p>
           </div>
 
           <button
             type="button"
-            onClick={handleApplyHostingerPreset}
+            onClick={handleApplyGoogleCloudDnsPreset}
             className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             <Wrench className="w-3.5 h-3.5" />
-            <span>تطبيق نموذج Hostinger الافتراضي</span>
+            <span>تطبيق خوادم Google Cloud DNS الرسمية</span>
           </button>
         </div>
 
@@ -780,31 +780,36 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
           </div>
         </div>
 
-        {/* Hostinger Default Preset Banner */}
+        {/* Google Cloud DNS Authoritative Preset Banner */}
         <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-1 text-xs text-indigo-950">
+          <div className="space-y-1.5 text-xs text-indigo-950">
             <div className="font-black flex items-center gap-1.5">
               <Server className="w-4 h-4 text-indigo-600" />
-              <span>إعدادات Hostinger DNS الافتراضية الجاهزة:</span>
+              <span>خوادم أسماء Google Cloud DNS الرسمية المعتمدة لنطاق syomax.com (فصل DNS عن استضافة Hostinger):</span>
             </div>
-            <div className="flex items-center gap-3 flex-wrap font-mono text-[11px]" dir="ltr">
-              <span className="px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-900">
-                NS1: ns1.dns-parking.com
-              </span>
-              <span className="px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-900">
-                NS2: ns2.dns-parking.com
-              </span>
+            <div className="flex items-center gap-2 flex-wrap font-mono text-[11px]" dir="ltr">
+              {GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS.map((ns, idx) => (
+                <span key={ns} className="px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-900">
+                  NS{idx + 1}: {ns}
+                </span>
+              ))}
+            </div>
+            <div className="text-[11px] text-indigo-800">
+              خادم استضافة الموقع (Hostinger — ملفات وتشغيل فقط): <span className="font-mono font-bold" dir="ltr">{VERIFIED_HOSTINGER_HOSTING_IP}</span>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <select
               value={providerPreset}
-              onChange={(e) => setProviderPreset(e.target.value === 'custom' ? 'custom' : 'hostinger')}
+              onChange={(e) => {
+                const v = e.target.value;
+                setProviderPreset(v === 'custom' ? 'custom' : 'google_cloud_dns');
+              }}
               disabled={!isDnsEditingUnlocked}
               className="px-3 py-1.5 text-xs font-bold bg-white border border-indigo-200 rounded-lg text-indigo-900 outline-none disabled:opacity-60"
             >
-              <option value="hostinger">نموذج Hostinger</option>
+              <option value="google_cloud_dns">Google Cloud DNS (المعتمد رسمياً)</option>
               <option value="custom">مزود DNS مخصص</option>
             </select>
           </div>
@@ -843,7 +848,9 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
                     disabled={!isDnsEditingUnlocked}
                     value={ns}
                     onChange={(e) => handleNameserverChange(index, e.target.value)}
-                    placeholder={index === 0 ? 'ns1.dns-parking.com' : index === 1 ? 'ns2.dns-parking.com' : `ns${index + 1}.example.com`}
+                    placeholder={
+                      GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS[index] || `ns-cloud-d${index + 1}.googledomains.com`
+                    }
                     className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:border-sky-600 outline-none disabled:bg-slate-100 disabled:text-slate-600"
                   />
                 </div>
@@ -942,21 +949,20 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
         </div>
       </div>
 
-      {/* ================= CARD 4: HOSTINGER HONESTY & MANUAL SETUP GUIDE ================= */}
+      {/* ================= CARD 4: GOOGLE CLOUD DNS ARCHITECTURE & SEPARATION GUIDE ================= */}
       <div className="bg-amber-50/70 rounded-2xl border border-amber-200 p-5 space-y-3">
         <div className="flex items-start gap-3">
           <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
           <div className="space-y-1.5 text-xs text-amber-950 leading-relaxed">
             <h4 className="font-black text-sm">
-              تمييز تقني مهم: الحفظ في المنصة مقابل التعديل الفعلي لدى Hostinger
+              بنية فصل النطاق عن الاستضافة: Google Cloud DNS لإدارة النطاق • Hostinger للاستضافة فقط
             </h4>
             <p>
-              حفظ البيانات في هذه اللوحة يقوم بتخزين إعدادات الدومين وسجلات DNS داخل قاعدة بيانات المنصة (Firebase Firestore) لأغراض الربط والمتابعة والتحقق، ولا يغيّر إعدادات الدومين تلقائياً داخل حسابك في Hostinger لعدم ربط مفاتيح API أو بيانات دخول Hostinger حفاظاً على الأمان.
+              حفظ الإعدادات هنا يوثّق ويفحص تكوين النطاق داخل قاعدة بيانات المنصة دون تعديل حساباتك السحابية تلقائياً. لتشغيل النطاق عبر <strong>Google Cloud DNS</strong> كمصدر وحيد دون انقطاع ومع بقاء ملفات الموقع على <strong>Hostinger</strong> دون تغيير GitHub أو Firebase:
             </p>
             <div className="pt-1 space-y-1 text-[11px] text-amber-900">
-              <div className="font-bold">لتطبيق الإعدادات فعلياً في حساب Hostinger:</div>
-              <p>1. ادخل إلى لوحة Hostinger hPanel ← قسم <strong>Domains</strong> ← اختر <span className="font-mono font-bold" dir="ltr">{cleanPreviewDomain}</span>.</p>
-              <p>2. في قسم <strong>DNS / Nameservers</strong>، تأكد من ضبط خوادم الأسماء على القيم التالية:</p>
+              <div className="font-bold">خطوات التفعيل الرسمية في Google Cloud DNS ومسجّل النطاق:</div>
+              <p>1. في <strong>Google Cloud Console ← Network Services ← Cloud DNS ← منطقة <span className="font-mono" dir="ltr">{cleanPreviewDomain}</span></strong>: اضبط سجل <strong>NS</strong> الرئيسي على خوادم Google Cloud DNS الأربعة التالية (تأكّد من عدم وجود <span className="font-mono" dir="ltr">dns-parking.com</span> داخل سجل NS):</p>
               <div className="flex flex-wrap gap-2 py-1" dir="ltr">
                 {nameservers.filter(Boolean).map((ns, i) => (
                   <button
@@ -970,7 +976,8 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
                   </button>
                 ))}
               </div>
-              <p>3. أضف سجلات DNS المطلوبة (A / CNAME / TXT / MX) في منطقة <strong>DNS Records</strong> داخل Hostinger مطابقةً للجدول أدناه، ثم اضغط <strong>«التحقق من إعدادات الدومين»</strong>.</p>
+              <p>2. داخل منطقة <strong>Google Cloud DNS</strong> نفسها: وجّه سجل <strong>A</strong> للنطاق الرئيسي (<span className="font-mono" dir="ltr">@</span>) إلى عنوان IP استضافة Hostinger (<span className="font-mono font-bold" dir="ltr">{VERIFIED_HOSTINGER_HOSTING_IP}</span>)، وسجل <strong>CNAME</strong> لـ <span className="font-mono" dir="ltr">www</span> إلى <span className="font-mono" dir="ltr">{cleanPreviewDomain}.</span> مع الحفاظ على جميع سجلات <strong>MX</strong> و<strong>TXT</strong> للتحقق والبريد الإلكتروني دون حذف.</p>
+              <p>3. لدى مسجّل النطاق (<strong>Squarespace Domains</strong>): حدّث <strong>Nameservers</strong> إلى خوادم Google Cloud DNS الأربعة أعلاه، ثم أبقِ <strong>Hostinger</strong> للاستضافة وشهادة SSL فقط، واضغط <strong>«التحقق من إعدادات الدومين»</strong>.</p>
             </div>
           </div>
         </div>
@@ -1067,15 +1074,15 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
                   onChange={(e) => setRecordValue(e.target.value)}
                   placeholder={
                     recordType === 'A'
-                      ? '185.199.108.153'
+                      ? VERIFIED_HOSTINGER_HOSTING_IP
                       : recordType === 'AAAA'
-                      ? '2606:50c0:8000::153'
+                      ? '2a02:4780:... (IPv6 من Hostinger إن وجد)'
                       : recordType === 'CNAME'
-                      ? 'target.domain.com'
+                      ? 'syomax.com'
                       : recordType === 'MX'
                       ? 'mx1.hostinger.com'
                       : recordType === 'NS'
-                      ? 'ns1.dns-parking.com'
+                      ? 'ns-cloud-d1.googledomains.com'
                       : 'v=spf1 include:_spf.mail.hostinger.com ~all'
                   }
                   className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl outline-none focus:border-sky-600"
@@ -1295,6 +1302,39 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
             </div>
           </div>
 
+          {(selectedDomain.lastVerification.resolvedMxRecords.length > 0 ||
+            selectedDomain.lastVerification.resolvedTxtRecords.length > 0) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-[11px] font-bold text-slate-500 mb-1">سجلات البريد الإلكتروني (Live MX)</div>
+                <div className="font-mono text-slate-800 space-y-0.5" dir="ltr">
+                  {selectedDomain.lastVerification.resolvedMxRecords.length > 0 ? (
+                    selectedDomain.lastVerification.resolvedMxRecords.map((m, idx) => (
+                      <div key={`${m.exchange}-${idx}`}>
+                        [{m.priority}] {m.exchange}
+                      </div>
+                    ))
+                  ) : (
+                    <span className="text-slate-400">لا توجد سجلات MX منشورة</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-[11px] font-bold text-slate-500 mb-1">سجلات التحقق والبريد (Live TXT)</div>
+                <div className="font-mono text-slate-800 space-y-0.5 break-all" dir="ltr">
+                  {selectedDomain.lastVerification.resolvedTxtRecords.length > 0 ? (
+                    selectedDomain.lastVerification.resolvedTxtRecords.map((txt, idx) => (
+                      <div key={idx}>{txt}</div>
+                    ))
+                  ) : (
+                    <span className="text-slate-400">لا توجد سجلات TXT منشورة</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {selectedDomain.lastVerification.issuesAr.length > 0 && (
             <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1.5 text-xs text-rose-900">
               <div className="font-black flex items-center gap-1.5">
@@ -1366,7 +1406,7 @@ export const PlatformDomainManager: React.FC<PlatformDomainManagerProps> = ({
               تأكيد حذف الدومين
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed mb-5">
-              هل أنت متأكد من رغبتك في حذف الدومين <strong dir="ltr" className="font-mono">{confirmDeleteDomain.domainName}</strong> وجميع سجلات DNS المرتبطة به من قاعدة البيانات؟ لا يؤثر هذا على حسابك لدى Hostinger.
+              هل أنت متأكد من رغبتك في حذف الدومين <strong dir="ltr" className="font-mono">{confirmDeleteDomain.domainName}</strong> وجميع سجلات DNS المرتبطة به من قاعدة بيانات المنصة؟ لا يؤثر هذا على حسابك في Google Cloud DNS أو استضافة Hostinger.
             </p>
             <div className="flex items-center justify-end gap-2.5">
               <button

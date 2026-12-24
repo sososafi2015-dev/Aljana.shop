@@ -30,6 +30,7 @@ import {
   subscribeAssistantConfigRealtime,
   syncConversationToFirestoreIfAuthenticated,
 } from '../api/assistantApi';
+import { AssistantTutorialVideoCard } from './AssistantTutorialVideoCard';
 
 interface SyomaxSmartAssistantProps {
   context: AssistantContextInfo;
@@ -291,6 +292,7 @@ export const SyomaxSmartAssistant: React.FC<SyomaxSmartAssistantProps> = ({
         sources: result.sources,
         isFallback: result.isFallback,
         isSecurityNotice: result.isSecurityNotice,
+        tutorialVideo: result.tutorialVideo,
       };
 
       const finalMessages = [...nextMessages, assistantMsg];
@@ -464,6 +466,11 @@ export const SyomaxSmartAssistant: React.FC<SyomaxSmartAssistantProps> = ({
                       <p className="whitespace-pre-wrap leading-relaxed m-0">{msg.content}</p>
                     ) : (
                       renderSafeFormattedText(msg.content)
+                    )}
+
+                    {/* Conditional Clickable Tutorial Video Preview Card (3 Eligible Topics Only) */}
+                    {!isUser && msg.tutorialVideo && (
+                      <AssistantTutorialVideoCard video={msg.tutorialVideo} />
                     )}
 
                     {/* Grounded App Path References (unboxed quiet metadata) */}

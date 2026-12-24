@@ -34,6 +34,14 @@ const DB_FILE = path.join(DATA_DIR, 'platform_domains_database.json');
 const FIRESTORE_DOMAINS_COLLECTION = 'platform_domains';
 const FIRESTORE_AUDIT_COLLECTION = 'domain_audit_logs';
 
+export const GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS = [
+  'ns-cloud-d1.googledomains.com',
+  'ns-cloud-d2.googledomains.com',
+  'ns-cloud-d3.googledomains.com',
+  'ns-cloud-d4.googledomains.com',
+];
+
+// Legacy fallback constant retained for backward compatibility only (Hostinger is hosting-only)
 export const HOSTINGER_DEFAULT_NAMESERVERS = [
   'ns1.dns-parking.com',
   'ns2.dns-parking.com',
@@ -134,7 +142,7 @@ function sanitizeDnsRecords(records: any[]): DnsRecordItem[] {
 }
 
 function sanitizeNameservers(nameservers: any[]): string[] {
-  if (!Array.isArray(nameservers)) return [...HOSTINGER_DEFAULT_NAMESERVERS];
+  if (!Array.isArray(nameservers)) return [...GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS];
   const cleaned = nameservers
     .map((ns) => normalizeDomainName(String(ns || '')))
     .filter((ns) => ns.length > 0 && ns.length <= 253)
@@ -548,7 +556,7 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
 
   let dnsFatalError = '';
   let sawNxDomain = false;
-  const DNS_TYPE_CODES: Record<string, number> = { A: 1, NS: 2, CNAME: 5, AAAA: 28 };
+  const DNS_TYPE_CODES: Record<string, number> = { A: 1, NS: 2, CNAME: 5, MX: 15, TXT: 16, AAAA: 28 };
   const queryDoH = async (host: string, type: string): Promise<string[]> => {
     try {
       const resp = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(host)}&type=${encodeURIComponent(type)}`);
@@ -606,18 +614,27 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
   const safeResolveTxt = async () => {
     try {
       const txt = await dns.promises.resolveTxt(domain);
-      return txt.map((chunks) => chunks.join('')).slice(0, 20);
-    } catch {
-      return [];
-    }
+      if (txt.length > 0) return txt.map((chunks) => chunks.join('')).slice(0, 20);
+    } catch {}
+    const dohTxt = await queryDoH(domain, 'TXT');
+    return dohTxt.map((entry) => entry.replace(/^"+|"+$/g, '')).slice(0, 20);
   };
   const safeResolveMx = async () => {
     try {
       const mx = await dns.promises.resolveMx(domain);
-      return mx.map((m) => ({ exchange: m.exchange, priority: m.priority })).slice(0, 10);
-    } catch {
-      return [];
-    }
+      if (mx.length > 0) return mx.map((m) => ({ exchange: m.exchange, priority: m.priority })).slice(0, 10);
+    } catch {}
+    const dohMx = await queryDoH(domain, 'MX');
+    return dohMx
+      .map((entry) => {
+        const parts = entry.trim().split(/\s+/);
+        const priority = Number(parts[0]);
+        const exchange = normalizeDomainName(parts[1] || '');
+        if (!Number.isFinite(priority) || !exchange) return null;
+        return { priority, exchange };
+      })
+      .filter((m): m is { exchange: string; priority: number } => Boolean(m))
+      .slice(0, 10);
   };
 
   let targetHost = '';
@@ -662,8 +679,9 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
   const resolvedNameservers = resolvedNameserversRaw.map((ns) => normalizeDomainName(ns)).filter(Boolean);
   const resolvedCnameRecords = resolvedCnameRecordsRaw.map((c) => normalizeDomainName(c)).filter(Boolean);
 
-  // If domain has NXDOMAIN / no nameservers, inspect RDAP for registrar clientHold suspension
+  // If domain has NXDOMAIN / no nameservers, inspect RDAP for registrar clientHold or misdelegated nameservers
   let registrarClientHold = false;
+  let rdapNameservers: string[] = [];
   if (resolvedNameservers.length === 0 && domain.endsWith('.com')) {
     try {
       const rdapResp = await withTimeout(
@@ -676,6 +694,11 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
         const statuses: string[] = Array.isArray(rdapJson?.status) ? rdapJson.status : [];
         if (statuses.some((s) => String(s).toLowerCase().includes('client hold'))) {
           registrarClientHold = true;
+        }
+        if (Array.isArray(rdapJson?.nameservers)) {
+          rdapNameservers = rdapJson.nameservers
+            .map((ns: any) => normalizeDomainName(String(ns?.ldhName || '')))
+            .filter(Boolean);
         }
       }
     } catch {}
@@ -779,19 +802,26 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     );
   }
 
+  const effectiveNameservers = resolvedNameservers.length > 0 ? resolvedNameservers : rdapNameservers;
+  const pointsToLegacyHostingerDns = effectiveNameservers.some((ns) => ns.endsWith('.dns-parking.com'));
+
   if (registrarClientHold) {
     issuesAr.unshift(
       'تنبيه حرج: الدومين في حالة تعليق (clientHold) لدى مسجل النطاق (Squarespace/Google Cloud Domains)، مما يوقف حل جميع سجلات DNS عالمياً (NXDOMAIN). يجب تفعيل/تأكيد الدومين لدى المسجل أولاً.'
     );
+  } else if (pointsToLegacyHostingerDns && domainConfig.providerPreset !== 'hostinger') {
+    issuesAr.unshift(
+      `خوادم الأسماء لدى مسجل النطاق ما زالت تشير إلى خوادم Hostinger (${effectiveNameservers.join(', ')}) بدلاً من خوادم Google Cloud DNS الرسمية (${configuredNs.join(', ')}). يجب اعتماد خوادم أسماء Google Cloud DNS لدى المسجل وداخل سجل NS في Cloud DNS.`
+    );
   } else if (configuredNs.length > 0 && resolvedNameservers.length === 0) {
     issuesAr.push(
       sawNxDomain
-        ? 'الدومين يعيد NXDOMAIN في شبكة DNS العالمية — تحقق من حالة الدومين وخوادم الأسماء لدى مسجل النطاق.'
+        ? 'الدومين يعيد NXDOMAIN في شبكة DNS العالمية — تحقق من ضبط خوادم أسماء Google Cloud DNS لدى مسجل النطاق ومن مطابقة سجل NS داخل منطقة Google Cloud DNS.'
         : 'لم تُنشر خوادم الأسماء (Nameservers) بعد في شبكة DNS العالمية.'
     );
   } else if (configuredNs.length > 0 && !nameserversMatch) {
     issuesAr.push(
-      `خوادم الأسماء الفعلية الحالية (${resolvedNameservers.join(', ')}) تختلف عن القيم المضبوطة (${configuredNs.join(', ')}).`
+      `خوادم الأسماء الفعلية الحالية (${resolvedNameservers.join(', ')}) تختلف عن خوادم Google Cloud DNS المضبوطة (${configuredNs.join(', ')}).`
     );
   }
 
@@ -816,7 +846,7 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
 
   if (hasAnyDnsResolution && !httpProbe.reachable) {
     issuesAr.push(
-      `الدومين يحل عنوان DNS لكن الموقع المستهدف لم يستجب عبر HTTP/HTTPS${httpProbe.error ? ` (${httpProbe.error})` : ''}.`
+      `الدومين يحل عنوان DNS لكن الخادم المستضيف لم يستجب عبر HTTP/HTTPS${httpProbe.error ? ` (${httpProbe.error})` : ''}.`
     );
   }
 
@@ -833,36 +863,40 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
   if (registrarClientHold) {
     status = 'dns_error';
     summaryAr =
-      'الدومين معلّق حالياً لدى مسجل النطاق بحالة (clientHold)، لذا لا يعمل DNS أو Hostinger أو SSL حتى يتم رفع التعليق لدى المسجل وتوجيه Nameservers إلى Hostinger.';
+      'الدومين معلّق حالياً لدى مسجل النطاق بحالة (clientHold)، لذا لا يعمل DNS أو الموقع أو SSL حتى يتم رفع التعليق لدى المسجل واعتماد خوادم Google Cloud DNS.';
+  } else if (pointsToLegacyHostingerDns && !hasAnyDnsResolution && domainConfig.providerPreset !== 'hostinger') {
+    status = 'dns_error';
+    summaryAr =
+      'النطاق ما زال مفوضاً لدى المسجّل إلى خوادم Hostinger (dns-parking.com) التي تعيد NXDOMAIN؛ يجب تحويل خوادم الأسماء لدى المسجل وداخل Google Cloud DNS إلى خوادم Google Cloud DNS الرسمية لتفعيل التوجيه نحو استضافة Hostinger.';
   } else if (dnsFatalError) {
     status = 'dns_error';
     summaryAr = `تعذر الاستعلام عن DNS للدومين (${dnsFatalError}). يوجد خطأ في إعدادات DNS لدى مزود النطاق.`;
   } else if (!hasAnyDnsResolution && resolvedNameservers.length === 0) {
     status = 'pending_dns';
     summaryAr =
-      'الدومين محفوظ داخل المنصة، لكن سجلات DNS لم تنشر بعد أو أن التغييرات في Hostinger ما زالت في مرحلة الانتشار (DNS Propagation).';
+      'الدومين محفوظ داخل المنصة، لكن سجلات Google Cloud DNS لم تنشر عالمياً بعد أو أن تحديث خوادم الأسماء لدى مسجل النطاق ما زال قيد الانتشار (DNS Propagation).';
   } else if (hasAnyDnsResolution && !isLocalTarget && !pointsToConfiguredOrTarget && (targetResolvedARecords.length > 0 || configuredARecords.length > 0 || (configuredNs.length > 0 && !nameserversMatch))) {
     status = 'dns_error';
     summaryAr =
-      'الدومين يشير حالياً إلى خادم مختلف أو توجد سجلات DNS متعارضة مع الموقع المستهدف وإعدادات المنصة.';
+      'الدومين يشير حالياً إلى خادم مختلف أو توجد سجلات DNS متعارضة مع عنوان استضافة Hostinger وإعدادات Google Cloud DNS المعتمدة.';
   } else if (hasAnyDnsResolution && httpProbe.reachable && pointsToConfiguredOrTarget && (configuredNs.length === 0 || nameserversMatch || ipMatchesTarget)) {
     status = 'connected';
     summaryAr = tlsCheck.sslEnabled
-      ? 'تم التحقق الفعلي من سجلات DNS واستجابة الموقع وشهادة SSL بنجاح — الدومين متصل ويعمل بشكل سليم.'
-      : 'تم التحقق الفعلي من توجيه DNS واستجابة الموقع، لكن شهادة SSL غير مفعلة أو غير مكتملة بعد.';
+      ? 'تم التحقق الفعلي من سجلات Google Cloud DNS وتوجيه الاستضافة (Hostinger) وشهادة SSL بنجاح — الدومين متصل ويعمل بشكل سليم.'
+      : 'تم التحقق الفعلي من توجيه Google Cloud DNS واستجابة الخادم المستضيف، لكن شهادة SSL غير مفعلة أو غير مكتملة بعد.';
   } else if (resolvedNameservers.length > 0 && !nameserversMatch && !hasAnyDnsResolution) {
     status = 'pending_dns';
     summaryAr =
-      'في انتظار تحديث خوادم الأسماء (Nameservers) لدى Hostinger أو اكتمال انتشار DNS خلال 24-48 ساعة.';
+      'في انتظار تحديث خوادم الأسماء (Nameservers) إلى Google Cloud DNS لدى مسجل النطاق أو اكتمال انتشار DNS.';
   } else if (hasAnyDnsResolution && !httpProbe.reachable) {
     status = 'dns_error';
     summaryAr =
-      'تم العثور على سجلات DNS لكن الخادم المستهدف لا يستجيب على الدومين حتى الآن.';
+      'تم العثور على سجلات DNS لكن الخادم المستضيف لا يستجيب على الدومين حتى الآن.';
   } else {
     status = 'pending_dns';
     summaryAr = isLocalTarget
       ? 'لا يمكن إتمام التحقق الخارجي الكامل لأن عنوان الموقع المستهدف محلي (localhost). يرجى ضبط رابط المنصة العام ثم إعادة التحقق.'
-      : 'في انتظار اكتمال انتشار سجلات DNS وتوجيهها إلى الموقع المستهدف.';
+      : 'في انتظار اكتمال انتشار سجلات Google Cloud DNS وتوجيهها إلى استضافة الموقع.';
   }
 
   return {
@@ -877,7 +911,7 @@ async function performRealDomainVerification(domainConfig: PlatformDomainConfig)
     httpStatus: httpProbe.statusCode,
     targetReachable: Boolean(httpProbe.reachable),
     nameserversMatch,
-    resolvedNameservers,
+    resolvedNameservers: effectiveNameservers,
     resolvedARecords,
     resolvedAaaaRecords,
     resolvedCnameRecords,
@@ -989,7 +1023,12 @@ export async function handleDomainsApi(
     }
 
     const dnsRecords = sanitizeDnsRecords(body?.dnsRecords || existingById?.dnsRecords || []);
-    const providerPreset = body?.providerPreset === 'custom' ? 'custom' : 'hostinger';
+    const providerPreset: PlatformDomainConfig['providerPreset'] =
+      body?.providerPreset === 'custom'
+        ? 'custom'
+        : body?.providerPreset === 'hostinger'
+        ? 'hostinger'
+        : 'google_cloud_dns';
 
     const actionType: DomainAuditLogEntry['action'] =
       body?.auditAction || (existingById ? 'update' : 'create');

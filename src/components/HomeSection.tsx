@@ -46,7 +46,11 @@ import {
   getLocalizedAssociationTagline,
   getLocalizedText,
   formatLocalizedDate,
+  hasArabicText,
+  localizeTrailingCityInText,
 } from '../utils/languageEngine';
+import { useDynamicTranslations } from '../hooks/useDynamicTranslation';
+import { LocalizedImageTextOverlay } from './LocalizedImageTextOverlay';
 
 const transparencyBackdropUrl = new URL(
   '../assets/images/transparency_governance_backdrop_1795544906348.jpg',
@@ -182,38 +186,104 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
     const el = uiElements?.find((e) => e.id === id);
     if (!el) return tr(fallback, lang);
     const translated = tr(el.nameAr, lang);
-    const name =
-      lang === 'ar'
-        ? el.nameAr
-        : lang === 'fr'
-        ? (el.nameFr || translated)
-        : lang === 'en'
-        ? (el.nameEn || translated)
-        : translated !== el.nameAr
+    let name: string | undefined;
+    if (lang === 'ar') {
+      name = el.nameAr;
+    } else if (lang === 'fr') {
+      name = el.nameFr && !hasArabicText(el.nameFr) ? el.nameFr : translated;
+    } else if (lang === 'en') {
+      name = el.nameEn && !hasArabicText(el.nameEn) ? el.nameEn : translated;
+    } else {
+      name = !hasArabicText(translated)
         ? translated
-        : (el.nameEn || el.nameAr);
-    return name?.trim() || tr(fallback, lang);
+        : el.nameEn && !hasArabicText(el.nameEn)
+        ? el.nameEn
+        : el.nameFr && !hasArabicText(el.nameFr)
+        ? el.nameFr
+        : dynTr(el.nameAr);
+    }
+    const clean = name?.trim();
+    if (!clean) return dynTr(fallback);
+    return lang !== 'ar' && hasArabicText(clean) ? dynTr(clean) : clean;
   };
 
   const getElementDesc = (id: string, fallback: string): string => {
     const el = uiElements?.find((e) => e.id === id);
     if (!el) return tr(fallback, lang);
     const translated = tr(el.descriptionAr, lang);
-    const desc =
-      lang === 'ar'
-        ? el.descriptionAr
-        : lang === 'fr'
-        ? (el.descriptionFr || translated)
-        : lang === 'en'
-        ? (el.descriptionEn || translated)
-        : translated !== el.descriptionAr
+    let desc: string | undefined;
+    if (lang === 'ar') {
+      desc = el.descriptionAr;
+    } else if (lang === 'fr') {
+      desc = el.descriptionFr && !hasArabicText(el.descriptionFr) ? el.descriptionFr : translated;
+    } else if (lang === 'en') {
+      desc = el.descriptionEn && !hasArabicText(el.descriptionEn) ? el.descriptionEn : translated;
+    } else {
+      desc = !hasArabicText(translated)
         ? translated
-        : (el.descriptionEn || el.descriptionAr);
-    return desc?.trim() || tr(fallback, lang);
+        : el.descriptionEn && !hasArabicText(el.descriptionEn)
+        ? el.descriptionEn
+        : el.descriptionFr && !hasArabicText(el.descriptionFr)
+        ? el.descriptionFr
+        : dynTr(el.descriptionAr);
+    }
+    const clean = desc?.trim();
+    if (!clean) return dynTr(fallback);
+    return lang !== 'ar' && hasArabicText(clean) ? dynTr(clean) : clean;
   };
 
-  const featuredTitle = homeFeaturedActivity ? getLocalizedText(homeFeaturedActivity, 'title', lang) : '';
-  const featuredDesc = homeFeaturedActivity ? getLocalizedText(homeFeaturedActivity, 'description', lang) : '';
+  const rawFeaturedTitle = homeFeaturedActivity ? getLocalizedText(homeFeaturedActivity, 'title', lang) : '';
+  const rawFeaturedDesc = homeFeaturedActivity ? getLocalizedText(homeFeaturedActivity, 'description', lang) : '';
+  const rawTagline = getLocalizedAssociationTagline(settings, lang);
+  const rawLocation = homeFeaturedActivity?.location || '';
+  const rawDuration = homeFeaturedActivity?.videoMetadata?.durationFormatted || '';
+  const rawFileSize = homeFeaturedActivity?.videoMetadata?.fileSizeFormatted || '';
+
+  const dynTr = useDynamicTranslations(
+    [
+      rawTagline,
+      settings.tagline,
+      rawFeaturedTitle,
+      homeFeaturedActivity?.title,
+      rawFeaturedDesc,
+      homeFeaturedActivity?.description,
+      rawLocation,
+      rawDuration,
+      rawFileSize,
+      ...(uiElements || []).flatMap((el) => [el?.nameAr, el?.descriptionAr]),
+    ],
+    lang
+  );
+
+  const resolvedTagline = (() => {
+    if (lang === 'ar') return rawTagline;
+    const curatedFromAr = settings.tagline ? tr(settings.tagline, lang) : '';
+    if (curatedFromAr && !hasArabicText(curatedFromAr)) return curatedFromAr;
+    const localized = localizeTrailingCityInText(rawTagline, settings.country, lang);
+    return hasArabicText(localized) ? dynTr(localized) : localized;
+  })();
+
+  const featuredTitle = (() => {
+    if (!homeFeaturedActivity) return '';
+    if (lang === 'ar') return rawFeaturedTitle;
+    const curated = tr(homeFeaturedActivity.title, lang);
+    if (curated && !hasArabicText(curated)) return curated;
+    return hasArabicText(rawFeaturedTitle) ? dynTr(rawFeaturedTitle) : rawFeaturedTitle;
+  })();
+
+  const featuredDesc = (() => {
+    if (!homeFeaturedActivity) return '';
+    if (lang === 'ar') return rawFeaturedDesc;
+    const curated = tr(homeFeaturedActivity.description, lang);
+    if (curated && !hasArabicText(curated)) return curated;
+    return hasArabicText(rawFeaturedDesc) ? dynTr(rawFeaturedDesc) : rawFeaturedDesc;
+  })();
+
+  const featuredLocation = rawLocation
+    ? lang === 'ar'
+      ? rawLocation
+      : dynTr(rawLocation)
+    : '';
 
   return (
     <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="space-y-10">
@@ -248,8 +318,13 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
             <div className="absolute inset-0 z-0">
               <img
                 src={settings.bannerImageUrl}
-                alt="Banner Background"
+                alt={tr('خلفية البانر التعريفي', lang)}
                 className="w-full h-full object-cover"
+              />
+              <LocalizedImageTextOverlay
+                imageUrl={settings.bannerImageUrl}
+                lang={lang}
+                position="top-end"
               />
               {/* Dynamic Dark Overlay Layer (0% to 100%) */}
               <div 
@@ -275,7 +350,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
             </h1>
 
             <p className="text-sm sm:text-base text-slate-100 font-medium leading-relaxed max-w-2xl drop-shadow-sm">
-              {getLocalizedAssociationTagline(settings, lang)}.{' '}
+              {resolvedTagline}.{' '}
               {tr('إطار جمعوي مدني تطوعي يسعى إلى تعزيز روح التعاون والتضامن المجتمعي، وإنجاز مشاريع تنموية وثقافية وبيئية تخدم الصالح العام وفق أعلى معايير الحكامة.', lang)}
             </p>
           </div>
@@ -361,6 +436,11 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                               'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1200&q=80';
                           }}
                         />
+                        <LocalizedImageTextOverlay
+                          imageUrl={mainImage}
+                          lang={lang}
+                          position="bottom-center"
+                        />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30 pointer-events-none" />
 
                         {/* Top Badges */}
@@ -415,7 +495,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                               <span>{tr('فيديو توثيقي', lang)}</span>
                               {homeFeaturedActivity.videoMetadata?.durationFormatted && (
                                 <span className="text-[10px] bg-black/40 px-1.5 py-0.5 rounded-sm font-mono">
-                                  {homeFeaturedActivity.videoMetadata.durationFormatted}
+                                  {tr(homeFeaturedActivity.videoMetadata.durationFormatted, lang)}
                                 </span>
                               )}
                             </button>
@@ -591,6 +671,7 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                               durationFormatted={homeFeaturedActivity.videoMetadata?.durationFormatted}
                               fileSizeFormatted={homeFeaturedActivity.videoMetadata?.fileSizeFormatted}
                               resolution={homeFeaturedActivity.videoMetadata?.resolution}
+                              lang={lang}
                               className="w-full h-full"
                             />
                           </div>
@@ -615,10 +696,10 @@ export const HomeSection: React.FC<HomeSectionProps> = ({
                         </span>
                       </span>
 
-                      {homeFeaturedActivity.location && (
+                      {featuredLocation && (
                         <span className="px-3 py-1 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 flex items-center gap-1.5">
                           <MapPin className="w-3.5 h-3.5 text-slate-500" />
-                          <span className="line-clamp-1">{homeFeaturedActivity.location}</span>
+                          <span className="line-clamp-1">{featuredLocation}</span>
                         </span>
                       )}
                     </div>

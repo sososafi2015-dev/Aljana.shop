@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Language } from '../types';
 import { tr } from '../i18n/tr';
+import { LocalizedImageTextOverlay } from './LocalizedImageTextOverlay';
 
 export interface GalleryImageItem {
   url: string;
@@ -412,6 +413,14 @@ export const ActivityImageGalleryModal: React.FC<ActivityImageGalleryModalProps>
                     'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1200&q=80';
                 }}
               />
+              {isImageLoaded && (
+                <LocalizedImageTextOverlay
+                  imageUrl={currentImage.url}
+                  lang={lang}
+                  position="bottom-center"
+                  defaultExpanded={true}
+                />
+              )}
             </motion.div>
           </AnimatePresence>
         </div>

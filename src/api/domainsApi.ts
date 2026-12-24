@@ -9,6 +9,16 @@ import type {
   PlatformDomainConfig,
 } from '../types';
 
+export const GOOGLE_CLOUD_DNS_DEFAULT_NAMESERVERS = [
+  'ns-cloud-d1.googledomains.com',
+  'ns-cloud-d2.googledomains.com',
+  'ns-cloud-d3.googledomains.com',
+  'ns-cloud-d4.googledomains.com',
+];
+
+export const VERIFIED_HOSTINGER_HOSTING_IP = '213.130.145.176';
+
+// Legacy fallback constant retained for backward compatibility only (Hostinger is hosting-only, not DNS)
 export const HOSTINGER_DEFAULT_NAMESERVERS = [
   'ns1.dns-parking.com',
   'ns2.dns-parking.com',
@@ -209,7 +219,7 @@ export interface SavePlatformDomainPayload {
   id?: string;
   domainName: string;
   targetUrl: string;
-  providerPreset: 'hostinger' | 'custom';
+  providerPreset: 'google_cloud_dns' | 'custom' | 'hostinger';
   nameservers: string[];
   dnsRecords: DnsRecordItem[];
   auditAction?: DomainAuditLogEntry['action'];

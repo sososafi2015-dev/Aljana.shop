@@ -642,12 +642,12 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
               <span className="text-slate-400">|</span>
               <span>
                 {tr('المداخيل المفلترة:', lang)}{' '}
-                <SmartAmount amount={filteredStats.incomes} baseCurrencyCode={assocCurrency.code} sign="+" layout="inline" primaryClassName="font-bold" />
+                <SmartAmount amount={filteredStats.incomes} baseCurrencyCode={assocCurrency.code} lang={lang} sign="+" layout="inline" primaryClassName="font-bold" />
               </span>
               <span className="text-slate-400">|</span>
               <span>
                 {tr('المصاريف المفلترة:', lang)}{' '}
-                <SmartAmount amount={filteredStats.expenses} baseCurrencyCode={assocCurrency.code} sign="-" layout="inline" primaryClassName="font-bold" />
+                <SmartAmount amount={filteredStats.expenses} baseCurrencyCode={assocCurrency.code} lang={lang} sign="-" layout="inline" primaryClassName="font-bold" />
               </span>
               <span className="text-slate-400">|</span>
               <span>
@@ -655,6 +655,7 @@ export const ManageOperations: React.FC<ManageOperationsProps> = ({
                 <SmartAmount
                   amount={filteredStats.balance}
                   baseCurrencyCode={assocCurrency.code}
+                  lang={lang}
                   layout="inline"
                   primaryClassName={`font-bold ${filteredStats.balance >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}
                 />

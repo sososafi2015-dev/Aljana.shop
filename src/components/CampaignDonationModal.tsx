@@ -43,7 +43,8 @@ import {
 import { useCurrency } from '../context/CurrencyContext';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
-import { getLocalizedText, formatLocalizedDate, SUPPORTED_LANGUAGES } from '../utils/languageEngine';
+import { getLocalizedText, formatLocalizedDate, hasArabicText, SUPPORTED_LANGUAGES } from '../utils/languageEngine';
+import { useDynamicTranslations } from '../hooks/useDynamicTranslation';
 import { SmartAmount } from './SmartAmount';
 
 interface CampaignDonationModalProps {
@@ -259,6 +260,29 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
       setSuccessReceipt(null);
     }
   }, [isOpen, campaign?.id]);
+
+  const dynTr = useDynamicTranslations(
+    [
+      campaign?.title,
+      campaign?.targetProject,
+      ...activeTypes.flatMap((t) => [t.nameAr, t.descriptionAr]),
+      currentType?.nameAr,
+      currentType?.descriptionAr,
+      successReceipt?.campaignTitle,
+      successReceipt?.typeName,
+    ],
+    lang
+  );
+
+  const resolveField = (raw: string | undefined, prelocalized?: string): string => {
+    const cleanRaw = (raw || '').trim();
+    if (lang === 'ar') return cleanRaw;
+    if (prelocalized && !hasArabicText(prelocalized)) return prelocalized;
+    if (!cleanRaw) return prelocalized || '';
+    const dict = tr(cleanRaw, lang);
+    if (dict !== cleanRaw && !hasArabicText(dict)) return dict;
+    return dynTr(cleanRaw);
+  };
 
   if (!isOpen || !campaign) return null;
 
@@ -487,8 +511,8 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
           donorName: result.contribution.donorName,
           date: result.contribution.date,
           time: result.contribution.time || new Date().toLocaleTimeString(localeCode),
-          campaignTitle: getLocalizedText(campaign, 'title', lang),
-          typeName: tr(result.contribution.contributionTypeName, lang),
+          campaignTitle: resolveField(campaign.title, getLocalizedText(campaign, 'title', lang)),
+          typeName: resolveField(result.contribution.contributionTypeName),
           status: result.contribution.status,
           proofImageUrl: result.contribution.proofImageUrl || resolvedProofUrl,
         });
@@ -517,9 +541,11 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
   const remaining = Math.max(0, target - currentCollected);
   const percent = target > 0 ? Math.min(100, Math.round((currentCollected / target) * 100)) : 0;
 
-  const localizedCampaignTitle = getLocalizedText(campaign, 'title', lang);
-  const localizedTargetProject = campaign.targetProject ? tr(campaign.targetProject, lang) : tr('مشروع خيري مستهدف', lang);
-  const currentTypeLabel = tr(getLocalizedText(currentType, 'name', lang) || currentType.nameAr, lang);
+  const localizedCampaignTitle = resolveField(campaign.title, getLocalizedText(campaign, 'title', lang));
+  const localizedTargetProject = campaign.targetProject
+    ? resolveField(campaign.targetProject)
+    : tr('مشروع خيري مستهدف', lang);
+  const currentTypeLabel = resolveField(currentType.nameAr, getLocalizedText(currentType, 'name', lang));
 
   return (
     <div
@@ -734,6 +760,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                           aspectRatio="video"
                           showPlatformBadge={true}
                           autoPlay={true}
+                          lang={lang}
                         />
                       </div>
                     </div>
@@ -757,9 +784,9 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {activeTypes.map((type) => {
                     const isSelected = selectedTypeId === type.id;
-                    const typeName = tr(getLocalizedText(type, 'name', lang) || type.nameAr, lang);
+                    const typeName = resolveField(type.nameAr, getLocalizedText(type, 'name', lang));
                     const typeDesc = type.descriptionAr
-                      ? tr(getLocalizedText(type, 'description', lang) || type.descriptionAr, lang)
+                      ? resolveField(type.descriptionAr, getLocalizedText(type, 'description', lang))
                       : '';
                     return (
                       <button

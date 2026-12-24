@@ -140,6 +140,10 @@ export const DEFAULT_PORTAL_SETTINGS: PlatformPortalSettings = {
     pillar5Desc: 'قسم مخصص لعرض وتوثيق كافة الأعمال والأنشطة الخيرية والتنموية بالصور والتفاصيل أمام الزوار والمنخرطين بطريقة منظمة واحترافية.',
     pillar6Title: 'إستفادة من تبرعات مالية',
     pillar6Desc: 'استفد من تبرعات مالية ومساهمات المنخرطين الجدد والمحسنين، واستقطب دعم القطاع الخاص والجالية المقيمة بالخارج، لبناء شراكات وتمويل مشاريعك الخيرية والتنموية وتحقيق أثر أكبر في المجتمع.',
+    pillar7Title: 'توليد بطاقة انخراط إلكترونية لكل منخرط',
+    pillar7Desc: 'إصدار بطاقة انخراط إلكترونية رسمية ومُخصّصة لكل منخرط تتضمن بيانات العضوية ورقم الانخراط، جاهزة للعرض والتحميل والطباعة فوراً.',
+    pillar8Title: 'إنشاء قرارات التصويت عن بعد',
+    pillar8Desc: 'إنشاء وإدارة قرارات ومشاريع التصويت الإلكتروني للمنخرطين عن بُعد بكل شفافية، مع تتبع نتائج التصويت ونسب الموافقة بشكل فوري ومنظم.',
     footerBrandName: 'SYOMAX منصة العمل الجمعوي - Smart Multi-Association Platform',
     footerCopyrightText: 'جميع الحقوق محفوظة © • القالب المعتمد: جمعية النور للتنمية والتضامن',
   },
@@ -196,6 +200,28 @@ function normalizePortalTexts(texts: any): PlatformPortalSettings['texts'] {
   return merged;
 }
 
+function normalizePortalVisibility(
+  base: PlatformPortalSettings['visibility'],
+  incoming?: Partial<PlatformPortalSettings['visibility']> | null
+): PlatformPortalSettings['visibility'] {
+  const merged = {
+    ...DEFAULT_PORTAL_SETTINGS.visibility,
+    ...(base || {}),
+    ...(incoming && typeof incoming === 'object' ? incoming : {}),
+  };
+  const hasAnyPrimarySection = Boolean(
+    merged.mainHeader ||
+      merged.heroSection ||
+      merged.catalogSection ||
+      merged.donationsSection ||
+      merged.pillarsSection
+  );
+  if (!hasAnyPrimarySection) {
+    return { ...DEFAULT_PORTAL_SETTINGS.visibility };
+  }
+  return merged;
+}
+
 /**
  * Reads settings synchronously from memory or localStorage
  */
@@ -210,10 +236,7 @@ export function getPortalSettings(): PlatformPortalSettings {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
         cachedPortalSettings = {
-          visibility: {
-            ...DEFAULT_PORTAL_SETTINGS.visibility,
-            ...(parsed.visibility || {}),
-          },
+          visibility: normalizePortalVisibility(DEFAULT_PORTAL_SETTINGS.visibility, parsed.visibility),
           texts: normalizePortalTexts(parsed.texts),
           theme: {
             ...DEFAULT_PORTAL_THEME,
@@ -263,25 +286,22 @@ export function syncPortalLogoLocally(logoUrl: string, updatedAt?: string): void
  */
 function reconcileSettings(base: PlatformPortalSettings, fresh: any): PlatformPortalSettings {
   return {
-    visibility: {
-      ...base.visibility,
-      ...(fresh.visibility || {}),
-    },
+    visibility: normalizePortalVisibility(base.visibility, fresh?.visibility),
     texts: normalizePortalTexts({
       ...base.texts,
-      ...(fresh.texts || {}),
+      ...(fresh?.texts || {}),
     }),
     theme: {
       ...(base.theme || DEFAULT_PORTAL_THEME),
-      ...(fresh.theme || {}),
+      ...(fresh?.theme || {}),
     },
     watchVideosColors: normalizeWatchVideosColors({
       ...(base.watchVideosColors || {}),
-      ...(fresh.watchVideosColors || {}),
+      ...(fresh?.watchVideosColors || {}),
     }),
-    logoUrl: fresh.logoUrl ?? fresh.texts?.platformLogoUrl ?? base.logoUrl ?? '',
-    lastUpdated: fresh.lastUpdated || fresh._updatedAt || base.lastUpdated || '1970-01-01T00:00:00.000Z',
-    updatedBy: fresh.updatedBy || base.updatedBy || 'Super Admin',
+    logoUrl: fresh?.logoUrl ?? fresh?.texts?.platformLogoUrl ?? base.logoUrl ?? '',
+    lastUpdated: fresh?.lastUpdated || fresh?._updatedAt || base.lastUpdated || '1970-01-01T00:00:00.000Z',
+    updatedBy: fresh?.updatedBy || base.updatedBy || 'Super Admin',
   };
 }
 

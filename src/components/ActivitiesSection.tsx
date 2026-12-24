@@ -34,7 +34,9 @@ import { ActivityImageGalleryModal } from './ActivityImageGalleryModal';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
-import { getLocalizedText, formatLocalizedDate } from '../utils/languageEngine';
+import { getLocalizedText, formatLocalizedDate, hasArabicText } from '../utils/languageEngine';
+import { useDynamicTranslations } from '../hooks/useDynamicTranslation';
+import { LocalizedImageTextOverlay } from './LocalizedImageTextOverlay';
 
 interface ActivitiesSectionProps {
   activities: ActivityItem[];
@@ -130,6 +132,27 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
     }
   }, [initialSelectedActivityId, activities]);
 
+  const dynTr = useDynamicTranslations(
+    activities.flatMap((a) => [
+      a.title,
+      a.description,
+      a.location,
+      a.videoMetadata?.durationFormatted,
+      a.videoMetadata?.fileSizeFormatted,
+    ]),
+    lang
+  );
+
+  const resolveActivityField = (act: ActivityItem, field: 'title' | 'description'): string => {
+    const arVal = (act as any)[field] as string | undefined;
+    if (lang === 'ar') return (arVal || '').trim();
+    const localized = getLocalizedText(act, field, lang);
+    const curated = arVal ? tr(arVal, lang) : '';
+    if (curated && !hasArabicText(curated)) return curated;
+    if (localized && !hasArabicText(localized)) return localized;
+    return dynTr(arVal || localized);
+  };
+
   // Filter activities: Public association interface only shows active activities (isActive !== false)
   const filteredActivities = activities.filter((act) => {
     if (act.isActive === false || (act as any).isActive === 'false') {
@@ -191,8 +214,9 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
       act.coverImage ||
       'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1200&q=80';
 
-    const actTitle = getLocalizedText(act, 'title', lang);
-    const actDesc = getLocalizedText(act, 'description', lang);
+    const actTitle = resolveActivityField(act, 'title');
+    const actDesc = resolveActivityField(act, 'description');
+    const actLocation = act.location ? (lang === 'ar' ? act.location : dynTr(act.location)) : '';
 
     return (
       <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="space-y-6">
@@ -318,6 +342,11 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                       'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1200&q=80';
                   }}
                 />
+                <LocalizedImageTextOverlay
+                  imageUrl={mainImage}
+                  lang={lang}
+                  position="bottom-center"
+                />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-transparent pointer-events-none" />
 
                 {/* Top Badge: Primary Image identifier */}
@@ -349,7 +378,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                       <span>{tr('فيديو توثيقي متاح', lang)}</span>
                       {act.videoMetadata?.durationFormatted && (
                         <span className="text-[10px] bg-black/40 px-1.5 py-0.5 rounded-sm font-mono">
-                          {act.videoMetadata.durationFormatted}
+                          {tr(act.videoMetadata.durationFormatted, lang)}
                         </span>
                       )}
                     </button>
@@ -393,8 +422,8 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                   <MapPin className="w-3.5 h-3.5 text-emerald-600" />
                   <span>{tr('موقع النشاط', lang)}</span>
                 </span>
-                <span className="font-bold text-slate-900 text-sm truncate block" title={act.location}>
-                  {act.location}
+                <span className="font-bold text-slate-900 text-sm truncate block" title={actLocation}>
+                  {actLocation}
                 </span>
               </div>
 
@@ -580,6 +609,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                                 durationFormatted={vIdx === 0 ? act.videoMetadata?.durationFormatted : undefined}
                                 fileSizeFormatted={vIdx === 0 ? act.videoMetadata?.fileSizeFormatted : undefined}
                                 resolution={vIdx === 0 ? act.videoMetadata?.resolution : undefined}
+                                lang={lang}
                                 className="w-full h-full"
                               />
                             </div>
@@ -751,8 +781,9 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
       {filteredActivities.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredActivities.map((act) => {
-            const cardTitle = getLocalizedText(act, 'title', lang);
-            const cardDesc = getLocalizedText(act, 'description', lang);
+            const cardTitle = resolveActivityField(act, 'title');
+            const cardDesc = resolveActivityField(act, 'description');
+            const cardLocation = act.location ? (lang === 'ar' ? act.location : dynTr(act.location)) : '';
             return (
             <motion.div
               key={act.id}
@@ -781,7 +812,12 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                           'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=800&q=80';
                       }}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent"></div>
+                    <LocalizedImageTextOverlay
+                      imageUrl={displayCover}
+                      lang={lang}
+                      position="bottom-center"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent pointer-events-none"></div>
 
                     {/* Category & Video Badges */}
                     <div className="absolute top-3 start-3 flex items-center gap-1.5">
@@ -825,7 +861,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                           <span>{t.watchVideo}</span>
                           {act.videoMetadata?.durationFormatted && (
                             <span className="text-[10px] bg-black/40 px-1 py-0.5 rounded font-mono">
-                              {act.videoMetadata.durationFormatted}
+                              {tr(act.videoMetadata.durationFormatted, lang)}
                             </span>
                           )}
                         </button>
@@ -883,7 +919,7 @@ export const ActivitiesSection: React.FC<ActivitiesSectionProps> = ({
                     </span>
                     <span className="flex items-center gap-1">
                       <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                      {act.location}
+                      {cardLocation}
                     </span>
                   </div>
 

@@ -57,7 +57,7 @@ import {
   stripSecretsDeep,
 } from './securityMiddleware';
 import { normalizeAssociationDomains } from '../utils/associationDomains';
-import { getCurrencyByCode, getCurrencyForCountry, resolveAssociationCurrency } from '../utils/currencyEngine';
+import { getCurrencyByCode, getCurrencyForCountry, resolveAssociationCurrency, resolveCountryIsoCode } from '../utils/currencyEngine';
 import { getDefaultLanguageForCountry, isSupportedLanguage } from '../utils/languageEngine';
 import {
   setOrUpdateTenantFirebasePassword,
@@ -69,9 +69,19 @@ import {
   verifyScopedFirebaseAccountPassword,
 } from './firebaseAuthCredentials';
 import { calculateUnifiedAssociationFinancials } from '../utils/transparencyUtils';
+import {
+  singleflight,
+  shouldAllowForceReconcile,
+  bumpTenantProjectionVersion,
+  getGlobalProjectionVersion,
+  BoundedLruCache,
+  sendCachedPublicJson,
+} from './concurrencyEngine';
 
 let tenantsCloudReconcileLastTs = 0;
-const TENANTS_RECONCILE_TTL_MS = 8000;
+const TENANTS_RECONCILE_TTL_MS = 30_000;
+
+const tenantStatsCache = new BoundedLruCache<Record<string, any>>({ maxEntries: 512 });
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const IMAGES_DIR = path.join(DATA_DIR, 'images');
@@ -82,8 +92,14 @@ const DELETED_TENANTS_FILE = path.join(DATA_DIR, 'deleted_tenants_database.json'
 
 // Track explicitly deleted tenant IDs in memory and on disk so sync never resurrects an intentionally deleted tenant
 const explicitlyDeletedTenantIds = new Set<string>();
+let deletedTenantsLastLoadedAt = 0;
+const DELETED_TENANTS_CACHE_TTL_MS = 30_000;
 
-function loadDeletedTenantIdsFromDisk(): Set<string> {
+function loadDeletedTenantIdsFromDisk(forceDisk = false): Set<string> {
+  const now = Date.now();
+  if (!forceDisk && deletedTenantsLastLoadedAt > 0 && now - deletedTenantsLastLoadedAt < DELETED_TENANTS_CACHE_TTL_MS) {
+    return explicitlyDeletedTenantIds;
+  }
   ensureDataDir();
   try {
     // Union ALL candidates (primary data/ + persistent mirrors) so a redeploy/cold container never loses tombstones
@@ -117,6 +133,7 @@ function loadDeletedTenantIdsFromDisk(): Set<string> {
         }
       }
     }
+    deletedTenantsLastLoadedAt = now;
   } catch (err) {
     console.warn('[tenantsApiHandler] Could not read deleted_tenants_database.json:', err);
   }
@@ -130,6 +147,8 @@ function saveDeletedTenantIdsToDisk(): void {
     const serialized = JSON.stringify(arr, null, 2);
     fs.writeFileSync(DELETED_TENANTS_FILE, serialized, 'utf-8');
     writeVaultFileWithPersistentMirror('deleted_tenants_database.json', serialized);
+    deletedTenantsLastLoadedAt = Date.now();
+    bumpTenantProjectionVersion();
   } catch (err) {
     console.warn('[tenantsApiHandler] Could not write deleted_tenants_database.json:', err);
   }
@@ -394,6 +413,7 @@ export function writeTenantsToDisk(tenants: any[], syncFirestore = true): void {
     const finalArray = Array.from(uniqueMap.values());
     writeJsonFileAtomicSync(TENANTS_FILE, finalArray, 'tenant');
     tenantsCloudReconcileLastTs = Date.now();
+    bumpTenantProjectionVersion();
 
     if (syncFirestore) {
       const nowIso = new Date().toISOString();
@@ -416,13 +436,19 @@ async function reconcileTenantsFromCloudFirestore(force = false): Promise<any[]>
   if (!force && Date.now() - tenantsCloudReconcileLastTs < TENANTS_RECONCILE_TTL_MS) {
     return localTenants;
   }
-  tenantsCloudReconcileLastTs = Date.now();
 
-  try {
-    const [cloudResult, deletedRegistry] = await Promise.all([
-      listCollectionFromFirebaseServerDetailed<any>('tenants'),
-      getDocFromFirebaseServer<any>('settings', 'deleted_tenants_registry'),
-    ]);
+  return singleflight('reconcile:tenants', async () => {
+    const freshLocalTenants = readTenantsFromDisk();
+    if (!force && Date.now() - tenantsCloudReconcileLastTs < TENANTS_RECONCILE_TTL_MS) {
+      return freshLocalTenants;
+    }
+    tenantsCloudReconcileLastTs = Date.now();
+
+    try {
+      const [cloudResult, deletedRegistry] = await Promise.all([
+        listCollectionFromFirebaseServerDetailed<any>('tenants'),
+        getDocFromFirebaseServer<any>('settings', 'deleted_tenants_registry'),
+      ]);
     const cloudTenants = cloudResult.items;
 
     const deletedIds = loadDeletedTenantIdsFromDisk();
@@ -573,11 +599,12 @@ async function reconcileTenantsFromCloudFirestore(force = false): Promise<any[]>
         return mergedList;
       }
     }
-  } catch (err) {
-    console.warn('[tenantsApiHandler] Cloud Firestore reconciliation warning:', err);
-  }
+    } catch (err) {
+      console.warn('[tenantsApiHandler] Cloud Firestore reconciliation warning:', err);
+    }
 
-  return localTenants;
+    return freshLocalTenants;
+  });
 }
 
 function hashPasswordSha256(password: string, salt: string): string {
@@ -678,6 +705,12 @@ function computeLiveTenantStatsForServer(tenant: any): Record<string, any> {
   const cleanId = tenant?.id ? String(tenant.id).trim() : '';
   if (!cleanId) return existingStats;
 
+  const statsCacheKey = `${cleanId}:${getGlobalProjectionVersion()}`;
+  const cachedStats = tenantStatsCache.get(statsCacheKey);
+  if (cachedStats) {
+    return cachedStats;
+  }
+
   try {
     const isMaster = cleanId === 'tenant_nour';
     const recordsFile = isMaster
@@ -693,10 +726,12 @@ function computeLiveTenantStatsForServer(tenant: any): Record<string, any> {
     const hasRecords = fs.existsSync(recordsFile);
     const hasCamps = fs.existsSync(campFile);
     if (!hasRecords && !hasCamps) {
-      return {
+      const fallbackStats = {
         ...existingStats,
         totalBalance: Number(existingStats.totalBalance) || 0,
       };
+      tenantStatsCache.set(statsCacheKey, fallbackStats, { ttlMs: 15_000 });
+      return fallbackStats;
     }
 
     const recordsDb = hasRecords
@@ -719,7 +754,7 @@ function computeLiveTenantStatsForServer(tenant: any): Record<string, any> {
       tenantId: cleanId,
     });
 
-    return {
+    const computedStats = {
       ...existingStats,
       membersCount:
         Array.isArray(recordsDb.members) && recordsDb.members.length > 0
@@ -733,6 +768,8 @@ function computeLiveTenantStatsForServer(tenant: any): Record<string, any> {
       totalApprovedContributions: unified.totalIncomes,
       totalExpenses: unified.totalExpenses,
     };
+    tenantStatsCache.set(statsCacheKey, computedStats, { ttlMs: 15_000 });
+    return computedStats;
   } catch {
     return existingStats;
   }
@@ -767,16 +804,13 @@ function verifyMemberPasswordServer(password: string, member: any): { valid: boo
 export function readOwnersFromDisk(): any[] {
   ensureDataDir();
   let parsedOwners: any[] = [];
-  if (fs.existsSync(OWNERS_FILE)) {
-    try {
-      const raw = fs.readFileSync(OWNERS_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        parsedOwners = parsed;
-      }
-    } catch (err) {
-      console.error('[tenantsApiHandler] Error reading owners_database.json:', err);
+  try {
+    const parsed = readJsonFileSync<any[]>(OWNERS_FILE, () => []);
+    if (Array.isArray(parsed)) {
+      parsedOwners = parsed;
     }
+  } catch (err) {
+    console.error('[tenantsApiHandler] Error reading owners_database.json:', err);
   }
 
   const seedPasswordPlain = String(process.env.DEMO_TENANT_INITIAL_PASSWORD || '').trim();
@@ -2469,13 +2503,108 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
     // 1. GET /api/tenants -> List tenants (PII & private metadata stripped for unauthenticated callers)
     if (method === 'GET' && pathname === '/api/tenants') {
       const caller = resolveVerifiedCaller(req);
+      const isAuthenticatedAdmin = Boolean(
+        caller &&
+          (caller.role === 'master_super_admin' ||
+            caller.role === 'platform_sub_admin' ||
+            caller.role === 'admin' ||
+            caller.role === 'sub_admin')
+      );
       const isPublicOnly = fullUrl.includes('public=true') || fullUrl.includes('publicOnly=true');
-      const forceSync = fullUrl.includes('force=true') || fullUrl.includes('refresh=true');
-      const allTenants = await reconcileTenantsFromCloudFirestore(forceSync);
+      const requestedForce = fullUrl.includes('force=true') || fullUrl.includes('refresh=true');
+      const effectiveForceSync = shouldAllowForceReconcile(
+        'tenants_list',
+        requestedForce,
+        isAuthenticatedAdmin,
+        15_000
+      );
+      let countryFilterParam = '';
+      try {
+        const parsedReqUrl = new URL(fullUrl, 'http://localhost:3000');
+        countryFilterParam = (
+          parsedReqUrl.searchParams.get('country') ||
+          parsedReqUrl.searchParams.get('countryCode') ||
+          ''
+        ).trim();
+      } catch {}
+      const targetCountryIso = countryFilterParam
+        ? resolveCountryIsoCode(countryFilterParam)
+        : '';
+
+      const allTenants = await reconcileTenantsFromCloudFirestore(effectiveForceSync);
+
+      // Fast path for unauthenticated public directory requests: reuse pre-serialized + pre-gzipped projection
+      if (!caller) {
+        const publicCacheKey = `tenants:pub:${isPublicOnly ? 1 : 0}:${targetCountryIso}:${getGlobalProjectionVersion()}`;
+        return sendCachedPublicJson(
+          req,
+          res,
+          publicCacheKey,
+          () => {
+            const deletedIds = loadDeletedTenantIdsFromDisk();
+            const baseFilteredTenants = isPublicOnly
+              ? allTenants.filter((t) => (t.isTemplate || t.id === 'tenant_nour') && t.isVisibleOnPublicPortal !== false)
+              : allTenants;
+            const filteredTenants = targetCountryIso
+              ? baseFilteredTenants.filter((t) => resolveCountryIsoCode(t.countryCode || t.country || '') === targetCountryIso)
+              : baseFilteredTenants;
+            const tenants = filteredTenants.map((t) => {
+              const sanitized = sanitizeTenantForCaller(t, null);
+              let rawDomains = sanitized.associationDomains;
+              let tenantSettingsSnapshot: any = null;
+              try {
+                const settingsDb = loadSettingsDatabase(sanitized.id);
+                tenantSettingsSnapshot = settingsDb?.settings || null;
+                if (!Array.isArray(rawDomains) || rawDomains.length === 0) {
+                  rawDomains = settingsDb?.settings?.associationDomains;
+                }
+              } catch {}
+              const resolvedCurr = resolveAssociationCurrency(tenantSettingsSnapshot, sanitized).code;
+              const countryAutoLang = getDefaultLanguageForCountry(sanitized.country || 'المغرب');
+              const rawIsAutoLang = tenantSettingsSnapshot?.isAutoLanguage ?? sanitized.isAutoLanguage;
+              const candidateLang = isSupportedLanguage(tenantSettingsSnapshot?.defaultLanguage)
+                ? tenantSettingsSnapshot.defaultLanguage
+                : isSupportedLanguage(sanitized.defaultLanguage)
+                  ? sanitized.defaultLanguage
+                  : countryAutoLang;
+              const resolvedLang =
+                rawIsAutoLang === false
+                  ? candidateLang
+                  : rawIsAutoLang === true
+                    ? countryAutoLang
+                    : candidateLang === 'ar' && countryAutoLang !== 'ar'
+                      ? countryAutoLang
+                      : candidateLang;
+              return {
+                ...sanitized,
+                countryCode: resolveCountryIsoCode(sanitized.countryCode || sanitized.country || 'المغرب'),
+                stats: computeLiveTenantStatsForServer(sanitized),
+                currency: resolvedCurr,
+                defaultLanguage: resolvedLang,
+                isAutoLanguage: rawIsAutoLang ?? (resolvedLang === countryAutoLang),
+                isAutoCurrency: tenantSettingsSnapshot?.isAutoCurrency ?? sanitized.isAutoCurrency ?? (resolvedCurr === getCurrencyForCountry(sanitized.country || 'المغرب').code),
+                associationDomains: normalizeAssociationDomains(rawDomains),
+              };
+            });
+            return {
+              success: true,
+              tenants,
+              deletedTenantIds: Array.from(deletedIds),
+              total: tenants.length,
+              ...(targetCountryIso ? { countryCode: targetCountryIso } : {}),
+            };
+          },
+          15_000
+        );
+      }
+
       const deletedIds = loadDeletedTenantIdsFromDisk();
-      const filteredTenants = isPublicOnly
+      const baseFilteredTenants = isPublicOnly
         ? allTenants.filter((t) => (t.isTemplate || t.id === 'tenant_nour') && t.isVisibleOnPublicPortal !== false)
         : allTenants;
+      const filteredTenants = targetCountryIso
+        ? baseFilteredTenants.filter((t) => resolveCountryIsoCode(t.countryCode || t.country || '') === targetCountryIso)
+        : baseFilteredTenants;
       const tenants = filteredTenants.map((t) => {
         const sanitized = sanitizeTenantForCaller(t, caller);
         let rawDomains = sanitized.associationDomains;
@@ -2505,6 +2634,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                 : candidateLang;
         return {
           ...sanitized,
+          countryCode: resolveCountryIsoCode(sanitized.countryCode || sanitized.country || 'المغرب'),
           stats: computeLiveTenantStatsForServer(sanitized),
           currency: resolvedCurr,
           defaultLanguage: resolvedLang,
@@ -2518,6 +2648,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         tenants,
         deletedTenantIds: Array.from(deletedIds),
         total: tenants.length,
+        ...(targetCountryIso ? { countryCode: targetCountryIso } : {}),
       }, req);
     }
 
@@ -2652,6 +2783,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         nameFr: body.nameFr?.trim() || `Association ${body.name.trim()}`,
         nameEn: body.nameEn?.trim() || body.nameFr?.trim() || `Association ${body.name.trim()}`,
         country: body.country.trim(),
+        countryCode: resolveCountryIsoCode(body.country.trim()),
         city: body.city.trim(),
         currency: getCurrencyForCountry(body.country.trim()).code,
         defaultLanguage: isSupportedLanguage(body.defaultLanguage)

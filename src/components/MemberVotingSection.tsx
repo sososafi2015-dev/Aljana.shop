@@ -22,7 +22,8 @@ import { Poll, PollVote, VoteChoice, Member, BoardMember, Language, UserRole, Cu
 import { translations } from '../translations';
 import { VOTING_RESTRICTED_MESSAGE } from '../storage';
 import { tr } from '../i18n/tr';
-import { formatLocalizedDate, getLocalizedText } from '../utils/languageEngine';
+import { formatLocalizedDate, getLocalizedText, hasArabicText } from '../utils/languageEngine';
+import { useDynamicTranslations } from '../hooks/useDynamicTranslation';
 
 interface MemberVotingSectionProps {
   polls: Poll[];
@@ -230,6 +231,25 @@ export const MemberVotingSection: React.FC<MemberVotingSectionProps> = ({
   // Filter visible polls for public view
   const visiblePolls = polls.filter((p) => p.isVisibleInApp);
 
+  const dynTr = useDynamicTranslations(
+    [
+      customTitle,
+      customDescription,
+      ...visiblePolls.flatMap((p) => [p.title, p.description, p.createdBy]),
+    ],
+    lang
+  );
+
+  const resolvePollField = (poll: Poll, field: 'title' | 'description'): string => {
+    const arVal = (poll as any)[field] as string | undefined;
+    if (lang === 'ar') return (arVal || '').trim();
+    const localized = getLocalizedText(poll, field, lang);
+    const curated = arVal ? tr(arVal, lang) : '';
+    if (curated && !hasArabicText(curated)) return curated;
+    if (localized && !hasArabicText(localized)) return localized;
+    return dynTr(arVal || localized);
+  };
+
   if (visiblePolls.length === 0) {
     return (
       <div id="member-voting-section" dir={lang === 'ar' ? 'rtl' : 'ltr'} className="mt-8 pt-6 border-t-2 border-slate-200/80 space-y-4">
@@ -262,10 +282,10 @@ export const MemberVotingSection: React.FC<MemberVotingSectionProps> = ({
             <span>{t.polls || tr('التصويت على القرارات', lang)}</span>
           </div>
           <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
-            <span>{customTitle || tr('التصويت على القرارات', lang)}</span>
+            <span>{customTitle ? (lang === 'ar' ? customTitle : dynTr(customTitle)) : tr('التصويت على القرارات', lang)}</span>
           </h2>
           <p className="text-slate-300 text-xs sm:text-sm max-w-2xl leading-relaxed">
-            {customDescription || tr('حق التصويت متاح حصريًا لأعضاء مكتب الجمعية والمنخرطين المسجلين فيها مع ضمان السرية التامة للأصوات وسلامة النتائج.', lang)}
+            {customDescription ? (lang === 'ar' ? customDescription : dynTr(customDescription)) : tr('حق التصويت متاح حصريًا لأعضاء مكتب الجمعية والمنخرطين المسجلين فيها مع ضمان السرية التامة للأصوات وسلامة النتائج.', lang)}
           </p>
         </div>
 
@@ -451,7 +471,7 @@ export const MemberVotingSection: React.FC<MemberVotingSectionProps> = ({
 
                     {poll.createdBy && (
                       <span className="text-[11px] text-slate-500 font-medium bg-slate-100 px-2.5 py-0.5 rounded-full">
-                        {tr('مقترح من:', lang)} {poll.createdBy}
+                        {tr('مقترح من:', lang)} {lang === 'ar' ? poll.createdBy : dynTr(poll.createdBy)}
                       </span>
                     )}
                   </div>
@@ -465,11 +485,11 @@ export const MemberVotingSection: React.FC<MemberVotingSectionProps> = ({
                 {/* Poll Topic & Context */}
                 <div className="space-y-2">
                   <h3 className="text-base sm:text-lg font-black text-slate-900 leading-snug">
-                    {getLocalizedText(poll, 'title', lang)}
+                    {resolvePollField(poll, 'title')}
                   </h3>
                   {poll.description && (
                     <p className="text-xs sm:text-sm text-slate-600 leading-relaxed bg-slate-50 p-4 rounded-xl border border-slate-100">
-                      {getLocalizedText(poll, 'description', lang)}
+                      {resolvePollField(poll, 'description')}
                     </p>
                   )}
                 </div>

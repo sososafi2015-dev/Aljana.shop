@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { ShieldCheck, AlertTriangle, LogIn, Mail, Lock, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
 import { auth, BOOTSTRAP_ADMIN_EMAIL } from '../firebase';
+import { useLanguage } from '../context/LanguageContext';
 import {
   FirebaseAdminCheckResult,
   signInFirebaseAdminWithEmail,
@@ -20,6 +21,7 @@ export const FirebaseAdminSyncBanner: React.FC<FirebaseAdminSyncBannerProps> = (
   highlightPrompt = false,
   className = '',
 }) => {
+  const { dir } = useLanguage();
   const [status, setStatus] = useState<FirebaseAdminCheckResult>({
     authorized: false,
     user: auth.currentUser,
@@ -115,7 +117,7 @@ export const FirebaseAdminSyncBanner: React.FC<FirebaseAdminSyncBannerProps> = (
     return (
       <div
         className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs ${className}`}
-        dir="rtl"
+        dir={dir}
       >
         <div className="flex items-center gap-2 font-bold">
           <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -135,7 +137,7 @@ export const FirebaseAdminSyncBanner: React.FC<FirebaseAdminSyncBannerProps> = (
           ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-300/60 shadow-sm'
           : 'bg-amber-50/90 border-amber-200'
       }`}
-      dir="rtl"
+      dir={dir}
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-2.5">

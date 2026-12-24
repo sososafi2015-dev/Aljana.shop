@@ -13,12 +13,16 @@ export const VIDEOS_DIR = path.join(DATA_DIR, 'videos');
 export const THUMBNAILS_DIR = path.join(DATA_DIR, 'thumbnails');
 export const CHUNKS_DIR = path.join(DATA_DIR, 'chunks');
 
+let storageDirsEnsured = false;
+
 export function ensureStorageDirectories(): void {
+  if (storageDirsEnsured) return;
   for (const dir of [DATA_DIR, IMAGES_DIR, VIDEOS_DIR, THUMBNAILS_DIR, CHUNKS_DIR]) {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
   }
+  storageDirsEnsured = true;
 }
 
 function getRelativeDataPath(absPath: string): string | null {
@@ -320,11 +324,13 @@ export function offloadEmbeddedMediaDeep<T>(input: T, keyHint = 'media'): T {
 interface DiskCacheEntry<T> {
   data: T;
   mtimeMs: number;
+  checkedAt?: number;
   vaultCheckedAt?: number;
 }
 
 const diskCacheMap = new Map<string, DiskCacheEntry<any>>();
-const VAULT_CHECK_INTERVAL_MS = 2000;
+const STAT_RECHECK_INTERVAL_MS = 1000;
+const VAULT_CHECK_INTERVAL_MS = 60_000;
 
 /**
  * Reads a JSON file from disk and outside-release persistent vault mirrors,
@@ -334,20 +340,28 @@ const VAULT_CHECK_INTERVAL_MS = 2000;
 export function readJsonFileSync<T>(filePath: string, fallbackFactory?: (() => T) | T): T {
   ensureStorageDirectories();
   const absPath = path.resolve(filePath);
+  const now = Date.now();
+  const cached = diskCacheMap.get(absPath);
+
+  // Fast O(1) zero-syscall path: writes in this process update diskCacheMap immediately.
+  if (cached && cached.checkedAt && now - cached.checkedAt < STAT_RECHECK_INTERVAL_MS) {
+    return cached.data as T;
+  }
+
   const rel = getRelativeDataPath(absPath);
 
   try {
     const primaryExists = fs.existsSync(absPath);
     const primaryStat = primaryExists ? fs.statSync(absPath) : null;
-    const cached = diskCacheMap.get(absPath);
 
     if (
       cached &&
       primaryStat &&
       cached.mtimeMs === primaryStat.mtimeMs &&
       cached.vaultCheckedAt &&
-      Date.now() - cached.vaultCheckedAt < VAULT_CHECK_INTERVAL_MS
+      now - cached.vaultCheckedAt < VAULT_CHECK_INTERVAL_MS
     ) {
+      cached.checkedAt = now;
       return cached.data as T;
     }
 
@@ -402,10 +416,12 @@ export function readJsonFileSync<T>(filePath: string, fallbackFactory?: (() => T
       }
 
       const finalMtime = fs.existsSync(absPath) ? fs.statSync(absPath).mtimeMs : winner.mtimeMs;
+      const stampedNow = Date.now();
       diskCacheMap.set(absPath, {
         data: winner.data,
         mtimeMs: finalMtime,
-        vaultCheckedAt: Date.now(),
+        checkedAt: stampedNow,
+        vaultCheckedAt: stampedNow,
       });
       return winner.data;
     }
@@ -451,10 +467,12 @@ export function writeJsonFileAtomicSync<T>(filePath: string, data: T, prefixHint
     mirrorJsonToPersistentVault(absPath, serialized);
 
     const stat = fs.statSync(absPath);
+    const stampedNow = Date.now();
     diskCacheMap.set(absPath, {
       data: sanitizedData,
       mtimeMs: stat.mtimeMs,
-      vaultCheckedAt: Date.now(),
+      checkedAt: stampedNow,
+      vaultCheckedAt: stampedNow,
     });
     return sanitizedData;
   } catch (err) {

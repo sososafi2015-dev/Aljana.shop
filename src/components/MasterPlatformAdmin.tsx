@@ -110,6 +110,7 @@ import { clearAllLocalMutationGuards } from '../utils/mediaPersistenceGuard';
 import { getCountryFlag, COUNTRIES_LIST } from './CreateAssociationWizardModal';
 import { getCitiesForCountry, isCityValidForCountry } from '../data/geoCitiesDatabase';
 import { LanguageSwitcher } from './LanguageSwitcher';
+import { useLanguage } from '../context/LanguageContext';
 
 interface MasterPlatformAdminProps {
   onBackToPortal: () => void;
@@ -125,6 +126,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
   onShowToast,
 }) => {
   // Master Admin Authentication & Session state
+  const { lang, dir, tr } = useLanguage();
   const initialSession = getMasterAdminSession();
   const [currentSession, setCurrentSession] = useState<MasterAdminSession | null>(initialSession);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(!!initialSession);
@@ -1193,7 +1195,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     const loginLogoSrc = platformIdentity?.platformLogo || DEFAULT_PLATFORM_LOGO_URL;
 
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 text-slate-800 relative overflow-hidden" dir="rtl">
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 text-slate-800 relative overflow-hidden" dir={dir}>
         {/* Subtle decorative background glow */}
         <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
 
@@ -1629,8 +1631,8 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
               onClick={onBackToPortal}
               className="text-xs text-slate-400 hover:text-slate-600 transition-colors flex items-center justify-center gap-1.5 mx-auto font-medium"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
-              <span>العودة إلى بوابة المنصة الرئيسية</span>
+              <ArrowRight className={`w-3.5 h-3.5 ${dir === 'ltr' ? 'rotate-180' : ''}`} />
+              <span>{tr('العودة إلى بوابة المنصة الرئيسية')}</span>
             </button>
           </div>
         </div>
@@ -1640,7 +1642,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
   // ==================== MASTER ADMIN DASHBOARD ====================
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-800 pb-16" dir="rtl">
+    <div className="min-h-screen bg-slate-100 text-slate-800 pb-16" dir={dir}>
       {/* Top Navigation Bar */}
       <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30 shadow-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-4">
@@ -1667,7 +1669,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-black tracking-tight text-white">
-                  {platformIdentity?.platformName || 'SYOMAX منصة العمل الجمعوي'}
+                  {tr(platformIdentity?.platformName || 'SYOMAX منصة العمل الجمعوي')}
                 </h1>
                 {isSuperAdmin ? (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
@@ -1676,14 +1678,14 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 ) : (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-500/20 text-blue-300 border border-blue-500/30 flex items-center gap-1">
                     <UserCheck className="w-3 h-3 text-blue-300" />
-                    <span>أدمن مساعد: {currentSession?.fullName}</span>
+                    <span>{tr('مساعد')}: {currentSession?.fullName}</span>
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-slate-400">
                 {isSuperAdmin 
-                  ? 'التحكم المركزي بالجمعيات والمنصات المنشأة والحسابات والصلاحيات' 
-                  : `لوحة التحكم الإدارية للأدمن المساعد (${currentSession?.phone || ''})`}
+                  ? tr('التحكم المركزي بالجمعيات والمنصات المنشأة والحسابات والصلاحيات')
+                  : `${tr('إدارة')} (${currentSession?.phone || ''})`}
               </p>
             </div>
           </div>
@@ -1724,9 +1726,9 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 <span>
                   {paypalHealth.activeMode === 'live'
                     ? paypalHealth.status === 'ready'
-                      ? 'LIVE • الدفع الحقيقي'
-                      : 'LIVE • يحتاج استكمال'
-                    : 'TEST / SANDBOX • تجريبي'}
+                      ? tr('LIVE • الدفع الحقيقي')
+                      : tr('LIVE • يحتاج استكمال')
+                    : tr('TEST / SANDBOX • تجريبي')}
                 </span>
               </button>
             )}
@@ -1737,7 +1739,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 className="px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>تدشين جمعية جديدة</span>
+                <span>{tr('تدشين جمعية جديدة')}</span>
               </button>
             )}
 
@@ -1745,14 +1747,14 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
               onClick={onBackToPortal}
               className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">بوابة المنصة</span>
+              <ArrowRight className={`w-3.5 h-3.5 ${dir === 'ltr' ? 'rotate-180' : ''}`} />
+              <span className="hidden sm:inline">{tr('بوابة المنصة')}</span>
             </button>
 
             <button
               onClick={handleLogout}
               className="p-1.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 rounded-xl transition-all border border-rose-500/30"
-              title="تسجيل الخروج"
+              title={tr('تسجيل الخروج')}
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -1938,53 +1940,53 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
           {/* Card 1: Total Associations */}
           <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200/80">
             <div className="flex items-center justify-between text-slate-500 mb-2">
-              <span className="text-xs font-bold">إجمالي الجمعيات</span>
+              <span className="text-xs font-bold">{tr('إجمالي الجمعيات')}</span>
               <Building2 className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="text-2xl font-black text-slate-900">{tenants.length}</div>
-            <div className="text-[11px] text-slate-400 mt-1">جمعيات مسجلة بالنظام</div>
+            <div className="text-[11px] text-slate-400 mt-1">{tr('جمعيات مسجلة بالنظام')}</div>
           </div>
 
           {/* Card 2: Active Associations */}
           <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200/80">
             <div className="flex items-center justify-between text-emerald-600 mb-2">
-              <span className="text-xs font-bold">الجمعيات المفعلة 🟢</span>
+              <span className="text-xs font-bold">{tr('الجمعيات المفعلة 🟢')}</span>
               <CheckCircle2 className="w-4 h-4" />
             </div>
             <div className="text-2xl font-black text-emerald-700">{activeTenantsCount}</div>
-            <div className="text-[11px] text-emerald-600/80 mt-1">تعمل بكامل طاقتها</div>
+            <div className="text-[11px] text-emerald-600/80 mt-1">{tr('تعمل بكامل طاقتها')}</div>
           </div>
 
           {/* Card 3: Disabled Associations */}
           <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200/80">
             <div className="flex items-center justify-between text-rose-600 mb-2">
-              <span className="text-xs font-bold">الجمعيات المعطلة 🔴</span>
+              <span className="text-xs font-bold">{tr('الجمعيات المعطلة 🔴')}</span>
               <XCircle className="w-4 h-4" />
             </div>
             <div className="text-2xl font-black text-rose-700">{inactiveTenantsCount}</div>
-            <div className="text-[11px] text-rose-600/80 mt-1">معطلة مع حفظ البيانات</div>
+            <div className="text-[11px] text-rose-600/80 mt-1">{tr('معطلة مع حفظ البيانات')}</div>
           </div>
 
           {/* Card 4: Total Users */}
           <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200/80">
             <div className="flex items-center justify-between text-blue-600 mb-2">
-              <span className="text-xs font-bold">إجمالي المستخدمين</span>
+              <span className="text-xs font-bold">{tr('إجمالي المستخدمين')}</span>
               <Users className="w-4 h-4" />
             </div>
             <div className="text-2xl font-black text-slate-900">{stats.totalUsers}</div>
-            <div className="text-[11px] text-slate-400 mt-1">مسؤولين ومنخرطين</div>
+            <div className="text-[11px] text-slate-400 mt-1">{tr('مسؤولين ومنخرطين')}</div>
           </div>
 
           {/* Card 5: Subscriptions Profit */}
           <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200/80 col-span-2 sm:col-span-2 lg:col-span-1">
             <div className="flex items-center justify-between text-amber-600 mb-2">
-              <span className="text-xs font-bold">أرباح الاشتراكات</span>
+              <span className="text-xs font-bold">{tr('أرباح الاشتراكات')}</span>
               <DollarSign className="w-4 h-4" />
             </div>
             <div className="text-2xl font-black text-amber-700">
-              {stats.totalProfits.toLocaleString()} <span className="text-xs font-bold">د.م</span>
+              {stats.totalProfits.toLocaleString()} <span className="text-xs font-bold">{lang === 'ar' ? 'د.م' : 'MAD'}</span>
             </div>
-            <div className="text-[11px] text-slate-400 mt-1">شهرياً من الباقات</div>
+            <div className="text-[11px] text-slate-400 mt-1">{tr('شهرياً من الباقات')}</div>
           </div>
         </div>
 
@@ -2002,7 +2004,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Building2 className="w-4 h-4 text-emerald-400" />
-                <span>الجمعيات ({tenants.length})</span>
+                <span>{tr('الجمعيات')} ({tenants.length})</span>
                 <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${
                   activeTab === 'associations' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-100 text-slate-500'
                 }`}>
@@ -2023,11 +2025,11 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Layers className={`w-4 h-4 ${activeTab === 'association_sections' ? 'text-emerald-200' : 'text-emerald-600'}`} />
-                <span>أقسام الجمعيات</span>
+                <span>{tr('أقسام الجمعيات')}</span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                   activeTab === 'association_sections' ? 'bg-black/20 text-white' : 'bg-emerald-100 text-emerald-800'
                 }`}>
-                  تحكم مركزي
+                  {tr('تحكم مركزي')}
                 </span>
               </button>
             )}
@@ -2043,7 +2045,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Users className="w-4 h-4" />
-                <span>المستخدمون والمسؤولون ({owners.length})</span>
+                <span>{tr('المستخدمون والمسؤولون')} ({owners.length})</span>
               </button>
             )}
 
@@ -2058,10 +2060,10 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <CreditCard className="w-4 h-4 text-indigo-400" />
-                <span>إدارة مدفوعات تفعيل المنصات</span>
+                <span>{tr('إدارة مدفوعات تفعيل المنصات')}</span>
                 {pendingPaymentsCount > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] bg-amber-500 text-white font-bold animate-pulse">
-                    {pendingPaymentsCount} قيد المراجعة
+                    {pendingPaymentsCount} {tr('قيد المراجعة')}
                   </span>
                 )}
               </button>
@@ -2079,11 +2081,11 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Banknote className={`w-4 h-4 ${activeTab === 'activation_fee' ? 'text-white' : 'text-emerald-600'}`} />
-                <span>مبلغ تفعيل المنصة</span>
+                <span>{tr('مبلغ تفعيل المنصة')}</span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                   activeTab === 'activation_fee' ? 'bg-black/20 text-white' : 'bg-emerald-100 text-emerald-800'
                 }`}>
-                  المدير العام
+                  {tr('المدير العام')}
                 </span>
               </button>
             )}
@@ -2100,11 +2102,11 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Megaphone className={`w-4 h-4 ${activeTab === 'ad_creation_fee' ? 'text-white' : 'text-amber-600'}`} />
-                <span>مبلغ إنشاء الإعلان</span>
+                <span>{tr('مبلغ إنشاء الإعلان')}</span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                   activeTab === 'ad_creation_fee' ? 'bg-black/20 text-white' : 'bg-amber-100 text-amber-800'
                 }`}>
-                  الإدارة العامة
+                  {tr('الإدارة العامة للمنصة')}
                 </span>
               </button>
             )}
@@ -2120,7 +2122,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Sliders className="w-4 h-4 text-teal-400" />
-                <span>التحكم بواجهة المنصة</span>
+                <span>{tr('التحكم بواجهة المنصة')}</span>
               </button>
             )}
 
@@ -2136,11 +2138,11 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Video className={`w-4 h-4 ${activeTab === 'platform_tutorials' ? 'text-indigo-200' : 'text-indigo-600'}`} />
-                <span>شاهد شرح بالفيديو كيفية استخدام المنصة</span>
+                <span>{tr('شاهد شرح بالفيديو كيفية استخدام المنصة')}</span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                   activeTab === 'platform_tutorials' ? 'bg-black/20 text-white' : 'bg-indigo-100 text-indigo-800'
                 }`}>
-                  إدارة الفيديوهات
+                  {tr('إدارة الفيديوهات')}
                 </span>
               </button>
             )}
@@ -2156,7 +2158,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <HeartHandshake className="w-4 h-4 text-rose-400" />
-                <span>قسم أنواع المساهمات</span>
+                <span>{tr('قسم أنواع المساهمات')}</span>
               </button>
             )}
 
@@ -2172,11 +2174,11 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Heart className={`w-4 h-4 ${activeTab === 'platform_support' ? 'text-white fill-white/20' : 'text-orange-600 fill-orange-500/20'}`} />
-                <span>دعم المنصة</span>
+                <span>{tr('دعم المنصة')}</span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                   activeTab === 'platform_support' ? 'bg-black/20 text-white' : 'bg-orange-100 text-orange-800'
                 }`}>
-                  إعدادات
+                  {tr('إعدادات')}
                 </span>
               </button>
             )}
@@ -2193,11 +2195,11 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Megaphone className={`w-4 h-4 ${activeTab === 'ad_campaigns' ? 'text-amber-200' : 'text-amber-500'}`} />
-                <span>الحملات الإعلانية</span>
+                <span>{tr('الحملات الإعلانية')}</span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                   activeTab === 'ad_campaigns' ? 'bg-black/20 text-white' : 'bg-amber-100 text-amber-800'
                 }`}>
-                  ترتيب الظهور
+                  {tr('ترتيب الظهور')}
                 </span>
               </button>
             )}
@@ -2214,18 +2216,18 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Calendar className={`w-4 h-4 ${activeTab === 'renewals' ? 'text-amber-300' : 'text-amber-600'}`} />
-                <span>إدارة تجديد الاشتراك</span>
+                <span>{tr('إدارة تجديد الاشتراك')}</span>
                 {renewalRequiredCount > 0 ? (
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                     activeTab === 'renewals' ? 'bg-rose-500 text-white' : 'bg-rose-100 text-rose-800 animate-pulse'
                   }`}>
-                    {renewalRequiredCount} مستحقة
+                    {renewalRequiredCount} {tr('مستحقة')}
                   </span>
                 ) : (
                   <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${
                     activeTab === 'renewals' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700'
                   }`}>
-                    سارية
+                    {tr('سارية')}
                   </span>
                 )}
               </button>
@@ -2243,11 +2245,11 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <UserPlus className={`w-4 h-4 ${activeTab === 'add_admin' ? 'text-emerald-200' : 'text-emerald-600'}`} />
-                <span>إضافة أدمين</span>
+                <span>{tr('إضافة أدمين')}</span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                   activeTab === 'add_admin' ? 'bg-black/20 text-white' : 'bg-emerald-100 text-emerald-800'
                 }`}>
-                  مساعد
+                  {tr('مساعد')}
                 </span>
               </button>
             )}
@@ -2264,7 +2266,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Sliders className={`w-4 h-4 ${activeTab === 'platform_identity' ? 'text-purple-200' : 'text-indigo-600'}`} />
-                <span>تعديل بيانات المنصة</span>
+                <span>{tr('تعديل بيانات المنصة')}</span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                   activeTab === 'platform_identity' ? 'bg-black/20 text-white' : 'bg-purple-100 text-purple-800'
                 }`}>
@@ -2285,7 +2287,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <Globe className={`w-4 h-4 ${activeTab === 'domains' ? 'text-sky-200' : 'text-sky-600'}`} />
-                <span>🌐 ضومين (Domain Management)</span>
+                <span>🌐 {tr('إدارة النطاقات (Domains)')}</span>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                   activeTab === 'domains' ? 'bg-black/20 text-white' : 'bg-sky-100 text-sky-800'
                 }`}>
@@ -2306,42 +2308,42 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                 }`}
               >
                 <MessageSquare className={`w-4 h-4 ${activeTab === 'smart_assistant' ? 'text-emerald-100' : 'text-emerald-600'}`} />
-                <span>المساعد الذكي</span>
+                <span>{tr('المساعد الذكي')}</span>
               </button>
             )}
           </div>
 
           <div className="text-xs text-slate-500 hidden sm:block">
             {activeTab === 'association_sections' ? (
-              <span className="text-emerald-700 font-bold">التحكم المركزي في إظهار أو إخفاء أقسام لوحات التحكم الإدارية لجميع الجمعيات</span>
+              <span className="text-emerald-700 font-bold">{tr('التحكم المركزي في إظهار أو إخفاء أقسام لوحات التحكم الإدارية لجميع الجمعيات')}</span>
             ) : activeTab === 'portal_ui' ? (
-              <span className="text-teal-700 font-bold">إدارة عناصر ونصوص الواجهة العامة</span>
+              <span className="text-teal-700 font-bold">{tr('إدارة عناصر ونصوص الواجهة العامة')}</span>
             ) : activeTab === 'payments' ? (
-              <span className="text-indigo-700 font-bold">إدارة عمليات التحقق والاشتراكات</span>
+              <span className="text-indigo-700 font-bold">{tr('إدارة عمليات التحقق والاشتراكات')}</span>
             ) : activeTab === 'activation_fee' ? (
-              <span className="text-emerald-700 font-bold">تحديد وضبط مبلغ تفعيل المنصات الجديدة وحفظه في قاعدة البيانات</span>
+              <span className="text-emerald-700 font-bold">{tr('تحديد وضبط مبلغ تفعيل المنصات الجديدة وحفظه في قاعدة البيانات')}</span>
             ) : activeTab === 'ad_creation_fee' ? (
-              <span className="text-amber-700 font-bold">تحديد وضبط مبلغ إنشاء وترويج إعلانات الجمعيات وحفظه مركزيًا في قاعدة البيانات</span>
+              <span className="text-amber-700 font-bold">{tr('تحديد وضبط مبلغ إنشاء وترويج إعلانات الجمعيات وحفظه مركزيًا في قاعدة البيانات')}</span>
             ) : activeTab === 'contribution_types' ? (
-              <span className="text-rose-700 font-bold">الإدارة المركزية لأنواع المساهمات والمبالغ الجاهزة</span>
+              <span className="text-rose-700 font-bold">{tr('الإدارة المركزية لأنواع المساهمات والمبالغ الجاهزة')}</span>
             ) : activeTab === 'platform_support' ? (
-              <span className="text-orange-700 font-bold">التحكم في مبالغ وخيارات وطرق دفع زر «دعم المنصة»</span>
+              <span className="text-orange-700 font-bold">{tr('التحكم في مبالغ وخيارات وطرق دفع زر «دعم المنصة»')}</span>
             ) : activeTab === 'ad_campaigns' ? (
-              <span className="text-amber-700 font-bold">إدارة ترتيب ظهور الجمعيات في قسم مشاريع التنمية والتبرع</span>
+              <span className="text-amber-700 font-bold">{tr('إدارة ترتيب ظهور الجمعيات في قسم مشاريع التنمية والتبرع')}</span>
             ) : activeTab === 'renewals' ? (
-              <span className="text-amber-700 font-bold">متابعة وتجديد اشتراكات الجمعيات (المستحقة خلال 20 يوماً أو المنتهية)</span>
+              <span className="text-amber-700 font-bold">{tr('متابعة وتجديد اشتراكات الجمعيات (المستحقة خلال 20 يوماً أو المنتهية)')}</span>
             ) : activeTab === 'add_admin' ? (
-              <span className="text-emerald-700 font-bold">إدارة الأدمن المساعدين وتعيين الصلاحيات</span>
+              <span className="text-emerald-700 font-bold">{tr('إدارة الأدمن المساعدين وتعيين الصلاحيات')}</span>
             ) : activeTab === 'platform_identity' ? (
-              <span className="text-purple-700 font-bold">تعديل الرمز السري وشعار واسم المنصة الرسمي</span>
+              <span className="text-purple-700 font-bold">{tr('تعديل الرمز السري وشعار واسم المنصة الرسمي')}</span>
             ) : activeTab === 'domains' ? (
-              <span className="text-sky-700 font-bold">ربط وإدارة الدومينات الخارجية (Hostinger DNS) وسجلات DNS والتحقق الفعلي من الاتصال و SSL</span>
+              <span className="text-sky-700 font-bold">{tr('ربط وإدارة الدومينات الخارجية (Hostinger DNS) وسجلات DNS والتحقق الفعلي من الاتصال و SSL')}</span>
             ) : activeTab === 'platform_tutorials' ? (
-              <span className="text-indigo-700 font-bold">إدارة قسم «شاهد شرح بالفيديو كيفية استخدام المنصة» وحفظ الفيديوهات والأغلفة بشكل دائم</span>
+              <span className="text-indigo-700 font-bold">{tr('إدارة قسم «شاهد شرح بالفيديو كيفية استخدام المنصة» وحفظ الفيديوهات والأغلفة بشكل دائم')}</span>
             ) : activeTab === 'smart_assistant' ? (
-              <span className="text-emerald-700 font-bold">إدارة قاعدة المعرفة الرسمية لـ «مساعدك الذكي» والتحكم الفوري في ظهوره واختبار التحديثات قبل النشر</span>
+              <span className="text-emerald-700 font-bold">{tr('إدارة قاعدة المعرفة الرسمية لـ «مساعدك الذكي» والتحكم الفوري في ظهوره واختبار التحديثات قبل النشر')}</span>
             ) : (
-              <>السجلات المعروضة: <strong>{activeTab === 'associations' ? filteredTenants.length : filteredOwners.length}</strong></>
+              <>{tr('السجلات المعروضة:')} <strong>{activeTab === 'associations' ? filteredTenants.length : filteredOwners.length}</strong></>
             )}
           </div>
         </div>
@@ -3140,7 +3142,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
       {/* ================= MODAL 1: VIEW ASSOCIATION DETAILS (عرض الجمعية) ================= */}
       {viewingTenant && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm" dir="rtl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm" dir={dir}>
           <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl border border-slate-100 animate-scale-in max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
               <div className="flex items-center gap-3">
@@ -3495,7 +3497,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
       {/* ================= MODAL 2: EDIT ASSOCIATION (تعديل بيانات الجمعية) ================= */}
       {editingTenant && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-sm" dir="rtl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-sm" dir={dir}>
           <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-7 shadow-2xl border border-slate-100 animate-scale-in max-h-[92vh] overflow-y-auto flex flex-col justify-between">
             {/* Modal Header */}
             <div>
@@ -3970,7 +3972,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
       {/* ================= MODAL 3: STATUS CHANGE CONFIRMATION (تفعيل / تعطيل) ================= */}
       {statusChangeTenant && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm" dir="rtl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm" dir={dir}>
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 animate-scale-in">
             <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-4 ${
               statusChangeTenant.targetStatus === 'inactive'
@@ -4038,7 +4040,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
       {/* ================= MODAL 4: PERMANENT DELETE CONFIRMATION (حذف الجمعية نهائياً) ================= */}
       {deletingTenant && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm" dir="rtl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm" dir={dir}>
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-rose-200 animate-scale-in">
             <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mb-4">
               <Trash2 className="w-6 h-6" />
@@ -4104,7 +4106,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
       {/* ================= MODAL 5: RESET PASSWORD MODAL ================= */}
       {resetPasswordOwner && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm" dir="rtl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm" dir={dir}>
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 animate-scale-in">
             <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mb-4">
               <Key className="w-6 h-6" />
@@ -4155,7 +4157,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
       {/* ================= MODAL 6: LEGAL DOCUMENT PREVIEW MODAL ================= */}
       {documentPreviewTenant && documentPreviewTenant.legalDocument && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm" dir="rtl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm" dir={dir}>
           <div className="bg-white rounded-3xl max-w-3xl w-full p-6 shadow-2xl border border-slate-100 flex flex-col max-h-[92vh] animate-scale-in">
             {/* Header */}
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
@@ -4301,7 +4303,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 
       {/* ================= MODAL 7: REJECT DOCUMENT REASON MODAL ================= */}
       {rejectModalTenant && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm" dir="rtl">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm" dir={dir}>
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 animate-scale-in">
             <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mb-4">
               <XCircle className="w-6 h-6" />

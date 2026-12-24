@@ -11,7 +11,7 @@ import {
   submitPlatformSupportDonation,
   confirmPlatformSupportDonation,
 } from './platformSupportStorage';
-import { db, getFirebaseIdTokenHeader, getFreshQuerySnap } from './firebase';
+import { auth, db, getFirebaseIdTokenHeader, getFreshQuerySnap } from './firebase';
 import { doc, getDoc, setDoc, collection, getDocs, deleteDoc } from 'firebase/firestore';
 import { getMasterAuthToken, getEffectiveAuthTokenForTenant } from './authSessionClient';
 import { dedupeInFlight } from './utils/cacheSyncManager';
@@ -901,16 +901,18 @@ export async function syncPaymentsFromBackend(force = false): Promise<TenantPaym
       console.warn('[paymentStorage] syncPaymentsFromBackend API failed:', e);
     }
 
-    // 2. Read directly from Cloud Firestore `tenant_payments` server-first for guaranteed freshness
-    try {
-      const snap = await getFreshQuerySnap(collection(db, 'tenant_payments'));
-      firestoreResponded = true;
-      snap.forEach((docSnap) => {
-        const data = docSnap.data() as TenantPaymentRecord;
-        upsertRemote({ ...data, id: data.id || docSnap.id });
-      });
-    } catch (fsErr) {
-      console.warn('[paymentStorage] Firestore tenant_payments direct sync warning:', fsErr);
+    // 2. Read directly from Cloud Firestore `tenant_payments` server-first when authenticated
+    if (auth.currentUser?.emailVerified) {
+      try {
+        const snap = await getFreshQuerySnap(collection(db, 'tenant_payments'));
+        firestoreResponded = true;
+        snap.forEach((docSnap) => {
+          const data = docSnap.data() as TenantPaymentRecord;
+          upsertRemote({ ...data, id: data.id || docSnap.id });
+        });
+      } catch (fsErr) {
+        console.warn('[paymentStorage] Firestore tenant_payments direct sync warning:', fsErr);
+      }
     }
 
     const currentAll = getAllTenantPayments();

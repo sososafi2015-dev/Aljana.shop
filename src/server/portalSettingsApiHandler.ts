@@ -20,6 +20,7 @@ import {
   writeVaultFileWithPersistentMirror,
   getPersistentMirrorDirs,
 } from './persistentSecretsVault';
+import { singleflight, sendCachedPublicJson } from './concurrencyEngine';
 
 export const DEFAULT_DONATIONS_COVER_IMAGE = '/donations-cover.jpg';
 export const DEFAULT_DONATIONS_COVER_OPACITY = 85;
@@ -99,6 +100,10 @@ export const DEFAULT_PORTAL_SETTINGS: PlatformPortalSettings = {
     pillar5Desc: 'قسم مخصص لعرض وتوثيق كافة الأعمال والأنشطة الخيرية والتنموية بالصور والتفاصيل أمام الزوار والمنخرطين بطريقة منظمة واحترافية.',
     pillar6Title: 'إستفادة من تبرعات مالية',
     pillar6Desc: 'استفد من تبرعات مالية ومساهمات المنخرطين الجدد والمحسنين، واستقطب دعم القطاع الخاص والجالية المقيمة بالخارج، لبناء شراكات وتمويل مشاريعك الخيرية والتنموية وتحقيق أثر أكبر في المجتمع.',
+    pillar7Title: 'توليد بطاقة انخراط إلكترونية لكل منخرط',
+    pillar7Desc: 'إصدار بطاقة انخراط إلكترونية رسمية ومُخصّصة لكل منخرط تتضمن بيانات العضوية ورقم الانخراط، جاهزة للعرض والتحميل والطباعة فوراً.',
+    pillar8Title: 'إنشاء قرارات التصويت عن بعد',
+    pillar8Desc: 'إنشاء وإدارة قرارات ومشاريع التصويت الإلكتروني للمنخرطين عن بُعد بكل شفافية، مع تتبع نتائج التصويت ونسب الموافقة بشكل فوري ومنظم.',
     footerBrandName: 'SYOMAX منصة العمل الجمعوي - Smart Multi-Association Platform',
     footerCopyrightText: 'جميع الحقوق محفوظة © • القالب المعتمد: جمعية النور للتنمية والتضامن',
   },
@@ -338,7 +343,7 @@ async function saveBase64Image(
 }
 
 let lastPortalCloudReconcileAt = 0;
-const PORTAL_CLOUD_RECONCILE_TTL_MS = 2000;
+const PORTAL_CLOUD_RECONCILE_TTL_MS = 30_000;
 
 async function reconcilePortalSettingsWithCloud(
   localSettings: PlatformPortalSettings
@@ -348,10 +353,16 @@ async function reconcilePortalSettingsWithCloud(
   if (!isColdLocal && now - lastPortalCloudReconcileAt < PORTAL_CLOUD_RECONCILE_TTL_MS) {
     return localSettings;
   }
-  lastPortalCloudReconcileAt = now;
 
-  try {
-    const cloudDoc = await getDocFromFirebaseServer<any>('portal_settings', 'main');
+  return singleflight('reconcile:portal_settings', async () => {
+    const innerNow = Date.now();
+    if (!isColdLocal && innerNow - lastPortalCloudReconcileAt < PORTAL_CLOUD_RECONCILE_TTL_MS) {
+      return inMemoryPortalSettings || localSettings;
+    }
+    lastPortalCloudReconcileAt = innerNow;
+
+    try {
+      const cloudDoc = await getDocFromFirebaseServer<any>('portal_settings', 'main');
     if (cloudDoc && typeof cloudDoc === 'object') {
       const cloudTs = Math.max(
         Date.parse(String(cloudDoc.lastUpdated || '')) || 0,
@@ -395,10 +406,11 @@ async function reconcilePortalSettingsWithCloud(
         return merged;
       }
     }
-  } catch (err) {
-    console.warn('[PortalSettingsDB] Cloud reconcile notice:', err);
-  }
-  return localSettings;
+    } catch (err) {
+      console.warn('[PortalSettingsDB] Cloud reconcile notice:', err);
+    }
+    return inMemoryPortalSettings || localSettings;
+  });
 }
 
 export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -413,22 +425,24 @@ export async function handlePortalSettingsApi(req: IncomingMessage, res: ServerR
     return true;
   }
 
-  const currentSettings = loadPortalSettingsDatabase(true);
+  const currentSettings = loadPortalSettingsDatabase(req.method !== 'GET');
 
-  // 1. GET /api/portal-settings - retrieve current settings (Public)
+  // 1. GET /api/portal-settings - retrieve current settings (Public, pre-serialized + gzipped)
   if (req.method === 'GET') {
     const reconciled = await reconcilePortalSettingsWithCloud(currentSettings);
-    sendJson(
+    const cacheKey = `portal_settings:${reconciled.lastUpdated || '0'}`;
+    return sendCachedPublicJson(
+      req,
       res,
-      200,
-      {
-        success: true,
-        settings: reconciled,
-        lastUpdated: reconciled.lastUpdated,
-      },
-      req
+      cacheKey,
+      () =>
+        stripSecretsDeep({
+          success: true,
+          settings: reconciled,
+          lastUpdated: reconciled.lastUpdated,
+        }),
+      30_000
     );
-    return true;
   }
 
   // 2. POST /api/portal-settings/reset - reset to default configuration (Platform Admin only)

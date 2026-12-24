@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'motion/react';
 import { 
   GraduationCap, 
   Plus, 
@@ -86,6 +85,93 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+function isValidPreviewImageUrl(raw: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/')) return trimmed.length > 1;
+  if (/^(blob:|data:image\/)/i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+interface TutorialFormErrorBoundaryProps {
+  children: React.ReactNode;
+  onReset: () => void;
+  onClose: () => void;
+}
+
+interface TutorialFormErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class TutorialFormErrorBoundary extends React.Component<
+  TutorialFormErrorBoundaryProps,
+  TutorialFormErrorBoundaryState
+> {
+  constructor(props: TutorialFormErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown): TutorialFormErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : 'حدث خطأ غير متوقع داخل نموذج الفيديو.',
+    };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('[TutorialFormErrorBoundary] Caught form error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          id="tutorial-form-error-boundary"
+          className="bg-white rounded-3xl border-2 border-rose-300 shadow-lg p-6 space-y-4 text-center"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-base font-black text-slate-900">تعذر عرض نموذج إضافة الفيديو مؤقتاً</h3>
+            <p className="text-xs text-slate-600">{this.state.message}</p>
+          </div>
+          <div className="flex items-center justify-center gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, message: '' });
+                this.props.onReset();
+              }}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black cursor-pointer"
+            >
+              إعادة فتح النموذج
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, message: '' });
+                this.props.onClose();
+              }}
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+            >
+              إغلاق النموذج
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 interface PlatformTutorialsSectionProps {
   activeTenantId?: string;
   tenant?: AssociationTenant;
@@ -100,24 +186,32 @@ interface PlatformTutorialsSectionProps {
   isMainPortalSection?: boolean;
 }
 
+function extractYouTubeVideoId(url: string): string | null {
+  if (typeof url !== 'string' || !url.trim()) return null;
+  const match = url
+    .trim()
+    .match(
+      /(?:youtu\.be\/|(?:www\.|m\.)?(?:youtube\.com|youtube-nocookie\.com)\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i
+    );
+  return match ? match[1] : null;
+}
+
 function getYouTubeEmbedUrl(url: string, _isShorts: boolean = false): string | null {
-  if (!url) return null;
-  const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i);
-  if (!match) return null;
-  return `https://www.youtube.com/embed/${match[1]}?rel=0&modestbranding=1&playsinline=1`;
+  const videoId = extractYouTubeVideoId(url);
+  if (!videoId) return null;
+  return `https://www.youtube.com/embed/${videoId}?rel=0&modestbranding=1&playsinline=1`;
 }
 
 function getYouTubeThumbnailUrl(url: string): string | null {
-  if (!url) return null;
-  const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i);
-  if (!match) return null;
-  return `https://img.youtube.com/vi/${match[1]}/hqdefault.jpg`;
+  const videoId = extractYouTubeVideoId(url);
+  if (!videoId) return null;
+  return `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
 }
 
 function getRawCustomThumbnailUrl(video: TutorialVideo): string {
   const raw =
-    (typeof video.thumbnailUrl === 'string' && video.thumbnailUrl.trim()) ||
-    (typeof (video as any).coverImage === 'string' && String((video as any).coverImage).trim()) ||
+    (typeof video?.thumbnailUrl === 'string' && video.thumbnailUrl.trim()) ||
+    (typeof (video as any)?.coverImage === 'string' && String((video as any).coverImage).trim()) ||
     '';
   if (!raw || raw.startsWith('blob:')) return '';
   return raw;
@@ -128,7 +222,7 @@ function getVideoCoverImageUrl(video: TutorialVideo, failedUrl?: string): string
   if (customThumb && customThumb !== failedUrl) {
     return customThumb;
   }
-  const ytThumb = getYouTubeThumbnailUrl(video.videoUrl);
+  const ytThumb = getYouTubeThumbnailUrl(video?.videoUrl || '');
   if (ytThumb && ytThumb !== failedUrl) {
     return ytThumb;
   }
@@ -136,13 +230,15 @@ function getVideoCoverImageUrl(video: TutorialVideo, failedUrl?: string): string
 }
 
 function getVimeoEmbedUrl(url: string): string | null {
-  if (!url) return null;
-  const match = url.match(/vimeo\.com\/(?:channels\/(?:\w+\/)?|groups\/([^\/]*)\/videos\/|album\/(\d+)\/video\/|video\/|)(\d+)/);
-  return match ? `https://player.vimeo.com/video/${match[3]}?badge=0&autopause=0` : null;
+  if (typeof url !== 'string' || !url.trim()) return null;
+  const match = url
+    .trim()
+    .match(/vimeo\.com\/(?:channels\/(?:\w+\/)?|groups\/([^\/]*)\/videos\/|album\/(\d+)\/video\/|video\/|)(\d+)/i);
+  return match ? `https://player.vimeo.com/video/${match[3]}?badge=0&autopause=0&dnt=1` : null;
 }
 
 function isUrlYouTubeShorts(url: string): boolean {
-  if (!url) return false;
+  if (typeof url !== 'string' || !url.trim()) return false;
   return (
     /youtube\.com\/shorts\//i.test(url) ||
     /youtu\.be\/shorts\//i.test(url) ||
@@ -152,9 +248,88 @@ function isUrlYouTubeShorts(url: string): boolean {
 }
 
 function isVerticalVideoUrl(url: string): boolean {
-  if (!url) return false;
+  if (typeof url !== 'string' || !url.trim()) return false;
   if (isUrlYouTubeShorts(url)) return true;
   return /[?&_](?:vertical=1|portrait=1|aspect=9:16|9x16)/i.test(url);
+}
+
+type ResolvedVideoPlayback = {
+  kind: 'youtube' | 'vimeo' | 'direct' | 'unsupported' | 'invalid';
+  embedUrl?: string;
+  directUrl?: string;
+  externalUrl?: string;
+  normalizedUrl: string;
+};
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function resolveTutorialVideoPlayback(rawUrl: unknown, isPortrait: boolean = false): ResolvedVideoPlayback {
+  if (typeof rawUrl !== 'string') {
+    return { kind: 'invalid', normalizedUrl: '' };
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { kind: 'invalid', normalizedUrl: '' };
+  }
+
+  const ytEmbed = getYouTubeEmbedUrl(trimmed, isPortrait);
+  if (ytEmbed) {
+    const ytId = extractYouTubeVideoId(trimmed);
+    return {
+      kind: 'youtube',
+      embedUrl: ytEmbed,
+      externalUrl: isSafeHttpUrl(trimmed)
+        ? trimmed
+        : ytId
+          ? `https://www.youtube.com/watch?v=${ytId}`
+          : undefined,
+      normalizedUrl: trimmed,
+    };
+  }
+
+  const vimeoEmbed = getVimeoEmbedUrl(trimmed);
+  if (vimeoEmbed) {
+    return {
+      kind: 'vimeo',
+      embedUrl: vimeoEmbed,
+      externalUrl: isSafeHttpUrl(trimmed) ? trimmed : undefined,
+      normalizedUrl: trimmed,
+    };
+  }
+
+  const parsed = parseVideoUrl(trimmed);
+  if (
+    parsed.platform === 'direct' ||
+    trimmed.startsWith('/api/videos/') ||
+    trimmed.startsWith('/uploads/') ||
+    trimmed.startsWith('data:video/') ||
+    trimmed.startsWith('blob:')
+  ) {
+    const directSrc = parsed.directUrl || trimmed;
+    return {
+      kind: 'direct',
+      directUrl: directSrc,
+      externalUrl: isSafeHttpUrl(directSrc) ? directSrc : undefined,
+      normalizedUrl: trimmed,
+    };
+  }
+
+  if (isSafeHttpUrl(trimmed)) {
+    return {
+      kind: 'unsupported',
+      externalUrl: trimmed,
+      normalizedUrl: trimmed,
+    };
+  }
+
+  return { kind: 'invalid', normalizedUrl: trimmed };
 }
 
 function probeDirectVideoDimensions(url: string): Promise<'portrait' | 'landscape' | null> {
@@ -229,55 +404,7 @@ async function probeVideoUrlOrientation(url: string): Promise<'portrait' | 'land
   return null;
 }
 
-async function requestFullscreenAndLockOrientation(
-  el: HTMLElement | null,
-  targetOrientation: 'portrait' | 'landscape'
-): Promise<boolean> {
-  let entered = Boolean(document.fullscreenElement);
-  if (el && !entered) {
-    try {
-      const anyEl = el as any;
-      if (typeof anyEl.requestFullscreen === 'function') {
-        await anyEl.requestFullscreen({ navigationUI: 'hide' } as any);
-        entered = Boolean(document.fullscreenElement);
-      } else if (typeof anyEl.webkitRequestFullscreen === 'function') {
-        await anyEl.webkitRequestFullscreen();
-        entered = true;
-      }
-    } catch {
-      // Fullscreen may be declined in sandboxed iframes or iOS Safari; modal viewport still fills 100dvh
-    }
-  }
-  try {
-    const orientationApi = (window.screen as any)?.orientation;
-    if (orientationApi && typeof orientationApi.lock === 'function') {
-      await orientationApi.lock(targetOrientation);
-    }
-  } catch {
-    // Orientation lock unsupported on desktop or iOS Safari
-  }
-  return entered;
-}
 
-function exitFullscreenAndUnlockOrientation(): void {
-  try {
-    const orientationApi = (window.screen as any)?.orientation;
-    if (orientationApi && typeof orientationApi.unlock === 'function') {
-      orientationApi.unlock();
-    }
-  } catch {
-    // Ignore
-  }
-  try {
-    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
-      document.exitFullscreen().catch(() => {});
-    } else if ((document as any).webkitFullscreenElement && typeof (document as any).webkitExitFullscreen === 'function') {
-      (document as any).webkitExitFullscreen();
-    }
-  } catch {
-    // Ignore
-  }
-}
 
 function formatDurationSeconds(seconds: number): string {
   if (!seconds || isNaN(seconds) || seconds < 0) return '00:00';
@@ -319,6 +446,9 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
@@ -326,28 +456,60 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
   const [volume, setVolume] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
-  const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    setLoadError(null);
+    setIsBuffering(Boolean(src && src.trim()));
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+
+    if (!src || !src.trim()) {
+      setLoadError(tr('رابط الفيديو غير متوفر أو غير صالح حالياً.', lang));
+      setIsBuffering(false);
+      return;
+    }
+
     const v = videoRef.current;
     if (!v) return;
 
     const handleTimeUpdate = () => setCurrentTime(v.currentTime);
     const handleLoadedMetadata = () => {
       setDuration(v.duration || 0);
+      setLoadError(null);
       if (v.videoWidth > 0 && v.videoHeight > 0 && onDetectedDimensions) {
         onDetectedDimensions(v.videoWidth, v.videoHeight);
       }
     };
-    const handlePlay = () => setIsPlaying(true);
+    const handleCanPlay = () => {
+      setIsBuffering(false);
+      setLoadError(null);
+    };
+    const handleWaiting = () => setIsBuffering(true);
+    const handlePlay = () => {
+      setIsPlaying(true);
+      setIsBuffering(false);
+      setLoadError(null);
+    };
     const handlePause = () => setIsPlaying(false);
     const handleEnded = () => setIsPlaying(false);
+    const handleError = () => {
+      setIsBuffering(false);
+      setIsPlaying(false);
+      setLoadError(tr('تعذر تحميل الفيديو. يرجى التحقق من اتصال الإنترنت أو صحة الرابط والمحاولة مرة أخرى.', lang));
+    };
 
     v.addEventListener('timeupdate', handleTimeUpdate);
     v.addEventListener('loadedmetadata', handleLoadedMetadata);
+    v.addEventListener('loadeddata', handleCanPlay);
+    v.addEventListener('canplay', handleCanPlay);
+    v.addEventListener('waiting', handleWaiting);
+    v.addEventListener('playing', handlePlay);
     v.addEventListener('play', handlePlay);
     v.addEventListener('pause', handlePause);
     v.addEventListener('ended', handleEnded);
+    v.addEventListener('error', handleError);
 
     if (autoPlay) {
       v.muted = false;
@@ -356,28 +518,51 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
       v.play()
         .then(() => {
           setIsPlaying(true);
+          setIsBuffering(false);
         })
         .catch(() => {
           v.muted = true;
           setIsMuted(true);
           setAutoplayMutedFallback(true);
           v.play()
-            .then(() => setIsPlaying(true))
-            .catch(() => {});
+            .then(() => {
+              setIsPlaying(true);
+              setIsBuffering(false);
+            })
+            .catch(() => {
+              setIsBuffering(false);
+            });
         });
     }
 
     return () => {
       v.removeEventListener('timeupdate', handleTimeUpdate);
       v.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      v.removeEventListener('loadeddata', handleCanPlay);
+      v.removeEventListener('canplay', handleCanPlay);
+      v.removeEventListener('waiting', handleWaiting);
+      v.removeEventListener('playing', handlePlay);
       v.removeEventListener('play', handlePlay);
       v.removeEventListener('pause', handlePause);
       v.removeEventListener('ended', handleEnded);
+      v.removeEventListener('error', handleError);
     };
-  }, [src, autoPlay]);
+  }, [src, autoPlay, retryCount]);
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement && document.fullscreenElement === containerRef.current));
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
+    };
+  }, []);
 
   const togglePlay = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    if (loadError) return;
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
@@ -385,6 +570,13 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
     } else {
       v.pause();
     }
+  };
+
+  const handleRetry = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setLoadError(null);
+    setIsBuffering(true);
+    setRetryCount((prev) => prev + 1);
   };
 
   const toggleMute = (e?: React.MouseEvent) => {
@@ -430,10 +622,12 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
     if (!containerRef.current) return;
 
     if (!document.fullscreenElement) {
-      containerRef.current.requestFullscreen().then(() => {
-        setIsFullscreen(true);
-      }).catch(() => {});
-    } else {
+      if (typeof containerRef.current.requestFullscreen === 'function') {
+        containerRef.current.requestFullscreen().then(() => {
+          setIsFullscreen(true);
+        }).catch(() => {});
+      }
+    } else if (typeof document.exitFullscreen === 'function') {
       document.exitFullscreen().then(() => {
         setIsFullscreen(false);
       }).catch(() => {});
@@ -452,6 +646,45 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
 
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
 
+  if (loadError) {
+    return (
+      <div
+        ref={containerRef}
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full h-full flex flex-col items-center justify-center bg-slate-950 text-white p-6 text-center gap-4"
+      >
+        <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
+          <AlertCircle className="w-7 h-7" />
+        </div>
+        <div className="space-y-1.5 max-w-md">
+          <h4 className="text-sm sm:text-base font-black text-white">{title || tr('تعذر تشغيل الفيديو', lang)}</h4>
+          <p className="text-xs text-slate-300 leading-relaxed">{loadError}</p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleRetry}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{tr('إعادة المحاولة', lang)}</span>
+          </button>
+          {isSafeHttpUrl(src) && (
+            <a
+              href={src}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs font-bold transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{tr('فتح في نافذة جديدة', lang)}</span>
+            </a>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={containerRef}
@@ -460,48 +693,50 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
       onClick={togglePlay}
       className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden select-none cursor-pointer group"
     >
-      {/* Main Crisp Video Element - 100% Original Proportions via object-contain */}
+      {/* Main Crisp Video Element - Preserves exact original proportions (object-cover fills 9:16 without black bars or distortion) */}
       <video
+        key={`${src}-${retryCount}`}
         ref={videoRef}
         src={src}
         poster={poster}
         playsInline
         preload="metadata"
-        className="relative z-10 w-full h-full object-contain pointer-events-none"
+        className={`relative z-10 w-full h-full ${
+          isInsideShortsModal && isPortrait ? 'object-cover' : 'object-contain'
+        } pointer-events-none`}
       >
-        متصفحك لا يدعم تشغيل هذا الفيديو مباشرة.
+        {tr('متصفحك لا يدعم تشغيل هذا الفيديو مباشرة.', lang)}
       </video>
+
+      {/* Subtle Loading Spinner while Buffering */}
+      {isBuffering && (
+        <div className="absolute inset-0 z-25 flex items-center justify-center bg-black/35 pointer-events-none">
+          <div className="w-12 h-12 rounded-full bg-black/70 border border-white/20 flex items-center justify-center text-white shadow-xl">
+            <RefreshCw className="w-5 h-5 animate-spin" />
+          </div>
+        </div>
+      )}
 
       {/* Tap-to-unmute pill when browser forced muted autoplay */}
       {autoplayMutedFallback && isMuted && (
         <button
           type="button"
           onClick={toggleMute}
-          className="absolute top-16 start-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-black/75 hover:bg-black/90 text-white text-xs font-bold border border-white/25 backdrop-blur-md flex items-center gap-2 shadow-xl cursor-pointer"
+          className="absolute top-4 start-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-black/75 hover:bg-black/90 text-white text-xs font-bold border border-white/25 backdrop-blur-md flex items-center gap-2 shadow-xl cursor-pointer"
         >
           <VolumeX className="w-4 h-4 text-amber-400" />
           <span>{tr('اضغط لتشغيل الصوت', lang)}</span>
         </button>
       )}
 
-      {/* Center Big Play/Pause Indicator */}
-      <AnimatePresence>
-        {(!isPlaying || showControls) && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.8 }}
-            transition={{ duration: 0.15 }}
-            className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none"
-          >
-            {!isPlaying && (
-              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-indigo-600/90 text-white flex items-center justify-center shadow-2xl backdrop-blur-md transform transition-transform group-hover:scale-110 border border-white/20">
-                <Play className="w-8 h-8 sm:w-10 sm:h-10 fill-white translate-x-1" />
-              </div>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Center Big Play Indicator */}
+      {!isPlaying && !isBuffering && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-indigo-600/90 text-white flex items-center justify-center shadow-2xl backdrop-blur-md transform transition-transform group-hover:scale-110 border border-white/20">
+            <Play className="w-8 h-8 sm:w-10 sm:h-10 fill-white translate-x-1" />
+          </div>
+        </div>
+      )}
 
       {/* Bottom Controls Bar */}
       <div
@@ -621,14 +856,16 @@ const DirectVideoPlayer: React.FC<DirectVideoPlayerProps> = ({
   );
 };
 
-// ==================== IMMERSIVE FULLSCREEN VIEWER MODAL (AUTO-LOCKED 9:16 REELS / 16:9 LANDSCAPE) ====================
+// ==================== RESPONSIVE VIDEO PLAYER POPUP MODAL (9:16 PHONE SCREEN & 16:9) ====================
 interface ImmersiveVideoViewerModalProps {
   video: TutorialVideo;
   allVideos: TutorialVideo[];
   getOrientation: (v: TutorialVideo) => 'portrait' | 'landscape';
   onDetectedDimensions?: (videoId: string, width: number, height: number) => void;
   onClose: () => void;
+  onReturnHome?: () => void;
   onSelectVideo: (v: TutorialVideo) => void;
+  forcePortrait916?: boolean;
 }
 
 const ImmersiveVideoViewerModal: React.FC<ImmersiveVideoViewerModalProps> = ({
@@ -637,107 +874,87 @@ const ImmersiveVideoViewerModal: React.FC<ImmersiveVideoViewerModalProps> = ({
   getOrientation,
   onDetectedDimensions,
   onClose,
+  onReturnHome,
   onSelectVideo,
+  forcePortrait916 = false,
 }) => {
   const { lang, dir } = useLanguage();
-  const modalRootRef = useRef<HTMLDivElement>(null);
-  const didEnterFullscreenRef = useRef(false);
   const isClosingRef = useRef(false);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  const orientation = getOrientation(video);
-  const isPortrait = orientation === 'portrait';
+  const computePreferredMode = (v: TutorialVideo): 'portrait' | 'landscape' => {
+    if (forcePortrait916) return 'portrait';
+    if (isVerticalVideoUrl(v?.videoUrl || '')) return 'portrait';
+    return getOrientation(v);
+  };
+
+  const [viewMode, setViewMode] = useState<'portrait' | 'landscape'>(() => computePreferredMode(video));
+  const [showFullDesc, setShowFullDesc] = useState(false);
+  const [iframeLoaded, setIframeLoaded] = useState(false);
+  const [iframeError, setIframeError] = useState(false);
+  const [playerRetryKey, setPlayerRetryKey] = useState(0);
+
+  const isPortrait = forcePortrait916 ? true : viewMode === 'portrait';
+  const playback = resolveTutorialVideoPlayback(video?.videoUrl || '', isPortrait);
+  const isEmbedPlayer = playback.kind === 'youtube' || playback.kind === 'vimeo';
 
   const currentIndex = allVideos.findIndex((v) => v.id === video.id);
   const prevVideo = currentIndex > 0 ? allVideos[currentIndex - 1] : null;
   const nextVideo = currentIndex >= 0 && currentIndex < allVideos.length - 1 ? allVideos[currentIndex + 1] : null;
 
-  const [showFullDesc, setShowFullDesc] = useState(false);
-  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
-    width: typeof window !== 'undefined' ? window.innerWidth : 1024,
-    height: typeof window !== 'undefined' ? window.innerHeight : 768,
-  }));
-
-  const youtubeEmbed = getYouTubeEmbedUrl(video.videoUrl, isPortrait);
-  const vimeoEmbed = getVimeoEmbedUrl(video.videoUrl);
-  const isDirectVideo = !youtubeEmbed && !vimeoEmbed;
-
   const handleClose = () => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
-    exitFullscreenAndUnlockOrientation();
     onClose();
   };
 
-  // Track viewport size for mobile portrait/landscape locking fallback
-  useEffect(() => {
-    const updateSize = () => {
-      setViewportSize({
-        width: window.innerWidth,
-        height: window.innerHeight,
-      });
-    };
-    window.addEventListener('resize', updateSize);
-    window.addEventListener('orientationchange', updateSize);
-    return () => {
-      window.removeEventListener('resize', updateSize);
-      window.removeEventListener('orientationchange', updateSize);
-    };
-  }, []);
+  const handleCloseAndReturnHome = () => {
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    onClose();
+    onReturnHome?.();
+  };
 
-  // Lock body scroll & enforce fullscreen + screen orientation lock matching the video's original orientation
+  // Reset per-video UI states when switching videos
+  useEffect(() => {
+    isClosingRef.current = false;
+    setViewMode(computePreferredMode(video));
+    setShowFullDesc(false);
+    setIframeLoaded(false);
+    setIframeError(false);
+    setPlayerRetryKey(0);
+  }, [video.id, video.videoUrl, forcePortrait916]);
+
+  // Safety timeout so loading spinner never blocks an already-rendered iframe
+  useEffect(() => {
+    if (!isEmbedPlayer || iframeLoaded || iframeError) return;
+    const timer = window.setTimeout(() => {
+      setIframeLoaded(true);
+    }, 5500);
+    return () => window.clearTimeout(timer);
+  }, [isEmbedPlayer, iframeLoaded, iframeError, video.id, playerRetryKey]);
+
+  // Lock body scroll safely while player modal is open without altering page content or scroll position
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-
-    let active = true;
-    requestFullscreenAndLockOrientation(document.documentElement, orientation).then((entered) => {
-      if (active && entered) {
-        didEnterFullscreenRef.current = true;
-      }
-    });
-
-    const handleFullscreenChange = () => {
-      if (document.fullscreenElement) {
-        didEnterFullscreenRef.current = true;
-      } else if (didEnterFullscreenRef.current && !isClosingRef.current) {
-        isClosingRef.current = true;
-        exitFullscreenAndUnlockOrientation();
-        onClose();
-      }
-    };
-
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    if (prevOverflow !== 'hidden') {
+      document.body.style.overflow = 'hidden';
+    }
     return () => {
-      active = false;
       document.body.style.overflow = prevOverflow;
-      document.removeEventListener('fullscreenchange', handleFullscreenChange);
-    };
-  }, [orientation]);
-
-  // Unlock orientation and exit fullscreen cleanly when modal unmounts
-  useEffect(() => {
-    return () => {
-      exitFullscreenAndUnlockOrientation();
     };
   }, []);
 
-  // Reset expanded description when switching videos
-  useEffect(() => {
-    setShowFullDesc(false);
-  }, [video.id]);
-
-  // Close on Escape key, navigate on arrow keys
+  // Close on Escape key; navigate between videos with arrow keys
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         handleClose();
-      }
-      if ((e.key === 'ArrowUp' || (e.key === 'ArrowRight' && !isPortrait)) && prevVideo) {
+      } else if ((e.key === 'ArrowUp' || (!isPortrait && e.key === 'ArrowRight')) && prevVideo) {
         onSelectVideo(prevVideo);
-      }
-      if ((e.key === 'ArrowDown' || (e.key === 'ArrowLeft' && !isPortrait)) && nextVideo) {
+      } else if ((e.key === 'ArrowDown' || (!isPortrait && e.key === 'ArrowLeft')) && nextVideo) {
         onSelectVideo(nextVideo);
       }
     };
@@ -745,13 +962,10 @@ const ImmersiveVideoViewerModal: React.FC<ImmersiveVideoViewerModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [prevVideo, nextVideo, isPortrait, onSelectVideo]);
 
-  // Touch swipe up/down navigation for Instagram Reels / YouTube Shorts experience
+  // Touch swipe up/down navigation in 9:16 vertical mode
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (!isPortrait || e.touches.length !== 1) return;
-    touchStartRef.current = {
-      x: e.touches[0].clientX,
-      y: e.touches[0].clientY,
-    };
+    if (!isPortrait || allVideos.length <= 1 || e.touches.length !== 1) return;
+    touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
@@ -759,151 +973,351 @@ const ImmersiveVideoViewerModal: React.FC<ImmersiveVideoViewerModalProps> = ({
     const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
     const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
     touchStartRef.current = null;
-    if (Math.abs(dy) > 55 && Math.abs(dy) > Math.abs(dx) * 1.2) {
-      if (dy < 0 && nextVideo) {
-        onSelectVideo(nextVideo);
-      } else if (dy > 0 && prevVideo) {
-        onSelectVideo(prevVideo);
-      }
+    if (Math.abs(dy) > 65 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+      if (dy < 0 && nextVideo) onSelectVideo(nextVideo);
+      else if (dy > 0 && prevVideo) onSelectVideo(prevVideo);
     }
   };
 
-  const isMobileViewport = Math.min(viewportSize.width, viewportSize.height) < 768;
-  const isViewportPortrait = viewportSize.height >= viewportSize.width;
-  // On mobile portrait, if browser/iframe did not rotate into hardware landscape for a 16:9 video, rotate stage 90deg to fill screen horizontally
-  const rotateLandscapeStageOnMobile = !isPortrait && isMobileViewport && isViewportPortrait;
+  const handleReloadPlayer = () => {
+    setIframeError(false);
+    setIframeLoaded(false);
+    setPlayerRetryKey((k) => k + 1);
+  };
 
-  const modalContent = (
+  const embedSrc = playback.embedUrl
+    ? `${playback.embedUrl}${playback.embedUrl.includes('?') ? '&' : '?'}autoplay=1`
+    : undefined;
+
+  const renderPlayerBody = () => {
+    if (isEmbedPlayer && embedSrc && !iframeError) {
+      return (
+        <>
+          {!iframeLoaded && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-slate-950/90 text-white pointer-events-none">
+              <RefreshCw className="w-7 h-7 animate-spin text-emerald-400" />
+              <span className="text-xs font-bold text-slate-300">
+                {tr('جاري تحميل مشغل الفيديو...', lang)}
+              </span>
+            </div>
+          )}
+          <iframe
+            key={`${video.id}-${playerRetryKey}`}
+            src={embedSrc}
+            title={video?.title || tr('فيديو تعليمي', lang)}
+            className="w-full h-full border-0 block"
+            referrerPolicy="strict-origin-when-cross-origin"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+            allowFullScreen
+            onLoad={() => setIframeLoaded(true)}
+            onError={() => {
+              setIframeLoaded(true);
+              setIframeError(true);
+            }}
+          />
+        </>
+      );
+    }
+
+    if (playback.kind === 'direct' && playback.directUrl) {
+      return (
+        <DirectVideoPlayer
+          key={`${video.id}-${playerRetryKey}`}
+          src={playback.directUrl}
+          title={video?.title || ''}
+          poster={getVideoCoverImageUrl(video)}
+          autoPlay={true}
+          isPortrait={isPortrait}
+          isInsideShortsModal={true}
+          hideOrientationControls={true}
+          hideFullscreenButton={false}
+          onDetectedDimensions={(w, h) => onDetectedDimensions?.(video.id, w, h)}
+        />
+      );
+    }
+
+    return (
+      /* Fallback / Error UI for Invalid, Broken, or Non-Embeddable URLs */
+      <div className="w-full h-full flex flex-col items-center justify-center bg-slate-950 text-white p-6 text-center gap-4">
+        <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-400">
+          <AlertCircle className="w-7 h-7" />
+        </div>
+        <div className="space-y-1.5 max-w-md">
+          <h4 className="text-sm sm:text-base font-black text-white">
+            {playback.kind === 'unsupported'
+              ? tr('هذا الرابط لا يدعم التشغيل المدمج مباشرة', lang)
+              : tr('تعذر تحميل الفيديو حالياً', lang)}
+          </h4>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            {playback.kind === 'invalid'
+              ? tr('رابط الفيديو غير مكتمل أو غير صالح. يرجى التأكد من الرابط أو التواصل مع إدارة المنصة.', lang)
+              : tr('يمكنك إعادة المحاولة أو فتح الفيديو مباشرة في نافذة جديدة لمشاهدته بدون مشاكل.', lang)}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          {playback.kind !== 'invalid' && (
+            <button
+              type="button"
+              onClick={handleReloadPlayer}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{tr('إعادة المحاولة', lang)}</span>
+            </button>
+          )}
+          {playback.externalUrl && (
+            <a
+              href={playback.externalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{tr('فتح الفيديو في نافذة جديدة', lang)}</span>
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={onReturnHome ? handleCloseAndReturnHome : handleClose}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs font-bold transition-colors cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>{onReturnHome ? tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang) : tr('إغلاق', lang)}</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const modalContent = isPortrait ? (
+    /* ==================== FULL-SCREEN RESPONSIVE 9:16 VERTICAL PHONE MODE ==================== */
     <div
-      ref={modalRootRef}
       id="immersive-video-viewer-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={video?.title || tr('مشاهدة الفيديو', lang)}
       dir={dir}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
-      className="fixed inset-0 z-[9999] bg-black flex items-center justify-center overflow-hidden select-none h-[100dvh] w-screen"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          handleClose();
+        }
+      }}
+      className="fixed inset-0 z-[9999] bg-black sm:bg-slate-950/92 sm:backdrop-blur-md flex items-center justify-center p-0 sm:p-4 overflow-hidden"
     >
-      {isPortrait ? (
-        /* ==================== PORTRAIT (9:16 REELS / SHORTS LOCKED MODE) ==================== */
-        <div className="relative w-full h-[100dvh] sm:h-[94dvh] aspect-[9/16] max-w-full sm:rounded-3xl bg-black border-0 sm:border sm:border-white/10 shadow-2xl overflow-hidden flex flex-col justify-between">
-          {/* Top Floating Controls Bar (No Landscape Toggle) */}
-          <div className="absolute top-0 inset-x-0 z-40 bg-gradient-to-b from-black/85 via-black/40 to-transparent p-4 flex items-center justify-between text-white pointer-events-auto">
-            <div className="flex items-center gap-2">
-              <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-indigo-600 text-white shadow-sm flex items-center gap-1">
-                <Smartphone className="w-3 h-3" />
-                <span>Shorts 9:16</span>
-              </span>
-              {allVideos.length > 1 && (
-                <span className="text-xs text-white/85 font-bold">
-                  {currentIndex + 1} {tr('من', lang)} {allVideos.length}
+      {/* Strict 9:16 Full-Height Phone Frame (Edge-to-Edge on Mobile, Centered Full-Height 9:16 on Desktop) */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full h-[100dvh] sm:h-[94dvh] sm:w-auto sm:aspect-[9/16] sm:max-w-[calc(100vw-2rem)] bg-black sm:rounded-3xl sm:border sm:border-white/15 sm:shadow-2xl overflow-hidden"
+      >
+        {/* Full-Bleed 9:16 Video Player — Zero Margins, Zero Black Letterboxing */}
+        <div className="absolute inset-0 w-full h-full bg-black">
+          {renderPlayerBody()}
+        </div>
+
+        {/* Compact Floating Top Overlay Controls (Does Not Shrink Video or Block Bottom Player Bar) */}
+        <div className="absolute top-0 inset-x-0 z-30 pointer-events-none bg-gradient-to-b from-black/80 via-black/35 to-transparent px-3 pt-3 pb-7 sm:px-4 sm:pt-3.5 flex items-center justify-between gap-2 text-white">
+          {/* Start: Return to Homepage / Video Index */}
+          <div className="flex items-center gap-1.5 min-w-0 pointer-events-auto">
+            {onReturnHome ? (
+              <button
+                type="button"
+                id="btn-return-home-from-video"
+                onClick={handleCloseAndReturnHome}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/65 hover:bg-emerald-600 border border-white/25 backdrop-blur-md text-white text-[11px] sm:text-xs font-black transition-colors cursor-pointer shadow-lg active:scale-95 shrink-0"
+                title={tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}
+              >
+                <ArrowRight className="w-3.5 h-3.5 ltr:rotate-180" />
+                <span className="truncate max-w-[155px] sm:max-w-[180px]">
+                  {tr('الرجوع إلى الصفحة الرئيسية للمنصة', lang)}
                 </span>
-              )}
-            </div>
+              </button>
+            ) : (
+              <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-indigo-600/90 border border-indigo-400/40 text-white shadow-sm flex items-center gap-1 shrink-0">
+                <Smartphone className="w-3 h-3" />
+                <span>9:16</span>
+              </span>
+            )}
+          </div>
+
+          {/* End: Prev/Next, External Source, Close Button */}
+          <div className="flex items-center gap-1.5 shrink-0 pointer-events-auto">
+            {allVideos.length > 1 && (
+              <div className="flex items-center gap-1 bg-black/55 backdrop-blur-md border border-white/20 rounded-full px-1 py-0.5">
+                <button
+                  type="button"
+                  disabled={!prevVideo}
+                  onClick={() => prevVideo && onSelectVideo(prevVideo)}
+                  className="p-1.5 rounded-full hover:bg-white/20 disabled:opacity-30 text-white transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  title={prevVideo?.title || tr('السابق', lang)}
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-[10px] font-black text-white/90 px-0.5 tabular-nums">
+                  {currentIndex + 1}/{allVideos.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={!nextVideo}
+                  onClick={() => nextVideo && onSelectVideo(nextVideo)}
+                  className="p-1.5 rounded-full hover:bg-white/20 disabled:opacity-30 text-white transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  title={nextVideo?.title || tr('التالي', lang)}
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {playback.externalUrl && (
+              <a
+                href={playback.externalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="p-2 rounded-full bg-black/65 hover:bg-white/25 border border-white/25 backdrop-blur-md text-white transition-colors shadow-lg"
+                title={tr('فتح في نافذة جديدة', lang)}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
 
             <button
               type="button"
               id="btn-close-immersive-video"
               onClick={handleClose}
-              className="px-3 py-2 rounded-full bg-black/65 hover:bg-white/25 border border-white/25 text-white flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shadow-lg active:scale-95 backdrop-blur-md"
+              className="px-3 py-1.5 rounded-full bg-rose-600/95 hover:bg-rose-500 border border-rose-300/40 backdrop-blur-md text-white flex items-center gap-1 text-[11px] sm:text-xs font-black transition-colors cursor-pointer shadow-lg active:scale-95"
+              title={tr('إغلاق', lang)}
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>{tr('إغلاق', lang)}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  ) : (
+    /* ==================== RESPONSIVE 16:9 LANDSCAPE POPUP MODAL ==================== */
+    <div
+      id="immersive-video-viewer-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={video?.title || tr('مشاهدة الفيديو', lang)}
+      dir={dir}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          handleClose();
+        }
+      }}
+      className="fixed inset-0 z-[9999] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-5 overflow-y-auto"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-4xl my-auto rounded-2xl sm:rounded-3xl bg-slate-950 border border-white/15 shadow-2xl overflow-hidden flex flex-col"
+      >
+        {/* Top Header Bar */}
+        <div className="px-3.5 py-3 sm:px-5 sm:py-3.5 bg-slate-900/95 border-b border-white/10 flex items-center justify-between gap-2 text-white shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="px-2.5 py-1 rounded-full text-[10px] font-black shrink-0 flex items-center gap-1 bg-emerald-600/90 text-white border border-emerald-400/40">
+              <Monitor className="w-3 h-3" />
+              <span>16:9</span>
+            </span>
+            <h3 className="text-xs sm:text-sm font-black truncate text-white/95">
+              {video?.title || tr('فيديو تعليمي', lang)}
+            </h3>
+            {allVideos.length > 1 && (
+              <span className="hidden sm:inline-block text-[11px] font-bold text-slate-400 shrink-0">
+                ({currentIndex + 1} / {allVideos.length})
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setViewMode('portrait')}
+              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white transition-colors cursor-pointer"
+              title={tr('نمط Shorts', lang)}
+            >
+              <Smartphone className="w-4 h-4" />
+            </button>
+
+            {allVideos.length > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={!prevVideo}
+                  onClick={() => prevVideo && onSelectVideo(prevVideo)}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-indigo-600 disabled:opacity-35 disabled:hover:bg-white/10 border border-white/15 text-white transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  title={prevVideo?.title || tr('السابق', lang)}
+                >
+                  <ChevronRight className="w-4 h-4 ltr:rotate-180" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!nextVideo}
+                  onClick={() => nextVideo && onSelectVideo(nextVideo)}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-indigo-600 disabled:opacity-35 disabled:hover:bg-white/10 border border-white/15 text-white transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  title={nextVideo?.title || tr('التالي', lang)}
+                >
+                  <ChevronLeft className="w-4 h-4 ltr:rotate-180" />
+                </button>
+              </div>
+            )}
+
+            {playback.externalUrl && (
+              <a
+                href={playback.externalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white transition-colors"
+                title={tr('فتح في نافذة جديدة', lang)}
+              >
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            )}
+
+            <button
+              type="button"
+              id="btn-close-immersive-video"
+              onClick={handleClose}
+              className="px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-400/40 text-white flex items-center gap-1.5 text-xs font-black transition-colors cursor-pointer shadow-md active:scale-95"
               title={tr('إغلاق', lang)}
             >
               <X className="w-4 h-4" />
               <span>{tr('إغلاق', lang)}</span>
             </button>
           </div>
+        </div>
 
-          {/* Video Area: Strict 9:16 with object-contain so zero cropping, stretching, or distortion */}
-          <div className="relative w-full h-full flex items-center justify-center overflow-hidden bg-black">
-            {youtubeEmbed ? (
-              <iframe
-                key={video.id}
-                src={`${youtubeEmbed}&autoplay=1`}
-                title={video.title}
-                className="w-full h-full border-0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-                allowFullScreen
-              />
-            ) : vimeoEmbed ? (
-              <iframe
-                key={video.id}
-                src={`${vimeoEmbed}&autoplay=1`}
-                title={video.title}
-                className="w-full h-full border-0"
-                allow="autoplay; fullscreen; picture-in-picture"
-                allowFullScreen
-              />
-            ) : (
-              <DirectVideoPlayer
-                key={video.id}
-                src={video.videoUrl}
-                title={video.title}
-                poster={getVideoCoverImageUrl(video)}
-                autoPlay={true}
-                isPortrait={true}
-                isInsideShortsModal={true}
-                hideOrientationControls={true}
-                hideFullscreenButton={true}
-                onDetectedDimensions={(w, h) => onDetectedDimensions?.(video.id, w, h)}
-              />
-            )}
-
-            {/* Floating Quick Prev/Next Video Controls (Reels / Shorts Navigation) */}
-            {allVideos.length > 1 && (
-              <div className="absolute end-3.5 bottom-36 z-40 flex flex-col items-center gap-3 text-white pointer-events-auto">
-                {prevVideo && (
-                  <button
-                    type="button"
-                    onClick={() => onSelectVideo(prevVideo)}
-                    className="w-11 h-11 rounded-full bg-black/65 hover:bg-indigo-600 border border-white/20 backdrop-blur-md text-white flex items-center justify-center shadow-lg transition-all cursor-pointer"
-                    title={prevVideo.title}
-                  >
-                    <ArrowUp className="w-5 h-5" />
-                  </button>
-                )}
-
-                {nextVideo && (
-                  <button
-                    type="button"
-                    onClick={() => onSelectVideo(nextVideo)}
-                    className="w-11 h-11 rounded-full bg-black/65 hover:bg-indigo-600 border border-white/20 backdrop-blur-md text-white flex items-center justify-center shadow-lg transition-all cursor-pointer"
-                    title={nextVideo.title}
-                  >
-                    <ArrowDown className="w-5 h-5" />
-                  </button>
-                )}
-              </div>
-            )}
+        {/* 16:9 Stage */}
+        <div className="w-full bg-black flex items-center justify-center">
+          <div className="relative w-full bg-black overflow-hidden aspect-video max-h-[72dvh]">
+            {renderPlayerBody()}
           </div>
+        </div>
 
-          {/* Bottom Metadata & Caption Area (positioned safely clear of bottom player controls) */}
-          <div
-            className={`absolute inset-x-0 z-30 bg-gradient-to-t from-black/90 via-black/65 to-transparent p-4 sm:p-5 text-white pointer-events-none space-y-1.5 ${
-              isDirectVideo ? 'bottom-20 pb-3' : 'bottom-10 pb-3'
-            }`}
-          >
-            <div className="flex items-center gap-2 text-[11px] text-indigo-300 font-bold">
-              <span>{video.addedBy || tr('الإدارة العامة للمنصة', lang)}</span>
-              {video.duration && (
+        {/* Footer Metadata */}
+        <div className="px-4 py-3 sm:px-5 sm:py-3.5 bg-slate-900/95 border-t border-white/10 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-300 font-bold">
+              <span>{video?.addedBy || tr('الإدارة العامة للمنصة', lang)}</span>
+              {video?.duration && (
                 <>
                   <span>•</span>
                   <span>{video.duration}</span>
                 </>
               )}
             </div>
-
-            <h3 className="text-sm sm:text-base font-black leading-snug line-clamp-2 drop-shadow">
-              {video.title}
-            </h3>
-
-            {video.description && (
-              <div className="text-xs text-slate-200 pointer-events-auto">
+            {video?.description && (
+              <div className="text-xs text-slate-300">
                 <p className={showFullDesc ? 'leading-relaxed' : 'line-clamp-2 leading-relaxed'}>
                   {video.description}
                 </p>
-                {video.description.length > 80 && (
+                {video.description.length > 100 && (
                   <button
                     type="button"
-                    onClick={() => setShowFullDesc(!showFullDesc)}
-                    className="text-indigo-400 font-bold text-[11px] mt-0.5 hover:underline cursor-pointer"
+                    onClick={() => setShowFullDesc((prev) => !prev)}
+                    className="text-emerald-400 font-bold text-[11px] mt-0.5 hover:underline cursor-pointer"
                   >
                     {showFullDesc ? tr('عرض أقل', lang) : tr('عرض المزيد', lang)}
                   </button>
@@ -911,119 +1325,32 @@ const ImmersiveVideoViewerModal: React.FC<ImmersiveVideoViewerModalProps> = ({
               </div>
             )}
           </div>
-        </div>
-      ) : (
-        /* ==================== LANDSCAPE (16:9 FULLSCREEN LOCKED MODE) ==================== */
-        <div
-          className="relative bg-black flex flex-col items-center justify-center overflow-hidden"
-          style={
-            rotateLandscapeStageOnMobile
-              ? {
-                  width: '100dvh',
-                  height: '100vw',
-                  transform: 'rotate(90deg)',
-                  transformOrigin: 'center center',
-                  flexShrink: 0,
-                }
-              : {
-                  width: '100%',
-                  height: '100dvh',
-                }
-          }
-        >
-          {/* Top Landscape Bar (No Portrait/Shorts Toggle) */}
-          <div className="absolute top-0 inset-x-0 z-40 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-4 py-3 sm:px-6 sm:py-4 flex items-center justify-between gap-3 text-white pointer-events-auto">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-600/90 border border-emerald-400/40 text-white shadow-sm flex items-center gap-1 shrink-0">
-                <Monitor className="w-3 h-3" />
-                <span>{tr('شاشة عريضة 16:9', lang)}</span>
-              </span>
-              <h3 className="text-xs sm:text-sm font-black truncate text-white/95">
-                {video.title}
-              </h3>
-            </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {allVideos.length > 1 && (
-                <div className="flex items-center gap-1.5">
-                  {prevVideo && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectVideo(prevVideo)}
-                      className="p-2 rounded-full bg-black/60 hover:bg-indigo-600 border border-white/20 text-white transition-colors cursor-pointer"
-                      title={prevVideo.title}
-                    >
-                      <ChevronRight className="w-4 h-4 ltr:rotate-180" />
-                    </button>
-                  )}
-                  <span className="text-[11px] font-bold text-white/80 px-1">
-                    {currentIndex + 1} / {allVideos.length}
-                  </span>
-                  {nextVideo && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectVideo(nextVideo)}
-                      className="p-2 rounded-full bg-black/60 hover:bg-indigo-600 border border-white/20 text-white transition-colors cursor-pointer"
-                      title={nextVideo.title}
-                    >
-                      <ChevronLeft className="w-4 h-4 ltr:rotate-180" />
-                    </button>
-                  )}
-                </div>
-              )}
-
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isEmbedPlayer && (
               <button
                 type="button"
-                id="btn-close-immersive-video"
-                onClick={handleClose}
-                className="px-3.5 py-2 rounded-full bg-black/70 hover:bg-white/25 border border-white/25 text-white flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shadow-lg active:scale-95 backdrop-blur-md"
-                title={tr('إغلاق', lang)}
+                onClick={handleReloadPlayer}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-bold transition-colors cursor-pointer"
               >
-                <X className="w-4 h-4" />
-                <span>{tr('إغلاق', lang)}</span>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{tr('إعادة التحميل', lang)}</span>
               </button>
-            </div>
-          </div>
-
-          {/* Crisp 16:9 Video Stage preserving exact aspect ratio without stretching or cropping */}
-          <div className="relative w-full h-full flex items-center justify-center bg-black p-0 sm:p-4">
-            <div className="relative w-full h-full max-w-full max-h-full aspect-video flex items-center justify-center bg-black">
-              {youtubeEmbed ? (
-                <iframe
-                  key={video.id}
-                  src={`${youtubeEmbed}&autoplay=1`}
-                  title={video.title}
-                  className="w-full h-full border-0"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-                  allowFullScreen
-                />
-              ) : vimeoEmbed ? (
-                <iframe
-                  key={video.id}
-                  src={`${vimeoEmbed}&autoplay=1`}
-                  title={video.title}
-                  className="w-full h-full border-0"
-                  allow="autoplay; fullscreen; picture-in-picture"
-                  allowFullScreen
-                />
-              ) : (
-                <DirectVideoPlayer
-                  key={video.id}
-                  src={video.videoUrl}
-                  title={video.title}
-                  poster={getVideoCoverImageUrl(video)}
-                  autoPlay={true}
-                  isPortrait={false}
-                  isInsideShortsModal={true}
-                  hideOrientationControls={true}
-                  hideFullscreenButton={true}
-                  onDetectedDimensions={(w, h) => onDetectedDimensions?.(video.id, w, h)}
-                />
-              )}
-            </div>
+            )}
+            {playback.externalUrl && (
+              <a
+                href={playback.externalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-400/30 text-emerald-200 text-[11px] font-bold transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{tr('مشاهدة على المصدر', lang)}</span>
+              </a>
+            )}
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 
@@ -1048,8 +1375,11 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   isMainPortalSection = false,
 }) => {
   const { lang: contextLang, dir } = useLanguage();
-  const activeLang: Language = ((langProp === 'fr' || langProp === 'en' || langProp === 'ar') ? langProp : contextLang) as Language;
-  const [tutorials, setTutorials] = useState<TutorialVideo[]>(() => getCachedTutorials(activeTenantId));
+  const activeLang: Language = ((langProp || contextLang) as Language);
+  const [tutorials, setTutorials] = useState<TutorialVideo[]>(() => {
+    const cached = getCachedTutorials(activeTenantId);
+    return Array.isArray(cached) ? cached.filter((item) => item && typeof item === 'object') : [];
+  });
   const [isLoading, setIsLoading] = useState(false);
   const [isReordering, setIsReordering] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1098,6 +1428,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   const [isUploadingThumbnail, setIsUploadingThumbnail] = useState(false);
   const [thumbnailFile, setThumbnailFile] = useState<File | null>(null);
   const [thumbnailFilename, setThumbnailFilename] = useState('');
+  const [failedFormThumbPreview, setFailedFormThumbPreview] = useState(false);
   
   // Uploading & Saving states
   const [isUploading, setIsUploading] = useState(false);
@@ -1126,6 +1457,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   const thumbnailInputRef = useRef<HTMLInputElement>(null);
   const inlineThumbnailInputRef = useRef<HTMLInputElement>(null);
   const cardThumbnailInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const editorCardRef = useRef<HTMLDivElement>(null);
 
   const tenantName = tenant ? getLocalizedAssociationName(tenant, activeLang) : tr('جمعية النور للتنمية والتضامن', activeLang);
 
@@ -1182,11 +1514,12 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   useEffect(() => {
     let isMounted = true;
     setIsLoading(true);
-    setTutorials(getCachedTutorials(activeTenantId));
+    const cached = getCachedTutorials(activeTenantId);
+    setTutorials(Array.isArray(cached) ? cached.filter((item) => item && typeof item === 'object') : []);
     fetchTutorialVideos(activeTenantId)
       .then((data) => {
         if (isMounted) {
-          setTutorials(data);
+          setTutorials(Array.isArray(data) ? data.filter((item) => item && typeof item === 'object') : []);
           setIsLoading(false);
         }
       })
@@ -1641,14 +1974,39 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     }
   };
 
+  // Keep latest save-all handler in a ref so the window listener is attached only once
+  const handleSaveAllRef = useRef(handleSaveAllModifications);
+  handleSaveAllRef.current = handleSaveAllModifications;
+
   // Listen for top-bar save trigger from parent container if clicked there
   useEffect(() => {
     const onTriggerSave = () => {
-      handleSaveAllModifications();
+      handleSaveAllRef.current();
     };
     window.addEventListener('trigger-save-all-tutorials', onTriggerSave);
     return () => window.removeEventListener('trigger-save-all-tutorials', onTriggerSave);
-  });
+  }, []);
+
+  // Handle Escape dismissal without locking document.body.style.overflow (prevents mobile/iframe viewport blanking)
+  const isAnyManageModalOpen = isAddModalOpen || Boolean(deletingTutorial);
+  const canDismissManageModalRef = useRef(true);
+  canDismissManageModalRef.current = !isSaving && !isUploading && !isUploadingThumbnail;
+
+  useEffect(() => {
+    if (!isAnyManageModalOpen || typeof window === 'undefined') return;
+
+    const handleModalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && canDismissManageModalRef.current) {
+        setIsAddModalOpen(false);
+        setDeletingTutorial(null);
+      }
+    };
+
+    window.addEventListener('keydown', handleModalKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleModalKeyDown);
+    };
+  }, [isAnyManageModalOpen]);
 
   // Automatically detect original video dimensions & aspect ratio for all current & future videos
   useEffect(() => {
@@ -1709,8 +2067,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
   };
 
   const openImmersiveVideo = (video: TutorialVideo) => {
-    const targetOrientation = getVideoOrientation(video);
-    requestFullscreenAndLockOrientation(document.documentElement, targetOrientation).catch(() => {});
+    if (!video) return;
     setActiveShortsVideo(video);
   };
 
@@ -1737,6 +2094,17 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     }
   };
 
+  const scrollToEditorCard = () => {
+    if (typeof window === 'undefined') return;
+    window.requestAnimationFrame(() => {
+      try {
+        editorCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch {
+        // Ignore smooth scroll errors on legacy browsers
+      }
+    });
+  };
+
   const openAddModal = () => {
     if (!canManageVideos) {
       if (addToast) addToast('error', 'صلاحية إضافة الفيديوهات محصورة بأدمن المنصة الرئيسية فقط.');
@@ -1753,6 +2121,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     setDetectedNotice(null);
     setFormThumbnailUrl('');
     setThumbnailPreviewUrl('');
+    setFailedFormThumbPreview(false);
     setIsUploadingThumbnail(false);
     setThumbnailFile(null);
     setThumbnailFilename('');
@@ -1760,6 +2129,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     setUploadProgress(0);
     setFormError(null);
     setIsAddModalOpen(true);
+    scrollToEditorCard();
   };
 
   const openEditModal = (tut: TutorialVideo) => {
@@ -1778,6 +2148,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     setDetectedNotice(null);
     setFormThumbnailUrl(tut.thumbnailUrl || '');
     setThumbnailPreviewUrl(tut.thumbnailUrl || '');
+    setFailedFormThumbPreview(false);
     setIsUploadingThumbnail(false);
     setThumbnailFile(null);
     setThumbnailFilename(tut.thumbnailUrl ? tut.thumbnailUrl.split('/').pop() || 'thumbnail.jpg' : '');
@@ -1785,6 +2156,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     setUploadProgress(0);
     setFormError(null);
     setIsAddModalOpen(true);
+    scrollToEditorCard();
   };
 
   // Handle selecting a video cover image (Thumbnail) from device
@@ -1959,21 +2331,21 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
       return;
     }
 
-    // Determine final aspect ratio automatically when set to auto
-    let resolvedRatio: 'portrait' | 'landscape' | 'auto' = formAspectRatio;
-    if (resolvedRatio === 'auto') {
-      const probed = await probeVideoUrlOrientation(cleanUrl);
-      if (probed) {
-        resolvedRatio = probed;
-      } else if (isVerticalVideoUrl(cleanUrl)) {
-        resolvedRatio = 'portrait';
-      } else {
-        resolvedRatio = parseVideoUrl(cleanUrl).platform === 'direct' ? 'auto' : 'landscape';
-      }
-    }
-
     setIsSaving(true);
     try {
+      // Determine final aspect ratio automatically when set to auto
+      let resolvedRatio: 'portrait' | 'landscape' | 'auto' = formAspectRatio;
+      if (resolvedRatio === 'auto') {
+        const probed = await probeVideoUrlOrientation(cleanUrl);
+        if (probed) {
+          resolvedRatio = probed;
+        } else if (isVerticalVideoUrl(cleanUrl)) {
+          resolvedRatio = 'portrait';
+        } else {
+          resolvedRatio = parseVideoUrl(cleanUrl).platform === 'direct' ? 'auto' : 'landscape';
+        }
+      }
+
       const uploadOptions = getThumbnailUploadOptions(editingTutorial?.id || `tut-${Date.now()}`);
       let finalThumbnailUrl = formThumbnailUrl.trim();
       if (thumbnailFile && (!finalThumbnailUrl || finalThumbnailUrl.startsWith('blob:') || finalThumbnailUrl.startsWith('data:'))) {
@@ -2127,14 +2499,14 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
     }
   };
 
-  // Filtered list
-  const filteredTutorials = tutorials.filter((tut) => {
+  // Filtered list (defensively guarded against malformed entries)
+  const filteredTutorials = (Array.isArray(tutorials) ? tutorials : []).filter((tut) => {
+    if (!tut || typeof tut !== 'object') return false;
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase().trim();
-    return (
-      tut.title.toLowerCase().includes(q) ||
-      (tut.description && tut.description.toLowerCase().includes(q))
-    );
+    const safeTitle = typeof tut.title === 'string' ? tut.title.toLowerCase() : '';
+    const safeDesc = typeof tut.description === 'string' ? tut.description.toLowerCase() : '';
+    return safeTitle.includes(q) || safeDesc.includes(q);
   });
 
   const isWatchVideosSection = isMainPortalWatchScope(activeTenantId) || isMainPortalSection;
@@ -2490,6 +2862,492 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
               إغلاق
             </button>
           </div>
+        </div>
+      )}
+
+      {/* ================= IN-PAGE ADD / EDIT VIDEO EDITOR CARD (Immune to mobile/iframe overlay blanking) ================= */}
+      {isAddModalOpen && canManageVideos && (
+        <div ref={editorCardRef} className="scroll-mt-6">
+          <TutorialFormErrorBoundary
+            onReset={() => {
+              if (editingTutorial) {
+                openEditModal(editingTutorial);
+              } else {
+                openAddModal();
+              }
+            }}
+            onClose={() => {
+              setIsAddModalOpen(false);
+              setEditingTutorial(null);
+            }}
+          >
+            <div
+              id="tutorial-add-edit-modal-dialog"
+              role="region"
+              aria-labelledby="tutorial-modal-title"
+              className="bg-white w-full rounded-3xl shadow-2xl border-2 border-indigo-200 overflow-hidden"
+            >
+              {/* Card Header */}
+              <div className="p-5 sm:p-6 bg-gradient-to-r from-indigo-900 to-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 text-indigo-300">
+                    <Video className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 id="tutorial-modal-title" className="font-black text-base sm:text-lg text-white">
+                      {editingTutorial ? tr('تعديل الفيديو', activeLang) : tr('إضافة فيديو جديد', activeLang)}
+                    </h3>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    id="header-save-tutorial-btn"
+                    onClick={() => handleSaveTutorial()}
+                    disabled={isSaving || isUploading || isUploadingThumbnail}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs shadow-md transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {isSaving || isUploadingThumbnail ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{tr('تأكيد التعديل', activeLang)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="close-tutorial-modal-btn"
+                    onClick={() => {
+                      setIsAddModalOpen(false);
+                      setEditingTutorial(null);
+                    }}
+                    disabled={isSaving || isUploading || isUploadingThumbnail}
+                    className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer disabled:opacity-50"
+                    title={tr('إغلاق', activeLang)}
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Normal-flow Form Body + Footer */}
+              <form onSubmit={handleSaveTutorial} className="w-full">
+                <div className="p-5 sm:p-6 space-y-5">
+                  {formError && (
+                    <div
+                      id="tutorial-form-error-alert"
+                      className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-start gap-2.5"
+                    >
+                      <AlertCircle className="w-4 h-4 text-rose-600 mt-0.5 shrink-0" />
+                      <span>{formError}</span>
+                    </div>
+                  )}
+
+                  {/* 1. حقل إلزامي: عنوان الفيديو */}
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="tutorial-form-title-input"
+                      className="block text-xs sm:text-sm font-black text-slate-800 flex items-center justify-between"
+                    >
+                      <span>
+                        عنوان الفيديو <span className="text-rose-600 font-black">*</span>
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-normal">حقل إلزامي</span>
+                    </label>
+                    <input
+                      type="text"
+                      id="tutorial-form-title-input"
+                      value={formTitle}
+                      onChange={(e) => setFormTitle(e.target.value)}
+                      placeholder="مثال: شرح كيفية إضافة منخرط جديد واستخراج بطاقة الانخراط"
+                      required
+                      className="w-full px-4 py-3 rounded-2xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-xs sm:text-sm font-bold text-slate-900 transition-all placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  {/* 2. طريقة إضافة الفيديو: رابط أو رفع من المعرض */}
+                  <div className="space-y-2">
+                    <label className="block text-xs sm:text-sm font-black text-slate-800">
+                      طريقة إضافة الفيديو <span className="text-rose-600 font-black">*</span>
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setFormSourceType('url')}
+                        className={`p-3.5 rounded-2xl border-2 font-bold text-xs sm:text-sm flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
+                          formSourceType === 'url'
+                            ? 'border-indigo-600 bg-indigo-50/70 text-indigo-950 shadow-xs'
+                            : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        <LinkIcon className={`w-5 h-5 ${formSourceType === 'url' ? 'text-indigo-600' : 'text-slate-500'}`} />
+                        <span>عبر رابط الفيديو (يوتيوب أو رابط مباشر)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFormSourceType('upload')}
+                        className={`p-3.5 rounded-2xl border-2 font-bold text-xs sm:text-sm flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
+                          formSourceType === 'upload'
+                            ? 'border-indigo-600 bg-indigo-50/70 text-indigo-950 shadow-xs'
+                            : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        <UploadCloud className={`w-5 h-5 ${formSourceType === 'upload' ? 'text-indigo-600' : 'text-slate-500'}`} />
+                        <span>رفع من معرض الهاتف أو الجهاز</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 3. محتوى المصدر المختار */}
+                  {formSourceType === 'url' ? (
+                    <div className="space-y-1.5 p-4 rounded-2xl bg-indigo-50/40 border border-indigo-100">
+                      <label htmlFor="tutorial-form-url-input" className="block text-xs font-bold text-slate-700">
+                        رابط الفيديو (URL) <span className="text-rose-600 font-black">*</span>
+                      </label>
+                      <VideoUrlInput
+                        id="tutorial-form-url-input"
+                        value={formVideoUrl}
+                        onValueChange={(val) => {
+                          setFormVideoUrl(val);
+                          if (isVerticalVideoUrl(val)) {
+                            setFormAspectRatio('portrait');
+                            setDetectedNotice('✨ تم اكتشاف رابط فيديو عمودي (Shorts 9:16).');
+                          }
+                        }}
+                        placeholder="https://www.youtube.com/shorts/... أو https://www.youtube.com/watch?v=... أو رابط مباشر .mp4"
+                        className="w-full px-4 py-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-mono text-slate-800 ltr"
+                      />
+                      <p className="text-[11px] text-slate-500 leading-relaxed mt-1">
+                        يدعم روابط يوتيوب (YouTube)، شورتس (Shorts 9:16)، فيميو (Vimeo)، أو أي رابط فيديو مباشر بصيغة MP4/WebM.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 p-4 rounded-2xl bg-indigo-50/40 border border-indigo-100">
+                      <label className="block text-xs font-bold text-slate-700">
+                        ملف الفيديو من الهاتف أو الجهاز <span className="text-rose-600 font-black">*</span>
+                      </label>
+
+                      <input
+                        type="file"
+                        ref={fileInputRef}
+                        accept="video/*"
+                        onChange={handleFileSelected}
+                        className="hidden"
+                      />
+
+                      <div
+                        onClick={() => !isUploading && fileInputRef.current?.click()}
+                        className={`p-6 rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center gap-3 cursor-pointer text-center ${
+                          isUploading
+                            ? 'border-indigo-400 bg-indigo-50/80 cursor-wait'
+                            : formVideoUrl
+                            ? 'border-emerald-400 bg-emerald-50/40'
+                            : 'border-slate-300 hover:border-indigo-500 bg-white hover:bg-indigo-50/20'
+                        }`}
+                      >
+                        {isUploading ? (
+                          <div className="w-full space-y-2">
+                            <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin mx-auto" />
+                            <p className="text-xs font-bold text-indigo-900">
+                              جاري رفع الفيديو إلى التخزين الدائم... ({uploadProgress}%)
+                            </p>
+                            <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden max-w-xs mx-auto">
+                              <div
+                                className="bg-indigo-600 h-full transition-all duration-300 rounded-full"
+                                style={{ width: `${uploadProgress}%` }}
+                              />
+                            </div>
+                          </div>
+                        ) : formVideoUrl ? (
+                          <div className="space-y-1">
+                            <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
+                            <p className="text-xs font-bold text-emerald-900">
+                              تم تجهيز الفيديو بنجاح!
+                            </p>
+                            <p className="text-[11px] text-slate-500 font-mono">
+                              {formOriginalFilename || 'video-file.mp4'}
+                            </p>
+                            <span className="text-[10px] text-indigo-600 font-bold underline block pt-1">
+                              اضغط لتغيير الملف أو اختيار فيديو آخر
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            <UploadCloud className="w-8 h-8 text-indigo-600 mx-auto" />
+                            <p className="text-xs font-bold text-slate-800">
+                              اضغط هنا لاختيار فيديو من معرض هاتفك أو حاسوبك
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              يدعم الفيديوهات المصورة عمودياً بالهاتف (Shorts 9:16) أو الأفقية (16:9) بصيغ MP4, MOV, WebM
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 3b. حقل صورة غلاف الفيديو (رفع ملف أو إدخال رابط) */}
+                  <div className="space-y-2.5 p-4 rounded-2xl bg-indigo-50/30 border border-indigo-200/80">
+                    <label className="block text-xs sm:text-sm font-black text-slate-800 flex items-center justify-between flex-wrap gap-2">
+                      <span className="flex items-center gap-2">
+                        <ImageIcon className="w-4 h-4 text-indigo-600" />
+                        <span>صورة غلاف الفيديو (رفع صورة أو رابط غلاف)</span>
+                      </span>
+                      <span className="text-[10px] text-indigo-700 font-bold bg-indigo-100/80 px-2 py-0.5 rounded-full">
+                        {thumbnailPreviewUrl || formThumbnailUrl ? 'تم تحديد صورة غلاف مخصصة ✓' : 'اختياري (يُستخدم الغلاف الافتراضي عند الترك)'}
+                      </span>
+                    </label>
+
+                    <input
+                      type="file"
+                      id="tutorial-form-thumbnail-input"
+                      ref={thumbnailInputRef}
+                      accept="image/*"
+                      onChange={(e) => {
+                        setFailedFormThumbPreview(false);
+                        handleThumbnailSelected(e);
+                      }}
+                      className="hidden"
+                    />
+
+                    {/* Direct URL input for cover image */}
+                    <div className="space-y-1">
+                      <label htmlFor="tutorial-form-thumbnail-url-input" className="block text-[11px] font-bold text-slate-600">
+                        رابط صورة الغلاف (اختياري - أو ارفع صورة من جهازك أدناه):
+                      </label>
+                      <input
+                        type="text"
+                        id="tutorial-form-thumbnail-url-input"
+                        value={formThumbnailUrl}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setFormThumbnailUrl(val);
+                          setThumbnailPreviewUrl(val);
+                          setFailedFormThumbPreview(false);
+                        }}
+                        placeholder="/api/images/... أو https://..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-mono text-slate-800 ltr"
+                      />
+                    </div>
+
+                    {isValidPreviewImageUrl(thumbnailPreviewUrl || formThumbnailUrl) && !failedFormThumbPreview ? (
+                      <div className="space-y-3 bg-white p-3.5 rounded-2xl border border-indigo-200 shadow-xs">
+                        <div className="relative w-full aspect-video max-h-48 rounded-xl overflow-hidden bg-slate-900 border border-slate-200 flex items-center justify-center group/thumb">
+                          <img
+                            id="tutorial-form-thumbnail-preview"
+                            src={(thumbnailPreviewUrl || formThumbnailUrl).trim()}
+                            alt="معاينة صورة غلاف الفيديو"
+                            className="w-full h-full object-cover"
+                            onError={() => setFailedFormThumbPreview(true)}
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/30 pointer-events-none" />
+                          <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-emerald-600/95 text-white text-[10px] font-black flex items-center gap-1 shadow-sm">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>معاينة غلاف الفيديو قبل الحفظ</span>
+                          </div>
+                          {isUploadingThumbnail && (
+                            <div className="absolute inset-0 bg-slate-900/70 backdrop-blur-xs flex flex-col items-center justify-center gap-2 text-white">
+                              <RefreshCw className="w-6 h-6 animate-spin text-indigo-400" />
+                              <span className="text-xs font-bold">جاري حفظ صورة الغلاف بشكل دائم...</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="text-[11px] text-slate-600 font-medium truncate max-w-[220px]">
+                            {thumbnailFilename ? (
+                              <span className="font-mono text-slate-700">{thumbnailFilename}</span>
+                            ) : (
+                              <span>صورة غلاف مرفوعة ومعتمدة</span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              id="change-tutorial-thumbnail-btn"
+                              disabled={isUploadingThumbnail}
+                              onClick={() => thumbnailInputRef.current?.click()}
+                              className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <UploadCloud className="w-3.5 h-3.5" />
+                              <span>تغيير / استبدال الغلاف</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              id="remove-tutorial-thumbnail-btn"
+                              disabled={isUploadingThumbnail}
+                              onClick={() => {
+                                setFailedFormThumbPreview(false);
+                                handleRemoveThumbnail();
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>إزالة الغلاف</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        id="tutorial-form-thumbnail-dropzone"
+                        onClick={() => !isUploadingThumbnail && thumbnailInputRef.current?.click()}
+                        className={`p-4 rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center gap-2 cursor-pointer text-center ${
+                          isUploadingThumbnail
+                            ? 'border-indigo-400 bg-indigo-50/80 cursor-wait'
+                            : 'border-indigo-200 hover:border-indigo-500 bg-white hover:bg-indigo-50/40'
+                        }`}
+                      >
+                        {isUploadingThumbnail ? (
+                          <div className="space-y-1.5">
+                            <RefreshCw className="w-7 h-7 text-indigo-600 animate-spin mx-auto" />
+                            <p className="text-xs font-bold text-indigo-900">جاري رفع ومعاينة صورة الغلاف...</p>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100">
+                              <ImageIcon className="w-5 h-5" />
+                            </div>
+                            <div className="space-y-0.5">
+                              <p className="text-xs font-bold text-slate-800">
+                                اضغط هنا لاختيار صورة غلاف الفيديو من جهازك ومعاينتها قبل الحفظ
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                تظهر هذه الصورة كغلاف للفيديو قبل تشغيله (يدعم PNG, JPG, WEBP).
+                              </p>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. تنسيق وأبعاد العرض (Orientation & Aspect Ratio) */}
+                  <div className="space-y-2 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                    <label className="block text-xs font-black text-slate-800 flex items-center justify-between">
+                      <span>تنسيق وأبعاد العرض على الشاشات</span>
+                      <span className="text-[10px] text-slate-500">مخصص للهواتف والحواسيب</span>
+                    </label>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setFormAspectRatio('auto')}
+                        className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                          formAspectRatio === 'auto'
+                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>تلقائي (اكتشاف ذكي)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFormAspectRatio('portrait')}
+                        className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                          formAspectRatio === 'portrait'
+                            ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Smartphone className="w-3.5 h-3.5" />
+                        <span>عمودي للهاتف (Shorts 9:16)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFormAspectRatio('landscape')}
+                        className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                          formAspectRatio === 'landscape'
+                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Monitor className="w-3.5 h-3.5" />
+                        <span>شاشة عريضة (16:9)</span>
+                      </button>
+                    </div>
+
+                    {detectedNotice && (
+                      <p className="text-[11px] text-emerald-700 font-bold pt-1 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>{detectedNotice}</span>
+                      </p>
+                    )}
+                  </div>
+
+                  {/* 5. وصف أو ملاحظات الفيديو (اختياري) */}
+                  <div className="space-y-1.5">
+                    <label htmlFor="tutorial-form-description-input" className="block text-xs font-bold text-slate-700">
+                      وصف الفيديو ومحاوره (اختياري)
+                    </label>
+                    <textarea
+                      id="tutorial-form-description-input"
+                      rows={3}
+                      value={formDescription}
+                      onChange={(e) => setFormDescription(e.target.value)}
+                      placeholder="اكتب نبذة موجزة عما يتضمنه هذا الفيديو التعليمي لمساعدة المشاهدين..."
+                      className="w-full px-4 py-2.5 rounded-2xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs sm:text-sm text-slate-900 transition-all placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  {/* 6. مدة الفيديو التقريبية (اختياري) */}
+                  <div className="space-y-1.5">
+                    <label htmlFor="tutorial-form-duration-input" className="block text-xs font-bold text-slate-700">
+                      مدة الفيديو التقريبية (اختياري)
+                    </label>
+                    <input
+                      type="text"
+                      id="tutorial-form-duration-input"
+                      value={formDuration}
+                      onChange={(e) => setFormDuration(e.target.value)}
+                      placeholder="مثال: 01:30"
+                      className="w-full max-w-xs px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-mono text-slate-800"
+                    />
+                  </div>
+                </div>
+
+                {/* Footer Actions */}
+                <div className="p-4 sm:p-5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-[11px] text-slate-500 font-medium hidden sm:block">
+                    بعد الضغط على «تأكيد التعديل»، اضغط على زر «حفظ التعديلات» في واجهة القسم لتأكيد الحفظ النهائي
+                  </div>
+                  <div className="flex items-center justify-end gap-3 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      id="cancel-tutorial-modal-btn"
+                      onClick={() => {
+                        setIsAddModalOpen(false);
+                        setEditingTutorial(null);
+                      }}
+                      disabled={isSaving || isUploading || isUploadingThumbnail}
+                      className="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {tr('إلغاء', activeLang)}
+                    </button>
+                    <button
+                      type="submit"
+                      id="save-tutorial-submit-btn"
+                      disabled={isSaving || isUploading || isUploadingThumbnail}
+                      className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-black text-xs sm:text-sm shadow-md transition-all cursor-pointer flex items-center gap-2 disabled:opacity-50"
+                    >
+                      {isSaving || isUploadingThumbnail ? (
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4" />
+                      )}
+                      <span>{tr('تأكيد التعديل', activeLang)}</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </TutorialFormErrorBoundary>
         </div>
       )}
 
@@ -2924,7 +3782,8 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       src={`${youtubeEmbed}&autoplay=1`}
                       title={video.title}
                       className="w-full h-full border-0 object-contain"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      referrerPolicy="strict-origin-when-cross-origin"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
                       allowFullScreen
                     />
                   ) : vimeoEmbed ? (
@@ -2932,6 +3791,7 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                       src={`${vimeoEmbed}&autoplay=1`}
                       title={video.title}
                       className="w-full h-full border-0 object-contain"
+                      referrerPolicy="strict-origin-when-cross-origin"
                       allow="autoplay; fullscreen; picture-in-picture"
                       allowFullScreen
                     />
@@ -3314,483 +4174,39 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
         </div>
       )}
 
-      {/* Fullscreen Immersive Video Viewer Modal (Locked Portrait 9:16 Reels / Locked Landscape 16:9) */}
-      <AnimatePresence>
-        {activeShortsVideo && (
-          <ImmersiveVideoViewerModal
-            video={activeShortsVideo}
-            allVideos={filteredTutorials}
-            getOrientation={getVideoOrientation}
-            onDetectedDimensions={handleDetectedVideoDimensions}
-            onClose={() => setActiveShortsVideo(null)}
-            onSelectVideo={(nextVid) => setActiveShortsVideo(nextVid)}
-          />
-        )}
-      </AnimatePresence>
+      {/* Responsive Video Player Popup Modal (Portaled Directly to document.body) */}
+      {activeShortsVideo && (
+        <ImmersiveVideoViewerModal
+          video={activeShortsVideo}
+          allVideos={filteredTutorials}
+          getOrientation={getVideoOrientation}
+          onDetectedDimensions={handleDetectedVideoDimensions}
+          onClose={() => setActiveShortsVideo(null)}
+          onReturnHome={isMainPortalSection ? onBack : undefined}
+          onSelectVideo={(nextVid) => setActiveShortsVideo(nextVid)}
+          forcePortrait916={isWatchVideosSection}
+        />
+      )}
 
-      {/* Modal: Add or Edit Video */}
-      <AnimatePresence>
-        {isAddModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/75 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 16 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 16 }}
-              transition={{ duration: 0.2 }}
-              className="bg-white w-full max-w-2xl max-h-[92vh] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col"
-            >
-              {/* Modal Header */}
-              <div className="p-5 sm:p-6 bg-gradient-to-r from-indigo-900 to-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 text-indigo-300">
-                    <Video className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h3 className="font-black text-base sm:text-lg text-white">
-                      {editingTutorial ? tr('تعديل الفيديو', activeLang) : tr('إضافة فيديو جديد', activeLang)}
-                    </h3>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    id="header-save-tutorial-btn"
-                    onClick={() => handleSaveTutorial()}
-                    disabled={isSaving || isUploading || isUploadingThumbnail}
-                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs shadow-md transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    {isSaving || isUploadingThumbnail ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    )}
-                    <span>{tr('تأكيد التعديل', activeLang)}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsAddModalOpen(false)}
-                    className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-                    title={tr('إغلاق', activeLang)}
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-              </div>
 
-              {/* Scrollable Form Body + Sticky Footer */}
-              <form onSubmit={handleSaveTutorial} className="flex-1 flex flex-col overflow-hidden">
-                <div className="p-5 sm:p-6 space-y-5 overflow-y-auto flex-1">
-                  {formError && (
-                    <div
-                      id="tutorial-form-error-alert"
-                      className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-start gap-2.5"
-                    >
-                      <AlertCircle className="w-4 h-4 text-rose-600 mt-0.5 shrink-0" />
-                      <span>{formError}</span>
-                    </div>
-                  )}
-
-                  {/* 1. حقل إلزامي: عنوان الفيديو */}
-                  <div className="space-y-1.5">
-                    <label className="block text-xs sm:text-sm font-black text-slate-800 flex items-center justify-between">
-                      <span>
-                        عنوان الفيديو <span className="text-rose-600 font-black">*</span>
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-normal">حقل إلزامي</span>
-                    </label>
-                    <input
-                      type="text"
-                      id="tutorial-form-title-input"
-                      value={formTitle}
-                      onChange={(e) => setFormTitle(e.target.value)}
-                      placeholder="مثال: شرح كيفية إضافة منخرط جديد واستخراج بطاقة الانخراط"
-                      required
-                      className="w-full px-4 py-3 rounded-2xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-xs sm:text-sm font-bold text-slate-900 transition-all placeholder:text-slate-400"
-                    />
-                  </div>
-
-                  {/* 2. طريقة إضافة الفيديو: رابط أو رفع من المعرض */}
-                  <div className="space-y-2">
-                    <label className="block text-xs sm:text-sm font-black text-slate-800">
-                      طريقة إضافة الفيديو <span className="text-rose-600 font-black">*</span>
-                    </label>
-                    <div className="grid grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setFormSourceType('url')}
-                        className={`p-3.5 rounded-2xl border-2 font-bold text-xs sm:text-sm flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
-                          formSourceType === 'url'
-                            ? 'border-indigo-600 bg-indigo-50/70 text-indigo-950 shadow-xs'
-                            : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        <LinkIcon className={`w-5 h-5 ${formSourceType === 'url' ? 'text-indigo-600' : 'text-slate-500'}`} />
-                        <span>عبر رابط الفيديو (يوتيوب أو رابط مباشر)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setFormSourceType('upload')}
-                        className={`p-3.5 rounded-2xl border-2 font-bold text-xs sm:text-sm flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
-                          formSourceType === 'upload'
-                            ? 'border-indigo-600 bg-indigo-50/70 text-indigo-950 shadow-xs'
-                            : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        <UploadCloud className={`w-5 h-5 ${formSourceType === 'upload' ? 'text-indigo-600' : 'text-slate-500'}`} />
-                        <span>رفع من معرض الهاتف أو الجهاز</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 3. محتوى المصدر المختار */}
-                  {formSourceType === 'url' ? (
-                    <div className="space-y-1.5 p-4 rounded-2xl bg-indigo-50/40 border border-indigo-100">
-                      <label className="block text-xs font-bold text-slate-700">
-                        رابط الفيديو (URL) <span className="text-rose-600 font-black">*</span>
-                      </label>
-                      <VideoUrlInput
-                        id="tutorial-form-url-input"
-                        value={formVideoUrl}
-                        onValueChange={(val) => {
-                          setFormVideoUrl(val);
-                          if (isVerticalVideoUrl(val)) {
-                            setFormAspectRatio('portrait');
-                            setDetectedNotice('✨ تم اكتشاف رابط فيديو عمودي (Shorts 9:16).');
-                          }
-                        }}
-                        placeholder="https://www.youtube.com/shorts/... أو https://www.youtube.com/watch?v=... أو رابط مباشر .mp4"
-                        className="w-full px-4 py-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-mono text-slate-800 ltr"
-                      />
-                      <p className="text-[11px] text-slate-500 leading-relaxed mt-1">
-                        يدعم روابط يوتيوب (YouTube)، شورتس (Shorts 9:16)، فيميو (Vimeo)، أو أي رابط فيديو مباشر بصيغة MP4/WebM.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-3 p-4 rounded-2xl bg-indigo-50/40 border border-indigo-100">
-                      <label className="block text-xs font-bold text-slate-700">
-                        ملف الفيديو من الهاتف أو الجهاز <span className="text-rose-600 font-black">*</span>
-                      </label>
-                      
-                      <input
-                        type="file"
-                        ref={fileInputRef}
-                        accept="video/*"
-                        onChange={handleFileSelected}
-                        className="hidden"
-                      />
-
-                      <div
-                        onClick={() => !isUploading && fileInputRef.current?.click()}
-                        className={`p-6 rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center gap-3 cursor-pointer text-center ${
-                          isUploading
-                            ? 'border-indigo-400 bg-indigo-50/80 cursor-wait'
-                            : formVideoUrl
-                            ? 'border-emerald-400 bg-emerald-50/40'
-                            : 'border-slate-300 hover:border-indigo-500 bg-white hover:bg-indigo-50/20'
-                        }`}
-                      >
-                        {isUploading ? (
-                          <div className="w-full space-y-2">
-                            <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin mx-auto" />
-                            <p className="text-xs font-bold text-indigo-900">
-                              جاري رفع الفيديو إلى التخزين الدائم... ({uploadProgress}%)
-                            </p>
-                            <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden max-w-xs mx-auto">
-                              <div
-                                className="bg-indigo-600 h-full transition-all duration-300 rounded-full"
-                                style={{ width: `${uploadProgress}%` }}
-                              />
-                            </div>
-                          </div>
-                        ) : formVideoUrl ? (
-                          <div className="space-y-1">
-                            <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-                            <p className="text-xs font-bold text-emerald-900">
-                              تم تجهيز الفيديو بنجاح!
-                            </p>
-                            <p className="text-[11px] text-slate-500 font-mono">
-                              {formOriginalFilename || 'video-file.mp4'}
-                            </p>
-                            <span className="text-[10px] text-indigo-600 font-bold underline block pt-1">
-                              اضغط لتغيير الملف أو اختيار فيديو آخر
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="space-y-1">
-                            <UploadCloud className="w-8 h-8 text-indigo-600 mx-auto" />
-                            <p className="text-xs font-bold text-slate-800">
-                              اضغط هنا لاختيار فيديو من معرض هاتفك أو حاسوبك
-                            </p>
-                            <p className="text-[11px] text-slate-400">
-                              يدعم الفيديوهات المصورة عمودياً بالهاتف (Shorts 9:16) أو الأفقية (16:9) بصيغ MP4, MOV, WebM
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 3b. حقل صورة غلاف الفيديو (رفع ملف أو إدخال رابط) */}
-                  <div className="space-y-2.5 p-4 rounded-2xl bg-indigo-50/30 border border-indigo-200/80">
-                    <label className="block text-xs sm:text-sm font-black text-slate-800 flex items-center justify-between">
-                      <span className="flex items-center gap-2">
-                        <ImageIcon className="w-4 h-4 text-indigo-600" />
-                        <span>صورة غلاف الفيديو (رفع صورة أو رابط غلاف)</span>
-                      </span>
-                      <span className="text-[10px] text-indigo-700 font-bold bg-indigo-100/80 px-2 py-0.5 rounded-full">
-                        {thumbnailPreviewUrl || formThumbnailUrl ? 'تم تحديد صورة غلاف مخصصة ✓' : 'اختياري (يُستخدم الغلاف الافتراضي عند الترك)'}
-                      </span>
-                    </label>
-
-                    <input
-                      type="file"
-                      id="tutorial-form-thumbnail-input"
-                      ref={thumbnailInputRef}
-                      accept="image/*"
-                      onChange={handleThumbnailSelected}
-                      className="hidden"
-                    />
-
-                    {/* Direct URL input for cover image */}
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-bold text-slate-600">
-                        رابط صورة الغلاف (اختياري - أو ارفع صورة من جهازك أدناه):
-                      </label>
-                      <input
-                        type="text"
-                        id="tutorial-form-thumbnail-url-input"
-                        value={formThumbnailUrl}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setFormThumbnailUrl(val);
-                          setThumbnailPreviewUrl(val);
-                        }}
-                        placeholder="/api/images/... أو https://..."
-                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-mono text-slate-800 ltr"
-                      />
-                    </div>
-
-                    {thumbnailPreviewUrl || formThumbnailUrl ? (
-                      <div className="space-y-3 bg-white p-3.5 rounded-2xl border border-indigo-200 shadow-xs">
-                        <div className="relative w-full aspect-video max-h-48 rounded-xl overflow-hidden bg-slate-900 border border-slate-200 flex items-center justify-center group/thumb">
-                          <img
-                            id="tutorial-form-thumbnail-preview"
-                            src={thumbnailPreviewUrl || formThumbnailUrl}
-                            alt="معاينة صورة غلاف الفيديو"
-                            className="w-full h-full object-cover"
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/30 pointer-events-none" />
-                          <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-emerald-600/95 text-white text-[10px] font-black flex items-center gap-1 shadow-sm">
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>معاينة غلاف الفيديو قبل الحفظ</span>
-                          </div>
-                          {isUploadingThumbnail && (
-                            <div className="absolute inset-0 bg-slate-900/70 backdrop-blur-xs flex flex-col items-center justify-center gap-2 text-white">
-                              <RefreshCw className="w-6 h-6 animate-spin text-indigo-400" />
-                              <span className="text-xs font-bold">جاري حفظ صورة الغلاف بشكل دائم...</span>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <div className="text-[11px] text-slate-600 font-medium truncate max-w-[220px]">
-                            {thumbnailFilename ? (
-                              <span className="font-mono text-slate-700">{thumbnailFilename}</span>
-                            ) : (
-                              <span>صورة غلاف مرفوعة ومعتمدة</span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              id="change-tutorial-thumbnail-btn"
-                              disabled={isUploadingThumbnail}
-                              onClick={() => thumbnailInputRef.current?.click()}
-                              className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                            >
-                              <UploadCloud className="w-3.5 h-3.5" />
-                              <span>تغيير / استبدال الغلاف</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              id="remove-tutorial-thumbnail-btn"
-                              disabled={isUploadingThumbnail}
-                              onClick={handleRemoveThumbnail}
-                              className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>إزالة الغلاف</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div
-                        id="tutorial-form-thumbnail-dropzone"
-                        onClick={() => !isUploadingThumbnail && thumbnailInputRef.current?.click()}
-                        className={`p-4 rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center gap-2 cursor-pointer text-center ${
-                          isUploadingThumbnail
-                            ? 'border-indigo-400 bg-indigo-50/80 cursor-wait'
-                            : 'border-indigo-200 hover:border-indigo-500 bg-white hover:bg-indigo-50/40'
-                        }`}
-                      >
-                        {isUploadingThumbnail ? (
-                          <div className="space-y-1.5">
-                            <RefreshCw className="w-7 h-7 text-indigo-600 animate-spin mx-auto" />
-                            <p className="text-xs font-bold text-indigo-900">جاري رفع ومعاينة صورة الغلاف...</p>
-                          </div>
-                        ) : (
-                          <>
-                            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100">
-                              <ImageIcon className="w-5 h-5" />
-                            </div>
-                            <div className="space-y-0.5">
-                              <p className="text-xs font-bold text-slate-800">
-                                اضغط هنا لاختيار صورة غلاف الفيديو من جهازك ومعاينتها قبل الحفظ
-                              </p>
-                              <p className="text-[11px] text-slate-500">
-                                تظهر هذه الصورة كغلاف للفيديو قبل تشغيله (يدعم PNG, JPG, WEBP).
-                              </p>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 4. تنسيق وأبعاد العرض (Orientation & Aspect Ratio) */}
-                  <div className="space-y-2 p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                    <label className="block text-xs font-black text-slate-800 flex items-center justify-between">
-                      <span>تنسيق وأبعاد العرض على الشاشات</span>
-                      <span className="text-[10px] text-slate-500">مخصص للهواتف والحواسيب</span>
-                    </label>
-                    
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setFormAspectRatio('auto')}
-                        className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                          formAspectRatio === 'auto'
-                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>تلقائي (اكتشاف ذكي)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setFormAspectRatio('portrait')}
-                        className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                          formAspectRatio === 'portrait'
-                            ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Smartphone className="w-3.5 h-3.5" />
-                        <span>عمودي للهاتف (Shorts 9:16)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setFormAspectRatio('landscape')}
-                        className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                          formAspectRatio === 'landscape'
-                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Monitor className="w-3.5 h-3.5" />
-                        <span>شاشة عريضة (16:9)</span>
-                      </button>
-                    </div>
-
-                    {detectedNotice && (
-                      <p className="text-[11px] text-emerald-700 font-bold pt-1 flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>{detectedNotice}</span>
-                      </p>
-                    )}
-                  </div>
-
-                  {/* 5. وصف أو ملاحظات الفيديو (اختياري) */}
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-bold text-slate-700">
-                      وصف الفيديو ومحاوره (اختياري)
-                    </label>
-                    <textarea
-                      id="tutorial-form-description-input"
-                      rows={3}
-                      value={formDescription}
-                      onChange={(e) => setFormDescription(e.target.value)}
-                      placeholder="اكتب نبذة موجزة عما يتضمنه هذا الفيديو التعليمي لمساعدة المشاهدين..."
-                      className="w-full px-4 py-2.5 rounded-2xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs sm:text-sm text-slate-900 transition-all placeholder:text-slate-400"
-                    />
-                  </div>
-
-                  {/* 6. مدة الفيديو التقريبية (اختياري) */}
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-bold text-slate-700">
-                      مدة الفيديو التقريبية (اختياري)
-                    </label>
-                    <input
-                      type="text"
-                      id="tutorial-form-duration-input"
-                      value={formDuration}
-                      onChange={(e) => setFormDuration(e.target.value)}
-                      placeholder="مثال: 01:30"
-                      className="w-full max-w-xs px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-xs font-mono text-slate-800"
-                    />
-                  </div>
-                </div>
-
-                {/* Sticky Modal Footer Actions */}
-                <div className="p-4 sm:p-5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 shrink-0">
-                  <div className="text-[11px] text-slate-500 font-medium hidden sm:block">
-                    بعد الضغط على «تأكيد التعديل»، اضغط على زر «حفظ التعديلات» في واجهة القسم لتأكيد الحفظ النهائي
-                  </div>
-                  <div className="flex items-center justify-end gap-3 w-full sm:w-auto">
-                    <button
-                      type="button"
-                      onClick={() => setIsAddModalOpen(false)}
-                      disabled={isSaving || isUploading || isUploadingThumbnail}
-                      className="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-colors cursor-pointer"
-                    >
-                      {tr('إلغاء', activeLang)}
-                    </button>
-                    <button
-                      type="submit"
-                      id="save-tutorial-submit-btn"
-                      disabled={isSaving || isUploading || isUploadingThumbnail}
-                      className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-black text-xs sm:text-sm shadow-md transition-all cursor-pointer flex items-center gap-2 disabled:opacity-50"
-                    >
-                      {isSaving || isUploadingThumbnail ? (
-                        <RefreshCw className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="w-4 h-4" />
-                      )}
-                      <span>{tr('تأكيد التعديل', activeLang)}</span>
-                    </button>
-                  </div>
-                </div>
-              </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Delete Confirmation Modal */}
-      <AnimatePresence>
-        {deletingTutorial && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
+      {/* Delete Confirmation Modal (Portaled directly to document.body) */}
+      {deletingTutorial &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            id="tutorial-delete-modal-backdrop"
+            dir={dir}
+            className="fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-slate-900/75 overflow-y-auto"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setDeletingTutorial(null);
+              }
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              onClick={(e) => e.stopPropagation()}
               className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 text-center"
             >
               <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
@@ -3824,13 +4240,13 @@ export const PlatformTutorialsSection: React.FC<PlatformTutorialsSectionProps> =
                   <span>{tr('تأكيد الحذف النهائي', activeLang)}</span>
                 </button>
               </div>
-            </motion.div>
-          </div>
+            </div>
+          </div>,
+          document.body
         )}
-      </AnimatePresence>
 
-      {/* Bottom Save Bar for Mobile & Desktop */}
-      {canManageVideos && (
+      {/* Bottom Save Bar for Mobile & Desktop (hidden while inline editor is open so it never overlaps inputs) */}
+      {canManageVideos && !isAddModalOpen && (
         <div
           id="sticky-bottom-save-tutorials-bar"
           className={

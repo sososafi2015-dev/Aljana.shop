@@ -663,15 +663,38 @@ export function resolveAssociationCurrency(
   return CURRENCY_DEFINITIONS.MAD;
 }
 
+const SYMBOL_FIRST_CURRENCIES = new Set(['USD', 'GBP', 'CAD', 'JPY', 'CNY', 'TRY']);
+const UNIVERSAL_SYMBOL_CURRENCIES = new Set(['EUR', 'GBP', 'USD', 'CAD', 'TRY', 'JPY', 'CNY']);
+
 export function getCurrencyLabel(def: CurrencyDefinition, lang: Language = 'ar'): string {
   if (lang === 'ar') return def.shortAr;
   if (lang === 'fr') return def.shortFr;
+  if (UNIVERSAL_SYMBOL_CURRENCIES.has(def.code) && def.symbol) {
+    return def.symbol;
+  }
   return def.shortEn;
 }
 
 export function getCurrencyFullName(def: CurrencyDefinition, lang: Language = 'ar'): string {
   if (lang === 'ar') return def.nameAr;
   if (lang === 'fr') return def.nameFr;
+  if (lang === 'es') {
+    const esNames: Record<string, string> = {
+      EUR: 'Euro',
+      SAR: 'Riyal saudí',
+      MAD: 'Dírham marroquí',
+      USD: 'Dólar estadounidense',
+      GBP: 'Libra esterlina',
+      AED: 'Dírham de los EAU',
+      EGP: 'Libra egipcia',
+      QAR: 'Riyal catarí',
+      KWD: 'Dinar kuwaití',
+      TRY: 'Lira turca',
+      CAD: 'Dólar canadiense',
+      CHF: 'Franco suizo',
+    };
+    if (esNames[def.code]) return esNames[def.code];
+  }
   return def.nameEn;
 }
 
@@ -746,8 +769,12 @@ export function formatCurrencyValue(
   if (!showSymbol) return formattedNumber;
 
   const label = getCurrencyLabel(def, lang);
-  // Put prefix symbol ($ / € / £) before number in Latin/CJK locales, or cleanly formatted in Arabic
-  if (lang !== 'ar' && (label === '$' || label === '€' || label === '£' || label === 'C$' || label === '₺' || label === '¥')) {
+  // Euro (€) follows standard European convention after the number in es/fr/de/it/pt, and before in en
+  if (label === '€') {
+    return lang === 'en' ? `€${formattedNumber}` : `${formattedNumber} €`;
+  }
+  // Put prefix symbol ($ / £ / C$ / ₺ / ¥) before number in non-Arabic locales
+  if (lang !== 'ar' && SYMBOL_FIRST_CURRENCIES.has(def.code) && (label === '$' || label === '£' || label === 'C$' || label === '₺' || label === '¥')) {
     return `${label}${formattedNumber}`;
   }
   return `${formattedNumber} ${label}`;

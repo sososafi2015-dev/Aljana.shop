@@ -25,12 +25,27 @@ import type {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 
+const secJsonCache = new Map<string, { data: any; checkedAt: number; mtimeMs: number }>();
+const SEC_JSON_RECHECK_MS = 2500;
+
 function safeReadJson<T>(filePath: string, fallback: T): T {
+  const now = Date.now();
+  const cached = secJsonCache.get(filePath);
+  if (cached && now - cached.checkedAt < SEC_JSON_RECHECK_MS) {
+    return cached.data as T;
+  }
   try {
     if (!fs.existsSync(filePath)) return fallback;
+    const st = fs.statSync(filePath);
+    if (cached && cached.mtimeMs === st.mtimeMs) {
+      cached.checkedAt = now;
+      return cached.data as T;
+    }
     const raw = fs.readFileSync(filePath, 'utf8');
     if (!raw || !raw.trim()) return fallback;
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(raw) as T;
+    secJsonCache.set(filePath, { data: parsed, checkedAt: now, mtimeMs: st.mtimeMs });
+    return parsed;
   } catch {
     return fallback;
   }
@@ -125,14 +140,14 @@ const APP_CSP_DIRECTIVES = [
   "base-uri 'self'",
   "object-src 'none'",
   "form-action 'self' https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com",
-  "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.ai.studio https://syomax.com https://www.syomax.com",
+  "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.ai.studio https://*.usercontent.goog https://*.run.app https://*.web.app https://*.firebaseapp.com https://syomax.com https://www.syomax.com",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://www.google-analytics.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://www.gstatic.com https://apis.google.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://*.paypal.com https://*.paypalobjects.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: https:",
-  "connect-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://www.google.com https://*.googleapis.com https://*.firebasestorage.app https://*.firebaseio.com https://*.cloudfunctions.net wss://*.firebaseio.com https://api-m.paypal.com https://api-m.sandbox.paypal.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://dns.google https://cloudflare-dns.com https://ipapi.co https://api.exchangerate-api.com https://open.er-api.com",
-  "frame-src 'self' https://www.googletagmanager.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://www.youtube.com https://player.vimeo.com https://*.firebaseapp.com",
+  "connect-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://www.google.com https://*.googleapis.com wss://*.googleapis.com https://*.firebaseapp.com https://*.web.app https://*.firebasestorage.app https://*.firebaseio.com https://*.cloudfunctions.net wss://*.firebaseio.com https://api-m.paypal.com https://api-m.sandbox.paypal.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://dns.google https://cloudflare-dns.com https://ipapi.co https://api.exchangerate-api.com https://open.er-api.com",
+  "frame-src 'self' https://www.googletagmanager.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://*.firebaseapp.com",
 ].join('; ');
 
 export function applyCorsAndSecurityHeaders(
@@ -928,6 +943,9 @@ export async function assertSafeExternalDomainOrUrl(
 // 5. Sliding-Window In-Memory Rate Limiter
 // ============================================================================
 const rateBuckets = new Map<string, number[]>();
+let lastRateBucketSweepAt = 0;
+const RATE_BUCKET_SWEEP_INTERVAL_MS = 15_000;
+const RATE_BUCKET_HARD_CAP = 50_000;
 
 export function getClientIpAddress(req: IncomingMessage): string {
   const xff = req.headers['x-forwarded-for'];
@@ -953,24 +971,39 @@ export function checkRateLimit(
   if (!timestamps) {
     timestamps = [now];
     rateBuckets.set(key, timestamps);
-    return true;
+  } else {
+    // Fast-path O(1) when oldest entry is still inside the window
+    if (timestamps.length > 0 && timestamps[0] <= cutoff) {
+      let firstValid = 0;
+      while (firstValid < timestamps.length && timestamps[firstValid] <= cutoff) {
+        firstValid++;
+      }
+      if (firstValid > 0) {
+        timestamps = timestamps.slice(firstValid);
+      }
+    }
+    if (timestamps.length >= maxRequests) {
+      rateBuckets.set(key, timestamps);
+      return false;
+    }
+    timestamps.push(now);
+    rateBuckets.set(key, timestamps);
   }
 
-  const active = timestamps.filter((t) => t > cutoff);
-  if (active.length >= maxRequests) {
-    rateBuckets.set(key, active);
-    return false;
-  }
-
-  active.push(now);
-  rateBuckets.set(key, active);
-
-  // Prevent unbounded memory growth
-  if (rateBuckets.size > 10000) {
+  // Amortized O(1) bounded memory protection (prevents O(N^2) CPU stall under 10k+ distinct visitor IPs)
+  if (rateBuckets.size > 12_000 && now - lastRateBucketSweepAt >= RATE_BUCKET_SWEEP_INTERVAL_MS) {
+    lastRateBucketSweepAt = now;
     for (const [k, vals] of rateBuckets.entries()) {
       if (vals.length === 0 || vals[vals.length - 1] < cutoff) {
         rateBuckets.delete(k);
       }
+    }
+  }
+  if (rateBuckets.size > RATE_BUCKET_HARD_CAP) {
+    let toEvict = Math.ceil(RATE_BUCKET_HARD_CAP * 0.1);
+    for (const k of rateBuckets.keys()) {
+      rateBuckets.delete(k);
+      if (--toEvict <= 0) break;
     }
   }
   return true;

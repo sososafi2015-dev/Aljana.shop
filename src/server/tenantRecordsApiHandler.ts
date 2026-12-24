@@ -52,9 +52,14 @@ import {
   isPaidIncomeOperation,
   isApprovedExpenseOperation,
 } from '../utils/paymentStatus';
+import {
+  singleflight,
+  shouldAllowForceReconcile,
+  bumpTenantProjectionVersion,
+} from './concurrencyEngine';
 
 const tenantRecordsCloudReconcileCache = new Map<string, number>();
-const TENANT_RECORDS_RECONCILE_TTL_MS = 2000;
+const TENANT_RECORDS_RECONCILE_TTL_MS = 30_000;
 const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 interface TenantRecordsAccess {
@@ -1167,6 +1172,57 @@ export async function writeTenantRecordsToDiskAndCloud(
   return saved;
 }
 
+/**
+ * High-efficiency O(1) writer for single financial operation create/update:
+ * Persists atomically to disk and writes ONLY the affected operation document,
+ * any newly generated/updated linked contribution, and `records_meta` to Cloud Firestore
+ * (eliminating O(N) full-collection scans & batch rewrites under concurrent financial load).
+ */
+export async function writeSingleOperationToDiskAndCloud(
+  db: TenantRecordsDatabase,
+  tenantId: string,
+  operationId: string
+): Promise<TenantRecordsDatabase> {
+  const cleanTenant = normalizeTenantId(tenantId || db.tenantId);
+  const saved = writeTenantRecordsToDisk(db, cleanTenant, false, false);
+  const nowIso = saved.updatedAt || new Date().toISOString();
+
+  await awaitPendingOffloadBackups();
+
+  const persistedOp = (saved.operations || []).find((o: any) => o && o.id === operationId);
+  const linkedContrib = (saved.contributions || []).find(
+    (c: any) => c && (c.financialOperationId === operationId || c.id === `contrib-op-${operationId}`)
+  );
+
+  const cloudTasks: Promise<boolean>[] = [];
+  if (persistedOp) {
+    cloudTasks.push(
+      saveSingleTenantDocToFirebaseServer('operations', cleanTenant, persistedOp, nowIso, false)
+    );
+  }
+  if (linkedContrib) {
+    cloudTasks.push(
+      saveSingleTenantDocToFirebaseServer('contributions', cleanTenant, linkedContrib, nowIso, false)
+    );
+  }
+
+  const results = await Promise.all(cloudTasks);
+  if (results.length === 0 || results.every(Boolean)) {
+    await saveDocToFirebaseServer('settings', `${cleanTenant}_records_meta`, {
+      tenantId: cleanTenant,
+      updatedAt: nowIso,
+      _updatedAt: nowIso,
+      deletedOperationIds: saved.deletedOperationIds || [],
+      deletedContributionIds: saved.deletedContributionIds || [],
+      deletedMemberIds: saved.deletedMemberIds || [],
+      deletedBoardMemberIds: saved.deletedBoardMemberIds || [],
+      deletedSubAdminIds: saved.deletedSubAdminIds || [],
+    });
+  }
+
+  return saved;
+}
+
 export async function reconcileTenantRecordsFromCloudFirestore(
   tenantId: string,
   force = false
@@ -1178,28 +1234,36 @@ export async function reconcileTenantRecordsFromCloudFirestore(
   if (!force && !isColdLocal && Date.now() - lastCheck < TENANT_RECORDS_RECONCILE_TTL_MS) {
     return localDb;
   }
-  tenantRecordsCloudReconcileCache.set(cleanTenant, Date.now());
 
-  try {
-    const [
-      cloudMembers,
-      cloudBoard,
-      cloudOps,
-      cloudContribs,
-      cloudSubAdmins,
-      cloudGlobalFields,
-      cloudTenantFields,
-      cloudMeta,
-    ] = await Promise.all([
-      fetchTenantCollectionFromFirebaseServer<any>('members', cleanTenant, { allowTenantVaultAuth: true }),
-      fetchTenantCollectionFromFirebaseServer<any>('board_members', cleanTenant),
-      fetchTenantCollectionFromFirebaseServer<any>('operations', cleanTenant),
-      fetchTenantCollectionFromFirebaseServer<any>('contributions', cleanTenant),
-      fetchTenantCollectionFromFirebaseServer<any>('sub_admins', cleanTenant, { allowTenantVaultAuth: true }),
-      getDocFromFirebaseServer<any>('settings', 'global_registration_fields'),
-      getDocFromFirebaseServer<any>('settings', `${cleanTenant}_registration_fields`),
-      getDocFromFirebaseServer<any>('settings', `${cleanTenant}_records_meta`),
-    ]);
+  return singleflight(`reconcile:tenant_records:${cleanTenant}`, async () => {
+    const freshLocalDb = readTenantRecordsFromDisk(cleanTenant);
+    const freshIsCold = freshLocalDb.updatedAt === COLD_SEED_EPOCH;
+    const prevCheck = tenantRecordsCloudReconcileCache.get(cleanTenant) || 0;
+    if (!force && !freshIsCold && Date.now() - prevCheck < TENANT_RECORDS_RECONCILE_TTL_MS) {
+      return freshLocalDb;
+    }
+    tenantRecordsCloudReconcileCache.set(cleanTenant, Date.now());
+
+    try {
+      const [
+        cloudMembers,
+        cloudBoard,
+        cloudOps,
+        cloudContribs,
+        cloudSubAdmins,
+        cloudGlobalFields,
+        cloudTenantFields,
+        cloudMeta,
+      ] = await Promise.all([
+        fetchTenantCollectionFromFirebaseServer<any>('members', cleanTenant, { allowTenantVaultAuth: true }),
+        fetchTenantCollectionFromFirebaseServer<any>('board_members', cleanTenant),
+        fetchTenantCollectionFromFirebaseServer<any>('operations', cleanTenant),
+        fetchTenantCollectionFromFirebaseServer<any>('contributions', cleanTenant),
+        fetchTenantCollectionFromFirebaseServer<any>('sub_admins', cleanTenant, { allowTenantVaultAuth: true }),
+        getDocFromFirebaseServer<any>('settings', 'global_registration_fields'),
+        getDocFromFirebaseServer<any>('settings', `${cleanTenant}_registration_fields`),
+        getDocFromFirebaseServer<any>('settings', `${cleanTenant}_records_meta`),
+      ]);
 
     const localTs = isColdLocal ? 0 : new Date(localDb.updatedAt || 0).getTime();
     const metaTs = cloudMeta ? new Date(cloudMeta._updatedAt || cloudMeta.updatedAt || 0).getTime() : 0;
@@ -1540,13 +1604,15 @@ export async function reconcileTenantRecordsFromCloudFirestore(
 
     if (metaTs > newestTs) newestTs = metaTs;
 
-    if (changed) {
-      nextDb.updatedAt = newestTs > 0 ? new Date(newestTs).toISOString() : new Date().toISOString();
-      return writeTenantRecordsToDisk(nextDb, cleanTenant, false, true);
-    }
-  } catch {}
+      if (changed) {
+        nextDb.updatedAt = newestTs > 0 ? new Date(newestTs).toISOString() : new Date().toISOString();
+        bumpTenantProjectionVersion(cleanTenant);
+        return writeTenantRecordsToDisk(nextDb, cleanTenant, false, true);
+      }
+    } catch {}
 
-  return localDb;
+    return freshLocalDb;
+  });
 }
 
 export function propagateRegistrationFieldsToAllTenantsOnDisk(fields: any[]): any[] {
@@ -1641,7 +1707,13 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       if (preAccess.isAdmin) {
         authorizeTenantCloudContextForCurrentRequest(tenantId);
       }
-      const db = await reconcileTenantRecordsFromCloudFirestore(tenantId, forceCloud);
+      const effectiveForce = shouldAllowForceReconcile(
+        `tenant_records:${tenantId}`,
+        forceCloud,
+        preAccess.isAdmin,
+        15_000
+      );
+      const db = await reconcileTenantRecordsFromCloudFirestore(tenantId, effectiveForce);
       const access = resolveTenantRecordsAccess(req, tenantId, db);
       const safeDb = sanitizeRecordsForCaller(db, access);
       const globalRegistrationFields = readGlobalRegistrationFieldsFromDisk();

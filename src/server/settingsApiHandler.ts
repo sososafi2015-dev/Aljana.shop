@@ -42,9 +42,15 @@ import {
   getTenantVaultCredential,
   getTenantFirebaseOverrideAuth,
 } from './firebaseAuthCredentials';
+import {
+  singleflight,
+  shouldAllowForceReconcile,
+  bumpTenantProjectionVersion,
+  sendCachedPublicJson,
+} from './concurrencyEngine';
 
 const settingsCloudReconcileCache = new Map<string, number>();
-const SETTINGS_RECONCILE_TTL_MS = 2000;
+const SETTINGS_RECONCILE_TTL_MS = 30_000;
 const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 export interface SettingsDatabase {
@@ -426,6 +432,7 @@ export function saveSettingsDatabase(
   };
 
   writeJsonFileAtomicSync(dbFile, cleanDb, 'branding');
+  bumpTenantProjectionVersion(cleanTenant);
   if (nowIso !== COLD_SEED_EPOCH) {
     settingsCloudReconcileCache.set(cleanTenant, Date.now());
   }
@@ -503,13 +510,21 @@ async function reconcileSettingsFromCloudFirestore(
   if (!force && !isColdLocal && Date.now() - lastCheck < SETTINGS_RECONCILE_TTL_MS) {
     return localDb;
   }
-  settingsCloudReconcileCache.set(cleanTenant, Date.now());
 
-  try {
-    const [cloudDoc, cloudTenantDoc] = await Promise.all([
-      getDocFromFirebaseServer<any>('settings', cleanTenant),
-      getDocFromFirebaseServer<any>('tenants', cleanTenant),
-    ]);
+  return singleflight(`reconcile:settings:${cleanTenant}`, async () => {
+    const freshLocal = loadSettingsDatabase(cleanTenant);
+    const freshIsCold = freshLocal.lastUpdated === COLD_SEED_EPOCH;
+    const prevCheck = settingsCloudReconcileCache.get(cleanTenant) || 0;
+    if (!force && !freshIsCold && Date.now() - prevCheck < SETTINGS_RECONCILE_TTL_MS) {
+      return freshLocal;
+    }
+    settingsCloudReconcileCache.set(cleanTenant, Date.now());
+
+    try {
+      const [cloudDoc, cloudTenantDoc] = await Promise.all([
+        getDocFromFirebaseServer<any>('settings', cleanTenant),
+        getDocFromFirebaseServer<any>('tenants', cleanTenant),
+      ]);
     const cloudTenantUsername =
       typeof cloudTenantDoc?.ownerUsername === 'string' && cloudTenantDoc.ownerUsername.trim()
         ? cloudTenantDoc.ownerUsername.trim()
@@ -560,8 +575,9 @@ async function reconcileSettingsFromCloudFirestore(
       saveSettingsDatabase(localDb, cleanTenant, false);
       return localDb;
     }
-  } catch {}
-  return localDb;
+    } catch {}
+    return freshLocal;
+  });
 }
 
 export function initializeTenantSettings(tenantRecord: any): SettingsDatabase {
@@ -609,11 +625,6 @@ export async function handleSettingsApi(
 
   // 1. GET /api/settings
   if (req.method === 'GET' && cleanPath === '/api/settings') {
-    const [db, cloudTenant] = await Promise.all([
-      reconcileSettingsFromCloudFirestore(tenantId, forceCloud),
-      getDocFromFirebaseServer<any>('tenants', tenantId).catch(() => null),
-    ]);
-    const localTenant = getTenantRecordFromDisk(tenantId);
     const caller = resolveVerifiedCaller(req);
     const isVerifiedTenantAdminOrMaster = Boolean(
       caller &&
@@ -621,12 +632,47 @@ export async function handleSettingsApi(
         caller.role === 'platform_sub_admin' ||
         ((caller.role === 'admin' || caller.role === 'sub_admin') && caller.tenantId === tenantId))
     );
+    const effectiveForce = shouldAllowForceReconcile(
+      `settings:${tenantId}`,
+      forceCloud,
+      isVerifiedTenantAdminOrMaster,
+      15_000
+    );
+    const db = await reconcileSettingsFromCloudFirestore(tenantId, effectiveForce);
+    const localTenant = getTenantRecordFromDisk(tenantId);
+    const cloudTenant =
+      isVerifiedTenantAdminOrMaster && effectiveForce
+        ? await getDocFromFirebaseServer<any>('tenants', tenantId).catch(() => null)
+        : null;
 
     const authoritativeUsername = isVerifiedTenantAdminOrMaster
       ? (typeof cloudTenant?.ownerUsername === 'string' && cloudTenant.ownerUsername.trim()) ||
         (typeof db.settings.adminUsername === 'string' && db.settings.adminUsername.trim()) ||
         getOwnerUsernameFromDisk(tenantId, localTenant)
       : '';
+
+    if (!isVerifiedTenantAdminOrMaster) {
+      const cacheKey = `settings:pub:${tenantId}:${db.lastUpdated || '0'}`;
+      return sendCachedPublicJson(
+        req,
+        res,
+        cacheKey,
+        () => ({
+          success: true,
+          tenantId,
+          settings: sanitizePublicSettingsResponse(
+            {
+              ...db.settings,
+              adminPin: '',
+              adminUsername: '',
+            },
+            true
+          ),
+          lastUpdated: db.lastUpdated,
+        }),
+        20_000
+      );
+    }
 
     const publicSettings = sanitizePublicSettingsResponse(
       {

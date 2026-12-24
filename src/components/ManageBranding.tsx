@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { tr } from '../i18n/tr';
 import { motion } from 'motion/react';
 import { 
   Image as ImageIcon, 
@@ -428,7 +429,7 @@ export const ManageBranding: React.FC<ManageBrandingProps> = ({
                 )}
                 <div>
                   <div className="text-xs font-bold leading-tight">{settings.name}</div>
-                  <div className="text-[9px] text-emerald-400">{settings.tagline}</div>
+                  <div className="text-[9px] text-emerald-400">{tr(settings.tagline || '', lang)}</div>
                 </div>
               </div>
             </div>
@@ -520,7 +521,7 @@ export const ManageBranding: React.FC<ManageBrandingProps> = ({
                         {settings.name}
                       </h5>
                       <p className="text-[11px] text-slate-100 line-clamp-1 font-medium drop-shadow-xs">
-                        {settings.tagline}
+                        {tr(settings.tagline || '', lang)}
                       </p>
                     </div>
                   </div>

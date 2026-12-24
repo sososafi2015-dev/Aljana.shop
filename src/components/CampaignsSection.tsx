@@ -24,7 +24,9 @@ import { VideoPlayer } from '../utils/videoUtils';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
-import { getLocalizedText } from '../utils/languageEngine';
+import { getLocalizedText, hasArabicText } from '../utils/languageEngine';
+import { useDynamicTranslations } from '../hooks/useDynamicTranslation';
+import { LocalizedImageTextOverlay } from './LocalizedImageTextOverlay';
 import { CampaignShareModal } from './CampaignShareModal';
 
 interface CampaignsSectionProps {
@@ -67,6 +69,30 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
   // Only display campaigns where isVisibleOnStore is not false
   const visibleCampaigns = campaigns.filter((camp) => camp.isVisibleOnStore !== false);
 
+  const dynTr = useDynamicTranslations(
+    [
+      customTitle,
+      customDescription,
+      ...visibleCampaigns.flatMap((c) => [c.title, c.description, c.targetProject]),
+    ],
+    lang
+  );
+
+  const resolveCampaignField = (
+    arVal?: string | null,
+    frVal?: string | null,
+    enVal?: string | null
+  ): string => {
+    if (lang === 'ar') return (arVal || '').trim();
+    const localized = getLocalizedText(lang, arVal, frVal, enVal);
+    if (lang === 'fr' && frVal && !hasArabicText(frVal)) return frVal.trim();
+    if (lang === 'en' && enVal && !hasArabicText(enVal)) return enVal.trim();
+    const curated = arVal ? tr(arVal, lang) : '';
+    if (curated && !hasArabicText(curated)) return curated;
+    if (localized && !hasArabicText(localized)) return localized;
+    return dynTr(arVal || localized);
+  };
+
   // Filter campaigns
   const filteredCampaigns = visibleCampaigns.filter((camp) => {
     if (filter === 'all') return true;
@@ -96,10 +122,10 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
               <span>{tr('مبادرات وحملات التمويل التشاركي الخيري', lang)}</span>
             </div>
             <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              {customTitle || tr('حملات التبرع والمشاريع الخيرية المستهدفة', lang)}
+              {customTitle ? (lang === 'ar' ? customTitle : dynTr(customTitle)) : tr('حملات التبرع والمشاريع الخيرية المستهدفة', lang)}
             </h2>
             <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-base mt-2 max-w-2xl leading-relaxed">
-              {customDescription || tr('ساهموا معنا في تمويل مشاريعنا الخيرية المستهدفة بشفافية تامة، ومتابعة حية لنسب الإنجاز والمبالغ المحصلة يوماً بيوم.', lang)}
+              {customDescription ? (lang === 'ar' ? customDescription : dynTr(customDescription)) : tr('ساهموا معنا في تمويل مشاريعنا الخيرية المستهدفة بشفافية تامة، ومتابعة حية لنسب الإنجاز والمبالغ المحصلة يوماً بيوم.', lang)}
             </p>
           </div>
 
@@ -154,6 +180,10 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
             const isCompleted = camp.status === 'completed' || collected >= target;
             const isPaused = camp.status === 'paused';
             const remaining = Math.max(0, target - collected);
+            const campTitle = resolveCampaignField(camp.title, (camp as any).titleFr, (camp as any).titleEn);
+            const campDesc = resolveCampaignField(camp.description, (camp as any).descriptionFr, (camp as any).descriptionEn);
+            const campTargetProject = resolveCampaignField(camp.targetProject, (camp as any).targetProjectFr, (camp as any).targetProjectEn);
+            const campCover = camp.coverImage || 'https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=800&q=80';
 
             return (
               <div
@@ -169,11 +199,16 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                 <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                   <img
                     key={`${camp.id}-${camp.coverImage}-${camp.updatedAt || ''}`}
-                    src={camp.coverImage || 'https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=800&q=80'}
-                    alt={camp.title}
+                    src={campCover}
+                    alt={campTitle}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     loading="lazy"
+                  />
+                  <LocalizedImageTextOverlay
+                    imageUrl={campCover}
+                    lang={lang}
+                    position="bottom-center"
                   />
                   {/* Subtle Gradient Overlay */}
                   <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent pointer-events-none" />
@@ -219,7 +254,7 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                   <div className="absolute bottom-3 inset-x-3">
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/60 backdrop-blur-md text-emerald-200 border border-emerald-500/30 text-xs font-medium truncate max-w-full">
                       <Target className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-                      <span className="truncate">{getLocalizedText(lang, camp.targetProject, (camp as any).targetProjectFr, (camp as any).targetProjectEn)}</span>
+                      <span className="truncate">{campTargetProject}</span>
                     </span>
                   </div>
                 </div>
@@ -229,12 +264,12 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                   <div>
                     {/* Title */}
                     <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors line-clamp-2 leading-snug">
-                      {getLocalizedText(lang, camp.title, (camp as any).titleFr, (camp as any).titleEn)}
+                      {campTitle}
                     </h3>
 
                     {/* Short Description */}
                     <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-2 line-clamp-2 leading-relaxed">
-                      {getLocalizedText(lang, camp.description, (camp as any).descriptionFr, (camp as any).descriptionEn)}
+                      {campDesc}
                     </p>
 
                     {/* Promotional Video Teaser Button (Only rendered if videoUrl is present) */}
@@ -394,12 +429,12 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 mb-0.5">
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 truncate">
-                      {getLocalizedText(lang, selectedVideoCampaign.targetProject, (selectedVideoCampaign as any).targetProjectFr, (selectedVideoCampaign as any).targetProjectEn)}
+                      {resolveCampaignField(selectedVideoCampaign.targetProject, (selectedVideoCampaign as any).targetProjectFr, (selectedVideoCampaign as any).targetProjectEn)}
                     </span>
                     <span className="text-xs text-slate-300 hidden sm:inline">{tr('فيديو تعريفي وترويجي للمشروع', lang)}</span>
                   </div>
                   <h3 className="text-base sm:text-lg font-bold text-white truncate">
-                    {getLocalizedText(lang, selectedVideoCampaign.title, (selectedVideoCampaign as any).titleFr, (selectedVideoCampaign as any).titleEn)}
+                    {resolveCampaignField(selectedVideoCampaign.title, (selectedVideoCampaign as any).titleFr, (selectedVideoCampaign as any).titleEn)}
                   </h3>
                 </div>
               </div>
@@ -418,10 +453,11 @@ export const CampaignsSection: React.FC<CampaignsSectionProps> = ({
               <div className="w-full max-w-3xl rounded-2xl overflow-hidden shadow-2xl border border-slate-800 bg-black">
                 <VideoPlayer
                   url={selectedVideoCampaign.videoUrl}
-                  title={selectedVideoCampaign.title}
+                  title={resolveCampaignField(selectedVideoCampaign.title, (selectedVideoCampaign as any).titleFr, (selectedVideoCampaign as any).titleEn)}
                   aspectRatio="video"
                   showPlatformBadge={true}
                   autoPlay={true}
+                  lang={lang}
                 />
               </div>
             </div>

@@ -15,6 +15,7 @@ import type {
   AssistantConfig,
   AssistantContextInfo,
   AssistantKbEntry,
+  AssistantTutorialVideo,
 } from '../types';
 import {
   DEFAULT_ASSISTANT_CONFIG,
@@ -55,6 +56,7 @@ export interface AssistantChatResponse {
   sources: Array<{ id: string; title: string; category: AssistantCategoryKey; appPath?: string }>;
   isFallback: boolean;
   isSecurityNotice: boolean;
+  tutorialVideo?: AssistantTutorialVideo;
   kbVersion: number;
   mode: 'live' | 'sandbox_draft' | 'sandbox_live';
   entriesUsedCount: number;
@@ -262,11 +264,27 @@ export async function apiSendAssistantChat(params: {
     throw new Error(data?.error || 'تعذر الحصول على رد من المساعد الذكي حالياً.');
   }
 
+  const rawVideo = data.tutorialVideo;
+  const tutorialVideo: AssistantTutorialVideo | undefined =
+    rawVideo &&
+    typeof rawVideo === 'object' &&
+    typeof rawVideo.url === 'string' &&
+    rawVideo.url.startsWith('https://')
+      ? {
+          url: String(rawVideo.url).slice(0, 300),
+          videoId: String(rawVideo.videoId || '').slice(0, 64),
+          thumbnailUrl: String(rawVideo.thumbnailUrl || '').slice(0, 300),
+          promptText: String(rawVideo.promptText || '').slice(0, 300),
+          topic: rawVideo.topic,
+        }
+      : undefined;
+
   return {
     reply: String(data.reply || ''),
     sources: Array.isArray(data.sources) ? data.sources : [],
     isFallback: Boolean(data.isFallback),
     isSecurityNotice: Boolean(data.isSecurityNotice),
+    tutorialVideo,
     kbVersion: Number(data.kbVersion) || 1,
     mode: data.mode || 'live',
     entriesUsedCount: Number(data.entriesUsedCount) || 0,
@@ -617,6 +635,18 @@ function sanitizeStoredMessages(messages: AssistantChatMessage[]): AssistantChat
     sources: Array.isArray(m.sources) ? m.sources.slice(0, 3) : undefined,
     isFallback: Boolean(m.isFallback),
     isSecurityNotice: Boolean(m.isSecurityNotice),
+    tutorialVideo:
+      m.tutorialVideo &&
+      typeof m.tutorialVideo.url === 'string' &&
+      m.tutorialVideo.url.startsWith('https://')
+        ? {
+            url: String(m.tutorialVideo.url).slice(0, 300),
+            videoId: String(m.tutorialVideo.videoId || '').slice(0, 64),
+            thumbnailUrl: String(m.tutorialVideo.thumbnailUrl || '').slice(0, 300),
+            promptText: String(m.tutorialVideo.promptText || '').slice(0, 300),
+            topic: m.tutorialVideo.topic,
+          }
+        : undefined,
   }));
 }
 

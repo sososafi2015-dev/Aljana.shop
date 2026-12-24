@@ -331,6 +331,22 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Gestion et suivi des adhérents et de leurs cotisations, avec possibilité d’inscription à distance.',
     en: 'Manage and track members and subscriptions, with remote member registration support.',
   },
+  'توليد بطاقة انخراط إلكترونية لكل منخرط': {
+    fr: 'Génération d’une carte d’adhésion électronique par membre',
+    en: 'Electronic Membership Card for Every Member',
+  },
+  'إصدار بطاقة انخراط إلكترونية رسمية ومُخصّصة لكل منخرط تتضمن بيانات العضوية ورقم الانخراط، جاهزة للعرض والتحميل والطباعة فوراً.': {
+    fr: 'Émission d’une carte d’adhésion électronique officielle et personnalisée pour chaque adhérent avec ses informations de membre, prête à afficher, télécharger et imprimer.',
+    en: 'Automatically generate an official personalized digital membership card with member details and ID, ready to view, download, and print anytime.',
+  },
+  'إنشاء قرارات التصويت عن بعد': {
+    fr: 'Création de décisions de vote à distance',
+    en: 'Create Remote Voting Decisions',
+  },
+  'إنشاء وإدارة قرارات ومشاريع التصويت الإلكتروني للمنخرطين عن بُعد بكل شفافية، مع تتبع نتائج التصويت ونسب الموافقة بشكل فوري ومنظم.': {
+    fr: 'Créez et gérez des votes électroniques à distance pour vos adhérents en toute transparence, avec suivi instantané des résultats et des taux d’approbation.',
+    en: 'Create and manage transparent remote voting decisions for members, with real-time result tracking and approval summaries.',
+  },
   'أدمن من الدرجة الثانية بصلاحيات محدودة': {
     fr: 'Administrateur de second niveau avec permissions limitées',
     en: 'Second-level admin with limited permissions',

@@ -35,10 +35,27 @@ import {
   registerProtectedProofFile,
 } from './proofAccessRegistry';
 import { getPersistentMirrorDirs } from './persistentSecretsVault';
+import { BoundedLruCache } from './concurrencyEngine';
 
+interface CachedPublicImage {
+  buffer: Buffer;
+  mimeType: string;
+  etag: string;
+  size: number;
+}
+
+const MAX_CACHEABLE_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB max per cached hot public image
+const publicImageCache = new BoundedLruCache<CachedPublicImage>({
+  maxEntries: 256,
+  maxBytes: 64 * 1024 * 1024, // 64 MB total memory cap
+});
+
+let imagesDirInitialized = false;
 function ensureImagesDir() {
+  if (imagesDirInitialized) return;
   ensureStorageDirectories();
   syncLocalMediaToCloudInBackground();
+  imagesDirInitialized = true;
 }
 
 const MEDIA_OWNERS_FILE = path.join(DATA_DIR, 'media_owners_registry.json');
@@ -627,6 +644,25 @@ export async function handleImageApi(
       }
     }
 
+    if (!proofProtection.isProtected) {
+      const cachedImg = publicImageCache.get(safeFilename);
+      if (cachedImg) {
+        applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
+        res.setHeader('ETag', cachedImg.etag);
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        if (req.headers['if-none-match'] === cachedImg.etag) {
+          res.statusCode = 304;
+          res.end();
+          return true;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', cachedImg.mimeType);
+        res.setHeader('Content-Length', cachedImg.size);
+        res.end(cachedImg.buffer);
+        return true;
+      }
+    }
+
     if (!fs.existsSync(filePath)) {
       const restoredFromVault = restoreImageFromPersistentVault(safeFilename, filePath);
       if (!restoredFromVault || !fs.existsSync(filePath)) {
@@ -644,11 +680,12 @@ export async function handleImageApi(
     try {
       const stat = fs.statSync(filePath);
       const ext = path.extname(safeFilename);
-      res.statusCode = 200;
+      const mimeType = detectMimeFromFileHeader(filePath, ext);
       applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
-      res.setHeader('Content-Type', detectMimeFromFileHeader(filePath, ext));
-      res.setHeader('Content-Length', stat.size);
       if (proofProtection.isProtected) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Content-Length', stat.size);
         res.setHeader('Cache-Control', 'private, no-store, must-revalidate');
         res.setHeader('Pragma', 'no-cache');
         const parsedReqUrl = new URL(url, `http://${req.headers.host || 'localhost'}`);
@@ -658,10 +695,33 @@ export async function handleImageApi(
         ) {
           res.setHeader('Content-Disposition', `attachment; filename="${safeFilename.replace(/"/g, '')}"`);
         }
-      } else {
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        fs.createReadStream(filePath).pipe(res);
+        return true;
       }
-      fs.createReadStream(filePath).pipe(res);
+
+      const etag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      if (req.headers['if-none-match'] === etag) {
+        res.statusCode = 304;
+        res.end();
+        return true;
+      }
+
+      res.statusCode = 200;
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Content-Length', stat.size);
+      if (stat.size <= MAX_CACHEABLE_IMAGE_BYTES) {
+        const buf = fs.readFileSync(filePath);
+        publicImageCache.set(
+          safeFilename,
+          { buffer: buf, mimeType, etag, size: buf.length },
+          { ttlMs: 10 * 60 * 1000, bytes: buf.length }
+        );
+        res.end(buf);
+      } else {
+        fs.createReadStream(filePath).pipe(res);
+      }
       return true;
     } catch {
       res.statusCode = 500;
@@ -776,6 +836,7 @@ export async function handleImageApi(
       }
     }
 
+    publicImageCache.delete(safeFilename);
     removeMediaFileOwner(safeFilename);
     const cleanup = await deleteMediaFileFromCloudFirestore(safeFilename, ['images']);
 

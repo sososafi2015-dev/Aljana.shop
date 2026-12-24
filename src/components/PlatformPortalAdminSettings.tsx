@@ -1371,78 +1371,116 @@ export const PlatformPortalAdminSettings: React.FC<PlatformPortalAdminSettingsPr
                 />
               </div>
 
+              {/* Pillar 7: توليد بطاقة انخراط إلكترونية لكل منخرط */}
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                <span className="text-[10px] font-bold text-sky-700 uppercase">الركيزة 3 — بطاقة الانخراط الإلكترونية</span>
+                <input
+                  type="text"
+                  value={settings.texts.pillar7Title || ''}
+                  onChange={(e) => handleTextChange('pillar7Title', e.target.value)}
+                  placeholder="توليد بطاقة انخراط إلكترونية لكل منخرط"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none font-bold"
+                />
+                <textarea
+                  rows={2}
+                  value={settings.texts.pillar7Desc || ''}
+                  onChange={(e) => handleTextChange('pillar7Desc', e.target.value)}
+                  placeholder="وصف توليد بطاقة انخراط إلكترونية لكل منخرط"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none resize-none leading-relaxed"
+                />
+              </div>
+
+              {/* Pillar 8: إنشاء قرارات التصويت عن بعد */}
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                <span className="text-[10px] font-bold text-violet-700 uppercase">الركيزة 4 — التصويت عن بعد</span>
+                <input
+                  type="text"
+                  value={settings.texts.pillar8Title || ''}
+                  onChange={(e) => handleTextChange('pillar8Title', e.target.value)}
+                  placeholder="إنشاء قرارات التصويت عن بعد"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none font-bold"
+                />
+                <textarea
+                  rows={2}
+                  value={settings.texts.pillar8Desc || ''}
+                  onChange={(e) => handleTextChange('pillar8Desc', e.target.value)}
+                  placeholder="وصف إنشاء قرارات التصويت عن بعد"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none resize-none leading-relaxed"
+                />
+              </div>
+
               {/* Pillar 3 */}
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                <span className="text-[10px] font-bold text-emerald-700 uppercase">الركيزة 3</span>
+                <span className="text-[10px] font-bold text-emerald-700 uppercase">الركيزة 5</span>
                 <input
                   type="text"
                   value={settings.texts.pillar3Title}
                   onChange={(e) => handleTextChange('pillar3Title', e.target.value)}
-                  placeholder="عنوان الركيزة 3"
+                  placeholder="عنوان الركيزة 5"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none font-bold"
                 />
                 <textarea
                   rows={2}
                   value={settings.texts.pillar3Desc}
                   onChange={(e) => handleTextChange('pillar3Desc', e.target.value)}
-                  placeholder="وصف الركيزة 3"
+                  placeholder="وصف الركيزة 5"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none resize-none leading-relaxed"
                 />
               </div>
 
               {/* Pillar 4 */}
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                <span className="text-[10px] font-bold text-emerald-700 uppercase">الركيزة 4</span>
+                <span className="text-[10px] font-bold text-emerald-700 uppercase">الركيزة 6</span>
                 <input
                   type="text"
                   value={settings.texts.pillar4Title || ''}
                   onChange={(e) => handleTextChange('pillar4Title', e.target.value)}
-                  placeholder="عنوان الركيزة 4"
+                  placeholder="عنوان الركيزة 6"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none font-bold"
                 />
                 <textarea
                   rows={2}
                   value={settings.texts.pillar4Desc || ''}
                   onChange={(e) => handleTextChange('pillar4Desc', e.target.value)}
-                  placeholder="وصف الركيزة 4"
+                  placeholder="وصف الركيزة 6"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none resize-none leading-relaxed"
                 />
               </div>
 
               {/* Pillar 5 */}
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                <span className="text-[10px] font-bold text-emerald-700 uppercase">الركيزة 5</span>
+                <span className="text-[10px] font-bold text-emerald-700 uppercase">الركيزة 7</span>
                 <input
                   type="text"
                   value={settings.texts.pillar5Title || ''}
                   onChange={(e) => handleTextChange('pillar5Title', e.target.value)}
-                  placeholder="عنوان الركيزة 5"
+                  placeholder="عنوان الركيزة 7"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none font-bold"
                 />
                 <textarea
                   rows={2}
                   value={settings.texts.pillar5Desc || ''}
                   onChange={(e) => handleTextChange('pillar5Desc', e.target.value)}
-                  placeholder="وصف الركيزة 5"
+                  placeholder="وصف الركيزة 7"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none resize-none leading-relaxed"
                 />
               </div>
 
               {/* Pillar 6 */}
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                <span className="text-[10px] font-bold text-emerald-700 uppercase">الركيزة 6</span>
+                <span className="text-[10px] font-bold text-emerald-700 uppercase">الركيزة 8</span>
                 <input
                   type="text"
                   value={settings.texts.pillar6Title || ''}
                   onChange={(e) => handleTextChange('pillar6Title', e.target.value)}
-                  placeholder="عنوان الركيزة 6"
+                  placeholder="عنوان الركيزة 8"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none font-bold"
                 />
                 <textarea
                   rows={2}
                   value={settings.texts.pillar6Desc || ''}
                   onChange={(e) => handleTextChange('pillar6Desc', e.target.value)}
-                  placeholder="وصف الركيزة 6"
+                  placeholder="وصف الركيزة 8"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg outline-none resize-none leading-relaxed"
                 />
               </div>

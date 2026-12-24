@@ -40,6 +40,12 @@ import {
   validateSafeUploadedBuffer,
 } from './securityMiddleware';
 import { isPaidCompletedContribution, resolveActualPaymentState } from '../utils/paymentStatus';
+import {
+  singleflight,
+  shouldAllowForceReconcile,
+  bumpTenantProjectionVersion,
+  sendCachedPublicJson,
+} from './concurrencyEngine';
 
 export interface CampaignsDatabase {
   campaigns: DonationCampaign[];
@@ -706,6 +712,7 @@ export function saveCampaignsDatabase(
     `campaign_${cleanTenant}`
   );
   writeJsonFileAtomicSync(dbFile, sanitized, `campaign_${cleanTenant}`);
+  bumpTenantProjectionVersion(cleanTenant);
   lastCloudHydrationByTenant.set(cleanTenant, Date.now());
   if (syncFirestore) {
     // Sync campaigns, campaign bundle, and campaign contributions to Firebase Firestore for real-time transparency
@@ -786,6 +793,7 @@ async function persistCampaignsDatabaseAndCloud(
 }
 
 const lastCloudHydrationByTenant = new Map<string, number>();
+const CAMPAIGNS_RECONCILE_TTL_MS = 30_000;
 
 async function ensureCampaignsHydratedFromCloud(
   tenantId: string,
@@ -797,18 +805,25 @@ async function ensureCampaignsHydratedFromCloud(
   const now = Date.now();
   const lastHydrated = lastCloudHydrationByTenant.get(cleanTenant) || 0;
 
-  // Hydrate immediately on cold start, empty campaigns list, force=true, or every 2 seconds
-  if (!force && !isColdLocal && localDb.campaigns.length > 0 && now - lastHydrated < 2000) {
+  // Hydrate immediately on cold start, empty campaigns list, force=true, or every 30 seconds
+  if (!force && !isColdLocal && localDb.campaigns.length > 0 && now - lastHydrated < CAMPAIGNS_RECONCILE_TTL_MS) {
     return localDb;
   }
-  lastCloudHydrationByTenant.set(cleanTenant, now);
 
-  try {
-    const [bundleDoc, cloudDocs, cloudContribs] = await Promise.all([
-      getDocFromFirebaseServer<any>('settings', `${cleanTenant}_campaigns_bundle`).catch(() => null),
-      fetchTenantCollectionFromFirebaseServer<DonationCampaign>('campaigns', cleanTenant).catch(() => []),
-      fetchTenantCollectionFromFirebaseServer<CampaignContribution>('campaign_contributions', cleanTenant).catch(() => []),
-    ]);
+  return singleflight(`reconcile:campaigns:${cleanTenant}`, async () => {
+    const innerNow = Date.now();
+    const prevHydrated = lastCloudHydrationByTenant.get(cleanTenant) || 0;
+    if (!force && !isColdLocal && localDb.campaigns.length > 0 && innerNow - prevHydrated < CAMPAIGNS_RECONCILE_TTL_MS) {
+      return loadCampaignsDatabase(cleanTenant);
+    }
+    lastCloudHydrationByTenant.set(cleanTenant, innerNow);
+
+    try {
+      const [bundleDoc, cloudDocs, cloudContribs] = await Promise.all([
+        getDocFromFirebaseServer<any>('settings', `${cleanTenant}_campaigns_bundle`).catch(() => null),
+        fetchTenantCollectionFromFirebaseServer<DonationCampaign>('campaigns', cleanTenant).catch(() => []),
+        fetchTenantCollectionFromFirebaseServer<CampaignContribution>('campaign_contributions', cleanTenant).catch(() => []),
+      ]);
 
     const deletedSet = new Set<string>(localDb.deletedCampaignIds || []);
     let deletedGrew = false;
@@ -935,11 +950,12 @@ async function ensureCampaignsHydratedFromCloud(
       const dbFile = getTenantCampaignsFile(cleanTenant);
       writeJsonFileAtomicSync(dbFile, localDb, `campaign_${cleanTenant}`);
     }
-  } catch (err) {
-    console.warn(`[CampaignsDB] Cloud hydration notice for ${cleanTenant}:`, err);
-  }
+    } catch (err) {
+      console.warn(`[CampaignsDB] Cloud hydration notice for ${cleanTenant}:`, err);
+    }
 
-  return localDb;
+    return localDb;
+  });
 }
 
 export function initializeTenantCampaigns(tenantId: string): CampaignsDatabase {
@@ -1047,7 +1063,14 @@ export async function handleCampaignsApi(
   const method = req.method?.toUpperCase() || 'GET';
 
   const forceCloud = parsedUrl.searchParams.get('force') === 'true';
-  const db = await ensureCampaignsHydratedFromCloud(tenantId, forceCloud);
+  const isAdminCaller = Boolean(forceCloud && resolveVerifiedCaller(req));
+  const effectiveForce = shouldAllowForceReconcile(
+    `campaigns:${tenantId}`,
+    forceCloud,
+    isAdminCaller,
+    15_000
+  );
+  const db = await ensureCampaignsHydratedFromCloud(tenantId, effectiveForce);
 
   // ================= 0. GLOBAL CONTRIBUTION TYPES & PRESETS =================
   if (
@@ -1268,6 +1291,24 @@ export async function handleCampaignsApi(
   if (cleanPath === '/api/campaigns' || cleanPath === '/api/campaigns/') {
     if (method === 'GET') {
       const isAdminCaller = isCallerTenantAdmin(req, tenantId);
+      if (!isAdminCaller) {
+        const cacheKey = `campaigns:pub:${tenantId}:${db.lastUpdated || '0'}:${db.campaigns.length}:${db.contributions.length}`;
+        return sendCachedPublicJson(
+          req,
+          res,
+          cacheKey,
+          () =>
+            stripSecretsDeep({
+              success: true,
+              tenantId,
+              campaigns: db.campaigns,
+              contributions: sanitizeCampaignContributionsForCaller(db.contributions, false),
+              contributionTypes: db.contributionTypes,
+              lastUpdated: db.lastUpdated,
+            }),
+          20_000
+        );
+      }
       sendJson(
         res,
         200,
@@ -1275,7 +1316,7 @@ export async function handleCampaignsApi(
           success: true,
           tenantId,
           campaigns: db.campaigns,
-          contributions: sanitizeCampaignContributionsForCaller(db.contributions, isAdminCaller),
+          contributions: sanitizeCampaignContributionsForCaller(db.contributions, true),
           contributionTypes: db.contributionTypes,
           lastUpdated: db.lastUpdated,
         },

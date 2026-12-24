@@ -727,7 +727,7 @@ export const AddActivityModal: React.FC<AddActivityModalProps> = ({
                 />
                 {Number(spentAmount) > 0 && (
                   <div className="text-[11px] text-slate-500 mt-1">
-                    <SmartAmount amount={Number(spentAmount)} baseCurrencyCode={assocCurrency.code} layout="inline" />
+                    <SmartAmount amount={Number(spentAmount)} baseCurrencyCode={assocCurrency.code} lang={lang} layout="inline" />
                   </div>
                 )}
               </div>

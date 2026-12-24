@@ -35,7 +35,12 @@ import {
 } from '../adCampaignStorage';
 import { SmartAmount, VisitorCurrencySelector } from './SmartAmount';
 import { useCurrency } from '../context/CurrencyContext';
-import { getCurrencyFullName, resolveAssociationCurrency } from '../utils/currencyEngine';
+import {
+  getCurrencyFullName,
+  getCurrencyLabel,
+  resolveAssociationCurrency,
+  resolveCountryIsoCode,
+} from '../utils/currencyEngine';
 import { useLanguage } from '../context/LanguageContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { tr } from '../i18n/tr';
@@ -71,69 +76,56 @@ function normalizeArabic(text: string): string {
 }
 
 /**
- * Automatically detects the user's country using browser timezone and locale.
+ * Resolves the canonical ISO-3166-1 alpha-2 country code for an association tenant.
  */
-function detectUserCountry(availableCountries: string[]): string {
-  try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    const tzLower = tz.toLowerCase();
+export function getAssociationCountryIso(assoc: Partial<AssociationTenant>): string {
+  const raw = (assoc.countryCode || assoc.country || '').trim();
+  return raw ? resolveCountryIsoCode(raw) : 'MA';
+}
 
-    const tzMap: Record<string, string> = {
-      casablanca: 'المغرب',
-      morocco: 'المغرب',
-      rabat: 'المغرب',
-      riyadh: 'السعودية',
-      saudi: 'السعودية',
-      cairo: 'مصر',
-      egypt: 'مصر',
-      dubai: 'الإمارات',
-      uae: 'الإمارات',
-      tunis: 'تونس',
-      algiers: 'الجزائر',
-      tripoli: 'ليبيا',
-      amman: 'الأردن',
-      kuwait: 'الكويت',
-      doha: 'قطر',
-      paris: 'فرنسا',
-      madrid: 'إسبانيا',
-      london: 'المملكة المتحدة',
-    };
-
-    for (const [key, countryName] of Object.entries(tzMap)) {
-      if (tzLower.includes(key)) {
-        if (availableCountries.includes(countryName)) {
-          return countryName;
-        }
-      }
-    }
-
-    const navLang = (
-      navigator.language ||
-      (navigator.languages && navigator.languages[0]) ||
-      ''
-    ).toLowerCase();
-
-    if (navLang.includes('-ma') || navLang.includes('morocco')) {
-      if (availableCountries.includes('المغرب')) return 'المغرب';
-    }
-    if (navLang.includes('-sa') || navLang.includes('saudi')) {
-      if (availableCountries.includes('السعودية')) return 'السعودية';
-    }
-    if (navLang.includes('-eg') || navLang.includes('egypt')) {
-      if (availableCountries.includes('مصر')) return 'مصر';
-    }
-    if (navLang.includes('-ae')) {
-      if (availableCountries.includes('الإمارات')) return 'الإمارات';
-    }
-  } catch (err) {
-    console.warn('[DonationProjectsPage] Country detection warning:', err);
+/**
+ * Deduplicates active associations' countries into canonical ISO codes, always keeping the visitor's detected country.
+ */
+export function buildAvailableCountryCodes(
+  tenants: AssociationTenant[],
+  visitorCountryCode?: string | null
+): string[] {
+  const codes = new Set<string>();
+  const cleanVisitorIso = visitorCountryCode ? resolveCountryIsoCode(visitorCountryCode) : '';
+  if (cleanVisitorIso) {
+    codes.add(cleanVisitorIso);
   }
+  tenants.forEach((t) => {
+    if (t.countryCode || (t.country && t.country.trim())) {
+      codes.add(getAssociationCountryIso(t));
+    }
+  });
+  const list = Array.from(codes);
+  list.sort((a, b) => {
+    if (cleanVisitorIso && a === cleanVisitorIso) return -1;
+    if (cleanVisitorIso && b === cleanVisitorIso) return 1;
+    if (a === 'MA') return -1;
+    if (b === 'MA') return 1;
+    return a.localeCompare(b);
+  });
+  return list;
+}
 
-  // Default to 'المغرب' if present, otherwise first country
-  if (availableCountries.includes('المغرب')) {
-    return 'المغرب';
+/**
+ * Strictly filters public-donations associations to those matching the target visitor country ISO code.
+ */
+export function filterPublicAssociationsByCountry(
+  tenants: AssociationTenant[],
+  countryCodeOrName?: string | null
+): AssociationTenant[] {
+  const activePublic = tenants.filter(
+    (t) => t && t.status === 'active' && t.enablePublicDonations !== false
+  );
+  if (!countryCodeOrName || !countryCodeOrName.trim()) {
+    return activePublic;
   }
-  return availableCountries[0] || 'المغرب';
+  const targetIso = resolveCountryIsoCode(countryCodeOrName);
+  return activePublic.filter((assoc) => getAssociationCountryIso(assoc) === targetIso);
 }
 
 export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
@@ -192,8 +184,12 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
       : 80;
   const overlayAlpha = opacityPercent / 100;
 
-  const { visitorCurrency } = useCurrency();
-  const { lang, dir } = useLanguage();
+  const { visitorCurrency, visitorCountryCode } = useCurrency();
+  const { lang, dir, detectedCountryCode } = useLanguage();
+  const effectiveVisitorCountryIso = useMemo(
+    () => resolveCountryIsoCode(visitorCountryCode || detectedCountryCode || 'MA'),
+    [visitorCountryCode, detectedCountryCode]
+  );
   const localizedCurrencyName = getCurrencyFullName(visitorCurrency, lang);
   const [assocCampaignsMap, setAssocCampaignsMap] = useState<Record<string, DonationCampaign[]>>(() => {
     const map: Record<string, DonationCampaign[]> = {};
@@ -203,15 +199,15 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
     return map;
   });
 
-  // Filter States
-  const [selectedCountry, setSelectedCountry] = useState<string>('');
+  // Filter States (selectedCountry stores canonical ISO-2 code e.g. 'ES', 'SA', 'MA')
+  const [selectedCountry, setSelectedCountry] = useState<string>(() => effectiveVisitorCountryIso);
+  const [hasManualCountrySelection, setHasManualCountrySelection] = useState<boolean>(false);
   const [selectedCity, setSelectedCity] = useState<string>('all');
   const [selectedDomains, setSelectedDomains] = useState<string[]>([]);
   const [isDomainsDropdownOpen, setIsDomainsDropdownOpen] = useState<boolean>(false);
   const [domainsSearchQuery, setDomainsSearchQuery] = useState<string>('');
   const domainsDropdownRef = useRef<HTMLDivElement | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [hasInitializedCountry, setHasInitializedCountry] = useState<boolean>(false);
   const [campaignsVersion, setCampaignsVersion] = useState<number>(0);
 
   // Sync campaigns on mount and when campaigns change or time passes
@@ -376,38 +372,27 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
     };
   }, [tenants]);
 
-  // Available countries derived from active associations
-  const availableCountries = useMemo(() => {
-    const countriesSet = new Set<string>();
-    tenants.forEach((t) => {
-      if (t.country && t.country.trim()) {
-        countriesSet.add(t.country.trim());
-      }
-    });
-    const list = Array.from(countriesSet);
-    list.sort((a, b) => {
-      if (a === 'المغرب') return -1;
-      if (b === 'المغرب') return 1;
-      return a.localeCompare(b, 'ar');
-    });
-    return list;
-  }, [tenants]);
+  // Available countries derived from active associations (deduplicated strictly by ISO code) + visitor's detected country
+  const availableCountries = useMemo(
+    () => buildAvailableCountryCodes(tenants, effectiveVisitorCountryIso),
+    [tenants, effectiveVisitorCountryIso]
+  );
 
-  // Automatically detect and set the user's country on initial load
+  // Keep selectedCountry synchronized automatically with the visitor's detected country unless user explicitly picked another country
   useEffect(() => {
-    if (availableCountries.length > 0 && !hasInitializedCountry) {
-      const detected = detectUserCountry(availableCountries);
-      setSelectedCountry(detected);
-      setHasInitializedCountry(true);
+    if (!hasManualCountrySelection && effectiveVisitorCountryIso) {
+      setSelectedCountry(effectiveVisitorCountryIso);
+      setSelectedCity('all');
     }
-  }, [availableCountries, hasInitializedCountry]);
+  }, [effectiveVisitorCountryIso, hasManualCountrySelection]);
 
-  // Available cities in the chosen country
+  // Available cities in the chosen country (matched by canonical ISO code)
   const availableCities = useMemo(() => {
     if (!selectedCountry) return [];
+    const targetIso = resolveCountryIsoCode(selectedCountry);
     const citiesSet = new Set<string>();
     tenants
-      .filter((t) => t.country === selectedCountry)
+      .filter((t) => getAssociationCountryIso(t) === targetIso)
       .forEach((t) => {
         if (t.city && t.city.trim()) {
           citiesSet.add(t.city.trim());
@@ -448,17 +433,17 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
     );
   };
 
-  // Country change handler: resets city to 'all'
-  const handleCountryChange = (country: string) => {
-    setSelectedCountry(country);
+  // Country change handler: marks manual selection & resets city to 'all'
+  const handleCountryChange = (countryCode: string) => {
+    setHasManualCountrySelection(true);
+    setSelectedCountry(resolveCountryIsoCode(countryCode));
     setSelectedCity('all');
   };
 
-  // Reset filters
+  // Reset filters back to visitor's automatically detected country
   const handleResetFilters = () => {
-    if (availableCountries.length > 0) {
-      setSelectedCountry(detectUserCountry(availableCountries));
-    }
+    setHasManualCountrySelection(false);
+    setSelectedCountry(effectiveVisitorCountryIso);
     setSelectedCity('all');
     setSelectedDomains([]);
     setDomainsSearchQuery('');
@@ -466,13 +451,14 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
     setSearchQuery('');
   };
 
-  // Combined Filtering: Country + City + Association Domains + Search Query + Advertising Campaign Priority Sorting
+  // Combined Filtering: Strict ISO Country + City + Association Domains + Search Query + Advertising Campaign Priority Sorting
   const filteredAssociations = useMemo(() => {
     const normalizedQuery = normalizeArabic(searchQuery);
+    const targetIso = selectedCountry ? resolveCountryIsoCode(selectedCountry) : '';
 
     const filtered = tenants.filter((assoc) => {
-      // 1. Strict Country Filter (defaults to user country)
-      if (selectedCountry && assoc.country !== selectedCountry) {
+      // 1. Strict Country Filter by canonical ISO code (defaults to visitor's detected country)
+      if (targetIso && getAssociationCountryIso(assoc) !== targetIso) {
         return false;
       }
 
@@ -569,7 +555,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
           <div className="absolute inset-0 z-0">
             <img
               src={currentImgSrc}
-              alt="التبرع والمساهمة في مشاريع الجمعيات التنموية"
+              alt={tr('التبرع والمساهمة في مشاريع الجمعيات التنموية', lang)}
               referrerPolicy="no-referrer"
               onError={() => {
                 if (currentImgSrc !== DEFAULT_DONATIONS_COVER_IMAGE) {
@@ -1151,7 +1137,7 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                           const assocCurr = resolveAssociationCurrency(null, assoc);
                           return (
                             <span className="px-2 py-0.5 rounded-md font-bold bg-emerald-50 text-emerald-800 border border-emerald-200/70 text-[10px] shrink-0">
-                              {tr('عملة الجمعية:', lang)} {lang === 'ar' ? assocCurr.shortAr : assocCurr.code} ({assocCurr.code})
+                              {tr('عملة الجمعية:', lang)} {getCurrencyLabel(assocCurr, lang)} ({assocCurr.code})
                             </span>
                           );
                         })()}

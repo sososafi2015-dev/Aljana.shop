@@ -2500,7 +2500,7 @@ export default function App() {
         try {
           const parsed = JSON.parse(e.newValue);
           if (parsed.themeColors) {
-            applyStoreTheme(parsed.themeColors);
+            applyStoreTheme(parsed.themeColors, { emitEvent: false });
             setSettings(prev => ({ ...prev, ...parsed }));
           }
         } catch {
@@ -2508,17 +2508,9 @@ export default function App() {
         }
       }
     };
-    const handleThemeEvent = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      if (customEvent.detail) {
-        applyStoreTheme(customEvent.detail);
-      }
-    };
     window.addEventListener('storage', handleStorage);
-    window.addEventListener('chayef-store-theme-applied', handleThemeEvent);
     return () => {
       window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('chayef-store-theme-applied', handleThemeEvent);
     };
   }, []);
 

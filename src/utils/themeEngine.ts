@@ -161,22 +161,33 @@ export function generateColorPalette(baseHex: string): ColorShades {
 
 const THEME_STYLE_TAG_ID = 'achayef-store-theme-styles';
 export const ACTIVE_THEME_STORAGE_KEY = 'chayef_active_store_theme_colors';
+let isApplyingTheme = false;
+let lastAppliedThemeSignature = '';
 
 /**
  * Apply store theme colors across the application:
  * 1. Sets CSS Custom Properties on document.documentElement
  * 2. Injects/Updates dynamic <style id="achayef-store-theme-styles"> with exact overrides
  * 3. Saves to fast-cache localStorage key for instant load on app start
- * 4. Dispatches window event for multi-tab synchronization
+ * 4. Dispatches window event for multi-tab synchronization (guarded against re-entrant loops)
  */
-export function applyStoreTheme(rawColors?: Partial<StoreThemeColors>): void {
+export function applyStoreTheme(
+  rawColors?: Partial<StoreThemeColors>,
+  options?: { emitEvent?: boolean; force?: boolean }
+): void {
   if (typeof document === 'undefined') return;
+  if (isApplyingTheme) return;
 
+  isApplyingTheme = true;
   try {
     const colors: StoreThemeColors = {
       ...defaultStoreThemeColors,
       ...(rawColors || {}),
     };
+    const nextSignature = JSON.stringify(colors);
+    if (!options?.force && nextSignature === lastAppliedThemeSignature && document.getElementById(THEME_STYLE_TAG_ID)) {
+      return;
+    }
 
     const primary = sanitizeHex(colors.primaryColor, defaultStoreThemeColors.primaryColor);
     const secondary = sanitizeHex(colors.secondaryColor, defaultStoreThemeColors.secondaryColor);
@@ -367,21 +378,27 @@ export function applyStoreTheme(rawColors?: Partial<StoreThemeColors>): void {
     }
   `;
 
+  lastAppliedThemeSignature = nextSignature;
+
   // Persist to fast-cache storage key
   try {
-    localStorage.setItem(ACTIVE_THEME_STORAGE_KEY, JSON.stringify(colors));
+    localStorage.setItem(ACTIVE_THEME_STORAGE_KEY, nextSignature);
   } catch (e) {
     // Ignore storage write quota exceptions
   }
 
   // Dispatch window event so any concurrent listeners can synchronize
-  try {
-    window.dispatchEvent(new CustomEvent('chayef-store-theme-applied', { detail: colors }));
-  } catch (e) {
-    // Ignore
+  if (options?.emitEvent !== false) {
+    try {
+      window.dispatchEvent(new CustomEvent('chayef-store-theme-applied', { detail: colors }));
+    } catch (e) {
+      // Ignore
+    }
   }
   } catch (err) {
     console.warn('[ThemeEngine] Safe fallback during applyStoreTheme:', err);
+  } finally {
+    isApplyingTheme = false;
   }
 }
 

@@ -809,7 +809,7 @@ export const ManageContributions: React.FC<ManageContributionsProps> = ({
                   </div>
                   {Number(formAmount) > 0 && (
                     <div className="text-[11px] text-slate-500">
-                      <SmartAmount amount={Number(formAmount)} baseCurrencyCode={assocCurrency.code} layout="inline" />
+                      <SmartAmount amount={Number(formAmount)} baseCurrencyCode={assocCurrency.code} lang={lang} layout="inline" />
                     </div>
                   )}
                 </div>

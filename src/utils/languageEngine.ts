@@ -441,7 +441,33 @@ export function getLocalizedAssociationName(
 }
 
 /**
- * Returns the localized association tagline with safe fallback.
+ * Replaces a trailing Arabic city suffix (e.g. " - الرياض" or " - القاهرة") inside
+ * a localized tagline/description with its localized city name when `lang !== 'ar'`.
+ */
+export function localizeTrailingCityInText(
+  text?: string | null,
+  countryCodeOrName?: string | null,
+  lang: Language = 'ar'
+): string {
+  const clean = (text || '').trim();
+  if (!clean || lang === 'ar' || !hasArabicText(clean)) return clean;
+
+  const dashMatch = clean.match(/^(.*?)\s*([-–—•]|à|in|en|a)\s+([\u0600-\u06FF][\u0600-\u06FF\s]*)\.?$/i);
+  if (dashMatch) {
+    const prefix = dashMatch[1].trim();
+    const sep = dashMatch[2];
+    const cityAr = dashMatch[3].trim();
+    const localizedCity = getLocalizedCityName(cityAr, countryCodeOrName, lang);
+    if (localizedCity && localizedCity !== cityAr && !hasArabicText(localizedCity)) {
+      const endsWithDot = clean.endsWith('.') ? '.' : '';
+      return `${prefix} ${sep} ${localizedCity}${endsWithDot}`;
+    }
+  }
+  return clean;
+}
+
+/**
+ * Returns the localized association tagline with safe fallback across all 10 languages.
  */
 export function getLocalizedAssociationTagline(
   entity?: Partial<AssociationTenant | AssociationSettings> | null,
@@ -449,7 +475,9 @@ export function getLocalizedAssociationTagline(
 ): string {
   if (!entity) return '';
   const anyEntity = entity as any;
-  return getLocalizedText(lang, entity.tagline, anyEntity.taglineFr, anyEntity.taglineEn);
+  const country = anyEntity.country || undefined;
+  const raw = getLocalizedText(lang, entity.tagline, anyEntity.taglineFr, anyEntity.taglineEn);
+  return localizeTrailingCityInText(raw, country, lang);
 }
 
 /**

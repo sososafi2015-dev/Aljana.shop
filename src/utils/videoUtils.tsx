@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { Play, ExternalLink, AlertCircle, Video, Film, CheckCircle2 } from 'lucide-react';
+import type { Language } from '../types';
+import { tr } from '../i18n/tr';
 
 export type VideoPlatform = 'youtube' | 'vimeo' | 'direct' | 'other' | 'none';
 
@@ -193,6 +195,7 @@ export interface VideoPlayerProps {
   durationFormatted?: string;
   fileSizeFormatted?: string;
   resolution?: string;
+  lang?: Language;
 }
 
 /**
@@ -201,7 +204,7 @@ export interface VideoPlayerProps {
  */
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   url,
-  title = 'فيديو النشاط الخيري',
+  title,
   poster,
   className = '',
   autoPlay = false,
@@ -212,7 +215,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   durationFormatted,
   fileSizeFormatted,
   resolution,
+  lang = 'ar',
 }) => {
+  const resolvedTitle = title || tr('فيديو', lang);
   const [loadError, setLoadError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [isPlaying, setIsPlaying] = useState(!lazy);
@@ -228,8 +233,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const getPlatformLabel = () => {
     if (info.platform === 'youtube') return 'YouTube';
     if (info.platform === 'vimeo') return 'Vimeo';
-    if (info.platform === 'direct') return 'فيديو مباشر';
-    return 'فيديو';
+    if (info.platform === 'direct') return tr('فيديو مباشر', lang);
+    return tr('فيديو', lang);
   };
 
   const displayPoster = poster || info.thumbnailUrl;
@@ -240,9 +245,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         className={`w-full ${aspectClass} rounded-xl bg-slate-900 border border-slate-800 flex flex-col items-center justify-center p-6 text-center text-white ${className}`}
       >
         <AlertCircle className="w-8 h-8 text-amber-400 mb-2" />
-        <p className="text-xs sm:text-sm font-bold">تعذر تشغيل الفيديو في الوقت الحالي</p>
+        <p className="text-xs sm:text-sm font-bold">{tr('تعذر تشغيل الفيديو في الوقت الحالي', lang)}</p>
         <p className="text-[11px] text-slate-400 mt-1 max-w-xs">
-          قد يكون هناك انقطاع مؤقت في الاتصال أو أن تنسيق البث يحتاج لإعادة المحاولة
+          {tr('قد يكون هناك انقطاع مؤقت في الاتصال أو أن تنسيق البث يحتاج لإعادة المحاولة', lang)}
         </p>
         <div className="flex flex-wrap items-center justify-center gap-2 mt-3">
           <button
@@ -253,7 +258,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold transition-colors cursor-pointer"
           >
-            <span>🔄 إعادة المحاولة</span>
+            <span>🔄 {tr('إعادة المحاولة', lang)}</span>
           </button>
           <a
             href={url}
@@ -262,7 +267,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors shadow-sm"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            <span>مشاهدة في تبويب جديد</span>
+            <span>{tr('مشاهدة في تبويب جديد', lang)}</span>
           </a>
         </div>
       </div>
@@ -279,7 +284,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         {displayPoster ? (
           <img
             src={displayPoster}
-            alt={title}
+            alt={resolvedTitle}
             loading="lazy"
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
           />
@@ -298,18 +303,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
           <div className="space-y-1">
             <span className="text-xs sm:text-sm font-bold text-white drop-shadow-md">
-              اضغط لتشغيل الفيديو
+              {tr('اضغط لتشغيل الفيديو', lang)}
             </span>
             {(durationFormatted || fileSizeFormatted || resolution) && (
               <div className="flex items-center justify-center gap-2 text-[10px] sm:text-[11px] text-slate-300">
                 {durationFormatted && (
                   <span className="px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-xs">
-                    ⏱️ {durationFormatted}
+                    ⏱️ {tr(durationFormatted, lang)}
                   </span>
                 )}
                 {fileSizeFormatted && (
                   <span className="px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-xs">
-                    📦 {fileSizeFormatted}
+                    📦 {tr(fileSizeFormatted, lang)}
                   </span>
                 )}
                 {resolution && (
@@ -373,7 +378,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           src={`${info.embedUrl}${autoPlay ? (info.embedUrl.includes('?') ? '&autoplay=1' : '?autoplay=1') : ''}`}
           title={title}
           className="w-full h-full border-0"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          referrerPolicy="strict-origin-when-cross-origin"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
           allowFullScreen
           loading="lazy"
           onError={() => setLoadError(true)}

@@ -33,7 +33,8 @@ import { resolveEffectiveBankSettings } from '../storage';
 import { SmartAmount } from './SmartAmount';
 import { resolveAssociationCurrency } from '../utils/currencyEngine';
 import { tr } from '../i18n/tr';
-import { getLocalizedCityName, getLocalizedText } from '../utils/languageEngine';
+import { getLocalizedCityName, getLocalizedText, hasArabicText } from '../utils/languageEngine';
+import { useDynamicTranslations } from '../hooks/useDynamicTranslation';
 import { isPaidIncomeOperation, isApprovedExpenseOperation } from '../utils/paymentStatus';
 
 interface DynamicUIElementsProps {
@@ -109,6 +110,28 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
     return true;
   }).sort((a, b) => (a.order || 0) - (b.order || 0));
 
+  const dynTr = useDynamicTranslations(
+    [
+      ...matchingElements.flatMap((el) => {
+        const c = el.customContent as any;
+        return [el.nameAr, el.descriptionAr, c?.titleAr, c?.bodyAr, c?.badgeTextAr, c?.buttonTextAr];
+      }),
+      ...(operations || []).slice(0, 6).map((op) => op.title),
+    ],
+    lang
+  );
+
+  const resolveElText = (arVal?: string | null, frVal?: string | null, enVal?: string | null): string => {
+    if (lang === 'ar') return (arVal || '').trim();
+    if (lang === 'fr' && frVal && !hasArabicText(frVal)) return frVal.trim();
+    if (lang === 'en' && enVal && !hasArabicText(enVal)) return enVal.trim();
+    const curated = arVal ? tr(arVal, lang) : '';
+    if (curated && !hasArabicText(curated)) return curated;
+    const fallback = getLocalizedText(lang, arVal, frVal, enVal);
+    if (fallback && !hasArabicText(fallback)) return fallback;
+    return dynTr(arVal || fallback);
+  };
+
   if (matchingElements.length === 0) {
     return null;
   }
@@ -159,11 +182,11 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                       {tr('إعلان هام', lang)}
                     </span>
                     <h4 className="font-bold text-slate-900 text-sm">
-                      {getLocalizedText(lang, el.nameAr, el.nameFr, el.nameEn)}
+                      {resolveElText(el.nameAr, el.nameFr, el.nameEn)}
                     </h4>
                   </div>
                   <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                    {getLocalizedText(lang, el.descriptionAr, el.descriptionFr, el.descriptionEn)}
+                    {resolveElText(el.descriptionAr, el.descriptionFr, el.descriptionEn)}
                   </p>
                 </div>
               </div>
@@ -260,7 +283,7 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
               <div className="flex items-center gap-2">
                 <Award className="w-5 h-5 text-emerald-600" />
                 <h3 className="font-black text-slate-900 text-lg">
-                  {getLocalizedText(lang, el.nameAr, el.nameFr, el.nameEn)}
+                  {resolveElText(el.nameAr, el.nameFr, el.nameEn)}
                 </h3>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -336,7 +359,7 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
               <div className="flex items-center gap-2">
                 <Building className="w-5 h-5 text-emerald-600" />
                 <h3 className="font-bold text-slate-900 text-base">
-                  {getLocalizedText(lang, el.nameAr, el.nameFr, el.nameEn)}
+                  {resolveElText(el.nameAr, el.nameFr, el.nameEn)}
                 </h3>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -380,7 +403,7 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                 <div className="flex items-center gap-2">
                   <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
                   <h3 className="font-bold text-slate-900 text-base">
-                    {getLocalizedText(lang, el.nameAr, el.nameFr, el.nameEn)}
+                    {resolveElText(el.nameAr, el.nameFr, el.nameEn)}
                   </h3>
                 </div>
                 <button
@@ -397,7 +420,7 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                   <div key={op.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
                     <div className="flex items-center gap-2">
                       <span className={`w-2 h-2 rounded-full ${op.type === 'income' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                      <span className="font-bold text-slate-800">{op.title}</span>
+                      <span className="font-bold text-slate-800">{lang === 'ar' ? op.title : dynTr(op.title)}</span>
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="text-slate-400 text-[11px] font-mono">{op.date}</span>
@@ -419,10 +442,10 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
 
         // 2. Custom UI Element (dynamic card / banner created by admin)
         const custom = el.customContent as any;
-        const title = getLocalizedText(lang, custom?.titleAr || el.nameAr, custom?.titleFr || el.nameFr, custom?.titleEn || el.nameEn);
-        const body = getLocalizedText(lang, custom?.bodyAr || el.descriptionAr, custom?.bodyFr || el.descriptionFr, custom?.bodyEn || el.descriptionEn);
-        const badge = getLocalizedText(lang, custom?.badgeTextAr, custom?.badgeTextFr, custom?.badgeTextEn);
-        const btnText = getLocalizedText(lang, custom?.buttonTextAr, custom?.buttonTextFr, custom?.buttonTextEn);
+        const title = resolveElText(custom?.titleAr || el.nameAr, custom?.titleFr || el.nameFr, custom?.titleEn || el.nameEn);
+        const body = resolveElText(custom?.bodyAr || el.descriptionAr, custom?.bodyFr || el.descriptionFr, custom?.bodyEn || el.descriptionEn);
+        const badge = resolveElText(custom?.badgeTextAr, custom?.badgeTextFr, custom?.badgeTextEn);
+        const btnText = resolveElText(custom?.buttonTextAr, custom?.buttonTextFr, custom?.buttonTextEn);
         const btnAction = custom?.buttonAction || 'tab';
         const btnLink = custom?.buttonLink;
         const targetTab = custom?.targetTab || 'home';

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { tr } from '../i18n/tr';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   CreditCard, 
@@ -980,7 +981,7 @@ export const ManageMemberCard: React.FC<ManageMemberCardProps> = ({
                   )}
                   <h1 className="text-2xl font-extrabold text-slate-900 mt-0.5">{associationSettings.name}</h1>
                   <p className="text-xs text-slate-600">{associationSettings.nameFr} | {associationSettings.nameEn}</p>
-                  <p className="text-xs font-medium text-emerald-700 mt-0.5">{associationSettings.tagline}</p>
+                  <p className="text-xs font-medium text-emerald-700 mt-0.5">{tr(associationSettings.tagline || '', lang)}</p>
                 </div>
               </div>
 

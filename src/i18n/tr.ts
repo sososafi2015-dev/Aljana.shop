@@ -19,6 +19,12 @@ import { PHRASES_JA_2 } from './locales/phrases_ja_2';
 import { PHRASES_EXTRA_UI } from './locales/phrases_extra_ui';
 import { PHRASES_DASHBOARD_ADMIN } from './locales/phrases_dashboard_admin';
 import { PHRASES_DASHBOARD_OPS } from './locales/phrases_dashboard_ops';
+import { PHRASES_DASHBOARD_EXTRA } from './locales/phrases_dashboard_extra';
+import { PHRASES_PORTAL_FIXES } from './locales/phrases_portal_fixes';
+import { PHRASES_MISSING_UI } from './locales/phrases_missing_ui';
+import { PHRASES_MASTER_ADMIN } from './locales/phrases_master_admin';
+import { PHRASES_ASSOCIATION_HOME } from './locales/phrases_association_home';
+import { getLocalizedCityName } from '../utils/languageEngine';
 
 export type FullPhraseEntry = PhraseEntry & Partial<Record<Language, string>>;
 
@@ -46,6 +52,37 @@ for (const [ar, val] of Object.entries(MERGED_PHRASES)) {
 }
 
 /**
+ * Safe Arabic key normalization used ONLY as a fallback when exact lookup misses.
+ * Handles diacritics (tashkeel), tatweel, alef/ya/ta-marbuta variants, quotes, and trailing punctuation.
+ */
+function normalizeArabicLookupKey(raw: string): string {
+  return raw
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[«»""„‟'’]/g, '"')
+    .replace(/\s+/g, ' ')
+    .replace(/[.。:：!！؟?،,؛;]+$/g, '')
+    .trim();
+}
+
+const NORMALIZED_PHRASES: Record<string, FullPhraseEntry> = {};
+
+function rebuildNormalizedEntry(ar: string, entry: FullPhraseEntry) {
+  const norm = normalizeArabicLookupKey(ar);
+  if (norm && !NORMALIZED_PHRASES[norm]) {
+    NORMALIZED_PHRASES[norm] = entry;
+  } else if (norm && NORMALIZED_PHRASES[norm]) {
+    NORMALIZED_PHRASES[norm] = { ...NORMALIZED_PHRASES[norm], ...entry };
+  }
+}
+
+for (const [ar, val] of Object.entries(MERGED_PHRASES)) {
+  rebuildNormalizedEntry(ar, val);
+}
+
+/**
  * Registers additional translation entries at runtime or from modular dictionaries without overwriting existing curated keys.
  */
 export function registerPhrases(entries: Record<string, FullPhraseEntry>) {
@@ -55,6 +92,7 @@ export function registerPhrases(entries: Record<string, FullPhraseEntry>) {
     } else {
       MERGED_PHRASES[ar] = { ...val, ...MERGED_PHRASES[ar] };
     }
+    rebuildNormalizedEntry(ar, MERGED_PHRASES[ar]);
     if (val.en && !AR_BY_EN[val.en]) {
       AR_BY_EN[val.en] = ar;
     }
@@ -64,6 +102,11 @@ export function registerPhrases(entries: Record<string, FullPhraseEntry>) {
 registerPhrases(PHRASES_EXTRA_UI);
 registerPhrases(PHRASES_DASHBOARD_ADMIN);
 registerPhrases(PHRASES_DASHBOARD_OPS);
+registerPhrases(PHRASES_DASHBOARD_EXTRA);
+registerPhrases(PHRASES_PORTAL_FIXES);
+registerPhrases(PHRASES_MISSING_UI);
+registerPhrases(PHRASES_MASTER_ADMIN);
+registerPhrases(PHRASES_ASSOCIATION_HOME);
 
 function interpolate(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return template;
@@ -100,16 +143,26 @@ export function tr(
 
   const trimmed = arText.trim();
   const normalized = arText.replace(/\s+/g, ' ').trim();
+  const strippedPunct = normalized.replace(/[.。:：!！؟?،,؛;]+$/g, '').trim();
+  const trailingPunct = normalized.slice(strippedPunct.length);
 
   const entry =
     MERGED_PHRASES[arText] ||
     MERGED_PHRASES[trimmed] ||
-    MERGED_PHRASES[normalized];
+    MERGED_PHRASES[normalized] ||
+    MERGED_PHRASES[strippedPunct] ||
+    NORMALIZED_PHRASES[normalizeArabicLookupKey(arText)];
 
   if (entry) {
     const picked = pickFromEntry(entry, lang);
     if (picked) {
-      return interpolate(picked, vars);
+      const shouldAppendPeriod =
+        trailingPunct === '.' &&
+        !/[.。!！؟?]$/.test(picked) &&
+        !MERGED_PHRASES[arText] &&
+        !MERGED_PHRASES[trimmed] &&
+        !MERGED_PHRASES[normalized];
+      return interpolate(shouldAppendPeriod ? `${picked}.` : picked, vars);
     }
   }
 
@@ -365,6 +418,151 @@ export function translateDynamicPattern(text: string, lang: Language = 'ar'): st
       case 'zh': return `已筹捐款（${n} 项活动）`;
       case 'ja': return `集まった寄付（${n} 件のキャンペーン）`;
       default: return `Collected Donations (${n} campaigns)`;
+    }
+  }
+
+  // Pattern 14: "جميع الحقوق محفوظة © YYYY" with optional template suffix
+  m = trimmed.match(/^جميع الحقوق محفوظة\s*©\s*(\d{4})?(.*)$/);
+  if (m) {
+    const year = m[1] ? ` ${m[1]}` : '';
+    const hasTemplateSuffix = (m[2] || '').includes('النور');
+    switch (lang) {
+      case 'fr':
+        return hasTemplateSuffix
+          ? `Tous droits réservés ©${year} • Modèle certifié : Association Al-Nour pour le Développement et la Solidarité`
+          : `Tous droits réservés ©${year}`;
+      case 'es':
+        return hasTemplateSuffix
+          ? `Todos los derechos reservados ©${year} • Plantilla certificada: Asociación Al-Nour para el Desarrollo y la Solidaridad`
+          : `Todos los derechos reservados ©${year}`;
+      case 'de':
+        return hasTemplateSuffix
+          ? `Alle Rechte vorbehalten ©${year} • Zertifizierte Vorlage: Al-Nour-Vereinigung für Entwicklung und Solidarität`
+          : `Alle Rechte vorbehalten ©${year}`;
+      case 'it':
+        return hasTemplateSuffix
+          ? `Tutti i diritti riservati ©${year} • Modello certificato: Associazione Al-Nour per lo Sviluppo e la Solidarietà`
+          : `Tutti i diritti riservati ©${year}`;
+      case 'tr':
+        return hasTemplateSuffix
+          ? `Tüm hakları saklıdır ©${year} • Onaylı Şablon: Al-Nour Kalkınma ve Dayanışma Derneği`
+          : `Tüm hakları saklıdır ©${year}`;
+      case 'pt':
+        return hasTemplateSuffix
+          ? `Todos os direitos reservados ©${year} • Modelo certificado: Associação Al-Nour para o Desenvolvimento e a Solidariedade`
+          : `Todos os direitos reservados ©${year}`;
+      case 'zh':
+        return hasTemplateSuffix
+          ? `版权所有 ©${year} • 认证模板：光明发展与团结协会`
+          : `版权所有 ©${year}`;
+      case 'ja':
+        return hasTemplateSuffix
+          ? `無断複写・転載を禁じます ©${year} • 認定テンプレート：アル・ヌール開発連帯協会`
+          : `無断複写・転載を禁じます ©${year}`;
+      default:
+        return hasTemplateSuffix
+          ? `All rights reserved ©${year} • Certified Template: Al-Nour Association for Development and Solidarity`
+          : `All rights reserved ©${year}`;
+    }
+  }
+
+  // Pattern 15: "الإصدار المعتمد YYYY"
+  m = trimmed.match(/^الإصدار المعتمد\s+(\d{4})$/);
+  if (m) {
+    const year = m[1];
+    switch (lang) {
+      case 'fr': return `Version certifiée ${year}`;
+      case 'es': return `Edición certificada ${year}`;
+      case 'de': return `Zertifizierte Version ${year}`;
+      case 'it': return `Edizione certificata ${year}`;
+      case 'tr': return `Onaylı Sürüm ${year}`;
+      case 'pt': return `Edição certificada ${year}`;
+      case 'zh': return `${year} 认证版`;
+      case 'ja': return `${year} 認定版`;
+      default: return `Certified Edition ${year}`;
+    }
+  }
+
+  // Pattern 16: File sizes like "6.5 ميجابايت", "420 كيلوبايت", "1.2 جيجابايت"
+  m = trimmed.match(/^([\d.,]+)\s*(ميجابايت|كيلوبايت|جيجابايت|بايت)$/);
+  if (m) {
+    const num = m[1];
+    const unitAr = m[2];
+    const unitMap: Record<string, Record<string, string>> = {
+      ميجابايت: { fr: 'Mo', en: 'MB', es: 'MB', de: 'MB', it: 'MB', tr: 'MB', pt: 'MB', zh: 'MB', ja: 'MB' },
+      كيلوبايت: { fr: 'Ko', en: 'KB', es: 'KB', de: 'KB', it: 'KB', tr: 'KB', pt: 'KB', zh: 'KB', ja: 'KB' },
+      جيجابايت: { fr: 'Go', en: 'GB', es: 'GB', de: 'GB', it: 'GB', tr: 'GB', pt: 'GB', zh: 'GB', ja: 'GB' },
+      بايت: { fr: 'o', en: 'B', es: 'B', de: 'B', it: 'B', tr: 'B', pt: 'B', zh: 'B', ja: 'B' },
+    };
+    const unit = unitMap[unitAr]?.[lang] || unitMap[unitAr]?.en || unitAr;
+    return `${num} ${unit}`;
+  }
+
+  // Pattern 17: "معًا لخدمة وتنمية المجتمع مع X"
+  m = trimmed.match(/^مع(?:ًا|اً|ا)\s+لخدمة وتنمية المجتمع مع\s+(.+)$/);
+  if (m) {
+    const x = m[1].trim();
+    switch (lang) {
+      case 'fr': return `Ensemble pour servir et développer la communauté avec ${x}`;
+      case 'es': return `Juntos para servir y desarrollar la comunidad con ${x}`;
+      case 'de': return `Gemeinsam für den Dienst und die Entwicklung der Gemeinschaft mit ${x}`;
+      case 'it': return `Insieme per servire e sviluppare la comunità con ${x}`;
+      case 'tr': return `${x} ile Topluma Hizmet ve Kalkınma İçin Birlikte`;
+      case 'pt': return `Juntos para servir e desenvolver a comunidade com ${x}`;
+      case 'zh': return `携手${x}，共同服务与发展社区`;
+      case 'ja': return `${x}とともに地域社会への奉仕と発展を`;
+      default: return `Together to serve and develop the community with ${x}`;
+    }
+  }
+
+  // Pattern 18: "منصة رقمية شفافة تتيح لكل منخرط ومتبرع الاطلاع اللحظي على المداخيل، المصاريف، والأنشطة الميدانية الخاصة بـ X."
+  m = trimmed.match(/^منصة رقمية شفافة تتيح لكل منخرط ومتبرع الاطلاع اللحظي على المداخيل، المصاريف، والأنشطة الميدانية الخاصة بـ\s*(.+?)\.?$/);
+  if (m) {
+    const x = m[1].trim();
+    switch (lang) {
+      case 'fr': return `Une plateforme numérique transparente permettant à chaque membre et donateur de suivre en temps réel les recettes, les dépenses et les activités de terrain de ${x}.`;
+      case 'es': return `Una plataforma digital transparente que permite a cada miembro y donante consultar en tiempo real los ingresos, gastos y actividades de campo de ${x}.`;
+      case 'de': return `Eine transparente digitale Plattform, auf der jedes Mitglied und jeder Spender Einnahmen, Ausgaben und Aktivitäten von ${x} in Echtzeit verfolgen kann.`;
+      case 'it': return `Una piattaforma digitale trasparente che consente a ogni socio e donatore di consultare in tempo reale entrate, spese e attività sul campo di ${x}.`;
+      case 'tr': return `Her üyenin ve bağışçının ${x} gelirlerini, giderlerini ve saha faaliyetlerini anlık olarak takip etmesini sağlayan şeffaf bir dijital platform.`;
+      case 'pt': return `Uma plataforma digital transparente que permite a cada membro e doador acompanhar em tempo real as receitas, despesas e atividades de terreno de ${x}.`;
+      case 'zh': return `一个透明的数字化平台，让每位会员和捐赠者实时查看${x}的收入、支出与实地活动。`;
+      case 'ja': return `すべての会員と寄付者が${x}の収入・支出・現地活動をリアルタイムで確認できる透明なデジタルプラットフォームです。`;
+      default: return `A transparent digital platform allowing every member and donor to track income, expenses, and field activities of ${x} in real time.`;
+    }
+  }
+
+  // Pattern 19: "تأسست X لتكون نموذجًا للعمل الجمعوي المؤسساتي القائم على الشفافية المالية الكاملة وتوثيق الأنشطة الميدانية."
+  m = trimmed.match(/^تأسست\s+(.+?)\s+لتكون نموذج(?:ًا|اً|ا)\s+للعمل الجمعوي المؤسساتي القائم على الشفافية المالية الكاملة وتوثيق الأنشطة الميدانية\.?$/);
+  if (m) {
+    const x = m[1].trim();
+    switch (lang) {
+      case 'fr': return `${x} a été fondée pour être un modèle d’action associative institutionnelle reposant sur la transparence financière totale et la documentation des activités de terrain.`;
+      case 'es': return `${x} fue fundada para ser un modelo de acción asociativa institucional basado en la transparencia financiera total y la documentación de actividades de campo.`;
+      case 'de': return `${x} wurde gegründet, um ein Vorbild für institutionelle Vereinsarbeit auf Basis vollständiger finanzieller Transparenz und dokumentierter Feldaktivitäten zu sein.`;
+      case 'it': return `${x} è stata fondata per essere un modello di azione associativa istituzionale basato sulla piena trasparenza finanziaria e sulla documentazione delle attività sul campo.`;
+      case 'tr': return `${x}, tam mali şeffaflık ve saha faaliyetlerinin belgelenmesine dayalı kurumsal dernekçilik için örnek bir model olmak üzere kurulmuştur.`;
+      case 'pt': return `A ${x} foi fundada para ser um modelo de ação associativa institucional baseado na transparência financeira total e na documentação das atividades de terreno.`;
+      case 'zh': return `${x}成立于完全财务透明与实地活动规范记录的基础上，致力于成为机构化公益组织的典范。`;
+      case 'ja': return `${x}は、完全な財務透明性と現地活動の記録に基づく組織的な協会活動のモデルとなるべく設立されました。`;
+      default: return `${x} was founded to be a model of institutional association work built on full financial transparency and documented field activities.`;
+    }
+  }
+
+  // Pattern 20: "جمعية تنموية واجتماعية غير ربحية تهدف إلى خدمة الصالح العام وتنمية المبادرات التضامنية بمدينة X."
+  m = trimmed.match(/^جمعية تنموية واجتماعية غير ربحية تهدف إلى خدمة الصالح العام وتنمية المبادرات التضامنية بمدينة\s+(.+?)\.?$/);
+  if (m) {
+    const city = getLocalizedCityName(m[1].trim(), undefined, lang);
+    switch (lang) {
+      case 'fr': return `Association à but non lucratif œuvrant pour l’intérêt général et le développement solidaire à ${city}.`;
+      case 'es': return `Asociación sin fines de lucro dedicada al bien común y al desarrollo solidario en ${city}.`;
+      case 'de': return `Gemeinnütziger Verein für das Gemeinwohl und solidarische Entwicklungsinitiativen in ${city}.`;
+      case 'it': return `Associazione senza scopo di lucro dedicata al bene comune e allo sviluppo solidale a ${city}.`;
+      case 'tr': return `${city} şehrinde kamu yararı ve dayanışma girişimlerinin geliştirilmesini amaçlayan kâr amacı gütmeyen dernek.`;
+      case 'pt': return `Associação sem fins lucrativos dedicada ao interesse público e ao desenvolvimento solidário em ${city}.`;
+      case 'zh': return `致力于在${city}服务公共利益并推动团结公益倡议的非营利性社会发展协会。`;
+      case 'ja': return `${city}において公益への奉仕と連帯活動の発展を目指す非営利の社会開発協会です。`;
+      default: return `Non-profit association dedicated to public benefit and community solidarity in ${city}.`;
     }
   }
 

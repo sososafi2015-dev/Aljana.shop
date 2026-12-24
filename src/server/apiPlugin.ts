@@ -35,6 +35,7 @@ import {
   handleTenantRecordsApi,
   reconcileTenantRecordsFromCloudFirestore,
   writeTenantRecordsToDiskAndCloud,
+  writeSingleOperationToDiskAndCloud,
 } from './tenantRecordsApiHandler';
 import { handleTutorialsApi } from './tutorialsApiHandler';
 import { handleImageApi } from './imageApiHandler';
@@ -54,6 +55,7 @@ void hydrateMasterCredentialsFromCloudIfMissing().catch(() => {});
 import { handleDomainsApi } from './domainsApiHandler';
 import { handleAdPromotionApi } from './adPromotionApiHandler';
 import { handleAssistantApi } from './assistantApiHandler';
+import { handleTranslateApi } from './translateApiHandler';
 import { applySeoRobotsHeader, handleSeoEndpoints, injectSeoIntoHtml } from './seoHandler';
 import {
   getStorageSystemMetrics,
@@ -62,6 +64,12 @@ import {
   readLargeJsonBody,
   sendNoCacheJson,
 } from './storageEngine';
+import {
+  withTenantWriteLock,
+  getIdempotentOperation,
+  recordIdempotentOperation,
+  bumpTenantProjectionVersion,
+} from './concurrencyEngine';
 import {
   applyCorsAndSecurityHeaders,
   enforceRateLimit,
@@ -215,6 +223,12 @@ export function associationApiPlugin(): Plugin {
           return;
         }
 
+        // 0.3e Handle Live Dynamic Text & Poster OCR Translation (/api/translate/*)
+        const handledByTranslate = await handleTranslateApi(req, res, url);
+        if (handledByTranslate) {
+          return;
+        }
+
         // 0.4 Handle Visitor Country Detection (/api/geo*)
         const handledByGeo = await handleGeoApi(req, res);
         if (handledByGeo) {
@@ -328,7 +342,7 @@ export function associationApiPlugin(): Plugin {
             return;
           }
 
-          // POST /api/operations -> Strictly append-only creation with collision-free unique ID
+          // POST /api/operations -> Strictly append-only creation with per-tenant write lock, idempotency & collision-free unique ID
           if (req.method === 'POST') {
             const body = await readLargeJsonBody(req);
             const resolvedTenant = normalizeTenantId(body?.tenantId || body?.associationId || tenantId);
@@ -338,50 +352,92 @@ export function associationApiPlugin(): Plugin {
             });
             if (!caller) return;
             const sanitizedOp = offloadEmbeddedMediaDeep(body, `op_${resolvedTenant}`);
-            const nowIso = new Date().toISOString();
-            const db = await reconcileTenantRecordsFromCloudFirestore(resolvedTenant, true);
-            const existingOpIds = new Set(
-              (Array.isArray(db.operations) ? db.operations : [])
-                .map((o: any) => (o && o.id ? String(o.id) : ''))
-                .filter(Boolean)
-            );
-            const generateUniqueOpId = () => `op-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-            const rawRequestedId =
-              typeof sanitizedOp.id === 'string' && sanitizedOp.id.trim() ? sanitizedOp.id.trim() : '';
-            const id = !rawRequestedId || existingOpIds.has(rawRequestedId)
-              ? generateUniqueOpId()
-              : rawRequestedId;
+            const rawIdemKey = String(
+              req.headers['x-idempotency-key'] ||
+                sanitizedOp?.clientRequestId ||
+                sanitizedOp?.idempotencyKey ||
+                ''
+            ).trim();
 
-            const newOperation = {
-              ...sanitizedOp,
-              id,
-              tenantId: resolvedTenant,
-              associationId: resolvedTenant,
-              createdAt: sanitizedOp.createdAt || nowIso,
-              updatedAt: nowIso,
-              _updatedAt: nowIso,
-            };
+            const result = await withTenantWriteLock(`ops:${resolvedTenant}`, async () => {
+              const db = await reconcileTenantRecordsFromCloudFirestore(resolvedTenant, false);
 
-            if (Array.isArray(db.deletedOperationIds) && db.deletedOperationIds.includes(id)) {
-              db.deletedOperationIds = db.deletedOperationIds.filter((delId: string) => delId !== id);
-            }
-            db.operations = [newOperation, ...(Array.isArray(db.operations) ? db.operations : [])];
+              // Idempotency guard: prevent duplicate financial records under concurrent retries / double-clicks
+              if (rawIdemKey) {
+                const cachedIdem = getIdempotentOperation(resolvedTenant, rawIdemKey);
+                if (cachedIdem) {
+                  return {
+                    deduplicated: true,
+                    persistedOp: cachedIdem.operation,
+                    savedDb: db,
+                  };
+                }
+                const existingByKey = (Array.isArray(db.operations) ? db.operations : []).find(
+                  (o: any) => o && (o.clientRequestId === rawIdemKey || o.idempotencyKey === rawIdemKey)
+                );
+                if (existingByKey) {
+                  recordIdempotentOperation(resolvedTenant, rawIdemKey, existingByKey);
+                  return {
+                    deduplicated: true,
+                    persistedOp: existingByKey,
+                    savedDb: db,
+                  };
+                }
+              }
 
-            const savedDb = await writeTenantRecordsToDiskAndCloud(db, resolvedTenant, new Set(['operations', 'contributions']));
-            const persistedOp = savedDb.operations.find((o: any) => o && o.id === id) || newOperation;
+              const nowIso = new Date().toISOString();
+              const existingOpIds = new Set(
+                (Array.isArray(db.operations) ? db.operations : [])
+                  .map((o: any) => (o && o.id ? String(o.id) : ''))
+                  .filter(Boolean)
+              );
+              const generateUniqueOpId = () => `op-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+              const rawRequestedId =
+                typeof sanitizedOp.id === 'string' && sanitizedOp.id.trim() ? sanitizedOp.id.trim() : '';
+              const id = !rawRequestedId || existingOpIds.has(rawRequestedId)
+                ? generateUniqueOpId()
+                : rawRequestedId;
 
-            sendJson(res, 201, {
+              const newOperation = {
+                ...sanitizedOp,
+                id,
+                ...(rawIdemKey ? { clientRequestId: rawIdemKey } : {}),
+                tenantId: resolvedTenant,
+                associationId: resolvedTenant,
+                createdAt: sanitizedOp.createdAt || nowIso,
+                updatedAt: nowIso,
+                _updatedAt: nowIso,
+              };
+
+              if (Array.isArray(db.deletedOperationIds) && db.deletedOperationIds.includes(id)) {
+                db.deletedOperationIds = db.deletedOperationIds.filter((delId: string) => delId !== id);
+              }
+              db.operations = [newOperation, ...(Array.isArray(db.operations) ? db.operations : [])];
+
+              const savedDb = await writeSingleOperationToDiskAndCloud(db, resolvedTenant, id);
+              bumpTenantProjectionVersion(resolvedTenant);
+              const persistedOp = savedDb.operations.find((o: any) => o && o.id === id) || newOperation;
+              if (rawIdemKey) {
+                recordIdempotentOperation(resolvedTenant, rawIdemKey, persistedOp);
+              }
+              return { deduplicated: false, persistedOp, savedDb };
+            });
+
+            sendJson(res, result.deduplicated ? 200 : 201, {
               success: true,
               status: 'ok',
-              message: 'Operation creation authorized and persisted to database',
-              operation: persistedOp,
-              operations: savedDb.operations,
-              contributions: savedDb.contributions,
+              deduplicated: result.deduplicated,
+              message: result.deduplicated
+                ? 'Duplicate operation request safely deduplicated'
+                : 'Operation creation authorized and persisted to database',
+              operation: result.persistedOp,
+              operations: result.savedDb.operations,
+              contributions: result.savedDb.contributions,
             }, req);
             return;
           }
 
-          // PUT or PATCH /api/operations/:id -> Strictly Requires verified canEdit
+          // PUT or PATCH /api/operations/:id -> Strictly Requires verified canEdit (serialized per tenant)
           if (req.method === 'PUT' || req.method === 'PATCH') {
             const body = await readLargeJsonBody(req);
             if (!body || (!body.id && !body.updatedData)) {
@@ -403,10 +459,11 @@ export function associationApiPlugin(): Plugin {
 
             const sanitizedUpdates = offloadEmbeddedMediaDeep(body.updatedData || body, `op_${resolvedTenant}`);
             const targetId = body.id || url.replace('/api/operations/', '').split('?')[0];
-            const db = await reconcileTenantRecordsFromCloudFirestore(resolvedTenant, true);
-            const idx = db.operations.findIndex((o: any) => o && o.id === targetId);
-            let savedDb = db;
-            if (idx >= 0) {
+
+            const savedDb = await withTenantWriteLock(`ops:${resolvedTenant}`, async () => {
+              const db = await reconcileTenantRecordsFromCloudFirestore(resolvedTenant, false);
+              const idx = db.operations.findIndex((o: any) => o && o.id === targetId);
+              if (idx < 0) return db;
               const nowIso = new Date().toISOString();
               const updatedOp = {
                 ...db.operations[idx],
@@ -439,8 +496,10 @@ export function associationApiPlugin(): Plugin {
                 return c;
               });
 
-              savedDb = await writeTenantRecordsToDiskAndCloud(db, resolvedTenant, new Set(['operations', 'contributions']));
-            }
+              const nextSaved = await writeSingleOperationToDiskAndCloud(db, resolvedTenant, targetId);
+              bumpTenantProjectionVersion(resolvedTenant);
+              return nextSaved;
+            });
 
             sendJson(res, 200, {
               success: true,
@@ -454,7 +513,7 @@ export function associationApiPlugin(): Plugin {
             return;
           }
 
-          // DELETE /api/operations/:id -> Strictly Requires verified canDelete
+          // DELETE /api/operations/:id -> Strictly Requires verified canDelete (serialized per tenant)
           if (req.method === 'DELETE') {
             const caller = requireTenantAdmin(req, res, tenantId, {
               section,
@@ -463,62 +522,70 @@ export function associationApiPlugin(): Plugin {
             if (!caller) return;
 
             const targetId = decodeURIComponent(url.replace('/api/operations/', '').split('?')[0]);
-            let savedDb = await reconcileTenantRecordsFromCloudFirestore(tenantId, true);
-            if (targetId) {
-              const opToDelete = savedDb.operations.find((o: any) => o && o.id === targetId);
-              const isLinkedToProtectedContribution =
-                targetId.startsWith('op-fee-') ||
-                targetId.startsWith('op-camp-') ||
-                (savedDb.contributions || []).some(
-                  (c: any) =>
-                    c &&
-                    (c.financialOperationId === targetId ||
-                      (opToDelete?.memberId && c.id === `contrib-fee-${opToDelete.memberId}`)) &&
-                    (c.category === 'membership_fee' ||
-                      String(c.id).startsWith('contrib-fee-') ||
-                      String(c.id).startsWith('contrib-don-'))
-                );
-
-              if (isLinkedToProtectedContribution && caller.role !== 'master_super_admin') {
-                sendJson(res, 403, {
-                  success: false,
-                  errorCode: 'CONTRIBUTION_DELETION_FORBIDDEN',
-                  error: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
-                }, req);
-                return;
-              }
-
-              savedDb.deletedOperationIds = Array.from(new Set([...(savedDb.deletedOperationIds || []), targetId]));
-              savedDb.operations = savedDb.operations.filter((o: any) => o && o.id !== targetId);
-
-              if (caller.role === 'master_super_admin') {
-                const linkedContribIds = (savedDb.contributions || [])
-                  .filter(
+            const delOutcome = await withTenantWriteLock(`ops:${tenantId}`, async () => {
+              let savedDb = await reconcileTenantRecordsFromCloudFirestore(tenantId, false);
+              if (targetId) {
+                const opToDelete = savedDb.operations.find((o: any) => o && o.id === targetId);
+                const isLinkedToProtectedContribution =
+                  targetId.startsWith('op-fee-') ||
+                  targetId.startsWith('op-camp-') ||
+                  (savedDb.contributions || []).some(
                     (c: any) =>
                       c &&
                       (c.financialOperationId === targetId ||
-                        c.id === `contrib-op-${targetId}` ||
-                        (opToDelete?.memberId && c.id === `contrib-fee-${opToDelete.memberId}`))
-                  )
-                  .map((c: any) => c.id);
-                savedDb.deletedContributionIds = Array.from(
-                  new Set([...(savedDb.deletedContributionIds || []), `contrib-op-${targetId}`, ...linkedContribIds])
-                );
-                savedDb.contributions = (savedDb.contributions || []).filter(
-                  (c: any) => c && !linkedContribIds.includes(c.id) && c.id !== `contrib-op-${targetId}`
-                );
-                savedDb = await writeTenantRecordsToDiskAndCloud(savedDb, tenantId, new Set(['operations', 'contributions']));
-              } else {
-                savedDb = await writeTenantRecordsToDiskAndCloud(savedDb, tenantId, new Set(['operations']));
+                        (opToDelete?.memberId && c.id === `contrib-fee-${opToDelete.memberId}`)) &&
+                      (c.category === 'membership_fee' ||
+                        String(c.id).startsWith('contrib-fee-') ||
+                        String(c.id).startsWith('contrib-don-'))
+                  );
+
+                if (isLinkedToProtectedContribution && caller.role !== 'master_super_admin') {
+                  return { forbidden: true as const, savedDb };
+                }
+
+                savedDb.deletedOperationIds = Array.from(new Set([...(savedDb.deletedOperationIds || []), targetId]));
+                savedDb.operations = savedDb.operations.filter((o: any) => o && o.id !== targetId);
+
+                if (caller.role === 'master_super_admin') {
+                  const linkedContribIds = (savedDb.contributions || [])
+                    .filter(
+                      (c: any) =>
+                        c &&
+                        (c.financialOperationId === targetId ||
+                          c.id === `contrib-op-${targetId}` ||
+                          (opToDelete?.memberId && c.id === `contrib-fee-${opToDelete.memberId}`))
+                    )
+                    .map((c: any) => c.id);
+                  savedDb.deletedContributionIds = Array.from(
+                    new Set([...(savedDb.deletedContributionIds || []), `contrib-op-${targetId}`, ...linkedContribIds])
+                  );
+                  savedDb.contributions = (savedDb.contributions || []).filter(
+                    (c: any) => c && !linkedContribIds.includes(c.id) && c.id !== `contrib-op-${targetId}`
+                  );
+                  savedDb = await writeTenantRecordsToDiskAndCloud(savedDb, tenantId, new Set(['operations', 'contributions']));
+                } else {
+                  savedDb = await writeTenantRecordsToDiskAndCloud(savedDb, tenantId, new Set(['operations']));
+                }
+                bumpTenantProjectionVersion(tenantId);
               }
+              return { forbidden: false as const, savedDb };
+            });
+
+            if (delOutcome.forbidden) {
+              sendJson(res, 403, {
+                success: false,
+                errorCode: 'CONTRIBUTION_DELETION_FORBIDDEN',
+                error: 'Access Denied (403 Forbidden): حذف المساهمات والانخراطات ممنوع نهائياً لأدمن الجمعية.',
+              }, req);
+              return;
             }
 
             sendJson(res, 200, {
               success: true,
               status: 'ok',
               message: 'Operation deletion authorized and persisted to database',
-              operations: savedDb.operations,
-              contributions: savedDb.contributions,
+              operations: delOutcome.savedDb.operations,
+              contributions: delOutcome.savedDb.contributions,
             }, req);
             return;
           }

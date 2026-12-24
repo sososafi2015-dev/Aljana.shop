@@ -1,0 +1,37 @@
+{
+  "version": 5,
+  "tenantId": "main_portal_watch_videos",
+  "tutorials": [
+    {
+      "id": "tut-1796062577578-b38x7",
+      "title": "شرح كيفية إنشاء منصة احترافية للجمعيتك",
+      "description": "",
+      "sourceType": "url",
+      "videoUrl": "https://youtu.be/21LOAsOXzCQ?si=iUBp5PUz0KB0g4Wa",
+      "thumbnailUrl": "/api/images/img-32d044a1d5e53f66.webp",
+      "aspectRatio": "portrait",
+      "createdAt": "2026-11-30T18:16:17.578Z",
+      "updatedAt": "2026-12-23T11:04:33.863Z",
+      "tenantId": "main_portal_watch_videos",
+      "addedBy": "الإدارة العامة للمنصة",
+      "order": 1
+    },
+    {
+      "id": "portal-watch-vid-2",
+      "title": "كيفية التبرع والمساهمة في مشاريع الجمعيات والإنخراط بها",
+      "description": "تعرف على طريقة اختيار المشروع التنموي، وسائل الدفع المتاحة، ورفع وصل المساهمة بكل موثوقية وشفافية.",
+      "sourceType": "url",
+      "videoUrl": "https://youtu.be/u90SHlxx3RU",
+      "duration": "05:20",
+      "thumbnailUrl": "/api/images/img-564fce1bdbfaab16.webp",
+      "aspectRatio": "portrait",
+      "createdAt": "2026-10-20T09:38:54.706Z",
+      "updatedAt": "2026-12-23T11:04:33.863Z",
+      "tenantId": "main_portal_watch_videos",
+      "addedBy": "الإدارة العامة للمنصة",
+      "order": 2
+    }
+  ],
+  "lastUpdated": "2026-12-23T12:04:48.672Z",
+  "isCustomized": true
+}

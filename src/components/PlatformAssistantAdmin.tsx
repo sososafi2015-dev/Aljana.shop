@@ -58,6 +58,7 @@ import {
   subscribeAssistantConfigRealtime,
   syncConfigToFirestoreIfSuperAdmin,
 } from '../api/assistantApi';
+import { AssistantTutorialVideoCard } from './AssistantTutorialVideoCard';
 
 interface PlatformAssistantAdminProps {
   isSuperAdmin?: boolean;
@@ -552,6 +553,7 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
         sources: res.sources,
         isFallback: res.isFallback,
         isSecurityNotice: res.isSecurityNotice,
+        tutorialVideo: res.tutorialVideo,
       };
       setSandboxMessages([...updated, botMsg]);
     } catch (err: any) {
@@ -1088,6 +1090,10 @@ export const PlatformAssistantAdmin: React.FC<PlatformAssistantAdminProps> = ({
                         }`}
                       >
                         {msg.content}
+
+                        {!isUser && msg.tutorialVideo && (
+                          <AssistantTutorialVideoCard video={msg.tutorialVideo} />
+                        )}
 
                         {!isUser && (
                           <div className="mt-2.5 pt-2 border-t border-slate-100 text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">

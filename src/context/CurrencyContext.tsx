@@ -206,9 +206,13 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const source = String(data.source || 'default');
         if (!COUNTRY_TO_CURRENCY[serverIso]) return;
 
-        // Prioritize explicit CDN/Proxy IP geo-header, or Accept-Language when browser detection fell back to default 'MA'
+        // Prioritize explicit CDN/Proxy IP geo-header or GeoIP lookup, or Accept-Language when browser detection fell back to default 'MA'
         const clientAutoDetected = detectAutoCountryCode();
-        if (source.startsWith('header:') || (source !== 'default' && clientAutoDetected === 'MA')) {
+        if (
+          source.startsWith('header:') ||
+          source.startsWith('ip:') ||
+          (source !== 'default' && clientAutoDetected === 'MA')
+        ) {
           if (!manualOverrideRef.current && !hasManualSavedOverride()) {
             setVisitorCountryCodeState(serverIso);
           }

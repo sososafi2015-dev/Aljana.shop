@@ -1902,7 +1902,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
                   />
                   {Number(manualAmount) > 0 && (
                     <div className="text-[10px] text-slate-500 mt-1">
-                      <SmartAmount amount={Number(manualAmount)} baseCurrencyCode={assocCurrency.code} layout="inline" />
+                      <SmartAmount amount={Number(manualAmount)} baseCurrencyCode={assocCurrency.code} lang={lang} layout="inline" />
                     </div>
                   )}
                 </div>

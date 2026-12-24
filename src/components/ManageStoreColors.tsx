@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { tr } from '../i18n/tr';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Palette,
@@ -810,7 +811,7 @@ export const ManageStoreColors: React.FC<ManageStoreColorsProps> = ({
                     {settings.name}
                   </h4>
                   <p className="text-[10px] text-slate-100 line-clamp-2 leading-relaxed opacity-95">
-                    {settings.tagline}
+                    {tr(settings.tagline || '', lang)}
                   </p>
 
                   <div className="pt-1 flex items-center gap-2">

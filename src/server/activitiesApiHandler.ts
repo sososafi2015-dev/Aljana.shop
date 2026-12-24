@@ -42,9 +42,15 @@ import {
   extractImageFilenameFromUrl,
   registerProtectedProofFile,
 } from './proofAccessRegistry';
+import {
+  singleflight,
+  shouldAllowForceReconcile,
+  bumpTenantProjectionVersion,
+  sendCachedPublicJson,
+} from './concurrencyEngine';
 
 const activitiesCloudReconcileCache = new Map<string, number>();
-const ACTIVITIES_RECONCILE_TTL_MS = 2000;
+const ACTIVITIES_RECONCILE_TTL_MS = 30_000;
 const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 export interface ActivitiesDatabase {
@@ -266,6 +272,7 @@ export function saveActivitiesDatabase(
   };
 
   writeJsonFileAtomicSync(dbFile, cleanDb, 'activity');
+  bumpTenantProjectionVersion(cleanTenant);
   if (cleanDb.lastUpdated !== COLD_SEED_EPOCH) {
     activitiesCloudReconcileCache.set(cleanTenant, Date.now());
   }
@@ -398,13 +405,21 @@ async function reconcileActivitiesFromCloudFirestore(
   if (!force && !isColdLocal && Date.now() - lastCheck < ACTIVITIES_RECONCILE_TTL_MS) {
     return applyServerExpenseReconciliation(localDb, cleanTenant);
   }
-  activitiesCloudReconcileCache.set(cleanTenant, Date.now());
 
-  try {
-    const [cloudActivities, cloudMeta] = await Promise.all([
-      fetchTenantCollectionFromFirebaseServer<ActivityItem>('activities', cleanTenant),
-      getDocFromFirebaseServer<any>('settings', `${cleanTenant}_activities_meta`),
-    ]);
+  return singleflight(`reconcile:activities:${cleanTenant}`, async () => {
+    const freshLocal = loadActivitiesDatabase(cleanTenant);
+    const freshIsCold = freshLocal.lastUpdated === COLD_SEED_EPOCH;
+    const prevCheck = activitiesCloudReconcileCache.get(cleanTenant) || 0;
+    if (!force && !freshIsCold && Date.now() - prevCheck < ACTIVITIES_RECONCILE_TTL_MS) {
+      return applyServerExpenseReconciliation(freshLocal, cleanTenant);
+    }
+    activitiesCloudReconcileCache.set(cleanTenant, Date.now());
+
+    try {
+      const [cloudActivities, cloudMeta] = await Promise.all([
+        fetchTenantCollectionFromFirebaseServer<ActivityItem>('activities', cleanTenant),
+        getDocFromFirebaseServer<any>('settings', `${cleanTenant}_activities_meta`),
+      ]);
 
     const mergedDeletedSet = new Set<string>(Array.isArray(localDb.deletedActivityIds) ? localDb.deletedActivityIds : []);
     let deletedGrew = false;
@@ -475,9 +490,10 @@ async function reconcileActivitiesFromCloudFirestore(
       saveActivitiesDatabase(filteredLocal, cleanTenant, false, false);
       return applyServerExpenseReconciliation(filteredLocal, cleanTenant);
     }
-  } catch {}
+    } catch {}
 
-  return applyServerExpenseReconciliation(localDb, cleanTenant);
+    return applyServerExpenseReconciliation(freshLocal, cleanTenant);
+  });
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
@@ -530,19 +546,42 @@ export async function handleActivitiesApi(
 
   // 1. GET /api/activities (Public showcase for association portal; proof documents redacted for non-authorized callers)
   if (req.method === 'GET' && cleanPath === '/api/activities') {
-    const db = await reconcileActivitiesFromCloudFirestore(tenantId, forceCloud);
     const verifiedViewer = verifyTenantProofAccessCaller(req, tenantId);
-    const activitiesPayload = verifiedViewer
-      ? db.activities
-      : db.activities.map(redactActivityProof);
+    const effectiveForce = shouldAllowForceReconcile(
+      `activities:${tenantId}`,
+      forceCloud,
+      Boolean(verifiedViewer),
+      15_000
+    );
+    const db = await reconcileActivitiesFromCloudFirestore(tenantId, effectiveForce);
+    if (!verifiedViewer) {
+      const cacheKey = `activities:pub:${tenantId}:${db.lastUpdated || '0'}:${db.activities.length}`;
+      return sendCachedPublicJson(
+        req,
+        res,
+        cacheKey,
+        () =>
+          stripSecretsDeep({
+            success: true,
+            tenantId,
+            activities: db.activities.map(redactActivityProof),
+            proofAccessGranted: false,
+            referenceVersionId: db.referenceVersionId,
+            referencePublishedAt: db.referencePublishedAt,
+            referencePublishedBy: db.referencePublishedBy,
+            lastUpdated: db.lastUpdated,
+          }),
+        20_000
+      );
+    }
     sendJson(
       res,
       200,
       {
         success: true,
         tenantId,
-        activities: activitiesPayload,
-        proofAccessGranted: Boolean(verifiedViewer),
+        activities: db.activities,
+        proofAccessGranted: true,
         referenceVersionId: db.referenceVersionId,
         referencePublishedAt: db.referencePublishedAt,
         referencePublishedBy: db.referencePublishedBy,

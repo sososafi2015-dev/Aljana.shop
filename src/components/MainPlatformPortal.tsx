@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   Building2, 
   Sparkles, 
@@ -26,6 +27,7 @@ import {
   LayoutDashboard,
   Play,
   Video,
+  Vote,
   X
 } from 'lucide-react';
 import { getPublicPortalTenants, MASTER_TEMPLATE_TENANT_ID } from '../tenantStorage';
@@ -38,7 +40,7 @@ import {
   DEFAULT_PORTAL_SETTINGS,
   DEFAULT_WATCH_VIDEOS_COLORS
 } from '../portalSettingsStorage';
-import { AssociationTenant, DonationCampaign, PlatformPortalSettings } from '../types';
+import { AssociationTenant, DonationCampaign, PlatformPortalSettings, Language } from '../types';
 import { DonationTeaserSection, PortalDonationsSummary } from './DonationTeaserSection';
 import { DonationProjectsPage } from './DonationProjectsPage';
 import { usePlatformIdentity } from '../api/platformIdentityApi';
@@ -47,7 +49,7 @@ import { PlatformTutorialsSection } from './PlatformTutorialsSection';
 import { hexToRgba } from './WatchVideosColorSettingsPanel';
 import { SmartAmount, VisitorCurrencySelector } from './SmartAmount';
 import { useCurrency } from '../context/CurrencyContext';
-import { getCurrencyFullName, resolveAssociationCurrency } from '../utils/currencyEngine';
+import { getCurrencyFullName, getCurrencyLabel, resolveAssociationCurrency } from '../utils/currencyEngine';
 import { useLanguage } from '../context/LanguageContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { tr } from '../i18n/tr';
@@ -60,6 +62,61 @@ import {
 
 import { PublicInfoPages, type PublicInfoPageKey } from './PublicInfoPages';
 import { getPageSeoMetadata, normalizeSeoLang, type PublicPageKey } from '../seo/seoRegistry';
+
+class WatchVideosErrorBoundary extends React.Component<
+  { children: React.ReactNode; onClose: () => void; lang: Language },
+  { hasError: boolean }
+> {
+  constructor(props: { children: React.ReactNode; onClose: () => void; lang: Language }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error): void {
+    console.error('WatchVideos modal error caught safely:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="p-8 sm:p-12 text-center bg-white rounded-3xl border border-slate-200 space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+            <Video className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h3 className="text-base sm:text-lg font-black text-slate-900">
+              {tr('تعذر عرض قسم الفيديوهات مؤقتاً', this.props.lang)}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              {tr('حدث خلل تقني غير متوقع أثناء تحميل قائمة الفيديوهات. يمكنك المحاولة مجدداً أو العودة إلى الصفحة الرئيسية.', this.props.lang)}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false })}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+            >
+              {tr('إعادة المحاولة', this.props.lang)}
+            </button>
+            <button
+              type="button"
+              onClick={this.props.onClose}
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+            >
+              {tr('الرجوع إلى الصفحة الرئيسية للمنصة', this.props.lang)}
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface MainPlatformPortalProps {
   onSelectTenant: (tenantId: string, fromDonations?: boolean) => void;
@@ -93,6 +150,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
   const [portalSettings, setPortalSettings] = useState<PlatformPortalSettings>(getPortalSettings);
   const [isDonationsPageOpen, setIsDonationsPageOpen] = useState<boolean>(initialDonationsOpen);
   const [isSupportModalOpen, setIsSupportModalOpen] = useState<boolean>(false);
+  const SHOW_MAIN_PORTAL_WATCH_VIDEOS_SECTION = false;
   const [isWatchVideosOpen, setIsWatchVideosOpen] = useState<boolean>(false);
   const { identity: platformIdentity } = usePlatformIdentity();
   const [campaignsByTenant, setCampaignsByTenant] = useState<Record<string, DonationCampaign[]>>(() => {
@@ -148,6 +206,26 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
   useEffect(() => {
     setIsDonationsPageOpen(initialDonationsOpen);
   }, [initialDonationsOpen]);
+
+  // Lock background scroll & handle Escape safely while the Watch Videos gallery modal is open
+  useEffect(() => {
+    if (!isWatchVideosOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        // If an individual video player modal is open on top, let it close first
+        if (document.getElementById('immersive-video-viewer-modal')) return;
+        setIsWatchVideosOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isWatchVideosOpen]);
 
   const handleOpenDonations = () => {
     setIsDonationsPageOpen(true);
@@ -272,14 +350,16 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
   const cities = Array.from(new Set(tenants.map((t) => t.city).filter(Boolean)));
 
   // Filtered tenants
+  const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredTenants = tenants.filter((t) => {
-    const matchesSearch = 
+    if (!t || typeof t !== 'object') return false;
+    const matchesSearch =
       !visibility.searchFilter ||
-      !searchQuery.trim() ||
-      t.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.city.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.country.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (t.tagline && t.tagline.toLowerCase().includes(searchQuery.toLowerCase()));
+      !normalizedQuery ||
+      String(t.name || '').toLowerCase().includes(normalizedQuery) ||
+      String(t.city || '').toLowerCase().includes(normalizedQuery) ||
+      String(t.country || '').toLowerCase().includes(normalizedQuery) ||
+      String(t.tagline || '').toLowerCase().includes(normalizedQuery);
 
     const matchesCity = !visibility.cityFilter || cityFilter === 'all' || t.city === cityFilter;
     return matchesSearch && matchesCity;
@@ -362,7 +442,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <div className="h-12 w-12 sm:h-14 sm:w-14 md:h-16 md:w-16 rounded-full bg-white border-2 border-emerald-500/30 shadow-md shadow-emerald-900/10 flex items-center justify-center p-1 shrink-0 overflow-hidden transition-all duration-300 group-hover:scale-105 group-hover:border-emerald-600 group-hover:shadow-lg group-active:scale-95">
                   <img
                     src={platformIdentity?.platformLogo || portalSettings.logoUrl || texts.platformLogoUrl || '/syomax-logo.jpg'}
-                    alt={texts.headerBrandName || platformIdentity?.platformName || 'شعار المنصة'}
+                    alt={tr(texts.headerBrandName || platformIdentity?.platformName || 'شعار المنصة', lang)}
                     className="w-full h-full object-contain rounded-full select-none pointer-events-none"
                     referrerPolicy="no-referrer"
                     loading="eager"
@@ -578,11 +658,11 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                     {masterTemplate.name}
                   </span>
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-300">
-                    {texts.masterTemplateBadge || 'القالب الأساسي المعتمد (Master Template)'}
+                    {tr(texts.masterTemplateBadge || 'القالب الأساسي المعتمد (Master Template)', lang)}
                   </span>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed max-w-2xl">
-                  {texts.masterTemplateDescription || 'هذا هو النموذج والتصميم الذي يُستنسخ منه هيكل كل جمعية جديدة تسجل في المنصة. يحتوي على أقسام الأنشطة الميدانية، الدفتر المالي للشفافية، بطاقات الانخراط برمز QR، وحملات التبرع.'}
+                  {tr(texts.masterTemplateDescription || 'هذا هو النموذج والتصميم الذي يُستنسخ منه هيكل كل جمعية جديدة تسجل في المنصة. يحتوي على أقسام الأنشطة الميدانية، الدفتر المالي للشفافية، بطاقات الانخراط برمز QR، وحملات التبرع.', lang)}
                 </p>
               </div>
             </div>
@@ -591,7 +671,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               onClick={() => onSelectTenant(masterTemplate.id)}
               className="w-full md:w-auto px-6 py-3.5 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-2 flex-shrink-0 cursor-pointer active:scale-95"
             >
-              <span>{texts.masterTemplateButtonText || 'معاينة وتصفح القالب الأساسي'}</span>
+              <span>{tr(texts.masterTemplateButtonText || 'معاينة وتصفح القالب الأساسي', lang)}</span>
               <ExternalLink className="w-4 h-4 text-emerald-400" />
             </button>
           </div>
@@ -1017,7 +1097,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                           </span>
                         </div>
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold text-[10px] border border-slate-200">
-                          {tr('العملة الرسمية:', lang)} {lang === 'ar' ? assocCurr.shortAr : assocCurr.code} ({assocCurr.code})
+                          {tr('العملة الرسمية:', lang)} {getCurrencyLabel(assocCurr, lang)} ({assocCurr.code})
                         </span>
                       </div>
 
@@ -1070,7 +1150,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
       })()}
 
       {/* ================= WATCH VIDEO TUTORIALS TEASER SECTION (شاهد شرح بالفيديو كيفية استخدام المنصة) ================= */}
-      {(() => {
+      {SHOW_MAIN_PORTAL_WATCH_VIDEOS_SECTION && (() => {
         const wvColors = {
           ...DEFAULT_WATCH_VIDEOS_COLORS,
           ...(portalSettings?.watchVideosColors || {}),
@@ -1083,7 +1163,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
         return (
           <section
             id="main-portal-video-tutorials-section"
-            aria-label="شاهد شرح بالفيديو كيفية استخدام المنصة"
+            aria-label={tr('شاهد شرح بالفيديو كيفية استخدام المنصة', lang)}
             className="w-full py-5 sm:py-8 transition-colors duration-300"
             style={{ backgroundColor: wvColors.outerSectionBgColor }}
           >
@@ -1117,7 +1197,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                   {hasCoverImage && (
                     <img
                       src={wvColors.coverImageUrl}
-                      alt="شاهد شرح بالفيديو كيفية استخدام المنصة"
+                      alt={tr('شاهد شرح بالفيديو كيفية استخدام المنصة', lang)}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover object-center scale-100 group-hover:scale-105 transition-transform duration-700 opacity-45"
                     />
@@ -1261,19 +1341,28 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
       })()}
 
       {/* ================= WATCH VIDEOS FULL INTERFACE MODAL ================= */}
-      {isWatchVideosOpen && (() => {
+      {SHOW_MAIN_PORTAL_WATCH_VIDEOS_SECTION && isWatchVideosOpen && (() => {
         const wvModalColors = {
           ...DEFAULT_WATCH_VIDEOS_COLORS,
           ...(portalSettings?.watchVideosColors || {}),
         };
-        return (
+        const watchVideosModalNode = (
           <div
             id="main-portal-watch-videos-modal"
-            className="fixed inset-0 z-50 backdrop-blur-md overflow-y-auto p-3 sm:p-6 md:p-8 animate-fade-in"
+            role="dialog"
+            aria-modal="true"
+            aria-label={tr('شاهد شرح بالفيديو كيفية استخدام المنصة', lang)}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setIsWatchVideosOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-[90] backdrop-blur-md overflow-y-auto p-3 sm:p-6 md:p-8 animate-fade-in"
             style={{ backgroundColor: hexToRgba(wvModalColors.cardBgColor, 0.85) }}
             dir={dir}
           >
             <div
+              onClick={(e) => e.stopPropagation()}
               className="max-w-7xl mx-auto rounded-3xl shadow-2xl overflow-hidden transition-colors"
               style={{
                 backgroundColor: wvModalColors.outerSectionBgColor,
@@ -1321,17 +1410,24 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
 
               {/* Isolated Watch Videos Gallery (main_portal_watch_videos ONLY) */}
               <div className="p-4 sm:p-6 lg:p-8" style={{ backgroundColor: wvModalColors.outerSectionBgColor }}>
-                <PlatformTutorialsSection
-                  activeTenantId="main_portal_watch_videos"
-                  lang={lang}
-                  customTitle={tr('شاهد شرح بالفيديو كيفية استخدام المنصة', lang)}
-                  isMainPortalSection={true}
-                  onBack={() => setIsWatchVideosOpen(false)}
-                />
+                <WatchVideosErrorBoundary onClose={() => setIsWatchVideosOpen(false)} lang={lang}>
+                  <PlatformTutorialsSection
+                    activeTenantId="main_portal_watch_videos"
+                    lang={lang}
+                    customTitle={tr('شاهد شرح بالفيديو كيفية استخدام المنصة', lang)}
+                    isMainPortalSection={true}
+                    onBack={() => setIsWatchVideosOpen(false)}
+                  />
+                </WatchVideosErrorBoundary>
               </div>
             </div>
           </div>
         );
+
+        if (typeof document !== 'undefined' && document.body) {
+          return createPortal(watchVideosModalNode, document.body);
+        }
+        return watchVideosModalNode;
       })()}
 
       {/* ================= PLATFORM PILLARS ================= */}
@@ -1345,7 +1441,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
               {/* Feature 1 */}
               <div className="p-6 bg-slate-800/60 rounded-3xl border border-slate-700/80 space-y-3 hover:border-emerald-500/30 transition-colors">
                 <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
@@ -1365,6 +1461,28 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 <h3 className="text-base font-bold text-white">{tr(texts.pillar2Title || 'إدارة المنخرطين والاشتراكات', lang)}</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
                   {tr(texts.pillar2Desc || 'إدارة وتتبع المنخرطين واشتراكاتهم، مع إمكانية تسجيل المنخرطين عن بُعد', lang)}
+                </p>
+              </div>
+
+              {/* Feature 2.1: توليد بطاقة انخراط إلكترونية لكل منخرط */}
+              <div className="p-6 bg-slate-800/60 rounded-3xl border border-slate-700/80 space-y-3 hover:border-sky-500/30 transition-colors">
+                <div className="w-12 h-12 rounded-2xl bg-sky-500/10 text-sky-400 flex items-center justify-center">
+                  <CreditCard className="w-6 h-6" />
+                </div>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar7Title || 'توليد بطاقة انخراط إلكترونية لكل منخرط', lang)}</h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {tr(texts.pillar7Desc || 'إصدار بطاقة انخراط إلكترونية رسمية ومُخصّصة لكل منخرط تتضمن بيانات العضوية ورقم الانخراط، جاهزة للعرض والتحميل والطباعة فوراً.', lang)}
+                </p>
+              </div>
+
+              {/* Feature 2.2: إنشاء قرارات التصويت عن بعد */}
+              <div className="p-6 bg-slate-800/60 rounded-3xl border border-slate-700/80 space-y-3 hover:border-violet-500/30 transition-colors">
+                <div className="w-12 h-12 rounded-2xl bg-violet-500/10 text-violet-400 flex items-center justify-center">
+                  <Vote className="w-6 h-6" />
+                </div>
+                <h3 className="text-base font-bold text-white">{tr(texts.pillar8Title || 'إنشاء قرارات التصويت عن بعد', lang)}</h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {tr(texts.pillar8Desc || 'إنشاء وإدارة قرارات ومشاريع التصويت الإلكتروني للمنخرطين عن بُعد بكل شفافية، مع تتبع نتائج التصويت ونسب الموافقة بشكل فوري ومنظم.', lang)}
                 </p>
               </div>
 
@@ -1485,7 +1603,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               </span>
             </div>
 
-            <nav aria-label="روابط تعريفية بالمنصة" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[11px] font-semibold">
+            <nav aria-label={tr('روابط تعريفية بالمنصة', lang)} className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[11px] font-semibold">
               {(() => {
                 const seoL = normalizeSeoLang(lang);
                 const links: Array<{ key: PublicPageKey; href: string; label: string }> = [
@@ -1535,9 +1653,11 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 </button>
               )}
               <div className="text-slate-500 text-[11px]">
-                {lang === 'ar'
-                  ? (texts.footerCopyrightText || `جميع الحقوق محفوظة © ${new Date().getFullYear()} • القالب المعتمد: جمعية النور للتنمية والتضامن`)
-                  : tr('جميع الحقوق محفوظة © {year} • القالب المعتمد: جمعية النور للتنمية والتضامن', lang, { year: new Date().getFullYear() })}
+                {tr(
+                  texts.footerCopyrightText ||
+                    `جميع الحقوق محفوظة © ${new Date().getFullYear()} • القالب المعتمد: جمعية النور للتنمية والتضامن`,
+                  lang
+                )}
               </div>
             </div>
           </div>
