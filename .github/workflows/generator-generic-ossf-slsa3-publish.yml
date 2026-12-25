@@ -31,14 +31,37 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps || npm install
 
-      - name: Build production bundle
-        run: npx vite build
+      - name: Build full production dist/ (client, server, SEO snapshots)
+        run: npm run build
 
-      - name: Prepare SPA fallback and custom domain files
+      - name: Verify server.js in-process tsImport guard and dist/ integrity
+        run: node scripts/verifyDeployment.mjs
+
+      - name: Smoke-test production server startup and clean SIGTERM exit
+        run: |
+          NODE_ENV=production PORT=3199 node server.js > /tmp/syomax-ci.log 2>&1 &
+          PID=$!
+          for i in $(seq 1 40); do
+            if curl -sf -m 1 http://127.0.0.1:3199/api/health > /dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3199/api/health)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3199/)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3199/server.mjs)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3199/apiPlugin.mjs)" = "404"
+          CHILD_COUNT=$(ps --no-headers --ppid "$PID" | wc -l | tr -d ' ')
+          test "$CHILD_COUNT" = "0"
+          kill -TERM "$PID"
+          wait "$PID"
+
+      - name: Prepare static Pages artifact (SPA fallback, custom domain, strip server bundles)
         run: |
           cp dist/index.html dist/404.html
           touch dist/.nojekyll
           if [ -f CNAME ]; then cp CNAME dist/CNAME; fi
+          rm -f dist/server.mjs dist/apiPlugin.mjs
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

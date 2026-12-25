@@ -1,0 +1,71 @@
+name: SYOMAX Server & Deployment Guard
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps || npm install
+
+      - name: Verify server.js uses in-process tsImport (no spawn)
+        run: node scripts/verifyDeployment.mjs --skip-dist
+
+      - name: Generate dist/ automatically via clean full build
+        run: |
+          npm run clean
+          npm run build
+
+      - name: Verify in-process production server startup
+        run: |
+          NODE_ENV=production PORT=3199 node server.js > /tmp/syomax-guard.log 2>&1 &
+          PID=$!
+          for i in $(seq 1 40); do
+            if curl -sf -m 1 http://127.0.0.1:3199/api/health > /dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3199/api/health)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3199/)" = "200"
+          CHILD_COUNT=$(ps --no-headers --ppid "$PID" | wc -l | tr -d ' ')
+          test "$CHILD_COUNT" = "0"
+          kill -TERM "$PID"
+          wait "$PID"
+
+      - name: Verify in-process tsImport fallback (without dist/server.mjs)
+        run: |
+          rm -f dist/server.mjs
+          NODE_ENV=production PORT=3198 node server.js > /tmp/syomax-tsimport.log 2>&1 &
+          PID=$!
+          for i in $(seq 1 60); do
+            if curl -sf -m 1 http://127.0.0.1:3198/api/health > /dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3198/api/health)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3198/)" = "200"
+          ! ps --no-headers -o comm= --ppid "$PID" | grep -qx 'node'
+          kill -TERM "$PID"
+          wait "$PID"

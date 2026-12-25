@@ -749,8 +749,13 @@ async function fetchRawFirestoreDoc(
 
     if (res.status === 401 || res.status === 403) {
       // Retry with Super Admin vault binding if this request is RBAC-authorized as Super Admin
-      if (ctx.authorizedSuperAdmin) {
-        const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+      // or explicitly reading with a Super Admin override token (e.g., server-side vault recovery)
+      if (ctx.authorizedSuperAdmin || overrideAuth?.isSuperAdminOverride) {
+        const forceRefresh = Boolean(res.status === 401 && overrideAuth?.isSuperAdminOverride);
+        if (forceRefresh) {
+          invalidateSuperAdminFirebaseTokenCache();
+        }
+        const saAuth = await getSuperAdminFirebaseOverrideAuth(forceRefresh).catch(() => undefined);
         if (saAuth?.idToken && saAuth.idToken !== initialToken) {
           const saRes = await fetch(url, {
             method: 'GET',
@@ -1377,9 +1382,10 @@ function deriveTenantIdFromSettingsDocId(docId: string): string {
 export async function getDocFromFirebaseServer<T = any>(
   collectionName: string,
   docId: string,
-  tenantIdHint?: string
+  tenantIdHint?: string,
+  overrideAuth?: FirestoreOverrideAuth
 ): Promise<T | null> {
-  const res = await fetchRawFirestoreDoc(collectionName, docId, undefined, tenantIdHint);
+  const res = await fetchRawFirestoreDoc(collectionName, docId, overrideAuth, tenantIdHint);
   return res.exists && res.data ? (res.data as T) : null;
 }
 

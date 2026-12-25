@@ -310,7 +310,7 @@ export async function hydrateSubAdminsFromFirestore(): Promise<SubAdmin[]> {
     } finally {
       setTimeout(() => {
         firestoreHydrationPromise = null;
-      }, 5000);
+      }, 5000).unref?.();
     }
   })();
   return firestoreHydrationPromise;
@@ -319,7 +319,7 @@ export async function hydrateSubAdminsFromFirestore(): Promise<SubAdmin[]> {
 // Hydrate from Cloud Firestore on server startup
 setTimeout(() => {
   hydrateSubAdminsFromFirestore().catch(() => {});
-}, 1000);
+}, 1000).unref?.();
 
 function readBody(req: IncomingMessage): Promise<any> {
   return readLargeJsonBody(req);

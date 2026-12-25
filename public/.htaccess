@@ -3,6 +3,10 @@
 
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  RewriteBase /
+
+  # 0. Block direct access to compiled server-side bundles
+  RewriteRule ^(server|apiPlugin|\.generateSeoArtifacts)\.mjs$ - [F,L,NC]
 
   # 1. Never rewrite Let's Encrypt / Hostinger AutoSSL ACME verification paths
   RewriteRule ^\.well-known/ - [L]
@@ -21,6 +25,12 @@
   RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
   RewriteCond %{HTTP:CF-Visitor} !"scheme":"https" [NC]
   RewriteRule ^(.*)$ https://syomax.com/$1 [R=301,L]
+
+  # 4b. Flag private admin/member/financial/document routes for X-Robots-Tag (LiteSpeed & Apache safe, no <If> syntax)
+  RewriteCond %{QUERY_STRING} (tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=) [NC]
+  RewriteRule ^ - [E=SYOMAX_NOINDEX:1]
+  RewriteCond %{REQUEST_URI} ^/(admin|master-admin|master_admin|login|auth|my-account|account|dashboard|documents|invoices|proofs|finance|ledger|operations|members|board-members|api|_seo)(/|$) [NC]
+  RewriteRule ^ - [E=SYOMAX_NOINDEX:1]
 
   # 5. Serve pre-rendered per-route SEO HTML snapshots on static Hostinger hosting (HTTP 200, zero trailing-slash 301 loops)
   RewriteCond %{QUERY_STRING} !(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=) [NC]
@@ -62,15 +72,10 @@
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
   Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
   Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
-  Header set Connection keep-alive
 
-  # Prevent indexing of private admin, member, financial, and document routes/queries even on static hosting
-  <If "%{QUERY_STRING} =~ /(tab=(admin|my-account|operations|ledger|members|board-members|contributions|documents|invoices)|admin=|adminTab=|memberLogin=|invoice=|proof=)/i">
-    Header set X-Robots-Tag "noindex, nofollow, noarchive"
-  </If>
-  <If "%{REQUEST_URI} =~ m#^/(admin|master-admin|master_admin|login|auth|my-account|account|dashboard|documents|invoices|proofs|finance|ledger|operations|members|board-members|api|_seo)(/|$)#i">
-    Header set X-Robots-Tag "noindex, nofollow, noarchive"
-  </If>
+  # Prevent indexing of private admin, member, financial, and document routes/queries (compatible with Hostinger LiteSpeed & Apache)
+  Header always set X-Robots-Tag "noindex, nofollow, noarchive" env=SYOMAX_NOINDEX
+  Header always set X-Robots-Tag "noindex, nofollow, noarchive" env=REDIRECT_SYOMAX_NOINDEX
 
   <FilesMatch "\.(html)$">
     Header set Cache-Control "no-cache, no-store, must-revalidate"

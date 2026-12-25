@@ -1,43 +1,33 @@
-import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const child = spawn(process.execPath, ['--import=tsx/esm', 'server.ts'], {
-  stdio: 'inherit',
-  env: { ...process.env, PORT: process.env.PORT || '3000' },
-  detached: false,
-});
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
-let shuttingDown = false;
+const compiledServerPath = path.resolve(__dirname, 'dist', 'server.mjs');
+const tsServerPath = path.resolve(__dirname, 'server.ts');
 
-function shutdown(signal) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-
-  if (child.exitCode === null && !child.killed) {
-    child.kill(signal);
+async function boot() {
+  // Primary production path: load pre-bundled pure JS server directly in the same process
+  if (fs.existsSync(compiledServerPath)) {
+    await import(pathToFileURL(compiledServerPath).href);
+    return;
   }
 
-  const forceExit = setTimeout(() => {
-    if (child.exitCode === null && !child.killed) child.kill('SIGKILL');
-    process.exit(1);
-  }, 10000);
-  forceExit.unref();
+  // In-process TypeScript fallback via tsImport (same process, low memory, clean signal handling)
+  if (fs.existsSync(tsServerPath)) {
+    const { tsImport } = await import('tsx/esm/api');
+    await tsImport(pathToFileURL(tsServerPath).href, import.meta.url);
+    return;
+  }
 
-  child.once('exit', (code, childSignal) => {
-    clearTimeout(forceExit);
-    process.exit(childSignal ? 0 : (code ?? 0));
-  });
+  throw new Error(
+    `[SYOMAX] Neither ${compiledServerPath} nor ${tsServerPath} was found. Run "npm run build" first.`
+  );
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
-
-child.on('error', (error) => {
-  console.error('Failed to start server.ts:', error);
-  process.exitCode = 1;
-});
-
-child.on('exit', (code, signal) => {
-  if (!shuttingDown) {
-    process.exit(signal ? 1 : (code ?? 1));
-  }
+boot().catch((error) => {
+  console.error('[SYOMAX] Fatal startup error:', error);
+  process.exit(1);
 });

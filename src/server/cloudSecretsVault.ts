@@ -4,7 +4,9 @@ import {
   getActiveFirebaseAuthContext,
   getDocFromFirebaseServer,
   saveDocToFirebaseServer,
+  type FirestoreOverrideAuth,
 } from './firebaseServerStorage';
+import { getSuperAdminFirebaseOverrideAuth } from './firebaseAuthCredentials';
 import { loadServerEnvOnce } from './persistentSecretsVault';
 
 /**
@@ -512,14 +514,31 @@ export async function persistPayPalSecretsToCloudVault(params: {
   }
 
   const ctx = getActiveFirebaseAuthContext();
-  if (!ctx.firebaseIdToken || !ctx.uid || !ctx.emailVerified || ctx.verifiedAdminRole !== 'master_super_admin') {
-    return { gcpSaved, firestoreVaultSaved: false, firestoreVerified: false };
+  const hasVerifiedMasterToken = Boolean(
+    ctx.firebaseIdToken && ctx.uid && ctx.emailVerified && ctx.verifiedAdminRole === 'master_super_admin'
+  );
+  let overrideAuth: FirestoreOverrideAuth | undefined;
+  if (!hasVerifiedMasterToken) {
+    if (!ctx.authorizedSuperAdmin) {
+      return { gcpSaved, firestoreVaultSaved: false, firestoreVerified: false };
+    }
+    const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+    if (!saAuth?.idToken || !saAuth?.uid) {
+      return { gcpSaved, firestoreVaultSaved: false, firestoreVerified: false };
+    }
+    overrideAuth = {
+      idToken: saAuth.idToken,
+      uid: saAuth.uid,
+      isSuperAdminOverride: true,
+    };
   }
 
   const existing =
     (await getDocFromFirebaseServer<CloudSecretsVaultSnapshot>(
       CLOUD_VAULT_COLLECTION,
-      CLOUD_VAULT_DOC_ID
+      CLOUD_VAULT_DOC_ID,
+      undefined,
+      overrideAuth
     ).catch(() => null)) || ({} as Partial<CloudSecretsVaultSnapshot>);
 
   const nowIso = new Date().toISOString();
@@ -594,14 +613,17 @@ export async function persistPayPalSecretsToCloudVault(params: {
   const firestoreVaultSaved = await saveDocToFirebaseServer(
     CLOUD_VAULT_COLLECTION,
     CLOUD_VAULT_DOC_ID,
-    mergedPayload
+    mergedPayload,
+    overrideAuth
   ).catch(() => false);
 
   let firestoreVerified = false;
   if (firestoreVaultSaved) {
     const readBack = await getDocFromFirebaseServer<CloudSecretsVaultSnapshot>(
       CLOUD_VAULT_COLLECTION,
-      CLOUD_VAULT_DOC_ID
+      CLOUD_VAULT_DOC_ID,
+      undefined,
+      overrideAuth
     ).catch(() => null);
     const liveOk =
       !cleanLiveSecret ||
@@ -624,7 +646,10 @@ export async function persistPayPalSecretsToCloudVault(params: {
  * the Super-Admin-only Encrypted Cloud Vault (`platform_settings/secure_secrets_vault`)
  * so a freshly deployed Hostinger container or migrated server recovers all secrets automatically.
  */
-export async function fetchDecryptedCloudSecretsBundle(): Promise<DecryptedCloudSecretsBundle> {
+export async function fetchDecryptedCloudSecretsBundle(options?: {
+  allowServerVaultAuth?: boolean;
+}): Promise<DecryptedCloudSecretsBundle> {
+  const allowServerVaultAuth = options?.allowServerVaultAuth !== false;
   const result: DecryptedCloudSecretsBundle = {
     found: false,
     source: 'none',
@@ -653,12 +678,37 @@ export async function fetchDecryptedCloudSecretsBundle(): Promise<DecryptedCloud
     result.source = 'gcp_secret_manager';
   }
 
-  // 2. Try Super-Admin-only Encrypted Cloud Vault in Firestore when verified Super Admin context is present
+  // 2. Try Super-Admin-only Encrypted Cloud Vault in Firestore:
+  //    - Uses verified master_super_admin Firebase ID token when present on the request
+  //    - Otherwise falls back strictly server-side to the outside-build encrypted Super Admin
+  //      refresh-token vault (`super_admin_auth_vault.json`) so cold boots, public checkouts,
+  //      and password-only Super Admin sessions auto-recover PayPal LIVE seamlessly without
+  //      ever exposing decrypted secrets over HTTP.
   const ctx = getActiveFirebaseAuthContext();
-  if (ctx.firebaseIdToken && ctx.uid && ctx.emailVerified && ctx.verifiedAdminRole === 'master_super_admin') {
+  const hasVerifiedMasterToken = Boolean(
+    ctx.firebaseIdToken && ctx.uid && ctx.emailVerified && ctx.verifiedAdminRole === 'master_super_admin'
+  );
+  let vaultReadAuthorized = hasVerifiedMasterToken;
+  let readOverrideAuth: FirestoreOverrideAuth | undefined;
+
+  if (!vaultReadAuthorized && allowServerVaultAuth) {
+    const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+    if (saAuth?.idToken && saAuth?.uid) {
+      vaultReadAuthorized = true;
+      readOverrideAuth = {
+        idToken: saAuth.idToken,
+        uid: saAuth.uid,
+        isSuperAdminOverride: true,
+      };
+    }
+  }
+
+  if (vaultReadAuthorized) {
     const cloudDoc = await getDocFromFirebaseServer<CloudSecretsVaultSnapshot>(
       CLOUD_VAULT_COLLECTION,
-      CLOUD_VAULT_DOC_ID
+      CLOUD_VAULT_DOC_ID,
+      undefined,
+      readOverrideAuth
     ).catch(() => null);
 
     if (cloudDoc && typeof cloudDoc === 'object') {

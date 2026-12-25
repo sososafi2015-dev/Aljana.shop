@@ -4,16 +4,8 @@ import path from 'path';
 import fs from 'fs';
 import zlib from 'zlib';
 import { fileURLToPath } from 'url';
+import { associationApiPlugin } from './src/server/apiPlugin';
 import { loadServerEnvOnce } from './src/server/persistentSecretsVault';
-import {
-  hydrateAssistantApiKeyFromCloudVaultIfMissing,
-  hydrateAssistantApiKeyIntoEnv,
-} from './src/server/assistantSecretsVault';
-import {
-  hydratePayPalSecretsFromCloudVaultIfMissing,
-  readPayPalConfig,
-} from './src/server/paypalApiHandler';
-import { hydrateMasterCredentialsFromCloudIfMissing } from './src/server/platformIdentityApiHandler';
 import { applyCorsAndSecurityHeaders } from './src/server/securityMiddleware';
 import {
   applySeoRobotsHeader,
@@ -22,11 +14,15 @@ import {
 } from './src/server/seoHandler';
 
 loadServerEnvOnce();
-hydrateAssistantApiKeyIntoEnv();
-readPayPalConfig();
-void hydrateAssistantApiKeyFromCloudVaultIfMissing().catch(() => {});
-void hydratePayPalSecretsFromCloudVaultIfMissing().catch(() => {});
-void hydrateMasterCredentialsFromCloudIfMissing().catch(() => {});
+
+// Prevent transient async errors from crashing the Node process (causing 503s on Hostinger)
+process.on('unhandledRejection', (reason) => {
+  console.error('[SYOMAX Server] Unhandled promise rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[SYOMAX Server] Uncaught exception:', err);
+});
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,8 +31,15 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', true);
-  const port = Number(process.env.PORT) || 3000;
-  const distPath = path.resolve(__dirname, 'dist');
+
+  const rawPort = String(process.env.PORT || '').trim();
+  const isSocketPath = rawPort.startsWith('/') || rawPort.startsWith('\\\\.\\pipe\\');
+  const parsedPort = Number(rawPort);
+  const port = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
+
+  // Works identically whether executed from repo root (server.ts) or bundled inside dist/ (dist/server.mjs)
+  const distPath =
+    path.basename(__dirname) === 'dist' ? __dirname : path.resolve(__dirname, 'dist');
   const indexHtmlPath = path.join(distPath, 'index.html');
 
   const CANONICAL_HOST = 'syomax.com';
@@ -112,32 +115,32 @@ async function startServer() {
     next();
   });
 
-  // Mount backend API middleware compiled during build (dist/apiPlugin.mjs)
-  const compiledPluginPath = path.join(distPath, 'apiPlugin.mjs');
-  if (fs.existsSync(compiledPluginPath)) {
-    try {
-      const pluginModule = await import(compiledPluginPath);
-      const pluginFactory = pluginModule.apiPlugin || pluginModule.associationApiPlugin;
-      if (typeof pluginFactory === 'function') {
-        const plugin = pluginFactory();
-        if (plugin && typeof plugin.configureServer === 'function') {
-          plugin.configureServer({
-            middlewares: {
-              use: (fn: any) => {
-                app.use(fn);
-              },
-            },
-          });
-        }
-      }
-    } catch (err) {
-      console.error('[Server] Failed to load compiled API plugin:', err);
+  // Mount backend API middleware directly (bundled cleanly in dist/server.mjs — no duplicate init or dynamic import failure)
+  try {
+    const plugin = associationApiPlugin();
+    if (plugin && typeof plugin.configureServer === 'function') {
+      plugin.configureServer({
+        middlewares: {
+          use: (fn: any) => {
+            app.use(fn);
+          },
+        },
+      } as any);
     }
+  } catch (err) {
+    console.error('[Server] Failed to mount API middleware:', err);
   }
 
-  // Prevent direct static HTTP access to compiled server-side bundle inside dist/
+  // Prevent direct static HTTP access to compiled server-side bundles inside dist/
   app.use((req, res, next) => {
-    if (req.path === '/apiPlugin.mjs' || req.path.endsWith('/apiPlugin.mjs')) {
+    const lowerPath = req.path.toLowerCase();
+    if (
+      lowerPath === '/apiplugin.mjs' ||
+      lowerPath.endsWith('/apiplugin.mjs') ||
+      lowerPath === '/server.mjs' ||
+      lowerPath.endsWith('/server.mjs') ||
+      lowerPath === '/.generateseoartifacts.mjs'
+    ) {
       res.status(404).end();
       return;
     }
@@ -160,7 +163,13 @@ async function startServer() {
         next();
         return;
       }
-      const cleanReqPath = decodeURIComponent(String(req.path || '')).replace(/^\/+/, '');
+      let cleanReqPath = '';
+      try {
+        cleanReqPath = decodeURIComponent(String(req.path || '')).replace(/^\/+/, '');
+      } catch {
+        next();
+        return;
+      }
       if (!cleanReqPath || cleanReqPath.includes('..')) {
         next();
         return;
@@ -241,22 +250,29 @@ async function startServer() {
 
   const loadCachedIndexHtml = (): string | null => {
     const now = Date.now();
-    if (cachedIndexCheckedAt > 0 && now - cachedIndexCheckedAt < 5000) {
+    const ttlMs = cachedIndexExists ? 5000 : 1000;
+    if (cachedIndexCheckedAt > 0 && now - cachedIndexCheckedAt < ttlMs) {
       return cachedIndexExists ? cachedIndexHtml : null;
     }
     cachedIndexCheckedAt = now;
-    if (!fs.existsSync(indexHtmlPath)) {
-      cachedIndexExists = false;
-      cachedIndexHtml = null;
-      return null;
+    try {
+      if (!fs.existsSync(indexHtmlPath)) {
+        cachedIndexExists = false;
+        cachedIndexHtml = null;
+        return null;
+      }
+      const st = fs.statSync(indexHtmlPath);
+      if (!cachedIndexHtml || st.mtimeMs !== cachedIndexMtime) {
+        cachedIndexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+        cachedIndexMtime = st.mtimeMs;
+      }
+      cachedIndexExists = Boolean(cachedIndexHtml);
+      return cachedIndexHtml;
+    } catch {
+      // Protect against transient ENOENT race conditions while Hostinger replaces dist/ during redeploy
+      cachedIndexExists = Boolean(cachedIndexHtml);
+      return cachedIndexHtml;
     }
-    const st = fs.statSync(indexHtmlPath);
-    cachedIndexExists = true;
-    if (!cachedIndexHtml || st.mtimeMs !== cachedIndexMtime) {
-      cachedIndexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
-      cachedIndexMtime = st.mtimeMs;
-    }
-    return cachedIndexHtml;
   };
 
   app.use((req, res, next) => {
@@ -298,9 +314,57 @@ async function startServer() {
   server.requestTimeout = 30_000;
   server.maxConnections = 25_000;
 
-  server.listen(port, '0.0.0.0', 2048, () => {
-    console.log(`Server listening on http://0.0.0.0:${port}`);
+  let isShuttingDown = false;
+  let retryCount = 0;
+  const MAX_BIND_RETRIES = 6;
+
+  const listenNow = () => {
+    if (isSocketPath) {
+      server.listen(rawPort, () => {
+        console.log(`Server listening on socket ${rawPort}`);
+      });
+    } else {
+      server.listen(port, '0.0.0.0', 2048, () => {
+        console.log(`Server listening on http://0.0.0.0:${port}`);
+      });
+    }
+  };
+
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && !isShuttingDown && retryCount < MAX_BIND_RETRIES) {
+      retryCount += 1;
+      console.warn(
+        `[SYOMAX Server] Port ${isSocketPath ? rawPort : port} busy during restart; retrying (${retryCount}/${MAX_BIND_RETRIES})...`
+      );
+      setTimeout(listenNow, 1000).unref();
+      return;
+    }
+    console.error('[SYOMAX Server] Fatal HTTP server error:', err);
+    process.exit(1);
   });
+
+  const gracefulShutdown = (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`[SYOMAX Server] Received ${signal}, shutting down gracefully...`);
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 8000);
+    forceExitTimer.unref();
+
+    if (typeof (server as any).closeIdleConnections === 'function') {
+      (server as any).closeIdleConnections();
+    }
+    server.close(() => {
+      clearTimeout(forceExitTimer);
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+  listenNow();
 }
 
 startServer().catch((err) => {

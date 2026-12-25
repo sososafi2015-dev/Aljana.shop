@@ -55,12 +55,12 @@
     "configured": false,
     "hasSecret": false
   },
-  "lastUpdated": "2026-12-15T10:58:24.479Z",
+  "lastUpdated": "2026-12-25T16:41:19.751Z",
   "updatedBy": "الإدارة العامة للمنصة",
-  "version": 5,
-  "updatedAt": "2026-12-14T16:54:17.472Z",
+  "version": 9,
+  "updatedAt": "2026-12-25T15:42:27.265Z",
   "id": "main",
-  "_updatedAt": "2026-12-14T16:54:00.982Z",
+  "_updatedAt": "2026-12-25T15:42:25.501Z",
   "updatedByUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
   "_feeMigratedV2": true,
   "createdAt": "2026-12-14T11:07:20.843Z"
