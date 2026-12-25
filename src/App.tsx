@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react';
+import { lazyWithRetry, SafeBoundary } from './utils/lazyWithRetry';
 import confetti from 'canvas-confetti';
 import {
   clearAllLocalMutationGuards,
@@ -170,33 +171,34 @@ import { fetchUIElementsApi, saveUIElementsListApi } from './api/uiElementsApi';
 import { Navbar } from './components/Navbar';
 import { BottomNav } from './components/BottomNav';
 import { HomeSection } from './components/HomeSection';
-import { FinancialDashboard } from './components/FinancialDashboard';
-import { ActivitiesSection } from './components/ActivitiesSection';
-import { MembersSection } from './components/MembersSection';
-import { BoardMembersPage } from './components/BoardMembersPage';
-import { ExpensesLedger } from './components/ExpensesLedger';
-import { AdminPanel } from './components/AdminPanel';
-import { SyomaxSmartAssistant } from './components/SyomaxSmartAssistant';
-import { AdminAuthModal } from './components/AdminAuthModal';
-import { MemberAuthModal } from './components/MemberAuthModal';
-import { MemberRegistrationModal } from './components/MemberRegistrationModal';
-import { MyAccountSection } from './components/MyAccountSection';
-import { AddOperationModal } from './components/AddOperationModal';
-import { AddActivityModal } from './components/AddActivityModal';
-import { MemberFormModal } from './components/MemberFormModal';
-import { MediaViewerModal } from './components/MediaViewerModal';
-import { ReceiptModal } from './components/ReceiptModal';
-import { CampaignDonationModal } from './components/CampaignDonationModal';
 import { Toast, ToastMessage } from './components/Toast';
 import { hashPasswordWithSalt, generateSalt, verifyMemberPassword, isValidAdminSessionForTenant } from './security';
 import { MainPlatformPortal } from './components/MainPlatformPortal';
-import { MasterPlatformAdmin } from './components/MasterPlatformAdmin';
-import { MasterAdminAuthModal } from './components/MasterAdminAuthModal';
 import { AssociationTopBanner } from './components/AssociationTopBanner';
-import { CreateAssociationWizardModal } from './components/CreateAssociationWizardModal';
-import { SuspendedAssociationScreen } from './components/SuspendedAssociationScreen';
-import { PlatformActivationScreen } from './components/PlatformActivationScreen';
-import { AssociationLoginModal } from './components/AssociationLoginModal';
+
+const FinancialDashboard = lazyWithRetry(() => import('./components/FinancialDashboard').then((m) => ({ default: m.FinancialDashboard })));
+const ActivitiesSection = lazyWithRetry(() => import('./components/ActivitiesSection').then((m) => ({ default: m.ActivitiesSection })));
+const MembersSection = lazyWithRetry(() => import('./components/MembersSection').then((m) => ({ default: m.MembersSection })));
+const BoardMembersPage = lazyWithRetry(() => import('./components/BoardMembersPage').then((m) => ({ default: m.BoardMembersPage })));
+const ExpensesLedger = lazyWithRetry(() => import('./components/ExpensesLedger').then((m) => ({ default: m.ExpensesLedger })));
+const AdminPanel = lazyWithRetry(() => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })));
+const SyomaxSmartAssistant = lazyWithRetry(() => import('./components/SyomaxSmartAssistant').then((m) => ({ default: m.SyomaxSmartAssistant })));
+const AdminAuthModal = lazyWithRetry(() => import('./components/AdminAuthModal').then((m) => ({ default: m.AdminAuthModal })));
+const MemberAuthModal = lazyWithRetry(() => import('./components/MemberAuthModal').then((m) => ({ default: m.MemberAuthModal })));
+const MemberRegistrationModal = lazyWithRetry(() => import('./components/MemberRegistrationModal').then((m) => ({ default: m.MemberRegistrationModal })));
+const MyAccountSection = lazyWithRetry(() => import('./components/MyAccountSection').then((m) => ({ default: m.MyAccountSection })));
+const AddOperationModal = lazyWithRetry(() => import('./components/AddOperationModal').then((m) => ({ default: m.AddOperationModal })));
+const AddActivityModal = lazyWithRetry(() => import('./components/AddActivityModal').then((m) => ({ default: m.AddActivityModal })));
+const MemberFormModal = lazyWithRetry(() => import('./components/MemberFormModal').then((m) => ({ default: m.MemberFormModal })));
+const MediaViewerModal = lazyWithRetry(() => import('./components/MediaViewerModal').then((m) => ({ default: m.MediaViewerModal })));
+const ReceiptModal = lazyWithRetry(() => import('./components/ReceiptModal').then((m) => ({ default: m.ReceiptModal })));
+const CampaignDonationModal = lazyWithRetry(() => import('./components/CampaignDonationModal').then((m) => ({ default: m.CampaignDonationModal })));
+const MasterPlatformAdmin = lazyWithRetry(() => import('./components/MasterPlatformAdmin').then((m) => ({ default: m.MasterPlatformAdmin })));
+const MasterAdminAuthModal = lazyWithRetry(() => import('./components/MasterAdminAuthModal').then((m) => ({ default: m.MasterAdminAuthModal })));
+const CreateAssociationWizardModal = lazyWithRetry(() => import('./components/CreateAssociationWizardModal').then((m) => ({ default: m.CreateAssociationWizardModal })));
+const SuspendedAssociationScreen = lazyWithRetry(() => import('./components/SuspendedAssociationScreen').then((m) => ({ default: m.SuspendedAssociationScreen })));
+const PlatformActivationScreen = lazyWithRetry(() => import('./components/PlatformActivationScreen').then((m) => ({ default: m.PlatformActivationScreen })));
+const AssociationLoginModal = lazyWithRetry(() => import('./components/AssociationLoginModal').then((m) => ({ default: m.AssociationLoginModal })));
 import { 
   getActiveTenantId, 
   setActiveTenantId, 
@@ -5331,33 +5333,47 @@ export default function App() {
     ) {
       return (
         <div className="min-h-screen bg-slate-900 text-white" dir={dir}>
-          <MasterPlatformAdmin
-            onBackToPortal={handleBackToPortal}
-            onSwitchToTenant={handleSwitchToTenantFromMasterAdmin}
-            onOpenCreateWizard={() => setIsCreateWizardOpen(true)}
-            onShowToast={(msg, type) => addToast(type, msg)}
-          />
-          <CreateAssociationWizardModal
-            isOpen={isCreateWizardOpen}
-            onClose={() => setIsCreateWizardOpen(false)}
-            onAssociationCreated={(newTenant) => {
-              setIsCreateWizardOpen(false);
-              setTenantsVersion((v) => v + 1);
-              window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: getAllTenants() }));
-              addToast('success', `تم تدشين وحفظ منصة «${newTenant.name}» بشكل دائم وظهرت الآن في قائمة الجمعيات!`);
-            }}
-          />
-          <SyomaxSmartAssistant
-            context={{
-              viewScope: 'master_admin',
-              userRole: 'platform_admin',
-              tenantId: 'portal',
-              tenantName: 'SYOMAX',
-              activeSection: 'master_admin',
-            }}
-            lang={lang}
-            hasMobileBottomNav={false}
-          />
+          <SafeBoundary label="MasterPlatformAdmin">
+            <Suspense fallback={<div className="min-h-screen bg-slate-900 flex items-center justify-center"><div className="w-10 h-10 rounded-full border-4 border-emerald-500 border-t-transparent animate-spin" /></div>}>
+              <MasterPlatformAdmin
+                onBackToPortal={handleBackToPortal}
+                onSwitchToTenant={handleSwitchToTenantFromMasterAdmin}
+                onOpenCreateWizard={() => setIsCreateWizardOpen(true)}
+                onShowToast={(msg, type) => addToast(type, msg)}
+              />
+            </Suspense>
+          </SafeBoundary>
+          {isCreateWizardOpen && (
+            <SafeBoundary silent label="CreateAssociationWizardModal">
+              <Suspense fallback={null}>
+                <CreateAssociationWizardModal
+                  isOpen={isCreateWizardOpen}
+                  onClose={() => setIsCreateWizardOpen(false)}
+                  onAssociationCreated={(newTenant) => {
+                    setIsCreateWizardOpen(false);
+                    setTenantsVersion((v) => v + 1);
+                    window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: getAllTenants() }));
+                    addToast('success', `تم تدشين وحفظ منصة «${newTenant.name}» بشكل دائم وظهرت الآن في قائمة الجمعيات!`);
+                  }}
+                />
+              </Suspense>
+            </SafeBoundary>
+          )}
+          <SafeBoundary silent label="SyomaxSmartAssistant">
+            <Suspense fallback={null}>
+              <SyomaxSmartAssistant
+                context={{
+                  viewScope: 'master_admin',
+                  userRole: 'platform_admin',
+                  tenantId: 'portal',
+                  tenantName: 'SYOMAX',
+                  activeSection: 'master_admin',
+                }}
+                lang={lang}
+                hasMobileBottomNav={false}
+              />
+            </Suspense>
+          </SafeBoundary>
           <Toast toasts={toasts} onDismiss={dismissToast} />
         </div>
       );
@@ -5365,118 +5381,146 @@ export default function App() {
 
     return (
       <div className="min-h-screen bg-slate-50 text-slate-800" dir={dir}>
-        <MainPlatformPortal
-          onSelectTenant={switchTenant}
-          onOpenCreateWizard={() => setIsCreateWizardOpen(true)}
-          onOpenMasterAdmin={() => setIsMasterAdminAuthModalOpen(true)}
-          onOpenLoginModal={() => setIsAssociationLoginOpen(true)}
-          onDirectDonate={handleDirectDonateToAssociation}
-          initialDonationsOpen={isDonationsPageOpenInPortal}
-          activePublicPage={activePublicPage}
-          onNavigatePublicPage={navigatePublicPage}
-          onDonationsPageOpenChange={(isOpen) => {
-            setIsDonationsPageOpenInPortal(isOpen);
-            setActivePublicPage(isOpen ? 'donations' : 'home');
-            if (typeof window !== 'undefined') {
-              try {
-                const targetPath = isOpen ? '/donations' : '/';
-                const currentFull = `${window.location.pathname}${window.location.search}`;
-                if (currentFull !== targetPath) {
-                  window.history.pushState(
-                    { tenantId: 'portal', publicPage: isOpen ? 'donations' : 'home', donations: isOpen },
-                    '',
-                    targetPath
-                  );
-                }
-              } catch {}
-            }
-            if (!isOpen) {
-              setReturnToDonations(false);
-              try {
-                sessionStorage.removeItem('nav_from_donations');
-              } catch {}
-            }
-          }}
-        />
-        <CreateAssociationWizardModal
-          isOpen={isCreateWizardOpen}
-          onClose={() => setIsCreateWizardOpen(false)}
-          onAssociationCreated={(newTenant) => {
-            setIsCreateWizardOpen(false);
-            applyAssociationDefaultLanguageIfAuto(newTenant.defaultLanguage, newTenant.country);
-            switchTenant(newTenant.id, false, newTenant);
-            if (newTenant.status === 'active') {
-              const ownerSession = getStoredCurrentAdminSession(newTenant.id);
-              if (ownerSession) {
-                setCurrentAdminSession(ownerSession);
-                setRole('admin');
+        <SafeBoundary label="MainPlatformPortal">
+          <MainPlatformPortal
+            onSelectTenant={switchTenant}
+            onOpenCreateWizard={() => setIsCreateWizardOpen(true)}
+            onOpenMasterAdmin={() => setIsMasterAdminAuthModalOpen(true)}
+            onOpenLoginModal={() => setIsAssociationLoginOpen(true)}
+            onDirectDonate={handleDirectDonateToAssociation}
+            initialDonationsOpen={isDonationsPageOpenInPortal}
+            activePublicPage={activePublicPage}
+            onNavigatePublicPage={navigatePublicPage}
+            onDonationsPageOpenChange={(isOpen) => {
+              setIsDonationsPageOpenInPortal(isOpen);
+              setActivePublicPage(isOpen ? 'donations' : 'home');
+              if (typeof window !== 'undefined') {
+                try {
+                  const targetPath = isOpen ? '/donations' : '/';
+                  const currentFull = `${window.location.pathname}${window.location.search}`;
+                  if (currentFull !== targetPath) {
+                    window.history.pushState(
+                      { tenantId: 'portal', publicPage: isOpen ? 'donations' : 'home', donations: isOpen },
+                      '',
+                      targetPath
+                    );
+                  }
+                } catch {}
               }
-              addToast('success', `تم إنشاء وتفعيل منصة «${newTenant.name}» وحفظها بنجاح!`);
-            } else {
-              setCurrentAdminSession(null);
-              setRole('member');
-              setActiveTab('home');
-              addToast('info', `تم إنشاء منصة «${newTenant.name}» بحالة «في انتظار الدفع». يرجى تسديد مبلغ الاشتراك المطلوب لتفعيل المنصة بعد التحقق وموافقة الإدارة العامة.`);
-            }
-          }}
-        />
-        <AssociationLoginModal
-          isOpen={isAssociationLoginOpen}
-          onClose={() => setIsAssociationLoginOpen(false)}
-          onLoginSuccess={handleAssociationLoginSuccess}
-          onOpenCreateWizard={() => {
-            setIsAssociationLoginOpen(false);
-            setIsCreateWizardOpen(true);
-          }}
-          onShowToast={(msg, type) => addToast(type, msg)}
-        />
-        <MasterAdminAuthModal
-          isOpen={isMasterAdminAuthModalOpen}
-          onClose={() => setIsMasterAdminAuthModalOpen(false)}
-          onSuccess={() => {
-            setIsMasterAdminAuthModalOpen(false);
-            setIsMasterAdminOpen(true);
-          }}
-          onShowToast={(msg, type) => addToast(type, msg)}
-        />
-        {donationModalCampaign && (
-          <CampaignDonationModal
-            isOpen={Boolean(donationModalCampaign)}
-            onClose={() => setDonationModalCampaign(null)}
-            campaign={donationModalCampaign}
-            contributionTypes={
-              donationModalCampaign.tenantId && donationModalCampaign.tenantId !== activeTenantId
-                ? getStoredContributionTypes(donationModalCampaign.tenantId)
-                : contributionTypes
-            }
-            presetAmounts={getStoredDonationPresets(donationModalCampaign.tenantId || activeTenantId)}
-            settings={
-              donationModalCampaign.tenantId && donationModalCampaign.tenantId !== activeTenantId
-                ? getStoredSettings(donationModalCampaign.tenantId)
-                : settings
-            }
-            associationId={
-              donationModalCampaign.tenantId ||
-              donationModalCampaign.associationId ||
-              (activeTenantId !== 'portal' ? activeTenantId : 'tenant_nour')
-            }
-            addToast={addToast}
-            onDonationSuccess={(newContrib, updatedCamp, targetTenant) => {
-              handleDonationCompleted(newContrib, updatedCamp, targetTenant);
+              if (!isOpen) {
+                setReturnToDonations(false);
+                try {
+                  sessionStorage.removeItem('nav_from_donations');
+                } catch {}
+              }
             }}
           />
+        </SafeBoundary>
+        {isCreateWizardOpen && (
+          <SafeBoundary silent label="CreateAssociationWizardModal">
+            <Suspense fallback={null}>
+              <CreateAssociationWizardModal
+                isOpen={isCreateWizardOpen}
+                onClose={() => setIsCreateWizardOpen(false)}
+                onAssociationCreated={(newTenant) => {
+                  setIsCreateWizardOpen(false);
+                  applyAssociationDefaultLanguageIfAuto(newTenant.defaultLanguage, newTenant.country);
+                  switchTenant(newTenant.id, false, newTenant);
+                  if (newTenant.status === 'active') {
+                    const ownerSession = getStoredCurrentAdminSession(newTenant.id);
+                    if (ownerSession) {
+                      setCurrentAdminSession(ownerSession);
+                      setRole('admin');
+                    }
+                    addToast('success', `تم إنشاء وتفعيل منصة «${newTenant.name}» وحفظها بنجاح!`);
+                  } else {
+                    setCurrentAdminSession(null);
+                    setRole('member');
+                    setActiveTab('home');
+                    addToast('info', `تم إنشاء منصة «${newTenant.name}» بحالة «في انتظار الدفع». يرجى تسديد مبلغ الاشتراك المطلوب لتفعيل المنصة بعد التحقق وموافقة الإدارة العامة.`);
+                  }
+                }}
+              />
+            </Suspense>
+          </SafeBoundary>
         )}
-        <SyomaxSmartAssistant
-          context={{
-            viewScope: 'portal',
-            userRole: 'visitor',
-            tenantId: 'portal',
-            tenantName: 'SYOMAX',
-            activeSection: activePublicPage,
-          }}
-          lang={lang}
-          hasMobileBottomNav={false}
-        />
+        {isAssociationLoginOpen && (
+          <SafeBoundary silent label="AssociationLoginModal">
+            <Suspense fallback={null}>
+              <AssociationLoginModal
+                isOpen={isAssociationLoginOpen}
+                onClose={() => setIsAssociationLoginOpen(false)}
+                onLoginSuccess={handleAssociationLoginSuccess}
+                onOpenCreateWizard={() => {
+                  setIsAssociationLoginOpen(false);
+                  setIsCreateWizardOpen(true);
+                }}
+                onShowToast={(msg, type) => addToast(type, msg)}
+              />
+            </Suspense>
+          </SafeBoundary>
+        )}
+        {isMasterAdminAuthModalOpen && (
+          <SafeBoundary silent label="MasterAdminAuthModal">
+            <Suspense fallback={null}>
+              <MasterAdminAuthModal
+                isOpen={isMasterAdminAuthModalOpen}
+                onClose={() => setIsMasterAdminAuthModalOpen(false)}
+                onSuccess={() => {
+                  setIsMasterAdminAuthModalOpen(false);
+                  setIsMasterAdminOpen(true);
+                }}
+                onShowToast={(msg, type) => addToast(type, msg)}
+              />
+            </Suspense>
+          </SafeBoundary>
+        )}
+        {donationModalCampaign && (
+          <SafeBoundary silent label="CampaignDonationModal">
+            <Suspense fallback={null}>
+              <CampaignDonationModal
+                isOpen={Boolean(donationModalCampaign)}
+                onClose={() => setDonationModalCampaign(null)}
+                campaign={donationModalCampaign}
+                contributionTypes={
+                  donationModalCampaign.tenantId && donationModalCampaign.tenantId !== activeTenantId
+                    ? getStoredContributionTypes(donationModalCampaign.tenantId)
+                    : contributionTypes
+                }
+                presetAmounts={getStoredDonationPresets(donationModalCampaign.tenantId || activeTenantId)}
+                settings={
+                  donationModalCampaign.tenantId && donationModalCampaign.tenantId !== activeTenantId
+                    ? getStoredSettings(donationModalCampaign.tenantId)
+                    : settings
+                }
+                associationId={
+                  donationModalCampaign.tenantId ||
+                  donationModalCampaign.associationId ||
+                  (activeTenantId !== 'portal' ? activeTenantId : 'tenant_nour')
+                }
+                addToast={addToast}
+                onDonationSuccess={(newContrib, updatedCamp, targetTenant) => {
+                  handleDonationCompleted(newContrib, updatedCamp, targetTenant);
+                }}
+              />
+            </Suspense>
+          </SafeBoundary>
+        )}
+        <SafeBoundary silent label="SyomaxSmartAssistant">
+          <Suspense fallback={null}>
+            <SyomaxSmartAssistant
+              context={{
+                viewScope: 'portal',
+                userRole: 'visitor',
+                tenantId: 'portal',
+                tenantName: 'SYOMAX',
+                activeSection: activePublicPage,
+              }}
+              lang={lang}
+              hasMobileBottomNav={false}
+            />
+          </Suspense>
+        </SafeBoundary>
         <Toast toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
@@ -5493,33 +5537,41 @@ export default function App() {
   ) {
     return (
       <div className="min-h-screen bg-slate-900 text-white" dir={dir}>
-        <MasterPlatformAdmin
-          onBackToPortal={handleBackToPortal}
-          onSwitchToTenant={handleSwitchToTenantFromMasterAdmin}
-          onOpenCreateWizard={() => setIsCreateWizardOpen(true)}
-          onShowToast={(msg, type) => addToast(type, msg)}
-        />
-        <CreateAssociationWizardModal
-          isOpen={isCreateWizardOpen}
-          onClose={() => setIsCreateWizardOpen(false)}
-          onAssociationCreated={(newTenant) => {
-            setIsCreateWizardOpen(false);
-            setTenantsVersion((v) => v + 1);
-            window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: getAllTenants() }));
-            addToast('success', `تم تدشين وحفظ منصة «${newTenant.name}» بشكل دائم وظهرت الآن في قائمة الجمعيات!`);
-          }}
-        />
-        <SyomaxSmartAssistant
-          context={{
-            viewScope: 'master_admin',
-            userRole: 'platform_admin',
-            tenantId: 'portal',
-            tenantName: 'SYOMAX',
-            activeSection: 'master_admin',
-          }}
-          lang={lang}
-          hasMobileBottomNav={false}
-        />
+        <Suspense fallback={<div className="min-h-screen bg-slate-900 flex items-center justify-center"><div className="w-10 h-10 rounded-full border-4 border-emerald-500 border-t-transparent animate-spin" /></div>}>
+          <MasterPlatformAdmin
+            onBackToPortal={handleBackToPortal}
+            onSwitchToTenant={handleSwitchToTenantFromMasterAdmin}
+            onOpenCreateWizard={() => setIsCreateWizardOpen(true)}
+            onShowToast={(msg, type) => addToast(type, msg)}
+          />
+        </Suspense>
+        {isCreateWizardOpen && (
+          <Suspense fallback={null}>
+            <CreateAssociationWizardModal
+              isOpen={isCreateWizardOpen}
+              onClose={() => setIsCreateWizardOpen(false)}
+              onAssociationCreated={(newTenant) => {
+                setIsCreateWizardOpen(false);
+                setTenantsVersion((v) => v + 1);
+                window.dispatchEvent(new CustomEvent('chayef-tenants-changed', { detail: getAllTenants() }));
+                addToast('success', `تم تدشين وحفظ منصة «${newTenant.name}» بشكل دائم وظهرت الآن في قائمة الجمعيات!`);
+              }}
+            />
+          </Suspense>
+        )}
+        <Suspense fallback={null}>
+          <SyomaxSmartAssistant
+            context={{
+              viewScope: 'master_admin',
+              userRole: 'platform_admin',
+              tenantId: 'portal',
+              tenantName: 'SYOMAX',
+              activeSection: 'master_admin',
+            }}
+            lang={lang}
+            hasMobileBottomNav={false}
+          />
+        </Suspense>
         <Toast toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
@@ -6528,263 +6580,309 @@ export default function App() {
       />
 
       {/* Member Authentication & Login Modal */}
-      <MemberAuthModal
-        isOpen={isMemberAuthOpen && activeTenantId !== 'portal'}
-        onClose={() => setIsMemberAuthOpen(false)}
-        onLoginSuccess={handleMemberLogin}
-        members={members}
-        lang={lang}
-        activeTenantId={activeTenantId}
-        onOpenRegisterModal={() => setIsMemberRegistrationOpen(true)}
-      />
+      {isMemberAuthOpen && activeTenantId !== 'portal' && (
+        <Suspense fallback={null}>
+          <MemberAuthModal
+            isOpen={isMemberAuthOpen && activeTenantId !== 'portal'}
+            onClose={() => setIsMemberAuthOpen(false)}
+            onLoginSuccess={handleMemberLogin}
+            members={members}
+            lang={lang}
+            activeTenantId={activeTenantId}
+            onOpenRegisterModal={() => setIsMemberRegistrationOpen(true)}
+          />
+        </Suspense>
+      )}
 
       {/* Member Registration Modal (تسجيل منخرط جديد) */}
-      <MemberRegistrationModal
-        isOpen={isMemberRegistrationOpen}
-        onClose={() => setIsMemberRegistrationOpen(false)}
-        onRegisterSuccess={handleMemberRegistrationSuccess}
-        members={members}
-        lang={lang}
-        registrationFields={registrationFields}
-        associationName={currentTenant.name}
-        settings={settings}
-        onOpenLoginModal={() => setIsMemberAuthOpen(true)}
-      />
+      {isMemberRegistrationOpen && (
+        <Suspense fallback={null}>
+          <MemberRegistrationModal
+            isOpen={isMemberRegistrationOpen}
+            onClose={() => setIsMemberRegistrationOpen(false)}
+            onRegisterSuccess={handleMemberRegistrationSuccess}
+            members={members}
+            lang={lang}
+            registrationFields={registrationFields}
+            associationName={currentTenant.name}
+            settings={settings}
+            onOpenLoginModal={() => setIsMemberAuthOpen(true)}
+          />
+        </Suspense>
+      )}
 
       {/* Admin Authentication PIN / Sub-Admin Modal */}
-      <AdminAuthModal
-        isOpen={isAdminAuthOpen}
-        onClose={() => setIsAdminAuthOpen(false)}
-        subAdmins={subAdmins}
-        activeTenantId={!activeTenantId || activeTenantId === 'portal' ? (currentTenant?.id || 'tenant_nour') : activeTenantId}
-        onSuccess={(session) => {
-          const effectiveTenantId =
-            !activeTenantId || activeTenantId === 'portal'
-              ? currentTenant?.id || 'tenant_nour'
-              : activeTenantId;
-          setLoggedInMember(null);
-          clearLoggedInMemberId(effectiveTenantId);
-          setRole('admin');
-          saveData(KEYS.ROLE, 'admin');
-          const isSecondary = session?.type === 'sub_admin' || session?.role === 'secondary_admin';
-          const adminSess: CurrentAdminSession = session
-            ? {
-                ...session,
-                type: isSecondary ? 'sub_admin' : 'super_admin',
-                role: isSecondary ? 'secondary_admin' : 'main_admin',
-                tenantId: session.tenantId || effectiveTenantId,
+      {isAdminAuthOpen && (
+        <Suspense fallback={null}>
+          <AdminAuthModal
+            isOpen={isAdminAuthOpen}
+            onClose={() => setIsAdminAuthOpen(false)}
+            subAdmins={subAdmins}
+            activeTenantId={!activeTenantId || activeTenantId === 'portal' ? (currentTenant?.id || 'tenant_nour') : activeTenantId}
+            onSuccess={(session) => {
+              const effectiveTenantId =
+                !activeTenantId || activeTenantId === 'portal'
+                  ? currentTenant?.id || 'tenant_nour'
+                  : activeTenantId;
+              setLoggedInMember(null);
+              clearLoggedInMemberId(effectiveTenantId);
+              setRole('admin');
+              saveData(KEYS.ROLE, 'admin');
+              const isSecondary = session?.type === 'sub_admin' || session?.role === 'secondary_admin';
+              const adminSess: CurrentAdminSession = session
+                ? {
+                    ...session,
+                    type: isSecondary ? 'sub_admin' : 'super_admin',
+                    role: isSecondary ? 'secondary_admin' : 'main_admin',
+                    tenantId: session.tenantId || effectiveTenantId,
+                  }
+                : {
+                    type: 'super_admin',
+                    role: 'main_admin',
+                    fullName: 'الأدمن الرئيسي (Super Admin)',
+                    tenantId: effectiveTenantId,
+                  };
+
+              if (isSecondary && (adminSess.id || adminSess.subAdmin)) {
+                const currentStored = getStoredSubAdmins(effectiveTenantId);
+                const baseList = currentStored.length >= subAdmins.length ? currentStored : subAdmins;
+                const hasMatch = baseList.some((a) => a.id === adminSess.id);
+                const updatedAdmins = hasMatch
+                  ? baseList.map((a) =>
+                      a.id === adminSess.id
+                        ? { ...a, ...(adminSess.subAdmin || {}), lastLoginAt: new Date().toISOString() }
+                        : a
+                    )
+                  : adminSess.subAdmin
+                    ? [{ ...adminSess.subAdmin, lastLoginAt: new Date().toISOString() }, ...baseList]
+                    : baseList;
+                setSubAdmins(updatedAdmins);
+                saveSubAdmins(updatedAdmins, false, effectiveTenantId);
               }
-            : {
-                type: 'super_admin',
-                role: 'main_admin',
-                fullName: 'الأدمن الرئيسي (Super Admin)',
-                tenantId: effectiveTenantId,
-              };
 
-          if (isSecondary && (adminSess.id || adminSess.subAdmin)) {
-            const currentStored = getStoredSubAdmins(effectiveTenantId);
-            const baseList = currentStored.length >= subAdmins.length ? currentStored : subAdmins;
-            const hasMatch = baseList.some((a) => a.id === adminSess.id);
-            const updatedAdmins = hasMatch
-              ? baseList.map((a) =>
-                  a.id === adminSess.id
-                    ? { ...a, ...(adminSess.subAdmin || {}), lastLoginAt: new Date().toISOString() }
-                    : a
-                )
-              : adminSess.subAdmin
-                ? [{ ...adminSess.subAdmin, lastLoginAt: new Date().toISOString() }, ...baseList]
-                : baseList;
-            setSubAdmins(updatedAdmins);
-            saveSubAdmins(updatedAdmins, false, effectiveTenantId);
-          }
+              setCurrentAdminSession(adminSess);
+              saveCurrentAdminSession(adminSess, effectiveTenantId);
+              saveTenantData(TENANT_DATA_KEYS.CURRENT_ADMIN_SESSION, adminSess, effectiveTenantId);
+              setIsAdminAuthOpen(false);
+              setActiveTab('admin');
 
-          setCurrentAdminSession(adminSess);
-          saveCurrentAdminSession(adminSess, effectiveTenantId);
-          saveTenantData(TENANT_DATA_KEYS.CURRENT_ADMIN_SESSION, adminSess, effectiveTenantId);
-          setIsAdminAuthOpen(false);
-          setActiveTab('admin');
+              const updatedLogs = addAuditLog(
+                'login',
+                'auth',
+                `تسجيل الدخول إلى لوحة التحكم الإدارية: ${adminSess.fullName} (${isSecondary ? 'أدمن من الدرجة الثانية' : 'الأدمن الرئيسي'})`,
+                adminSess.fullName,
+                adminSess.type,
+                adminSess.phone
+              );
+              setAuditLogs(updatedLogs);
 
-          const updatedLogs = addAuditLog(
-            'login',
-            'auth',
-            `تسجيل الدخول إلى لوحة التحكم الإدارية: ${adminSess.fullName} (${isSecondary ? 'أدمن من الدرجة الثانية' : 'الأدمن الرئيسي'})`,
-            adminSess.fullName,
-            adminSess.type,
-            adminSess.phone
-          );
-          setAuditLogs(updatedLogs);
-
-          if (isSecondary) {
-            addToast('success', `مرحبًا بك يا ${adminSess.fullName}! تم تسجيل الدخول كأدمن من الدرجة الثانية.`);
-          } else {
-            addToast('success', 'مرحبًا بك! تم تسجيل الدخول كأدمن رئيسي (Super Admin) بصلاحيات كاملة.');
-          }
-        }}
-        adminPin={settings.adminPin}
-        lang={lang}
-      />
+              if (isSecondary) {
+                addToast('success', `مرحبًا بك يا ${adminSess.fullName}! تم تسجيل الدخول كأدمن من الدرجة الثانية.`);
+              } else {
+                addToast('success', 'مرحبًا بك! تم تسجيل الدخول كأدمن رئيسي (Super Admin) بصلاحيات كاملة.');
+              }
+            }}
+            adminPin={settings.adminPin}
+            lang={lang}
+          />
+        </Suspense>
+      )}
 
       {/* Add / Record Operation Modal */}
-      <AddOperationModal
-        isOpen={isAddOperationOpen}
-        onClose={() => setIsAddOperationOpen(false)}
-        onSave={handleSaveOperation}
-        members={members}
-        lang={lang}
-        settings={settings}
-      />
+      {isAddOperationOpen && (
+        <Suspense fallback={null}>
+          <AddOperationModal
+            isOpen={isAddOperationOpen}
+            onClose={() => setIsAddOperationOpen(false)}
+            onSave={handleSaveOperation}
+            members={members}
+            lang={lang}
+            settings={settings}
+          />
+        </Suspense>
+      )}
 
       {/* Add / Edit Activity Modal */}
-      <AddActivityModal
-        isOpen={isAddActivityOpen}
-        onClose={() => {
-          setIsAddActivityOpen(false);
-          setEditingActivity(null);
-        }}
-        onSave={handleSaveActivity}
-        editingActivity={editingActivity}
-        lang={lang}
-        settings={settings}
-        canEdit={role === 'admin' ? checkAdminPermission(currentAdminSession, subAdmins, 'activities', 'canEdit').allowed : false}
-        currentAdminSession={currentAdminSession}
-        activeTenantId={(!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId}
-        onAddGalleryImages={handleAddActivityGalleryImages}
-        onDeleteGalleryImage={handleDeleteActivityGalleryImage}
-        onDeleteAllGalleryImages={handleDeleteAllActivityGalleryImages}
-      />
+      {isAddActivityOpen && (
+        <Suspense fallback={null}>
+          <AddActivityModal
+            isOpen={isAddActivityOpen}
+            onClose={() => {
+              setIsAddActivityOpen(false);
+              setEditingActivity(null);
+            }}
+            onSave={handleSaveActivity}
+            editingActivity={editingActivity}
+            lang={lang}
+            settings={settings}
+            canEdit={role === 'admin' ? checkAdminPermission(currentAdminSession, subAdmins, 'activities', 'canEdit').allowed : false}
+            currentAdminSession={currentAdminSession}
+            activeTenantId={(!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId}
+            onAddGalleryImages={handleAddActivityGalleryImages}
+            onDeleteGalleryImage={handleDeleteActivityGalleryImage}
+            onDeleteAllGalleryImages={handleDeleteAllActivityGalleryImages}
+          />
+        </Suspense>
+      )}
 
       {/* Add / Edit Member Modal (Admin Panel) */}
-      <MemberFormModal
-        isOpen={isMemberFormOpen}
-        onClose={() => {
-          setIsMemberFormOpen(false);
-          setEditingMember(null);
-        }}
-        onSave={handleSaveMember}
-        editingMember={editingMember}
-        existingMembersCount={members.length}
-        members={members}
-        lang={lang}
-        registrationFields={registrationFields}
-        associationName={currentTenant.name}
-        settings={settings}
-      />
+      {isMemberFormOpen && (
+        <Suspense fallback={null}>
+          <MemberFormModal
+            isOpen={isMemberFormOpen}
+            onClose={() => {
+              setIsMemberFormOpen(false);
+              setEditingMember(null);
+            }}
+            onSave={handleSaveMember}
+            editingMember={editingMember}
+            existingMembersCount={members.length}
+            members={members}
+            lang={lang}
+            registrationFields={registrationFields}
+            associationName={currentTenant.name}
+            settings={settings}
+          />
+        </Suspense>
+      )}
 
       {/* Media & Proof Document Viewer Modal */}
       {mediaModalData && (
-        <MediaViewerModal
-          isOpen={Boolean(mediaModalData)}
-          onClose={() => setMediaModalData(null)}
-          title={mediaModalData.title}
-          mediaUrl={mediaModalData.url}
-          type={mediaModalData.type}
-          description={mediaModalData.description}
-          lang={lang}
-        />
+        <Suspense fallback={null}>
+          <MediaViewerModal
+            isOpen={Boolean(mediaModalData)}
+            onClose={() => setMediaModalData(null)}
+            title={mediaModalData.title}
+            mediaUrl={mediaModalData.url}
+            type={mediaModalData.type}
+            description={mediaModalData.description}
+            lang={lang}
+          />
+        </Suspense>
       )}
 
       {/* Printable Receipt & Financial Statement Modal */}
       {receiptModalData && (receiptModalData.type !== 'financial_statement' || canPrintOfficialReport) && (
-        <ReceiptModal
-          isOpen={Boolean(receiptModalData)}
-          onClose={() => setReceiptModalData(null)}
-          type={receiptModalData.type}
-          member={receiptModalData.member}
-          operation={receiptModalData.operation}
-          operations={operations}
-          members={members}
-          contributions={contributions}
-          settings={settings}
-          cardSettings={memberCardSettings}
-          lang={lang}
-          canViewBalance={role === 'admin' || Boolean(loggedInMember) || isMasterAdminEnteringDashboard}
-          canPrintFinancialStatement={canPrintOfficialReport}
-          unifiedFinancials={unifiedFinancials}
-        />
+        <Suspense fallback={null}>
+          <ReceiptModal
+            isOpen={Boolean(receiptModalData)}
+            onClose={() => setReceiptModalData(null)}
+            type={receiptModalData.type}
+            member={receiptModalData.member}
+            operation={receiptModalData.operation}
+            operations={operations}
+            members={members}
+            contributions={contributions}
+            settings={settings}
+            cardSettings={memberCardSettings}
+            lang={lang}
+            canViewBalance={role === 'admin' || Boolean(loggedInMember) || isMasterAdminEnteringDashboard}
+            canPrintFinancialStatement={canPrintOfficialReport}
+            unifiedFinancials={unifiedFinancials}
+          />
+        </Suspense>
       )}
 
       {/* Campaign Donation Modal */}
       {donationModalCampaign && (
-        <CampaignDonationModal
-          isOpen={Boolean(donationModalCampaign)}
-          onClose={() => setDonationModalCampaign(null)}
-          campaign={donationModalCampaign}
-          contributionTypes={
-            donationModalCampaign.tenantId && donationModalCampaign.tenantId !== activeTenantId
-              ? getStoredContributionTypes(donationModalCampaign.tenantId)
-              : contributionTypes
-          }
-          presetAmounts={getStoredDonationPresets(donationModalCampaign.tenantId || activeTenantId)}
-          settings={
-            donationModalCampaign.tenantId && donationModalCampaign.tenantId !== activeTenantId
-              ? getStoredSettings(donationModalCampaign.tenantId)
-              : settings
-          }
-          associationId={
-            donationModalCampaign.tenantId ||
-            donationModalCampaign.associationId ||
-            (activeTenantId !== 'portal' ? activeTenantId : 'tenant_nour')
-          }
-          addToast={addToast}
-          onDonationSuccess={(newContrib, updatedCamp, targetTenant) => {
-            handleDonationCompleted(newContrib, updatedCamp, targetTenant);
-          }}
-        />
+        <Suspense fallback={null}>
+          <CampaignDonationModal
+            isOpen={Boolean(donationModalCampaign)}
+            onClose={() => setDonationModalCampaign(null)}
+            campaign={donationModalCampaign}
+            contributionTypes={
+              donationModalCampaign.tenantId && donationModalCampaign.tenantId !== activeTenantId
+                ? getStoredContributionTypes(donationModalCampaign.tenantId)
+                : contributionTypes
+            }
+            presetAmounts={getStoredDonationPresets(donationModalCampaign.tenantId || activeTenantId)}
+            settings={
+              donationModalCampaign.tenantId && donationModalCampaign.tenantId !== activeTenantId
+                ? getStoredSettings(donationModalCampaign.tenantId)
+                : settings
+            }
+            associationId={
+              donationModalCampaign.tenantId ||
+              donationModalCampaign.associationId ||
+              (activeTenantId !== 'portal' ? activeTenantId : 'tenant_nour')
+            }
+            addToast={addToast}
+            onDonationSuccess={(newContrib, updatedCamp, targetTenant) => {
+              handleDonationCompleted(newContrib, updatedCamp, targetTenant);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Create New Association Wizard Modal */}
-      <CreateAssociationWizardModal
-        isOpen={isCreateWizardOpen}
-        onClose={() => setIsCreateWizardOpen(false)}
-        onAssociationCreated={(newTenant) => {
-          setIsCreateWizardOpen(false);
-          applyAssociationDefaultLanguageIfAuto(newTenant.defaultLanguage, newTenant.country);
-          switchTenant(newTenant.id, false, newTenant);
-          addToast('info', `تم إنشاء منصة «${newTenant.name}» بحالة «في انتظار الدفع». يرجى تسديد مبلغ الاشتراك المطلوب لتفعيل المنصة بعد التحقق وموافقة الإدارة العامة.`);
-        }}
-      />
+      {isCreateWizardOpen && (
+        <Suspense fallback={null}>
+          <CreateAssociationWizardModal
+            isOpen={isCreateWizardOpen}
+            onClose={() => setIsCreateWizardOpen(false)}
+            onAssociationCreated={(newTenant) => {
+              setIsCreateWizardOpen(false);
+              applyAssociationDefaultLanguageIfAuto(newTenant.defaultLanguage, newTenant.country);
+              switchTenant(newTenant.id, false, newTenant);
+              addToast('info', `تم إنشاء منصة «${newTenant.name}» بحالة «في انتظار الدفع». يرجى تسديد مبلغ الاشتراك المطلوب لتفعيل المنصة بعد التحقق وموافقة الإدارة العامة.`);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Association Owner / Admin Login Modal */}
-      <AssociationLoginModal
-        isOpen={isAssociationLoginOpen}
-        onClose={() => setIsAssociationLoginOpen(false)}
-        onLoginSuccess={handleAssociationLoginSuccess}
-        onOpenCreateWizard={() => {
-          setIsAssociationLoginOpen(false);
-          setIsCreateWizardOpen(true);
-        }}
-        onShowToast={(msg, type) => addToast(type, msg)}
-      />
+      {isAssociationLoginOpen && (
+        <Suspense fallback={null}>
+          <AssociationLoginModal
+            isOpen={isAssociationLoginOpen}
+            onClose={() => setIsAssociationLoginOpen(false)}
+            onLoginSuccess={handleAssociationLoginSuccess}
+            onOpenCreateWizard={() => {
+              setIsAssociationLoginOpen(false);
+              setIsCreateWizardOpen(true);
+            }}
+            onShowToast={(msg, type) => addToast(type, msg)}
+          />
+        </Suspense>
+      )}
 
       {/* Master Admin Auth Modal */}
-      <MasterAdminAuthModal
-        isOpen={isMasterAdminAuthModalOpen}
-        onClose={() => setIsMasterAdminAuthModalOpen(false)}
-        onSuccess={() => {
-          setIsMasterAdminAuthModalOpen(false);
-          setIsMasterAdminOpen(true);
-        }}
-        onShowToast={(msg, type) => addToast(type, msg)}
-      />
+      {isMasterAdminAuthModalOpen && (
+        <Suspense fallback={null}>
+          <MasterAdminAuthModal
+            isOpen={isMasterAdminAuthModalOpen}
+            onClose={() => setIsMasterAdminAuthModalOpen(false)}
+            onSuccess={() => {
+              setIsMasterAdminAuthModalOpen(false);
+              setIsMasterAdminOpen(true);
+            }}
+            onShowToast={(msg, type) => addToast(type, msg)}
+          />
+        </Suspense>
+      )}
 
       {/* Official SYOMAX Smart Assistant Floating Widget */}
-      <SyomaxSmartAssistant
-        context={{
-          viewScope: activeTab === 'admin' ? 'association_dashboard' : 'association_public',
-          userRole:
-            hasValidAssociationAdminSession || isMasterAdminEnteringDashboard
-              ? 'association_admin'
-              : isAuthenticatedRegisteredMember
-              ? 'member'
-              : 'visitor',
-          tenantId: activeTenantId,
-          tenantName: settings.name || currentTenant.name,
-          activeSection: activeTab,
-        }}
-        lang={lang}
-        hasMobileBottomNav={true}
-        accentColor={settings.themeColors?.primaryColor}
-      />
+      <SafeBoundary silent label="SyomaxSmartAssistant">
+        <Suspense fallback={null}>
+          <SyomaxSmartAssistant
+            context={{
+              viewScope: activeTab === 'admin' ? 'association_dashboard' : 'association_public',
+              userRole:
+                hasValidAssociationAdminSession || isMasterAdminEnteringDashboard
+                  ? 'association_admin'
+                  : isAuthenticatedRegisteredMember
+                  ? 'member'
+                  : 'visitor',
+              tenantId: activeTenantId,
+              tenantName: settings.name || currentTenant.name,
+              activeSection: activeTab,
+            }}
+            lang={lang}
+            hasMobileBottomNav={true}
+            accentColor={settings.themeColors?.primaryColor}
+          />
+        </Suspense>
+      </SafeBoundary>
 
       {/* Toast Notifications */}
       <Toast toasts={toasts} onDismiss={dismissToast} />

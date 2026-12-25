@@ -77,14 +77,14 @@
     "allowedCountries": []
   },
   "customMethods": [],
-  "lastUpdated": "2026-12-18T11:03:02.913Z",
+  "lastUpdated": "2026-12-24T22:14:21.405Z",
   "updatedBy": "الإدارة العامة للمنصة",
   "createdAt": "2026-12-14T11:07:21.515Z",
   "id": "main",
   "title": "دعم المنصة",
   "enabled": true,
   "updatedByUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
-  "version": 16,
-  "updatedAt": "2026-12-18T11:03:03.969Z",
-  "_updatedAt": "2026-12-18T11:03:02.913Z"
+  "version": 17,
+  "updatedAt": "2026-12-24T23:14:37.095Z",
+  "_updatedAt": "2026-12-24T23:14:35.569Z"
 }

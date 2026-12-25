@@ -479,7 +479,7 @@ export function getAllTenants(): AssociationTenant[] {
 
   // Ensure core known tenants (including جمعية برج الناضور and جمعية الاستثمار) are present unless explicitly deleted
   for (const defT of defaultTenants) {
-    if (defT && defT.id && !deletedIds.has(defT.id) && !uniqueTenantsMap.has(defT.id)) {
+    if (defT && defT.id && (defT.id === MASTER_TEMPLATE_TENANT_ID || !deletedIds.has(defT.id)) && !uniqueTenantsMap.has(defT.id)) {
       // Check if user already has a locally created tenant with the same normalized Arabic name
       const alreadyHasSameName = Array.from(uniqueTenantsMap.values()).some(
         (existing) => normalizeArabicText(existing.name) === normalizeArabicText(defT.name)

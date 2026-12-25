@@ -2,6 +2,7 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import { loadServerEnvOnce } from './src/server/persistentSecretsVault';
 import {
@@ -91,6 +92,18 @@ async function startServer() {
     next();
   });
 
+  // Lightweight health check endpoint for uptime monitoring & load balancers
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      status: 'healthy',
+      domain: CANONICAL_HOST,
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   // Dynamic SEO endpoints (/robots.txt, /sitemap.xml, /llms.txt) before static files
   app.use((req, res, next) => {
     if (handleSeoEndpoints(req, res)) {
@@ -131,8 +144,78 @@ async function startServer() {
     next();
   });
 
-  // Serve static production assets from dist
+  // Serve static production assets from dist with cached gzip/brotli compression for JS/CSS/SVG
   if (fs.existsSync(distPath)) {
+    const compressedAssetCache = new Map<string, { br: Buffer; gz: Buffer; contentType: string }>();
+    const mimeByExt: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.json': 'application/json; charset=utf-8',
+    };
+
+    app.use('/assets', (req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      const cleanReqPath = decodeURIComponent(String(req.path || '')).replace(/^\/+/, '');
+      if (!cleanReqPath || cleanReqPath.includes('..')) {
+        next();
+        return;
+      }
+      const ext = path.extname(cleanReqPath).toLowerCase();
+      const contentType = mimeByExt[ext];
+      if (!contentType) {
+        next();
+        return;
+      }
+      const absPath = path.join(distPath, 'assets', cleanReqPath);
+      if (!absPath.startsWith(path.join(distPath, 'assets')) || !fs.existsSync(absPath)) {
+        next();
+        return;
+      }
+      const acceptEnc = String(req.headers['accept-encoding'] || '');
+      if (!acceptEnc.includes('br') && !acceptEnc.includes('gzip')) {
+        next();
+        return;
+      }
+      try {
+        let entry = compressedAssetCache.get(absPath);
+        if (!entry) {
+          const raw = fs.readFileSync(absPath);
+          entry = {
+            br: zlib.brotliCompressSync(raw, {
+              params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 },
+            }),
+            gz: zlib.gzipSync(raw, { level: 6 }),
+            contentType,
+          };
+          if (compressedAssetCache.size < 80) {
+            compressedAssetCache.set(absPath, entry);
+          }
+        }
+        res.setHeader('Content-Type', entry.contentType);
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Vary', 'Accept-Encoding');
+        if (acceptEnc.includes('br')) {
+          res.setHeader('Content-Encoding', 'br');
+          res.setHeader('Content-Length', entry.br.length);
+          res.statusCode = 200;
+          res.end(req.method === 'HEAD' ? undefined : entry.br);
+        } else {
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Content-Length', entry.gz.length);
+          res.statusCode = 200;
+          res.end(req.method === 'HEAD' ? undefined : entry.gz);
+        }
+        return;
+      } catch {
+        next();
+      }
+    });
+
     app.use(
       express.static(distPath, {
         index: false,
@@ -196,10 +279,10 @@ async function startServer() {
         if (acceptEncoding.includes('gzip')) {
           res.setHeader('Content-Encoding', 'gzip');
           res.setHeader('Content-Length', rendered.gzip.length);
-          res.end(rendered.gzip);
+          res.end(req.method === 'HEAD' ? undefined : rendered.gzip);
         } else {
           res.setHeader('Content-Length', rendered.utf8.length);
-          res.end(rendered.utf8);
+          res.end(req.method === 'HEAD' ? undefined : rendered.utf8);
         }
       } catch {
         res.status(200).sendFile(indexHtmlPath);

@@ -293,13 +293,31 @@ export function translateStorageError(error: unknown): Error {
   return new Error(msg || 'تعذر رفع الملف إلى التخزين السحابي.');
 }
 
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`firestore_timeout_${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
- * Validates Firestore & Storage connectivity on boot
+ * Validates Firestore & Storage connectivity on boot without stalling slow networks
  */
 export async function testFirestoreConnection(): Promise<boolean> {
   try {
     const testRef = doc(db, 'test', 'connection');
-    await getDocFromServer(testRef).catch(() => null);
+    await raceWithTimeout(getDocFromServer(testRef), 4000).catch(() => null);
     const rootStorageRef = ref(storage);
     if (rootStorageRef.bucket !== STORAGE_BUCKET_URL) {
       console.warn(`[Firebase Storage] Bucket mismatch: ${rootStorageRef.bucket} vs ${STORAGE_BUCKET_URL}`);
@@ -331,9 +349,8 @@ export async function saveToFirestore<T extends Record<string, any>>(
 }
 
 /**
- * Server-first Firestore document read: always fetches the latest authoritative document
- * directly from Cloud Firestore servers when online, falling back to local SDK cache
- * ONLY when offline or transiently unreachable.
+ * Server-first Firestore document read with fast timeout fallback to local SDK cache
+ * when offline or transiently slow/unreachable.
  */
 export async function getFreshDocSnap<T = DocumentData>(
   docRef: DocumentReference<T>
@@ -341,22 +358,21 @@ export async function getFreshDocSnap<T = DocumentData>(
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
   if (!isOffline) {
     try {
-      return await getDocFromServer(docRef);
+      return await raceWithTimeout(getDocFromServer(docRef), 4500);
     } catch (err: any) {
       const code = String(err?.code || '');
       if (code === 'permission-denied') {
         throw err;
       }
-      // Fall through to cached read only on offline/unavailable network errors
+      // Fall through to cached read only on offline/unavailable/timeout network errors
     }
   }
   return getDoc(docRef);
 }
 
 /**
- * Server-first Firestore query/collection read: always fetches the latest authoritative
- * query results directly from Cloud Firestore servers when online, falling back to local
- * SDK cache ONLY when offline or transiently unreachable.
+ * Server-first Firestore query/collection read with fast timeout fallback to local SDK cache
+ * when offline or transiently slow/unreachable.
  */
 export async function getFreshQuerySnap<T = DocumentData>(
   targetQuery: Query<T>
@@ -364,13 +380,13 @@ export async function getFreshQuerySnap<T = DocumentData>(
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
   if (!isOffline) {
     try {
-      return await getDocsFromServer(targetQuery);
+      return await raceWithTimeout(getDocsFromServer(targetQuery), 5000);
     } catch (err: any) {
       const code = String(err?.code || '');
       if (code === 'permission-denied') {
         throw err;
       }
-      // Fall through to cached read only on offline/unavailable network errors
+      // Fall through to cached read only on offline/unavailable/timeout network errors
     }
   }
   return getDocs(targetQuery);

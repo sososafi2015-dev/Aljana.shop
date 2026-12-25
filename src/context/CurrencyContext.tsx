@@ -138,17 +138,28 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [ratesUpdatedAt, setRatesUpdatedAt] = useState<string | null>(initialCache.updatedAt);
   const [isLoadingRates, setIsLoadingRates] = useState<boolean>(false);
 
-  // Fetch live USD-anchored exchange rates on boot
+  // Fetch live USD-anchored exchange rates on boot (skip if cached live rates are < 6 hours old)
   useEffect(() => {
+    const cachedTs = initialCache.updatedAt ? Date.parse(initialCache.updatedAt) : 0;
+    if (cachedTs > 0 && Date.now() - cachedTs < 6 * 60 * 60 * 1000 && initialCache.source !== 'baseline') {
+      return;
+    }
+
     let cancelled = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 3500) : null;
+
     const fetchRates = async () => {
       setIsLoadingRates(true);
       try {
         const res = await fetch('/api/currency/rates', {
           method: 'GET',
           headers: { Accept: 'application/json' },
+          signal: controller?.signal,
         });
         if (!res.ok) return;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return;
         const data = await res.json();
         if (!cancelled && data?.success && data?.rates && typeof data.rates === 'object') {
           const merged = { ...DEFAULT_USD_RATES, ...data.rates };
@@ -169,6 +180,7 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       } catch {
         // Fallback rates remain active cleanly
       } finally {
+        if (timeoutId) clearTimeout(timeoutId);
         if (!cancelled) setIsLoadingRates(false);
       }
     };
@@ -176,21 +188,28 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     fetchRates();
     return () => {
       cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      controller?.abort();
     };
-  }, []);
+  }, [initialCache.source, initialCache.updatedAt]);
 
   // Refine visitor country from server Geo headers ONLY if no manual preference has been chosen
   useEffect(() => {
     if (manualOverrideRef.current || hasManualSavedOverride()) return;
     let cancelled = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 3500) : null;
 
     const detectFromServer = async () => {
       try {
         const res = await fetch('/api/geo/detect', {
           method: 'GET',
           headers: { Accept: 'application/json' },
+          signal: controller?.signal,
         });
         if (!res.ok) return;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return;
         const data = await res.json();
         if (
           cancelled ||
@@ -219,12 +238,16 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       } catch {
         // Browser detection remains active
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
       }
     };
 
     detectFromServer();
     return () => {
       cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      controller?.abort();
     };
   }, []);
 

@@ -1,4 +1,4 @@
-import React, { StrictMode } from 'react';
+import React, { StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
@@ -8,6 +8,7 @@ import { CurrencyProvider } from './context/CurrencyContext';
 import { LanguageProvider, USER_LANGUAGE_OVERRIDE_KEY } from './context/LanguageContext';
 import { detectAutoVisitorLanguage, isSupportedLanguage } from './utils/languageEngine';
 import { tr } from './i18n/tr';
+import { attemptSafeChunkReload } from './utils/lazyWithRetry';
 
 // Automatic canonical redirect from legacy domains (e.g., www.syomax.com) to https://syomax.com
 // Guarded so embedded preview iframes never blank out due to cross-origin redirects.
@@ -35,6 +36,16 @@ try {
 try {
   testFirestoreConnection().catch(() => {});
 } catch {}
+
+// Recover automatically once if a stale post-deployment chunk fails to preload
+if (typeof window !== 'undefined') {
+  try {
+    window.addEventListener('vite:preloadError', (event) => {
+      event.preventDefault();
+      attemptSafeChunkReload();
+    });
+  } catch {}
+}
 
 // Localize error boundary cleanly using saved or auto-detected language
 const getFallbackErrorLang = () => {
@@ -169,7 +180,19 @@ try {
       <RootErrorBoundary>
         <CurrencyProvider>
           <LanguageProvider>
-            <App />
+            <Suspense
+              fallback={
+                <div dir="rtl" className="min-h-screen bg-slate-50 text-slate-900 flex flex-col items-center justify-center gap-4 p-6 font-['Cairo',sans-serif]">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white font-black text-xl flex items-center justify-center shadow-md">
+                    S
+                  </div>
+                  <div className="text-base font-black text-slate-900">SYOMAX منصة العمل الجمعوي</div>
+                  <div className="w-8 h-8 rounded-full border-4 border-emerald-600 border-t-transparent animate-spin" />
+                </div>
+              }
+            >
+              <App />
+            </Suspense>
           </LanguageProvider>
         </CurrencyProvider>
       </RootErrorBoundary>

@@ -131,6 +131,18 @@ export function associationApiPlugin(): Plugin {
         }
       }
 
+      // Lightweight health check endpoint for dev/prod parity
+      if (url === '/api/health' || url.startsWith('/api/health?')) {
+        sendJson(res, 200, {
+          ok: true,
+          status: 'healthy',
+          domain: 'syomax.com',
+          uptimeSeconds: Math.round(process.uptime()),
+          timestamp: new Date().toISOString(),
+        }, req);
+        return;
+      }
+
       if (!isBinaryAsset && !enforceRateLimit(req, res, 'api_global', 400, 60_000)) {
         return;
       }

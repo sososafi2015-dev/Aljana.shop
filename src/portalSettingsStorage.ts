@@ -166,14 +166,14 @@ function normalizePortalTexts(texts: any): PlatformPortalSettings['texts'] {
     ...DEFAULT_PORTAL_SETTINGS.texts,
     ...(texts || {}),
   };
-  if (merged.headerBrandName) {
+  if (typeof merged.headerBrandName === 'string' && merged.headerBrandName) {
     merged.headerBrandName = merged.headerBrandName
       .replace(/منظومة الجنى الرقمية للعمل الجمعوي/g, 'SYOMAX منصة العمل الجمعوي')
       .replace(/\byoux\b/gi, 'SYOMAX')
       .replace(/\bsyoumax\b/gi, 'SYOMAX')
       .replace(/\bAljana\b/gi, 'SYOMAX');
   }
-  if (merged.footerBrandName) {
+  if (typeof merged.footerBrandName === 'string' && merged.footerBrandName) {
     merged.footerBrandName = merged.footerBrandName
       .replace(/منظومة الجنى الرقمية للعمل الجمعوي/g, 'SYOMAX منصة العمل الجمعوي')
       .replace(/\byoux\b/gi, 'SYOMAX')

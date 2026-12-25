@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
+import { lazyWithRetry, SafeBoundary } from '../utils/lazyWithRetry';
 import { createPortal } from 'react-dom';
 import { 
   Building2, 
@@ -42,10 +43,7 @@ import {
 } from '../portalSettingsStorage';
 import { AssociationTenant, DonationCampaign, PlatformPortalSettings, Language } from '../types';
 import { DonationTeaserSection, PortalDonationsSummary } from './DonationTeaserSection';
-import { DonationProjectsPage } from './DonationProjectsPage';
 import { usePlatformIdentity } from '../api/platformIdentityApi';
-import { PlatformSupportModal } from './PlatformSupportModal';
-import { PlatformTutorialsSection } from './PlatformTutorialsSection';
 import { hexToRgba } from './WatchVideosColorSettingsPanel';
 import { SmartAmount, VisitorCurrencySelector } from './SmartAmount';
 import { useCurrency } from '../context/CurrencyContext';
@@ -59,9 +57,21 @@ import {
   getLocalizedCityName,
   getLocalizedCountryName,
 } from '../utils/languageEngine';
-
-import { PublicInfoPages, type PublicInfoPageKey } from './PublicInfoPages';
+import type { PublicInfoPageKey } from './PublicInfoPages';
 import { getPageSeoMetadata, normalizeSeoLang, type PublicPageKey } from '../seo/seoRegistry';
+
+const DonationProjectsPage = lazyWithRetry(() =>
+  import('./DonationProjectsPage').then((m) => ({ default: m.DonationProjectsPage }))
+);
+const PlatformSupportModal = lazyWithRetry(() =>
+  import('./PlatformSupportModal').then((m) => ({ default: m.PlatformSupportModal }))
+);
+const PlatformTutorialsSection = lazyWithRetry(() =>
+  import('./PlatformTutorialsSection').then((m) => ({ default: m.PlatformTutorialsSection }))
+);
+const PublicInfoPages = lazyWithRetry(() =>
+  import('./PublicInfoPages').then((m) => ({ default: m.PublicInfoPages }))
+);
 
 class WatchVideosErrorBoundary extends React.Component<
   { children: React.ReactNode; onClose: () => void; lang: Language },
@@ -246,7 +256,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
   };
 
   const handleOpenWhatsApp = () => {
-    const rawNumber = platformIdentity?.whatsapp || '00212718861646';
+    const rawNumber = String(platformIdentity?.whatsapp || '00212718861646');
     // Clean to digits only, stripping +, 00, spaces, dashes
     const cleanDigits = rawNumber.replace(/[\s\-\(\)\.]/g, '').replace(/^\+|^00/, '');
     const message = encodeURIComponent(`السلام عليكم ورحمة الله، أتواصل معكم بخصوص ${platformIdentity?.platformName || 'SYOMAX منصة العمل الجمعوي'}`);
@@ -310,39 +320,47 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
     activePublicPage === 'contact'
   ) {
     return (
-      <PublicInfoPages
-        page={activePublicPage as PublicInfoPageKey}
-        onNavigatePage={(target) => {
-          if (target === 'donations') {
-            handleOpenDonations();
-          } else if (target === 'association_template') {
-            onSelectTenant(MASTER_TEMPLATE_TENANT_ID);
-          } else {
-            onNavigatePublicPage?.(target);
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }
-        }}
-        onOpenCreateWizard={onOpenCreateWizard}
-        onOpenCertifiedTemplate={() => onSelectTenant(MASTER_TEMPLATE_TENANT_ID)}
-        onSelectTenant={(tid) => onSelectTenant(tid)}
-        publicTenants={tenants}
-        whatsappNumber={platformIdentity?.whatsapp}
-      />
+      <SafeBoundary label="PublicInfoPages">
+        <Suspense fallback={<div className="min-h-screen bg-slate-50 flex items-center justify-center"><div className="w-9 h-9 rounded-full border-4 border-emerald-600 border-t-transparent animate-spin" /></div>}>
+          <PublicInfoPages
+            page={activePublicPage as PublicInfoPageKey}
+            onNavigatePage={(target) => {
+              if (target === 'donations') {
+                handleOpenDonations();
+              } else if (target === 'association_template') {
+                onSelectTenant(MASTER_TEMPLATE_TENANT_ID);
+              } else {
+                onNavigatePublicPage?.(target);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }
+            }}
+            onOpenCreateWizard={onOpenCreateWizard}
+            onOpenCertifiedTemplate={() => onSelectTenant(MASTER_TEMPLATE_TENANT_ID)}
+            onSelectTenant={(tid) => onSelectTenant(tid)}
+            publicTenants={tenants}
+            whatsappNumber={platformIdentity?.whatsapp}
+          />
+        </Suspense>
+      </SafeBoundary>
     );
   }
 
   // If user opens the dedicated donations page, render the full dedicated page
   if (isDonationsPageOpen || activePublicPage === 'donations') {
     return (
-      <DonationProjectsPage
-        onBackToHome={handleCloseDonations}
-        onSelectTenant={(tenantId) => onSelectTenant(tenantId, true)}
-        onDirectDonate={onDirectDonate}
-        customTitle={texts.donationsSectionTitle}
-        customDescription={texts.donationsSectionDesc}
-        coverImage={texts.donationsSectionCoverImage}
-        coverOverlayOpacity={texts.donationsSectionCoverOverlayOpacity}
-      />
+      <SafeBoundary label="DonationProjectsPage">
+        <Suspense fallback={<div className="min-h-screen bg-slate-50 flex items-center justify-center"><div className="w-9 h-9 rounded-full border-4 border-emerald-600 border-t-transparent animate-spin" /></div>}>
+          <DonationProjectsPage
+            onBackToHome={handleCloseDonations}
+            onSelectTenant={(tenantId) => onSelectTenant(tenantId, true)}
+            onDirectDonate={onDirectDonate}
+            customTitle={texts.donationsSectionTitle}
+            customDescription={texts.donationsSectionDesc}
+            coverImage={texts.donationsSectionCoverImage}
+            coverOverlayOpacity={texts.donationsSectionCoverOverlayOpacity}
+          />
+        </Suspense>
+      </SafeBoundary>
     );
   }
 
@@ -1411,13 +1429,15 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
               {/* Isolated Watch Videos Gallery (main_portal_watch_videos ONLY) */}
               <div className="p-4 sm:p-6 lg:p-8" style={{ backgroundColor: wvModalColors.outerSectionBgColor }}>
                 <WatchVideosErrorBoundary onClose={() => setIsWatchVideosOpen(false)} lang={lang}>
-                  <PlatformTutorialsSection
-                    activeTenantId="main_portal_watch_videos"
-                    lang={lang}
-                    customTitle={tr('شاهد شرح بالفيديو كيفية استخدام المنصة', lang)}
-                    isMainPortalSection={true}
-                    onBack={() => setIsWatchVideosOpen(false)}
-                  />
+                  <Suspense fallback={<div className="py-12 flex items-center justify-center"><div className="w-8 h-8 rounded-full border-4 border-emerald-600 border-t-transparent animate-spin" /></div>}>
+                    <PlatformTutorialsSection
+                      activeTenantId="main_portal_watch_videos"
+                      lang={lang}
+                      customTitle={tr('شاهد شرح بالفيديو كيفية استخدام المنصة', lang)}
+                      isMainPortalSection={true}
+                      onBack={() => setIsWatchVideosOpen(false)}
+                    />
+                  </Suspense>
                 </WatchVideosErrorBoundary>
               </div>
             </div>
@@ -1664,11 +1684,17 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
         </footer>
       )}
 
-      {/* Platform Support Modal */}
-      <PlatformSupportModal
-        isOpen={isSupportModalOpen}
-        onClose={() => setIsSupportModalOpen(false)}
-      />
+      {/* Platform Support Modal (lazy-loaded on demand) */}
+      {isSupportModalOpen && (
+        <SafeBoundary silent label="PlatformSupportModal">
+          <Suspense fallback={null}>
+            <PlatformSupportModal
+              isOpen={isSupportModalOpen}
+              onClose={() => setIsSupportModalOpen(false)}
+            />
+          </Suspense>
+        </SafeBoundary>
+      )}
     </div>
   );
 };

@@ -46,6 +46,12 @@ export default defineConfig(() => {
             if (id.includes('/node_modules/firebase/') || id.includes('/node_modules/@firebase/')) {
               return 'firebase-vendor';
             }
+            if (id.includes('/node_modules/lucide-react/')) {
+              return 'icons-vendor';
+            }
+            if (id.includes('/node_modules/motion/') || id.includes('/node_modules/framer-motion/')) {
+              return 'motion-vendor';
+            }
             return undefined;
           },
         },

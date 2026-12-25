@@ -140,7 +140,7 @@ const APP_CSP_DIRECTIVES = [
   "base-uri 'self'",
   "object-src 'none'",
   "form-action 'self' https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com",
-  "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.ai.studio https://*.usercontent.goog https://*.run.app https://*.web.app https://*.firebaseapp.com https://syomax.com https://www.syomax.com",
+  "frame-ancestors 'self' https://aistudio.google.com https://makersuite.google.com https://*.google.com https://*.ai.studio https://*.usercontent.goog https://*.run.app https://*.web.app https://*.firebaseapp.com https://syomax.com https://www.syomax.com",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://www.google-analytics.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://www.gstatic.com https://apis.google.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://*.paypal.com https://*.paypalobjects.com",
   "font-src 'self' data: https://fonts.gstatic.com",
