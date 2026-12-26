@@ -2265,6 +2265,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           lastTestReport: config.lastTestReport || null,
           lastLiveTestReport: config.lastLiveTestReport || null,
           hasSecret,
+          needsVaultRelink: Boolean(!hasSecret),
           secretMasked,
           hasSandboxPassword,
           sandboxPasswordMasked,
@@ -3697,19 +3698,27 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       const captureStatus = String(captureDetails?.status || '').toUpperCase();
 
       if (orderStatus !== 'COMPLETED' || captureStatus !== 'COMPLETED') {
+        const captureIssue = String(captureData?.details?.[0]?.issue || '').toUpperCase();
+        const isRecoverableDecline = captureIssue === 'INSTRUMENT_DECLINED';
+
         ledger[ledgerIdx].orderId = cleanOrderId;
-        ledger[ledgerIdx].status = 'FAILED';
+        ledger[ledgerIdx].status = isRecoverableDecline ? 'CREATED' : 'FAILED';
         writeOrdersLedger(ledger);
 
         const detailedFailMsg = formatPayPalApiError(
           captureData,
-          'لم يتم تأكيد عملية الدفع من PayPal (الحالة ليست COMPLETED). لم يتم احتساب العملية ناجحة.'
+          isRecoverableDecline
+            ? 'تم رفض وسيلة الدفع من البنك أو مزود البطاقة. يمكنك اختيار بطاقة أخرى أو الدفع عبر حساب PayPal.'
+            : 'لم يتم تأكيد عملية الدفع من PayPal (الحالة ليست COMPLETED). لم يتم احتساب العملية ناجحة.'
         );
         return sendJson(
           res,
           400,
           {
             success: false,
+            ...(isRecoverableDecline
+              ? { errorCode: 'INSTRUMENT_DECLINED', recoverable: true }
+              : {}),
             message: detailedFailMsg,
           },
           req
@@ -3847,6 +3856,30 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       let updatedAdRequest: any = undefined;
       let updatedSetupRequest: any = undefined;
 
+      // Resolve server-level Super Admin Firebase override auth only AFTER PayPal confirmed COMPLETED
+      // so donors and password-only tenant admins on any browser still persist confirmed records to Firestore
+      // without weakening firestore.rules.
+      const activeFbCtx = getActiveFirebaseAuthContext();
+      const saOverrideAuth =
+        activeFbCtx.firebaseIdToken &&
+        activeFbCtx.uid &&
+        activeFbCtx.emailVerified &&
+        activeFbCtx.verifiedAdminRole === 'master_super_admin'
+          ? undefined
+          : await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+      const cloudSyncTasks: Array<{ label: string; promise: Promise<boolean> }> = [];
+      const queueCloudSync = (
+        label: string,
+        collectionName: string,
+        docId: string,
+        payload: Record<string, any>
+      ) => {
+        cloudSyncTasks.push({
+          label,
+          promise: saveDocToFirebaseServer(collectionName, docId, payload, saOverrideAuth).catch(() => false),
+        });
+      };
+
       // If subscription activation or renewal, calculate exact periods & update tenant subscription status permanently
       if (isActivationOrRenewal && tenantId) {
         const tenants = readTenantsFromDisk();
@@ -3903,10 +3936,10 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           };
           tenants[tIdx] = updatedTenantRecord;
           writeTenantsToDisk(tenants);
-          saveDocToFirebaseServer('tenants', updatedTenantRecord.id, {
+          queueCloudSync('tenants', 'tenants', updatedTenantRecord.id, {
             ...updatedTenantRecord,
             _updatedAt: now,
-          }).catch(() => {});
+          });
         }
       }
 
@@ -3978,10 +4011,10 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         const payments = readPaymentsFromDisk();
         payments.unshift(record);
         writePaymentsToDisk(payments);
-        saveDocToFirebaseServer('tenant_payments', record.id, {
+        queueCloudSync('tenant_payments', 'tenant_payments', record.id, {
           ...record,
           _updatedAt: now,
-        }).catch(() => {});
+        });
       } else if (isAdCampaign && tenantId) {
         // 2. Ad Campaign Promotion -> Confirm AdCampaignRequest AND record payment in platform_payments.json & Cloud Firestore
         try {
@@ -4014,10 +4047,10 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           });
           if (updatedAdRequest?.id) {
             record.adCampaignRequestId = updatedAdRequest.id;
-            saveDocToFirebaseServer('ad_campaign_requests', updatedAdRequest.id, {
+            queueCloudSync('ad_campaign_requests', 'ad_campaign_requests', updatedAdRequest.id, {
               ...updatedAdRequest,
               _updatedAt: now,
-            }).catch(() => {});
+            });
           }
         } catch (adErr) {
           console.error('[PayPalApi] Error upserting confirmed ad campaign request:', adErr);
@@ -4025,10 +4058,10 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         const payments = readPaymentsFromDisk();
         payments.unshift(record);
         writePaymentsToDisk(payments);
-        saveDocToFirebaseServer('tenant_payments', record.id, {
+        queueCloudSync('tenant_payments', 'tenant_payments', record.id, {
           ...record,
           _updatedAt: now,
-        }).catch(() => {});
+        });
       } else if (isSetupService) {
         // 3. Setup Service Request -> Save/Update exact unpaid request or create new verified request in platform_setup_service_requests.json
         try {
@@ -4092,19 +4125,21 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           }
           writeServerSetupServiceRequests(reqs);
           if (updatedSetupRequest?.id) {
-            saveDocToFirebaseServer('setup_service_requests', updatedSetupRequest.id, {
+            queueCloudSync('setup_service_requests', 'setup_service_requests', updatedSetupRequest.id, {
               ...updatedSetupRequest,
               _updatedAt: now,
-            }).catch(() => {});
+            });
           }
         } catch (setupErr) {
           console.error('[PayPalApi] Error saving setup service request:', setupErr);
         }
       } else {
         // 4. Platform Support Donation -> Save to platform_support_donations.json & Cloud Firestore
+        const resolvedDonorUid = saOverrideAuth?.uid || activeFbCtx.uid || '';
         const supportDonationRecord = {
           id: record.id,
           type: 'platform_support' as const,
+          ...(resolvedDonorUid ? { donorUid: resolvedDonorUid } : {}),
           donorName: record.donorName,
           donorPhone: record.donorPhone,
           donorNote: record.donorNote,
@@ -4125,11 +4160,23 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         const supportDonations = readSupportDonationsFromDisk();
         supportDonations.unshift(supportDonationRecord);
         writeSupportDonationsToDisk(supportDonations);
-        saveDocToFirebaseServer('platform_support_donations', supportDonationRecord.id, {
+        queueCloudSync('platform_support_donations', 'platform_support_donations', supportDonationRecord.id, {
           ...supportDonationRecord,
           _updatedAt: now,
-        }).catch(() => {});
+        });
       }
+
+      const cloudResults = await Promise.allSettled(cloudSyncTasks.map((t) => t.promise));
+      let cloudSynced = cloudSyncTasks.length > 0;
+      cloudResults.forEach((resItem, idx) => {
+        const ok = resItem.status === 'fulfilled' && resItem.value === true;
+        if (!ok) {
+          cloudSynced = false;
+          console.warn(
+            `[PayPalApi] Firestore sync pending/failed for ${cloudSyncTasks[idx].label} (order=${cleanOrderId})`
+          );
+        }
+      });
 
       return sendJson(
         res,
@@ -4137,6 +4184,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         {
           success: true,
           verifiedByPayPal: true,
+          cloudSynced,
           message: isRenewal
             ? 'تم تأكيد تجديد اشتراك الجمعية بنجاح عبر PayPal.'
             : isActivation

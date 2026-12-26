@@ -585,6 +585,12 @@ async function bindAndPersistSuperAdminIdentity(
         saOverride
       ),
     ]);
+    try {
+      const { hydratePayPalSecretsFromCloudVaultIfMissing } = await import('./paypalApiHandler');
+      await hydratePayPalSecretsFromCloudVaultIfMissing({ force: true });
+    } catch {
+      // Non-fatal: PayPal endpoints will retry hydration on demand
+    }
   }).catch(() => {});
 
   return { uid: cleanUid, email: cleanEmail };

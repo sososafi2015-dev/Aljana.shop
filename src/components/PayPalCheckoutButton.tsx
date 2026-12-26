@@ -44,6 +44,149 @@ declare global {
 }
 
 const NATIVE_PAYPAL_CURRENCIES = new Set(['USD', 'EUR', 'GBP', 'CAD']);
+const PAYPAL_SDK_LOAD_TIMEOUT_MS = 18_000;
+const paypalSdkLoaderPromises = new Map<string, Promise<any>>();
+
+function loadPayPalSdkSingleton(params: {
+  clientId: string;
+  currency: string;
+  mode: 'sandbox' | 'live';
+  reloadNonce: number;
+}): Promise<any> {
+  const baseKey = `${params.clientId}:${params.currency}:${params.mode}`;
+  const fullKey = `${baseKey}:${params.reloadNonce}`;
+  const scriptId = `paypal-sdk-${params.clientId}-${params.currency}-${params.mode}`;
+
+  if (
+    window.paypal &&
+    typeof window.paypal.Buttons === 'function' &&
+    window.__syomaxPayPalSdkKey === baseKey
+  ) {
+    return Promise.resolve(window.paypal);
+  }
+
+  const existingPromise = paypalSdkLoaderPromises.get(fullKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const loadPromise = new Promise<any>((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (sdk: any) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      window.__syomaxPayPalSdkKey = baseKey;
+      resolve(sdk);
+    };
+    const finishReject = (message: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      paypalSdkLoaderPromises.delete(fullKey);
+      reject(new Error(message));
+    };
+
+    const timeoutId = window.setTimeout(() => {
+      finishReject(
+        'استغرق تحميل واجهة PayPal وقتاً أطول من المعتاد. إذا كنت تستخدم Firefox أو Safari أو Edge، تأكد من السماح بالملفات والنوافذ الخاصة بموقع syomax.com ثم أعد المحاولة.'
+      );
+    }, PAYPAL_SDK_LOAD_TIMEOUT_MS);
+
+    const existingScripts = Array.from(
+      document.querySelectorAll('script[data-paypal-sdk="true"], script[id^="paypal-sdk-"]')
+    );
+    let matchingScript: HTMLScriptElement | null = null;
+    for (const node of existingScripts) {
+      if (node.id === scriptId) {
+        matchingScript = node as HTMLScriptElement;
+      } else if (node.parentNode) {
+        node.parentNode.removeChild(node);
+      }
+    }
+
+    // If user explicitly retried after a failure/timeout, replace the stale script tag cleanly
+    if (matchingScript && params.reloadNonce > 0 && !(window.paypal && typeof window.paypal.Buttons === 'function')) {
+      matchingScript.parentNode?.removeChild(matchingScript);
+      matchingScript = null;
+    }
+
+    if (matchingScript && window.paypal && typeof window.paypal.Buttons === 'function' && window.__syomaxPayPalSdkKey === baseKey) {
+      finishResolve(window.paypal);
+      return;
+    }
+
+    const onLoad = () => {
+      if (window.paypal && typeof window.paypal.Buttons === 'function') {
+        finishResolve(window.paypal);
+      } else {
+        finishReject('تعذر تهيئة مكتبة PayPal Buttons. يرجى إعادة المحاولة.');
+      }
+    };
+
+    const onError = () => {
+      finishReject(
+        'فشل تحميل واجهة الدفع من PayPal. يرجى التحقق من الاتصال وعدم حظر النطاقات التابعة لـ paypal.com عبر إضافات منع التتبع أو الإعلانات.'
+      );
+    };
+
+    if (matchingScript && matchingScript.getAttribute('data-paypal-sdk-key') === baseKey) {
+      if (matchingScript.getAttribute('data-paypal-sdk-state') === 'error') {
+        matchingScript.parentNode?.removeChild(matchingScript);
+        matchingScript = null;
+      } else if (matchingScript.getAttribute('data-paypal-sdk-state') === 'loaded' && window.paypal?.Buttons) {
+        finishResolve(window.paypal);
+        return;
+      } else {
+        matchingScript.addEventListener('load', onLoad, { once: true });
+        matchingScript.addEventListener('error', onError, { once: true });
+        return;
+      }
+    } else if (matchingScript) {
+      matchingScript.parentNode?.removeChild(matchingScript);
+      matchingScript = null;
+    }
+
+    try {
+      delete window.paypal;
+    } catch {
+      window.paypal = undefined;
+    }
+    window.__syomaxPayPalSdkKey = undefined;
+
+    const script = document.createElement('script');
+    script.id = scriptId;
+    script.setAttribute('data-paypal-sdk', 'true');
+    script.setAttribute('data-paypal-sdk-key', baseKey);
+    script.setAttribute('data-paypal-sdk-state', 'loading');
+    script.src = `https://www.paypal.com/sdk/js?client-id=${encodeURIComponent(
+      params.clientId
+    )}&currency=${encodeURIComponent(params.currency)}&components=buttons&intent=capture&enable-funding=card`;
+    script.async = true;
+
+    script.addEventListener(
+      'load',
+      () => {
+        script.setAttribute('data-paypal-sdk-state', 'loaded');
+        onLoad();
+      },
+      { once: true }
+    );
+    script.addEventListener(
+      'error',
+      () => {
+        script.setAttribute('data-paypal-sdk-state', 'error');
+        onError();
+      },
+      { once: true }
+    );
+
+    document.head.appendChild(script);
+  });
+
+  paypalSdkLoaderPromises.set(fullKey, loadPromise);
+  return loadPromise;
+}
 
 export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
   amount,
@@ -160,7 +303,10 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
       try {
         setLoadingConfig(true);
         setConfigError(null);
-        const res = await fetch('/api/paypal/config', { cache: 'no-store' });
+        const res = await fetch('/api/paypal/config', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
         const data = await res.json().catch(() => ({}));
         if (isMounted) {
           if (data.success) {
@@ -232,87 +378,37 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
       ? Math.max(1, parseFloat(Number(amount || 0).toFixed(2)))
       : Math.max(1, parseFloat((Number(amount || 0) / effectiveExchangeRate).toFixed(2)));
 
-  // 2. Load PayPal JS SDK dynamically (reloading cleanly if clientId or targetCurrency changed)
+  // 2. Load PayPal JS SDK via shared singleton promise (prevents StrictMode/tab races and infinite hangs across browsers)
   useEffect(() => {
     if (!config?.clientId || !config?.hasSecret || !config?.isConfigured) return;
 
     let isCancelled = false;
     setSdkError(null);
-
-    const desiredSdkKey = `${config.clientId}:${targetCurrency}:${config.mode}:${reloadNonce}`;
-    const scriptId = `paypal-sdk-${config.clientId}-${targetCurrency}-${config.mode}`;
-
-    // If loaded SDK matches exact clientId, mode, and currency, reuse immediately
-    if (
-      window.paypal &&
-      typeof window.paypal.Buttons === 'function' &&
-      window.__syomaxPayPalSdkKey === desiredSdkKey
-    ) {
-      setSdkReady(true);
-      return;
-    }
-
-    // Remove any previous PayPal SDK script with a mismatched client/currency
-    const existingScripts = Array.from(document.querySelectorAll('script[data-paypal-sdk="true"], script[id^="paypal-sdk-"]'));
-    let matchingScript: HTMLScriptElement | null = null;
-    for (const node of existingScripts) {
-      if (node.id === scriptId) {
-        matchingScript = node as HTMLScriptElement;
-      } else {
-        node.parentNode?.removeChild(node);
-      }
-    }
-
-    if (!matchingScript) {
+    const baseKey = `${config.clientId}:${targetCurrency}:${config.mode}`;
+    if (!(window.paypal?.Buttons && window.__syomaxPayPalSdkKey === baseKey)) {
       setSdkReady(false);
-      try {
-        delete window.paypal;
-      } catch {
-        window.paypal = undefined;
-      }
-      window.__syomaxPayPalSdkKey = undefined;
-
-      const script = document.createElement('script');
-      script.id = scriptId;
-      script.setAttribute('data-paypal-sdk', 'true');
-      script.setAttribute('data-paypal-sdk-key', desiredSdkKey);
-      script.src = `https://www.paypal.com/sdk/js?client-id=${encodeURIComponent(
-        config.clientId
-      )}&currency=${encodeURIComponent(targetCurrency)}&components=buttons&intent=capture&enable-funding=card`;
-      script.async = true;
-
-      script.onload = () => {
-        if (!isCancelled) {
-          if (window.paypal && typeof window.paypal.Buttons === 'function') {
-            window.__syomaxPayPalSdkKey = desiredSdkKey;
-            setSdkReady(true);
-          } else {
-            setSdkError('تعذر تهيئة مكتبة PayPal Buttons. يرجى المحاولة مرة أخرى.');
-          }
-        }
-      };
-
-      script.onerror = () => {
-        if (!isCancelled) {
-          setSdkError('فشل تحميل واجهة الدفع من PayPal. يرجى التحقق من اتصال الإنترنت.');
-        }
-      };
-
-      document.head.appendChild(script);
-    } else {
-      if (window.paypal && typeof window.paypal.Buttons === 'function') {
-        window.__syomaxPayPalSdkKey = desiredSdkKey;
-        setSdkReady(true);
-      } else {
-        const handleLoad = () => {
-          if (!isCancelled && window.paypal?.Buttons) {
-            window.__syomaxPayPalSdkKey = desiredSdkKey;
-            setSdkReady(true);
-          }
-        };
-        matchingScript.addEventListener('load', handleLoad, { once: true });
-      }
     }
+
+    loadPayPalSdkSingleton({
+      clientId: config.clientId,
+      currency: targetCurrency,
+      mode: config.mode,
+      reloadNonce,
+    })
+      .then(() => {
+        if (!isCancelled) {
+          setSdkReady(true);
+        }
+      })
+      .catch((err: any) => {
+        if (!isCancelled) {
+          setSdkReady(false);
+          setSdkError(
+            err?.message ||
+              'فشل تحميل واجهة الدفع من PayPal. يرجى التحقق من اتصال الإنترنت وإعادة المحاولة.'
+          );
+        }
+      });
 
     return () => {
       isCancelled = true;
@@ -333,8 +429,20 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
     }
 
     let isMounted = true;
+    let activeButtonsInstance: any = null;
     const containerEl = containerRef.current;
     containerEl.innerHTML = '';
+
+    const closeActiveButtons = () => {
+      if (activeButtonsInstance && typeof activeButtonsInstance.close === 'function') {
+        try {
+          activeButtonsInstance.close().catch?.(() => {});
+        } catch {
+          // Ignore zoid teardown race when tab/modal unmounts quickly
+        }
+        activeButtonsInstance = null;
+      }
+    };
 
     try {
       const commonCallbacks = {
@@ -356,6 +464,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
             };
             const res = await fetch('/api/paypal/create-order', {
               method: 'POST',
+              credentials: 'same-origin',
               headers: createHeaders,
               body: JSON.stringify({
                 amount: p.amount,
@@ -413,7 +522,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
             throw new Error(msg);
           }
         },
-        onApprove: async (data: any) => {
+        onApprove: async (data: any, actions?: any) => {
           const p = latestPropsRef.current;
           lastGatewayErrorRef.current = null;
           setIsCapturing(true);
@@ -434,6 +543,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
 
             const res = await fetch('/api/paypal/capture-order', {
               method: 'POST',
+              credentials: 'same-origin',
               headers: captureHeaders,
               body: JSON.stringify({
                 orderId: data.orderID,
@@ -465,6 +575,21 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
 
             const result = await res.json().catch(() => ({}));
             if (isMounted) setIsCapturing(false);
+
+            // Recoverable card decline per PayPal Checkout v2 spec: allow buyer to choose another funding source
+            if (
+              !res.ok &&
+              result.errorCode === 'INSTRUMENT_DECLINED' &&
+              actions &&
+              typeof actions.restart === 'function'
+            ) {
+              const declineMsg =
+                result.message ||
+                'تم رفض وسيلة الدفع من البنك. يمكنك اختيار بطاقة أخرى أو إتمام الدفع عبر PayPal.';
+              lastGatewayErrorRef.current = declineMsg;
+              p.onError(declineMsg);
+              return actions.restart();
+            }
 
             // STRICT REQUIREMENT: Never treat as successful unless backend confirmed COMPLETED with PayPal
             if (res.ok && result.success && result.verifiedByPayPal && result.record) {
@@ -511,16 +636,24 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
             return;
           }
           const rawErrMsg = typeof err?.message === 'string' ? err.message.trim() : '';
+          const lowerErr = rawErrMsg.toLowerCase();
+          const isPopupIssue =
+            lowerErr.includes('popup') ||
+            lowerErr.includes('window closed') ||
+            lowerErr.includes('blocked');
           const friendlyMsg =
             rawErrMsg && /[\u0600-\u06FF]/.test(rawErrMsg)
               ? rawErrMsg
-              : 'تعذر إتمام عملية الدفع عبر PayPal أو البطاقة البنكية. يرجى التأكد من بيانات البطاقة وعدم حظر النوافذ المنبثقة والمحاولة مرة أخرى.';
+              : isPopupIssue
+              ? 'تم حظر أو إغلاق نافذة الدفع المنبثقة. يرجى السماح بالنوافذ المنبثقة لموقع syomax.com في إعدادات المتصفح والمحاولة مرة أخرى.'
+              : 'تعذر إتمام عملية الدفع عبر PayPal أو البطاقة البنكية. يرجى التأكد من بيانات البطاقة والسماح بالنوافذ المنبثقة وعدم حجب ملفات PayPal ثم المحاولة مرة أخرى.';
           latestPropsRef.current.onError(friendlyMsg);
         },
       };
 
       const renderVerticalStack = () => {
         if (!isMounted) return;
+        closeActiveButtons();
         containerEl.innerHTML = '';
         const stackButtons = window.paypal.Buttons({
           ...commonCallbacks,
@@ -532,6 +665,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
             height: 46,
           },
         });
+        activeButtonsInstance = stackButtons;
         Promise.resolve(stackButtons.render(containerEl)).catch((renderErr: any) => {
           if (!isMounted) return;
           console.warn('[PayPal Buttons stack render error]:', renderErr);
@@ -552,6 +686,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
           },
         });
         if (cardButtons.isEligible()) {
+          activeButtonsInstance = cardButtons;
           Promise.resolve(cardButtons.render(containerEl)).catch(() => {
             renderVerticalStack();
           });
@@ -571,6 +706,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
           },
         });
         if (paypalButtons.isEligible()) {
+          activeButtonsInstance = paypalButtons;
           Promise.resolve(paypalButtons.render(containerEl)).catch(() => {
             renderVerticalStack();
           });
@@ -587,6 +723,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
 
     return () => {
       isMounted = false;
+      closeActiveButtons();
       containerEl.innerHTML = '';
     };
   }, [

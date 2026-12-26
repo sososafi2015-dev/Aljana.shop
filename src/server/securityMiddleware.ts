@@ -139,15 +139,17 @@ const APP_CSP_DIRECTIVES = [
   "default-src 'self'",
   "base-uri 'self'",
   "object-src 'none'",
-  "form-action 'self' https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com",
+  "form-action 'self' https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.cardinalcommerce.com",
   "frame-ancestors 'self' https://aistudio.google.com https://makersuite.google.com https://*.google.com https://*.ai.studio https://*.usercontent.goog https://*.run.app https://*.web.app https://*.firebaseapp.com https://syomax.com https://www.syomax.com",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://www.google-analytics.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://www.gstatic.com https://apis.google.com",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://www.google-analytics.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://*.braintree-api.com https://*.braintreegateway.com https://*.cardinalcommerce.com https://www.gstatic.com https://apis.google.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://*.paypal.com https://*.paypalobjects.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: https:",
-  "connect-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://www.google.com https://*.googleapis.com wss://*.googleapis.com https://*.firebaseapp.com https://*.web.app https://*.firebasestorage.app https://*.firebaseio.com https://*.cloudfunctions.net wss://*.firebaseio.com https://api-m.paypal.com https://api-m.sandbox.paypal.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://dns.google https://cloudflare-dns.com https://ipapi.co https://api.exchangerate-api.com https://open.er-api.com",
-  "frame-src 'self' https://www.googletagmanager.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://*.firebaseapp.com",
+  "worker-src 'self' blob: https://*.paypal.com https://*.paypalobjects.com",
+  "child-src 'self' blob: https://*.paypal.com https://*.sandbox.paypal.com https://*.paypalobjects.com https://*.cardinalcommerce.com https://*.firebaseapp.com",
+  "connect-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://www.google.com https://*.googleapis.com wss://*.googleapis.com https://*.firebaseapp.com https://*.web.app https://*.firebasestorage.app https://*.firebaseio.com https://*.cloudfunctions.net wss://*.firebaseio.com https://api-m.paypal.com https://api-m.sandbox.paypal.com https://www.paypal.com https://www.sandbox.paypal.com https://c.paypal.com https://*.paypal.com https://*.paypalobjects.com https://*.braintree-api.com https://*.braintreegateway.com https://*.cardinalcommerce.com https://dns.google https://cloudflare-dns.com https://ipapi.co https://api.exchangerate-api.com https://open.er-api.com",
+  "frame-src 'self' https://www.googletagmanager.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com https://*.paypalobjects.com https://*.braintreegateway.com https://*.cardinalcommerce.com https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://*.firebaseapp.com",
 ].join('; ');
 
 export function applyCorsAndSecurityHeaders(
@@ -168,7 +170,7 @@ export function applyCorsAndSecurityHeaders(
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, Cache-Control, Pragma, x-firebase-id-token, x-tenant-id, x-file-name, x-image-filename, x-video-filename, x-mime-type, x-image-mimetype, x-video-mimetype, x-storage-category, x-storage-path, x-record-id, x-activity-id, x-uploaded-by, x-uploaded-by-uid, x-video-id, x-chunk-index, x-total-chunks, x-duration, x-width, x-height, x-resolution, x-thumbnail-saved'
+    'Content-Type, Authorization, Cache-Control, Pragma, x-auth-token, x-requested-with, x-firebase-id-token, x-tenant-id, x-file-name, x-image-filename, x-video-filename, x-mime-type, x-image-mimetype, x-video-mimetype, x-storage-category, x-storage-path, x-record-id, x-activity-id, x-uploaded-by, x-uploaded-by-uid, x-video-id, x-chunk-index, x-total-chunks, x-duration, x-width, x-height, x-resolution, x-thumbnail-saved'
   );
 
   res.setHeader('X-Content-Type-Options', 'nosniff');
