@@ -29,6 +29,7 @@ export const UI_JA = {
   financialTransparencyDesc: 'すべての会費、寄付、慈善支出をリアルタイムで追跡',
   totalIncomes: '総収入・会費',
   totalExpenses: '慈善支出合計',
+  totalPendingContributions: '確認・審査中の寄付合計',
   currentBalance: '現在の財務残高',
   totalMembers: '総会員数',
   activeMembers: '有効会員',

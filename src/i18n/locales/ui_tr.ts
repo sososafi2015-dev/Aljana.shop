@@ -29,6 +29,7 @@ export const UI_TR = {
   financialTransparencyDesc: 'Tüm aidat, bağış ve hayır harcamalarının gerçek zamanlı canlı takibi',
   totalIncomes: 'Toplam Gelirler ve Aidatlar',
   totalExpenses: 'Toplam Hayır Harcamaları',
+  totalPendingContributions: 'İnceleme ve Doğrulama Aşamasındaki Katkılar',
   currentBalance: 'Mevcut Finansal Bakiye',
   totalMembers: 'Toplam Üye',
   activeMembers: 'Aktif Üyeler',

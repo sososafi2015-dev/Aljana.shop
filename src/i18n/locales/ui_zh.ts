@@ -29,6 +29,7 @@ export const UI_ZH = {
   financialTransparencyDesc: '实时追踪所有会费、捐赠与慈善支出明细',
   totalIncomes: '总收入与会费',
   totalExpenses: '慈善总支出',
+  totalPendingContributions: '待审核与核实捐款总额',
   currentBalance: '当前财务余额',
   totalMembers: '会员总数',
   activeMembers: '活跃会员',

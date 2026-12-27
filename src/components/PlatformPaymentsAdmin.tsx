@@ -52,6 +52,11 @@ import {
   fetchFirestorePayPalGatewayDoc,
   writePayPalGatewayMetadataToFirestoreAndVerify,
 } from '../utils/paymentFirestoreSync';
+import {
+  useAuthenticatedMediaUrl,
+  isPdfMediaDocument,
+  downloadAuthenticatedMediaFile,
+} from '../utils/authenticatedMediaPreview';
 
 interface PlatformPaymentsAdminProps {
   onShowToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -105,7 +110,21 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
   const [statusFilter, setStatusFilter] = useState<RequestFilterMode>('pending_all');
 
   // Proof Modal
-  const [viewingProof, setViewingProof] = useState<{ url: string; title: string; fileName?: string } | null>(null);
+  const [viewingProof, setViewingProof] = useState<{
+    url: string;
+    title: string;
+    fileName?: string;
+    tenantId?: string;
+  } | null>(null);
+  const {
+    resolvedUrl: viewingProofResolvedUrl,
+    detectedMimeType: viewingProofDetectedMime,
+    isLoading: isViewingProofLoading,
+    error: viewingProofError,
+    retry: retryViewingProof,
+  } = useAuthenticatedMediaUrl(viewingProof?.url || null, {
+    tenantId: viewingProof?.tenantId,
+  });
 
   // Review Activation / Subscription Request & Operation Log Modal
   const [reviewingRequestKey, setReviewingRequestKey] = useState<string | null>(null);
@@ -1627,6 +1646,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                                       url: req.proofDocumentUrl!,
                                       title: `إثبات دفع جمعية «${req.tenantName}»`,
                                       fileName: req.proofFileName,
+                                      tenantId: req.tenantId,
                                     })
                                   }
                                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] transition-colors cursor-pointer"
@@ -2451,38 +2471,64 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-6 max-h-[80vh] overflow-y-auto text-center bg-slate-50 flex items-center justify-center">
-              {viewingProof.url.startsWith('data:application/pdf') || viewingProof.url.toLowerCase().includes('.pdf') || viewingProof.fileName?.toLowerCase().endsWith('.pdf') ? (
-                <div className="p-8 text-center space-y-3 bg-white rounded-xl shadow-xs border border-slate-200">
-                  <FileText className="w-12 h-12 text-rose-600 mx-auto" />
-                  <p className="font-bold text-slate-800 text-sm">ملف PDF مرفق: {viewingProof.fileName || 'وصل_الدفع.pdf'}</p>
-                  <div className="flex items-center justify-center gap-2 pt-2">
-                    <a
-                      href={viewingProof.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm transition-colors"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                      <span>فتح وعرض ملف الـ PDF</span>
-                    </a>
-                    <a
-                      href={viewingProof.url}
-                      download={viewingProof.fileName || 'proof.pdf'}
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-200 transition-colors"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>تحميل</span>
-                    </a>
-                  </div>
+            <div className="p-6 max-h-[80vh] overflow-y-auto text-center bg-slate-50 flex items-center justify-center min-h-[260px]">
+              {isViewingProofLoading ? (
+                <div className="flex flex-col items-center justify-center gap-3 py-10 text-slate-500">
+                  <RefreshCw className="w-7 h-7 animate-spin text-indigo-600" />
+                  <span className="text-xs font-bold">جاري تحميل الوثيقة للمعاينة...</span>
                 </div>
-              ) : (
-                <img
-                  src={viewingProof.url}
-                  alt={viewingProof.title}
-                  className="max-h-[70vh] max-w-full object-contain rounded-xl border border-slate-200 shadow-md"
-                />
-              )}
+              ) : viewingProofError ? (
+                <div className="flex flex-col items-center justify-center gap-3 py-8 px-4 text-center">
+                  <AlertCircle className="w-8 h-8 text-amber-500" />
+                  <p className="text-xs font-bold text-slate-700">{viewingProofError}</p>
+                  <button
+                    type="button"
+                    onClick={retryViewingProof}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>إعادة المحاولة</span>
+                  </button>
+                </div>
+              ) : viewingProofResolvedUrl ? (
+                isPdfMediaDocument(viewingProof.url, viewingProofDetectedMime, viewingProof.fileName) ? (
+                  <div className="p-8 text-center space-y-3 bg-white rounded-xl shadow-xs border border-slate-200">
+                    <FileText className="w-12 h-12 text-rose-600 mx-auto" />
+                    <p className="font-bold text-slate-800 text-sm">ملف PDF مرفق: {viewingProof.fileName || 'وصل_الدفع.pdf'}</p>
+                    <div className="flex items-center justify-center gap-2 pt-2">
+                      <a
+                        href={viewingProofResolvedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm transition-colors"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                        <span>فتح وعرض ملف الـ PDF</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadAuthenticatedMediaFile(
+                            viewingProof.url,
+                            viewingProof.fileName || 'proof.pdf',
+                            { tenantId: viewingProof.tenantId }
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-200 transition-colors cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>تحميل</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <img
+                    src={viewingProofResolvedUrl}
+                    alt={viewingProof.title}
+                    className="max-h-[70vh] max-w-full object-contain rounded-xl border border-slate-200 shadow-md"
+                  />
+                )
+              ) : null}
             </div>
           </div>
         </div>
@@ -2685,6 +2731,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                             url: targetTenant.legalDocument!.fileUrl,
                             title: `الوثيقة القانونية لجمعية «${reviewingRequest.tenantName}»`,
                             fileName: targetTenant.legalDocument!.fileName,
+                            tenantId: reviewingRequest.tenantId,
                           })
                         }
                         className="w-full py-1.5 px-3 rounded-xl bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 border border-slate-200 cursor-pointer"
@@ -2729,6 +2776,7 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                             url: reviewingRequest.proofDocumentUrl!,
                             title: `إثبات دفع جمعية «${reviewingRequest.tenantName}»`,
                             fileName: reviewingRequest.proofFileName,
+                            tenantId: reviewingRequest.tenantId,
                           })
                         }
                         className="w-full py-1.5 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center justify-center gap-1.5 border border-indigo-200 cursor-pointer"

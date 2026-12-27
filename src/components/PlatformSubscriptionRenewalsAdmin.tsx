@@ -48,6 +48,10 @@ import {
   getActivationFeeForCountry
 } from '../paymentStorage';
 import { getCountryFlag } from './CreateAssociationWizardModal';
+import {
+  useAuthenticatedMediaUrl,
+  downloadAuthenticatedMediaFile,
+} from '../utils/authenticatedMediaPreview';
 
 interface PlatformSubscriptionRenewalsAdminProps {
   onShowToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -95,6 +99,14 @@ export const PlatformSubscriptionRenewalsAdmin: React.FC<PlatformSubscriptionRen
 
   // 4. Pending Payment Review Modal
   const [reviewingPayment, setReviewingPayment] = useState<TenantPaymentRecord | null>(null);
+  const {
+    resolvedUrl: reviewingPaymentProofUrl,
+    isLoading: isReviewingPaymentProofLoading,
+    error: reviewingPaymentProofError,
+    retry: retryReviewingPaymentProof,
+  } = useAuthenticatedMediaUrl(reviewingPayment?.proofDocumentUrl || null, {
+    tenantId: reviewingPayment?.tenantId,
+  });
   const [rejectReason, setRejectReason] = useState<string>('');
   const [isRejecting, setIsRejecting] = useState(false);
 
@@ -1213,12 +1225,30 @@ export const PlatformSubscriptionRenewalsAdmin: React.FC<PlatformSubscriptionRen
               {reviewingPayment.proofDocumentUrl ? (
                 <div className="space-y-1.5">
                   <span className="text-xs font-bold text-slate-700 block">إشعار أو وصل التحويل المرفق:</span>
-                  <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-100 max-h-60 flex items-center justify-center p-1">
-                    <img
-                      src={reviewingPayment.proofDocumentUrl}
-                      alt="Receipt Proof"
-                      className="max-h-56 max-w-full object-contain rounded-xl"
-                    />
+                  <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-100 max-h-60 min-h-[120px] flex items-center justify-center p-1">
+                    {isReviewingPaymentProofLoading ? (
+                      <div className="flex items-center gap-2 text-xs text-slate-500 py-8">
+                        <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
+                        <span>جاري تحميل الوصل...</span>
+                      </div>
+                    ) : reviewingPaymentProofError ? (
+                      <div className="text-center py-6 px-3 space-y-2">
+                        <p className="text-xs font-bold text-slate-600">{reviewingPaymentProofError}</p>
+                        <button
+                          type="button"
+                          onClick={retryReviewingPaymentProof}
+                          className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold rounded-lg cursor-pointer"
+                        >
+                          إعادة المحاولة
+                        </button>
+                      </div>
+                    ) : reviewingPaymentProofUrl ? (
+                      <img
+                        src={reviewingPaymentProofUrl}
+                        alt="Receipt Proof"
+                        className="max-h-56 max-w-full object-contain rounded-xl"
+                      />
+                    ) : null}
                   </div>
                 </div>
               ) : (
@@ -1361,14 +1391,19 @@ export const PlatformSubscriptionRenewalsAdmin: React.FC<PlatformSubscriptionRen
                         </div>
 
                         {p.proofDocumentUrl && (
-                          <a
-                            href={p.proofDocumentUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[10px] font-bold transition-colors shrink-0"
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadAuthenticatedMediaFile(
+                                p.proofDocumentUrl!,
+                                p.proofFileName || `receipt_${p.id}`,
+                                { tenantId: p.tenantId }
+                              )
+                            }
+                            className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[10px] font-bold transition-colors shrink-0 cursor-pointer"
                           >
                             معاينة الوصل
-                          </a>
+                          </button>
                         )}
                       </div>
                     ))}

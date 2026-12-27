@@ -298,28 +298,33 @@ export function isSectionVisibleForUser(
         sectionId: string;
         uiElements?: UIElementConfig[];
         isMember?: boolean;
+        isBoardMember?: boolean;
         isAdmin?: boolean;
       },
   options?: {
     uiElements?: UIElementConfig[];
     isMember?: boolean;
+    isBoardMember?: boolean;
     isAdmin?: boolean;
   }
 ): boolean {
   let sectionId: string;
   let uiElements: UIElementConfig[];
   let isMember: boolean;
+  let isBoardMember: boolean;
   let isAdmin: boolean;
 
   if (typeof sectionIdOrOptions === 'string') {
     sectionId = sectionIdOrOptions;
     uiElements = options?.uiElements || [];
     isMember = !!options?.isMember;
+    isBoardMember = !!options?.isBoardMember;
     isAdmin = !!options?.isAdmin;
   } else {
     sectionId = sectionIdOrOptions.sectionId;
     uiElements = sectionIdOrOptions.uiElements || [];
     isMember = !!sectionIdOrOptions.isMember;
+    isBoardMember = !!sectionIdOrOptions.isBoardMember;
     isAdmin = !!sectionIdOrOptions.isAdmin;
   }
 
@@ -335,8 +340,13 @@ export function isSectionVisibleForUser(
     return false;
   }
 
-  // Current financial balance & proof document previews are strictly visible ONLY to authorized active members and admins, and hidden from visitors/non-members
-  if (canonicalId === 'current_financial_balance' || canonicalId === 'proof_document_preview') {
+  // Current financial balance is strictly visible ONLY to verified association board members and authorized admins
+  if (canonicalId === 'current_financial_balance') {
+    return Boolean(isAdmin || isBoardMember);
+  }
+
+  // Proof document previews remain restricted to active members and admins
+  if (canonicalId === 'proof_document_preview') {
     return Boolean(isAdmin || isMember);
   }
 
@@ -378,15 +388,16 @@ export function isProofPreviewVisibleForUser(_options: {
 
 /**
  * Checks specifically whether the current financial balance is visible to the user.
- * - Admin or Logged-in Members: Always visible (full access).
- * - Non-Members / Visitors: Completely hidden.
+ * - Authorized Association/Platform Admin or Verified Association Board Member: Visible.
+ * - Regular Members (non-board) & Non-Members / Visitors: Strictly hidden.
  */
 export function isCurrentBalanceVisibleForUser(options: {
   uiElements?: UIElementConfig[];
   isMember?: boolean;
+  isBoardMember?: boolean;
   isAdmin?: boolean;
 }): boolean {
-  return Boolean(options.isAdmin || options.isMember);
+  return Boolean(options.isAdmin || options.isBoardMember);
 }
 
 /**

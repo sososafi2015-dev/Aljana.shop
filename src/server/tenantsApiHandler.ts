@@ -25,6 +25,7 @@ import {
   syncTenantCollectionToFirebaseServer,
   deleteDocFromFirebaseServer,
   deleteTenantAllCloudDataFromFirebaseServer,
+  ensureLocalImagePersistedToCloudFirestore,
   isFirestoreReadQuotaCoolingDown,
   hasPendingCloudSyncForCollection,
 } from './firebaseServerStorage';
@@ -670,6 +671,83 @@ function verifyOwnerPasswordServer(
 }
 
 /**
+ * Server-authoritative check: only platform admins, own association admins/sub-admins,
+ * and verified active board members of the association may access its financial balance.
+ */
+function isMemberInAssociationBoardOnDisk(
+  memberId: string,
+  tenantId: string,
+  knownActive = false
+): boolean {
+  if (!memberId || !tenantId) return false;
+  try {
+    const recordsDb = readTenantRecordsFromDisk(tenantId);
+    const membersList = Array.isArray(recordsDb?.members) ? recordsDb.members : [];
+    const liveMember = membersList.find((m: any) => m && m.id === memberId);
+    if (liveMember) {
+      if (liveMember.status !== 'active') return false;
+      if (liveMember.tenantId && String(liveMember.tenantId).trim() !== tenantId) return false;
+    } else if (!knownActive) {
+      return false;
+    }
+
+    const boardList = Array.isArray(recordsDb?.boardMembers) ? recordsDb.boardMembers : [];
+    return boardList.some((bm: any) => {
+      if (!bm || typeof bm !== 'object') return false;
+      if (bm.tenantId && String(bm.tenantId).trim() !== tenantId) return false;
+      if (bm.associationId && String(bm.associationId).trim() !== tenantId) return false;
+      return bm.memberId === memberId || bm.id === memberId;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function canCallerViewTenantBalance(
+  tenantId: string,
+  caller: ReturnType<typeof resolveVerifiedCaller>
+): boolean {
+  if (!caller || !tenantId) return false;
+  const cleanId = String(tenantId).trim();
+  if (!cleanId) return false;
+
+  if (caller.role === 'master_super_admin') return true;
+  if (
+    caller.role === 'platform_sub_admin' &&
+    Boolean(
+      caller.platformPermissions?.associations_view ||
+        caller.platformPermissions?.associations_manage ||
+        caller.platformPermissions?.subscriptions_renewals_manage ||
+        caller.platformPermissions?.payments_manage
+    )
+  ) {
+    return true;
+  }
+
+  if ((caller.role === 'admin' || caller.role === 'sub_admin') && caller.tenantId === cleanId) {
+    return true;
+  }
+
+  if (
+    caller.role === 'member' &&
+    caller.tenantId === cleanId &&
+    caller.subjectId &&
+    (!caller.tokenPayload?.loginOrigin || caller.tokenPayload.loginOrigin === 'association_member')
+  ) {
+    return isMemberInAssociationBoardOnDisk(caller.subjectId, cleanId);
+  }
+
+  return false;
+}
+
+function stripBalanceFromStatsObject(stats: any): Record<string, any> {
+  if (!stats || typeof stats !== 'object') return {};
+  const copy = { ...stats };
+  delete copy.totalBalance;
+  return copy;
+}
+
+/**
  * Scrubs sensitive owner/internal fields when serving tenant metadata to unauthenticated visitors
  * or callers belonging to a different association.
  */
@@ -704,22 +782,26 @@ function sanitizeTenantForCaller(tenant: any, caller: ReturnType<typeof resolveV
   delete publicCopy.firebaseAuthEmail;
   delete publicCopy.firebaseAuthUid;
   delete publicCopy.firebaseAuthVersion;
+  if (publicCopy.stats && typeof publicCopy.stats === 'object' && !canCallerViewTenantBalance(base.id, caller)) {
+    publicCopy.stats = stripBalanceFromStatsObject(publicCopy.stats);
+  }
   return publicCopy;
 }
 
 /**
  * Computes live association stats strictly from unified paid/completed contributions and approved expenses
  * for every tenant on disk without mutating historical files.
+ * Financial balance (`totalBalance`) is strictly omitted unless `includeBalance` is verified true.
  */
-function computeLiveTenantStatsForServer(tenant: any): Record<string, any> {
+function computeLiveTenantStatsForServer(tenant: any, includeBalance = false): Record<string, any> {
   const existingStats = tenant?.stats && typeof tenant.stats === 'object' ? tenant.stats : {};
   const cleanId = tenant?.id ? String(tenant.id).trim() : '';
-  if (!cleanId) return existingStats;
+  if (!cleanId) return includeBalance ? existingStats : stripBalanceFromStatsObject(existingStats);
 
   const statsCacheKey = `${cleanId}:${getGlobalProjectionVersion()}`;
   const cachedStats = tenantStatsCache.get(statsCacheKey);
   if (cachedStats) {
-    return cachedStats;
+    return includeBalance ? { ...cachedStats } : stripBalanceFromStatsObject(cachedStats);
   }
 
   try {
@@ -742,7 +824,7 @@ function computeLiveTenantStatsForServer(tenant: any): Record<string, any> {
         totalBalance: Number(existingStats.totalBalance) || 0,
       };
       tenantStatsCache.set(statsCacheKey, fallbackStats, { ttlMs: 15_000 });
-      return fallbackStats;
+      return includeBalance ? { ...fallbackStats } : stripBalanceFromStatsObject(fallbackStats);
     }
 
     const recordsDb = hasRecords
@@ -780,9 +862,9 @@ function computeLiveTenantStatsForServer(tenant: any): Record<string, any> {
       totalExpenses: unified.totalExpenses,
     };
     tenantStatsCache.set(statsCacheKey, computedStats, { ttlMs: 15_000 });
-    return computedStats;
+    return includeBalance ? { ...computedStats } : stripBalanceFromStatsObject(computedStats);
   } catch {
-    return existingStats;
+    return includeBalance ? existingStats : stripBalanceFromStatsObject(existingStats);
   }
 }
 
@@ -2174,17 +2256,25 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
             delete safeMemberForClient.passwordSalt;
             delete safeMemberForClient.plainPassword;
 
+            const isBoardMember = isMemberInAssociationBoardOnDisk(finalMember.id, memberTenant.id, true);
             const authToken = signAuthSessionToken({
               role: 'member',
               tenantId: memberTenant.id,
               subjectId: finalMember.id,
               loginOrigin: 'association_member',
             });
+            const memberCaller = {
+              role: 'member' as const,
+              tenantId: memberTenant.id,
+              subjectId: finalMember.id,
+            };
             return sendJson(res, 200, {
               success: true,
               role: 'member',
+              isBoardMember,
+              canViewFinancialBalance: isBoardMember,
               member: safeMemberForClient,
-              tenant: sanitizeTenantForCaller(memberTenant, null),
+              tenant: sanitizeTenantForCaller(memberTenant, memberCaller as any),
               session: null,
               authToken,
               message: `مرحباً بك يا ${finalMember.fullName}! جاري توجيهك إلى واجهة «${memberTenant.name}»...`,
@@ -2589,7 +2679,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               return {
                 ...sanitized,
                 countryCode: resolveCountryIsoCode(sanitized.countryCode || sanitized.country || 'المغرب'),
-                stats: computeLiveTenantStatsForServer(sanitized),
+                stats: computeLiveTenantStatsForServer(sanitized, false),
                 currency: resolvedCurr,
                 defaultLanguage: resolvedLang,
                 isAutoLanguage: rawIsAutoLang ?? (resolvedLang === countryAutoLang),
@@ -2646,7 +2736,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         return {
           ...sanitized,
           countryCode: resolveCountryIsoCode(sanitized.countryCode || sanitized.country || 'المغرب'),
-          stats: computeLiveTenantStatsForServer(sanitized),
+          stats: computeLiveTenantStatsForServer(sanitized, canCallerViewTenantBalance(sanitized.id, caller)),
           currency: resolvedCurr,
           defaultLanguage: resolvedLang,
           isAutoLanguage: rawIsAutoLang ?? (resolvedLang === countryAutoLang),
@@ -2908,6 +2998,30 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
             },
             createOverrideAuth
           ).catch(() => false);
+        }
+      }
+
+      // Persist the legal license document uploaded before registration (Step 2) into Cloud Firestore
+      // now that the tenant document and Firebase Auth owner binding exist.
+      if (newTenant.legalDocument?.fileUrl && typeof newTenant.legalDocument.fileUrl === 'string') {
+        const docPersistedWithOwner = createOverrideAuth
+          ? await ensureLocalImagePersistedToCloudFirestore(newTenant.legalDocument.fileUrl, {
+              tenantId: newTenant.id,
+              category: 'legal_documents',
+              originalName: newTenant.legalDocument.fileName,
+              mimeType: newTenant.legalDocument.fileType,
+              uploadedBy: newTenant.ownerName,
+              overrideAuth: createOverrideAuth,
+            }).catch(() => false)
+          : false;
+        if (!docPersistedWithOwner && isPlatformAdmin) {
+          await ensureLocalImagePersistedToCloudFirestore(newTenant.legalDocument.fileUrl, {
+            tenantId: newTenant.id,
+            category: 'legal_documents',
+            originalName: newTenant.legalDocument.fileName,
+            mimeType: newTenant.legalDocument.fileType,
+            uploadedBy: newTenant.ownerName,
+          }).catch(() => false);
         }
       }
 
@@ -3276,6 +3390,17 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         },
         putOverrideAuth
       ).catch(() => {});
+
+      if (updatedTenant.legalDocument?.fileUrl && typeof updatedTenant.legalDocument.fileUrl === 'string') {
+        await ensureLocalImagePersistedToCloudFirestore(updatedTenant.legalDocument.fileUrl, {
+          tenantId: id,
+          category: 'legal_documents',
+          originalName: updatedTenant.legalDocument.fileName,
+          mimeType: updatedTenant.legalDocument.fileType,
+          uploadedBy: updatedTenant.ownerName,
+          overrideAuth: putOverrideAuth,
+        }).catch(() => false);
+      }
 
       if (
         !isSubAdmin &&

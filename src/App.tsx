@@ -451,6 +451,11 @@ export default function App() {
   // Stored Data States
   const [members, setMembers] = useState<Member[]>(getStoredMembers);
   const [boardMembers, setBoardMembers] = useState<BoardMember[]>(getStoredBoardMembers);
+  const [serverBalanceAccess, setServerBalanceAccess] = useState<{
+    tenantId: string;
+    isBoardMember: boolean;
+    canViewFinancialBalance: boolean;
+  } | null>(null);
   const [contributions, setContributions] = useState<MemberContribution[]>(getStoredContributions);
   const [operations, setOperations] = useState<FinancialOperation[]>(getStoredOperations);
   const [activities, setActivities] = useState<ActivityItem[]>(getStoredActivities);
@@ -925,6 +930,13 @@ export default function App() {
         campaignsApi.getCampaigns(currentActive).catch(() => []),
       ]).then(([syncedRecords, remoteCampaignContribs, remoteCampaigns]) => {
         if (syncedRecords) {
+          if (syncedRecords.accessCapabilities) {
+            setServerBalanceAccess({
+              tenantId: currentActive,
+              isBoardMember: syncedRecords.accessCapabilities.isBoardMember,
+              canViewFinancialBalance: syncedRecords.accessCapabilities.canViewFinancialBalance,
+            });
+          }
           if (Array.isArray(syncedRecords.contributions)) {
             setContributions(applyPendingContributionStatusUpdates(currentActive, syncedRecords.contributions));
           }
@@ -997,6 +1009,13 @@ export default function App() {
         if (!isMounted) return;
 
         if (syncedRecords) {
+          if (syncedRecords.accessCapabilities) {
+            setServerBalanceAccess({
+              tenantId: currentActive,
+              isBoardMember: syncedRecords.accessCapabilities.isBoardMember,
+              canViewFinancialBalance: syncedRecords.accessCapabilities.canViewFinancialBalance,
+            });
+          }
           const authoritativeMembers = Array.isArray(syncedRecords.members) ? syncedRecords.members : members;
           const authoritativeOps = Array.isArray(syncedRecords.operations) ? syncedRecords.operations : operations;
           const authoritativeContribs = Array.isArray(syncedRecords.contributions) ? syncedRecords.contributions : contributions;
@@ -2280,6 +2299,35 @@ export default function App() {
      (!loggedInMember.tenantId || loggedInMember.tenantId === activeTenantId))
   );
 
+  // Strict identity-verified financial balance visibility:
+  // ONLY authorized association/platform admins OR verified active association board members may view financial balances.
+  const isVerifiedAdminForBalance = Boolean(
+    (!loggedInMember && isValidAdminSessionForTenant(currentAdminSession, role, activeTenantId, subAdmins)) ||
+    (!loggedInMember && role === 'admin' && currentAdminSession?.isMasterPlatformAdmin === true)
+  );
+
+  const isLoggedInBoardMember = useMemo(() => {
+    if (!loggedInMember || loggedInMember.status !== 'active') return false;
+    const cleanTenant =
+      !activeTenantId || activeTenantId === 'portal'
+        ? MASTER_TEMPLATE_TENANT_ID
+        : activeTenantId;
+    if (loggedInMember.tenantId && loggedInMember.tenantId !== cleanTenant) return false;
+    if (serverBalanceAccess && serverBalanceAccess.tenantId === cleanTenant) {
+      return Boolean(serverBalanceAccess.isBoardMember);
+    }
+    return boardMembers.some((bm) => {
+      if (!bm) return false;
+      const bmTenantId = (bm as any).tenantId;
+      const bmAssocId = (bm as any).associationId;
+      if (bmTenantId && bmTenantId !== cleanTenant) return false;
+      if (bmAssocId && bmAssocId !== cleanTenant) return false;
+      return bm.memberId === loggedInMember.id || bm.id === loggedInMember.id;
+    });
+  }, [loggedInMember, boardMembers, activeTenantId, serverBalanceAccess]);
+
+  const canViewFinancialBalance = Boolean(isVerifiedAdminForBalance || isLoggedInBoardMember);
+
   // Keep loggedInMember synced with members list updates & enforce strict portal/tenant isolation
   useEffect(() => {
     if (!activeTenantId || activeTenantId === 'portal') {
@@ -2575,6 +2623,13 @@ export default function App() {
           saveCampaigns(recalculated, currentActive, false);
         }
         if (syncedRecords) {
+          if (syncedRecords.accessCapabilities) {
+            setServerBalanceAccess({
+              tenantId: currentActive,
+              isBoardMember: syncedRecords.accessCapabilities.isBoardMember,
+              canViewFinancialBalance: syncedRecords.accessCapabilities.canViewFinancialBalance,
+            });
+          }
           if (Array.isArray(syncedRecords.members)) setMembers(syncedRecords.members);
           if (Array.isArray(syncedRecords.contributions)) setContributions(syncedRecords.contributions);
           if (Array.isArray(syncedRecords.operations)) {
@@ -2751,7 +2806,10 @@ export default function App() {
             } else {
               const incTs = extractRecordTimestampMs(inc);
               const prevTs = Math.max(extractRecordTimestampMs(existing), localGuardTs);
-              if (prevTs > 0 && (incTs <= 0 || incTs + 500 < prevTs)) {
+              if (
+                prevTs > 0 &&
+                (incTs <= 0 || incTs < prevTs || (incTs === prevTs && inc.status !== existing.status))
+              ) {
                 mergedById.set(inc.id, existing);
               } else {
                 mergedById.set(inc.id, { ...existing, ...inc });
@@ -2785,7 +2843,10 @@ export default function App() {
             } else {
               const incTs = extractRecordTimestampMs(inc);
               const prevTs = Math.max(extractRecordTimestampMs(existing), localGuardTs);
-              if (prevTs > 0 && (incTs <= 0 || incTs + 500 < prevTs)) {
+              if (
+                prevTs > 0 &&
+                (incTs <= 0 || incTs < prevTs || (incTs === prevTs && inc.status !== existing.status))
+              ) {
                 mergedById.set(inc.id, existing);
               } else {
                 mergedById.set(inc.id, { ...existing, ...inc });
@@ -2848,6 +2909,7 @@ export default function App() {
 
     if (!canAccessBoardMembers) {
       setBoardMembers([]);
+      setServerBalanceAccess(null);
       clearStoredBoardMembersCache(cleanTenant);
       return;
     }
@@ -2861,6 +2923,13 @@ export default function App() {
     syncTenantRecordsFromBackend(cleanTenant)
       .then((synced) => {
         if (isCancelled) return;
+        if (synced?.accessCapabilities) {
+          setServerBalanceAccess({
+            tenantId: cleanTenant,
+            isBoardMember: synced.accessCapabilities.isBoardMember,
+            canViewFinancialBalance: synced.accessCapabilities.canViewFinancialBalance,
+          });
+        }
         if (synced && Array.isArray(synced.boardMembers) && synced.boardMembers.length > 0) {
           setBoardMembers(synced.boardMembers);
         } else {
@@ -2881,7 +2950,7 @@ export default function App() {
     return () => {
       isCancelled = true;
     };
-  }, [activeTenantId, canAccessBoardMembers]);
+  }, [activeTenantId, canAccessBoardMembers, loggedInMember?.id, role]);
 
   // Modals States
   const [isAdminAuthOpen, setIsAdminAuthOpen] = useState(false);
@@ -4276,6 +4345,7 @@ export default function App() {
     clearAllLocalMutationGuards();
     saveMembers(updatedMembers, targetTenantId, false);
     saveLoggedInMemberId(scopedMember.id, targetTenantId);
+    setServerBalanceAccess(null);
     setMembers(updatedMembers);
     setLoggedInMember(scopedMember);
     setIsMemberAuthOpen(false);
@@ -4445,16 +4515,33 @@ export default function App() {
       !activeTenantId || activeTenantId === 'portal'
         ? currentTenant?.id || MASTER_TEMPLATE_TENANT_ID
         : activeTenantId;
+    const prevMemberTenantId = loggedInMember?.tenantId;
     firestoreSyncService.logout().catch(console.warn);
     setLoggedInMember(null);
     clearLoggedInMemberId(cleanTenant);
     clearTenantAuthToken(cleanTenant);
+    if (prevMemberTenantId && prevMemberTenantId !== cleanTenant) {
+      clearLoggedInMemberId(prevMemberTenantId);
+      clearTenantAuthToken(prevMemberTenantId);
+    }
     setBoardMembers([]);
+    setServerBalanceAccess(null);
     clearStoredBoardMembersCache(cleanTenant);
     resetAllClientCachesOnAuthChange({ clearLocalDataCache: true, preserveLanguage: true });
-    if (activeTab === 'my-account') {
-      setActiveTab('home');
-    }
+    setSelectedActivityIdForView(null);
+    setIsMemberAuthOpen(false);
+    setIsAssociationLoginOpen(false);
+    setActiveTab('home');
+    try {
+      const currentUrl = new URL(window.location.href);
+      if (currentUrl.searchParams.has('tab')) {
+        currentUrl.searchParams.delete('tab');
+        window.history.replaceState({}, '', `${currentUrl.pathname}${currentUrl.search}`);
+      } else if (currentUrl.hash && currentUrl.hash.toLowerCase().includes('my-account')) {
+        window.history.replaceState({}, '', `${currentUrl.pathname}${currentUrl.search}`);
+      }
+    } catch {}
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     dispatchAuthoritativeResyncEvent('member_logout');
     addToast('info', 'تم تسجيل الخروج من فضاء المنخرطين بنجاح.');
   };
@@ -5113,7 +5200,18 @@ export default function App() {
       ...linkedCampaignTasks,
     ]);
 
-    markPendingContributionStatusSettled(targetTenant, resolvedId, nowIso, persistResult.success);
+    const authoritativeUpdatedAtIso =
+      persistResult.updatedAt ||
+      persistResult.contribution?.updatedAt ||
+      persistResult.contribution?._updatedAt ||
+      nowIso;
+    markPendingContributionStatusSettled(
+      targetTenant,
+      resolvedId,
+      nowIso,
+      persistResult.success,
+      authoritativeUpdatedAtIso
+    );
 
     if (!persistResult.success) {
       // Revert optimistic UI state if database persistence failed so UI always matches DB
@@ -5730,6 +5828,12 @@ export default function App() {
             masterAdminSession?.isMaster === true ||
             masterAdminSession?.role === 'super_admin')
         }
+        isMemberLoggedIn={
+          Boolean(loggedInMember) &&
+          !isValidAdminSessionForTenant(currentAdminSession, role, activeTenantId, subAdmins) &&
+          !isMasterAdminEnteringDashboard
+        }
+        onLogoutMember={handleMemberLogout}
       />
 
       {/* Return to Donations Bar when visited from donations section */}
@@ -5780,9 +5884,11 @@ export default function App() {
         lang={lang}
         setLang={setLang}
         settings={settings}
-        currentBalance={currentBalance}
+        currentBalance={canViewFinancialBalance ? currentBalance : 0}
         uiElements={uiElements}
         loggedInMember={loggedInMember}
+        isBoardMember={isLoggedInBoardMember}
+        canViewBalance={canViewFinancialBalance}
         onRequestMemberLogin={() => setIsMemberAuthOpen(true)}
         onRequestRegisterMember={() => setIsMemberRegistrationOpen(true)}
         onLogoutMember={handleMemberLogout}
@@ -6128,7 +6234,14 @@ export default function App() {
             </div>
           ) : (
             <ExpensesLedger
-              operations={processedOperations}
+              operations={
+                canViewFinancialBalance
+                  ? processedOperations
+                  : processedOperations.map((op) => {
+                      const { balanceAfter: _omitted, ...safeOp } = op as any;
+                      return safeOp as FinancialOperation;
+                    })
+              }
               contributions={contributions}
               campaignContributions={campaignContributions}
               contributionTypes={contributionTypes}
@@ -6141,6 +6254,8 @@ export default function App() {
               currency={assocCurrLabel}
               settings={settings}
               loggedInMember={loggedInMember}
+              isBoardMember={isLoggedInBoardMember}
+              canViewBalance={canViewFinancialBalance}
               canAdd={role === 'admin' ? checkAdminPermission(currentAdminSession, subAdmins, 'operations', 'canAdd').allowed : false}
               canEdit={role === 'admin' ? checkAdminPermission(currentAdminSession, subAdmins, 'operations', 'canEdit').allowed : false}
               canDelete={role === 'admin' ? checkAdminPermission(currentAdminSession, subAdmins, 'operations', 'canDelete').allowed : false}
@@ -6778,7 +6893,7 @@ export default function App() {
             settings={settings}
             cardSettings={memberCardSettings}
             lang={lang}
-            canViewBalance={role === 'admin' || Boolean(loggedInMember) || isMasterAdminEnteringDashboard}
+            canViewBalance={canViewFinancialBalance}
             canPrintFinancialStatement={canPrintOfficialReport}
             unifiedFinancials={unifiedFinancials}
           />

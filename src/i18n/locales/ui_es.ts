@@ -29,6 +29,7 @@ export const UI_ES = {
   financialTransparencyDesc: 'Seguimiento en tiempo real de todas las suscripciones, donaciones y gastos benéficos',
   totalIncomes: 'Total de Ingresos y Suscripciones',
   totalExpenses: 'Total de Gastos Benéficos',
+  totalPendingContributions: 'Total de Contribuciones en Revisión',
   currentBalance: 'Saldo Financiero Actual',
   totalMembers: 'Total de Miembros',
   activeMembers: 'Miembros Activos',

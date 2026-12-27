@@ -13,7 +13,6 @@ import {
   Download, 
   Image as ImageIcon, 
   Play, 
-  Receipt,
   Trash2,
   ExternalLink,
   ShieldCheck,
@@ -86,6 +85,8 @@ interface ExpensesLedgerProps {
   canDelete?: boolean;
   canPrintReport?: boolean;
   loggedInMember?: Member | null;
+  isBoardMember?: boolean;
+  canViewBalance?: boolean;
   unifiedFinancials?: UnifiedAssociationFinancials;
 }
 
@@ -115,13 +116,18 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
   canDelete = false,
   canPrintReport,
   loggedInMember = null,
+  isBoardMember = false,
+  canViewBalance: propCanViewBalance,
   unifiedFinancials: propUnifiedFinancials,
 }) => {
   const t = translations[lang] as any;
   const assocCurrency = resolveAssociationCurrency(
     settings || ({ currency } as AssociationSettings)
   );
-  const canViewBalance = role === 'admin' || Boolean(loggedInMember);
+  const canViewBalance =
+    propCanViewBalance !== undefined
+      ? Boolean(propCanViewBalance)
+      : (!loggedInMember && role === 'admin') || Boolean(isBoardMember);
   const hasPrintReportPermission =
     canPrintReport !== undefined
       ? Boolean(canPrintReport)
@@ -653,7 +659,9 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
                       <th className="py-3.5 px-4">{t.date}</th>
                       {canViewBalance && <th className="py-3.5 px-4">{t.balanceAfter}</th>}
                       <th className="py-3.5 px-4">{t.proofs}</th>
-                      <th className="py-3.5 px-4 text-center">{tr('وصل / إجراء', lang)}</th>
+                      {role === 'admin' && canDelete && onDeleteOperation && (
+                        <th className="py-3.5 px-4 text-center">{tr('إجراء', lang)}</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -791,18 +799,10 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
                           )}
                         </td>
 
-                        {/* Receipt & Action */}
-                        <td className="py-3.5 px-4 whitespace-nowrap text-center">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <button
-                              onClick={() => onOpenReceiptModal(op)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-600 hover:text-emerald-800 transition-colors cursor-pointer"
-                              title={tr('معاينة وطباعة الوصل المعتمد', lang)}
-                            >
-                              <Receipt className="w-4 h-4" />
-                            </button>
-
-                            {role === 'admin' && canDelete && onDeleteOperation && (
+                        {/* Admin Delete Action */}
+                        {role === 'admin' && canDelete && onDeleteOperation && (
+                          <td className="py-3.5 px-4 whitespace-nowrap text-center">
+                            <div className="flex items-center justify-center gap-1.5">
                               <button
                                 onClick={() => onDeleteOperation(op.id)}
                                 className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 transition-colors cursor-pointer"
@@ -810,9 +810,9 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
-                            )}
-                          </div>
-                        </td>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>

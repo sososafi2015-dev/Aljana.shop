@@ -1033,10 +1033,16 @@ export const reconcileUnpaidContributionDeductions = (
         (op as any).paymentStatus !== expectedPayStatus
       ) {
         didChange = true;
+        const opUpdatedIso = new Date().toISOString();
         nextOps.push({
           ...op,
           status: expectedState,
-          ...( { isPaid: expectedIsPaid, paymentStatus: expectedPayStatus } as any ),
+          ...( {
+            isPaid: expectedIsPaid,
+            paymentStatus: expectedPayStatus,
+            updatedAt: opUpdatedIso,
+            _updatedAt: opUpdatedIso,
+          } as any ),
         });
         continue;
       }
@@ -1109,7 +1115,8 @@ export const markPendingContributionStatusSettled = (
   tenantId: string,
   contribId: string,
   updatedAtIso: string,
-  succeeded: boolean
+  succeeded: boolean,
+  authoritativeUpdatedAtIso?: string
 ): void => {
   const key = getPendingContribKey(tenantId, contribId);
   const existing = pendingContributionStatusMutations.get(key);
@@ -1118,6 +1125,18 @@ export const markPendingContributionStatusSettled = (
     pendingContributionStatusMutations.delete(key);
     return;
   }
+  const finalIso =
+    typeof authoritativeUpdatedAtIso === 'string' && authoritativeUpdatedAtIso.trim()
+      ? authoritativeUpdatedAtIso.trim()
+      : existing.updatedAtIso;
+  const finalMs = new Date(finalIso).getTime() || existing.updatedAtMs;
+  existing.updatedAtIso = finalIso;
+  existing.updatedAtMs = Math.max(existing.updatedAtMs, finalMs);
+  existing.patch = {
+    ...existing.patch,
+    updatedAt: finalIso,
+    _updatedAt: finalIso,
+  };
   existing.inFlight = false;
   existing.createdLocalMs = Date.now();
 };
@@ -1131,7 +1150,7 @@ export const applyPendingContributionStatusUpdates = (
   }
   const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
   const now = Date.now();
-  const SETTLED_GRACE_MS = 12000;
+  const SETTLED_GRACE_MS = 45_000;
 
   return contributions.map((item) => {
     if (!item || !item.id) return item;
@@ -1179,6 +1198,8 @@ export const updateContributionStatusPersisted = async (
   adminSessionOverride?: CurrentAdminSession | null
 ): Promise<{
   success: boolean;
+  cloudSynced?: boolean;
+  updatedAt?: string;
   contribution?: MemberContribution;
   contributions?: MemberContribution[];
   operations?: FinancialOperation[];
@@ -1188,6 +1209,10 @@ export const updateContributionStatusPersisted = async (
   const cleanTenant = !target || target === 'portal' ? 'tenant_nour' : target;
   const nowIso = updatedContrib.updatedAt || updatedContrib._updatedAt || new Date().toISOString();
 
+  // Protect active contribution & operation collections from stale realtime/GET snapshots
+  recordLocalMutationTimestamp(`tenant:${cleanTenant}:contributions`);
+  recordLocalMutationTimestamp(`tenant:${cleanTenant}:operations`);
+
   // Immediately persist locally so localStorage reflects the new status right away
   const currentLocal = getStoredContributions(cleanTenant);
   const nextLocal = currentLocal.some((c) => c && c.id === contribId)
@@ -1196,7 +1221,7 @@ export const updateContributionStatusPersisted = async (
   saveData(getScopedKey(KEYS.CONTRIBUTIONS, cleanTenant), nextLocal);
 
   if (typeof window === 'undefined' || typeof fetch === 'undefined') {
-    return { success: true, contribution: updatedContrib, contributions: nextLocal };
+    return { success: true, cloudSynced: false, updatedAt: nowIso, contribution: updatedContrib, contributions: nextLocal };
   }
 
   try {
@@ -1220,10 +1245,12 @@ export const updateContributionStatusPersisted = async (
     }
     const isEffectiveAdmin = Boolean(adminSession) || currentRole === 'admin';
 
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({} as Record<string, string>));
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-tenant-id': cleanTenant,
       'x-user-role': isEffectiveAdmin ? 'admin' : (currentRole || 'member'),
+      ...fbHeaders,
     };
     const authToken = getEffectiveAuthTokenForTenant(cleanTenant);
     if (authToken) {
@@ -1246,6 +1273,31 @@ export const updateContributionStatusPersisted = async (
 
     const json = await res.json().catch(() => null);
     if (res.ok && json?.success) {
+      const serverContrib: MemberContribution = json.contribution || updatedContrib;
+      const serverLinkedOp: FinancialOperation | undefined = json.linkedOperation;
+      const authoritativeIso: string =
+        (typeof json.updatedAt === 'string' && json.updatedAt.trim()) ||
+        serverContrib.updatedAt ||
+        serverContrib._updatedAt ||
+        nowIso;
+
+      let effectiveCloudSynced = json.cloudSynced !== false;
+      // If server saved to disk/outbox but lacked Cloud Firestore credentials for this tenant,
+      // immediately persist directly from the authenticated client session to Cloud Firestore as well.
+      if (!effectiveCloudSynced) {
+        const [fsContribOk, fsOpOk] = await Promise.all([
+          firestoreSyncService
+            .saveSingleContributionToFirestore(cleanTenant, serverContrib)
+            .catch(() => false),
+          serverLinkedOp
+            ? firestoreSyncService
+                .saveSingleOperationToFirestore(cleanTenant, serverLinkedOp)
+                .catch(() => false)
+            : Promise.resolve(true),
+        ]);
+        effectiveCloudSynced = Boolean(fsContribOk && fsOpOk);
+      }
+
       if (Array.isArray(json.contributions)) {
         const guarded = applyPendingContributionStatusUpdates(cleanTenant, json.contributions);
         saveData(getScopedKey(KEYS.CONTRIBUTIONS, cleanTenant), guarded);
@@ -1255,7 +1307,9 @@ export const updateContributionStatusPersisted = async (
       }
       return {
         success: true,
-        contribution: json.contribution || updatedContrib,
+        cloudSynced: effectiveCloudSynced,
+        updatedAt: authoritativeIso,
+        contribution: serverContrib,
         contributions: Array.isArray(json.contributions) ? json.contributions : nextLocal,
         operations: Array.isArray(json.operations) ? json.operations : undefined,
       };
@@ -1276,6 +1330,8 @@ export const updateContributionStatusPersisted = async (
     if (fsOk) {
       return {
         success: true,
+        cloudSynced: true,
+        updatedAt: nowIso,
         contribution: updatedContrib,
         contributions: nextLocal,
       };
@@ -2513,6 +2569,10 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
   registrationFields?: MemberRegistrationField[];
   auditLogs?: AuditLog[];
   memberCardSettings?: MemberCardSettings;
+  accessCapabilities?: {
+    isBoardMember: boolean;
+    canViewFinancialBalance: boolean;
+  };
 } | null> => {
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return null;
   const current = tenantId || getActiveTenantIdFromStorage();
@@ -2527,13 +2587,19 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
       registrationFields?: MemberRegistrationField[];
       auditLogs?: AuditLog[];
       memberCardSettings?: MemberCardSettings;
+      accessCapabilities?: {
+        isBoardMember: boolean;
+        canViewFinancialBalance: boolean;
+      };
     } = {};
 
     try {
       const cacheBuster = Date.now();
+      const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({} as Record<string, string>));
       const syncAuthHeaders: Record<string, string> = {
         'x-tenant-id': cleanTenant,
         'Cache-Control': 'no-cache',
+        ...fbHeaders,
       };
       const effectiveToken = getEffectiveAuthTokenForTenant(cleanTenant);
       if (effectiveToken) {
@@ -2570,10 +2636,11 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
         firestoreSyncService.fetchRegistrationFieldsFromFirestore(cleanTenant).catch(() => null),
       ]);
 
-      // Merge server + Firestore records, preferring Firestore on newer or equal timestamps
+      // Merge server + Firestore records: only prefer Firestore when strictly newer, and never overwrite server records queued for cloud sync
       const mergeRemoteRecords = <T extends { id: string; updatedAt?: string; _updatedAt?: string; createdAt?: string }>(
         serverList: T[],
-        firestoreList: T[]
+        firestoreList: T[],
+        protectedServerIds?: Set<string>
       ): T[] => {
         const map = new Map<string, T>();
         for (const item of serverList || []) {
@@ -2585,9 +2652,12 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
           if (!prev) {
             map.set(item.id, item);
           } else {
+            if (protectedServerIds && protectedServerIds.has(item.id)) {
+              continue;
+            }
             const prevTs = extractAuthoritativeTimestampMs(prev);
             const incTs = extractAuthoritativeTimestampMs(item);
-            if (incTs >= prevTs) {
+            if (incTs > prevTs) {
               map.set(item.id, { ...prev, ...item });
             }
           }
@@ -2597,6 +2667,12 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
 
       if (recordsRes && recordsRes.ok) {
         const data = await recordsRes.json();
+        if (data?.accessCapabilities && typeof data.accessCapabilities === 'object') {
+          result.accessCapabilities = {
+            isBoardMember: Boolean(data.accessCapabilities.isBoardMember),
+            canViewFinancialBalance: Boolean(data.accessCapabilities.canViewFinancialBalance),
+          };
+        }
         if (data?.success && data.records) {
           const rec = data.records;
           const serverMembers: Member[] = Array.isArray(rec.members) ? rec.members : [];
@@ -2655,12 +2731,27 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
             const deletedOpSet = new Set(getDeletedOperationIds(cleanTenant));
             const deletedContribSet = new Set(getDeletedContributionIds(cleanTenant));
 
+            const pendingCloudContribIds = new Set<string>(
+              Array.isArray(data?.pendingCloudSync?.contributions)
+                ? data.pendingCloudSync.contributions
+                : []
+            );
+            const pendingCloudOpIds = new Set<string>(
+              Array.isArray(data?.pendingCloudSync?.operations)
+                ? data.pendingCloudSync.operations
+                : []
+            );
+
             const localContribs = getStoredContributions(cleanTenant);
             const localContribMap = new Map(localContribs.filter((c) => c?.id).map((c) => [c.id, c]));
             const serverContribs: MemberContribution[] = Array.isArray(rec.contributions) ? rec.contributions : [];
             const remoteContribs: MemberContribution[] =
               Array.isArray(fbContribs) && fbContribs.length > 0
-                ? (mergeRemoteRecords(serverContribs as any[], fbContribs as any[]) as MemberContribution[])
+                ? (mergeRemoteRecords(
+                    serverContribs as any[],
+                    fbContribs as any[],
+                    pendingCloudContribIds
+                  ) as MemberContribution[])
                 : serverContribs;
             const remoteContribIds = new Set(remoteContribs.map((c) => c?.id).filter(Boolean));
 
@@ -2694,7 +2785,11 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
             const serverOps: FinancialOperation[] = Array.isArray(rec.operations) ? rec.operations : [];
             const remoteOps: FinancialOperation[] =
               Array.isArray(fbOps) && fbOps.length > 0
-                ? (mergeRemoteRecords(serverOps as any[], fbOps as any[]) as FinancialOperation[])
+                ? (mergeRemoteRecords(
+                    serverOps as any[],
+                    fbOps as any[],
+                    pendingCloudOpIds
+                  ) as FinancialOperation[])
                 : serverOps;
             const remoteOpIds = new Set(remoteOps.map((o) => o?.id).filter(Boolean));
 
@@ -2721,16 +2816,30 @@ export const syncTenantRecordsFromBackend = async (tenantId?: string): Promise<{
               }
             }
 
+            const hideBalanceAfter = result.accessCapabilities
+              ? !result.accessCapabilities.canViewFinancialBalance
+              : false;
             for (const ro of remoteOps) {
               if (!ro || !ro.id || deletedOpSet.has(ro.id)) continue;
-              authoritativeOps.push(ro);
+              if (hideBalanceAfter) {
+                const { balanceAfter: _omitted, ...safeOp } = ro as any;
+                authoritativeOps.push(safeOp as FinancialOperation);
+              } else {
+                authoritativeOps.push(ro);
+              }
             }
 
             const reconciled = reconcileUnpaidContributionDeductions(mergedContribs, authoritativeOps, cleanTenant);
+            const finalOps = hideBalanceAfter
+              ? reconciled.reconciledOperations.map((op) => {
+                  const { balanceAfter: _omitted, ...safeOp } = op as any;
+                  return safeOp as FinancialOperation;
+                })
+              : reconciled.reconciledOperations;
             saveContributions(reconciled.reconciledContributions, cleanTenant, false);
-            saveOperations(reconciled.reconciledOperations, cleanTenant, false);
+            saveOperations(finalOps, cleanTenant, false);
             result.contributions = reconciled.reconciledContributions;
-            result.operations = reconciled.reconciledOperations;
+            result.operations = finalOps;
           }
 
           const incomingFields =

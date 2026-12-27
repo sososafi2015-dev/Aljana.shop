@@ -29,6 +29,7 @@ export const UI_DE = {
   financialTransparencyDesc: 'Echtzeit-Verfolgung aller Mitgliedsbeiträge, Spenden und gemeinnützigen Ausgaben',
   totalIncomes: 'Gesamteinnahmen & Beiträge',
   totalExpenses: 'Gesamtausgaben (Wohltätigkeit)',
+  totalPendingContributions: 'Beiträge in Prüfung (Gesamt)',
   currentBalance: 'Aktueller Finanzsaldo',
   totalMembers: 'Mitglieder Gesamt',
   activeMembers: 'Aktive Mitglieder',

@@ -903,6 +903,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const totalIncomes = propTotalIncomes !== undefined ? propTotalIncomes : effectiveUnifiedFinancials.totalIncomes;
   const totalExpenses = propTotalExpenses !== undefined ? propTotalExpenses : effectiveUnifiedFinancials.totalExpenses;
+  const totalPendingContributions = effectiveUnifiedFinancials.metrics.totalPendingAmount;
+  const pendingFinancialContributionsCount = useMemo(
+    () =>
+      effectiveUnifiedFinancials.contributions.filter(
+        (c) =>
+          c.status === 'pending' &&
+          c.isFinancial !== false &&
+          Number.isFinite(Number(c.amount)) &&
+          Math.abs(Number(c.amount)) > 0
+      ).length,
+    [effectiveUnifiedFinancials.contributions]
+  );
   const balance = propCurrentBalance !== undefined ? propCurrentBalance : effectiveUnifiedFinancials.currentBalance;
   const assocCurrency = useMemo(() => resolveAssociationCurrency(settings), [settings]);
   const localizedTenantName = getLocalizedAssociationName(currentTenant, lang) || getLocalizedAssociationName(settings, lang) || currentTenant?.name || settings.name;
@@ -1418,7 +1430,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {activeAdminTab === 'overview' && canViewSection('overview') && (
         <div className="space-y-6">
           {/* Quick Metrics */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
               <span className="text-xs text-slate-500 font-semibold block">{t.totalMembers}</span>
               <span className="text-2xl font-black text-slate-900 font-mono mt-1 block">
@@ -1457,6 +1469,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   secondaryClassName="text-[11px] text-slate-500 font-semibold mt-0.5 block"
                 />
               </div>
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+              <span className="text-xs text-slate-500 font-semibold block">
+                {t.totalPendingContributions || tr('إجمالي المساهمات قيد التحقق والمراجعة', lang)}
+              </span>
+              <div className="mt-1">
+                <SmartAmount
+                  amount={totalPendingContributions}
+                  baseCurrencyCode={assocCurrency.code}
+                  lang={lang}
+                  layout="stacked"
+                  primaryClassName="text-2xl font-black text-amber-600 font-mono"
+                  secondaryClassName="text-[11px] text-slate-500 font-semibold mt-0.5 block"
+                />
+              </div>
+              <span className="text-[11px] text-amber-700 font-bold mt-1 block">
+                {pendingFinancialContributionsCount} {tr('مساهمة قيد المراجعة', lang)}
+              </span>
             </div>
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">

@@ -29,6 +29,7 @@ export const UI_IT = {
   financialTransparencyDesc: 'Monitoraggio in tempo reale di quote associative, donazioni e spese benefiche',
   totalIncomes: 'Totale Entrate e Quote',
   totalExpenses: 'Totale Spese Benefiche',
+  totalPendingContributions: 'Totale Contributi in Verifica',
   currentBalance: 'Saldo Finanziario Attuale',
   totalMembers: 'Totale Membri',
   activeMembers: 'Membri Attivi',

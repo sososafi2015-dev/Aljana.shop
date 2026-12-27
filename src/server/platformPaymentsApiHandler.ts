@@ -9,6 +9,7 @@ import {
   getDocFromFirebaseServer,
   listCollectionFromFirebaseServer,
   deleteDocFromFirebaseServer,
+  ensureLocalImagePersistedToCloudFirestore,
   isFirestoreReadQuotaCoolingDown,
   hasPendingCloudSyncForCollection,
 } from './firebaseServerStorage';
@@ -988,6 +989,14 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       }
       writePaymentsToDisk(existing, false);
       await persistPaymentToCloudFirestore(paymentRecord).catch(() => {});
+      if (paymentRecord.proofDocumentUrl && typeof paymentRecord.proofDocumentUrl === 'string') {
+        await ensureLocalImagePersistedToCloudFirestore(paymentRecord.proofDocumentUrl, {
+          tenantId: targetTenantId,
+          category: 'receipts',
+          originalName: paymentRecord.proofFileName,
+          uploadedBy: paymentRecord.ownerName,
+        }).catch(() => false);
+      }
 
       // If this is an activation payment, transition tenant status from 'pending_subscription' to 'pending_activation'
       if ((!paymentRecord.type || paymentRecord.type === 'activation') && paymentRecord.tenantId) {

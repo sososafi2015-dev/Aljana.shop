@@ -19,6 +19,7 @@ import {
   getDocFromFirebaseServer,
   syncLocalMediaToCloudInBackground,
   authorizeTenantCloudContextForCurrentRequest,
+  authorizeSuperAdminCloudContextForCurrentRequest,
   isFirestoreWriteQuotaCoolingDown,
 } from './firebaseServerStorage';
 import {
@@ -293,6 +294,9 @@ function authorizeImageUpload(
       : cleanReqTenant === 'portal'
       ? 'portal'
       : normalizeTenantId(cleanReqTenant || 'tenant_nour');
+    if (isPlatformCaller) {
+      authorizeSuperAdminCloudContextForCurrentRequest();
+    }
     if (effectiveTenant && effectiveTenant !== 'portal') {
       authorizeTenantCloudContextForCurrentRequest(effectiveTenant);
     }
@@ -670,10 +674,37 @@ export async function handleImageApi(
       }
     }
 
+    const reqCaller = resolveVerifiedCaller(req);
+    const isPrivilegedMediaCaller = Boolean(
+      reqCaller &&
+        (reqCaller.role === 'master_super_admin' ||
+          reqCaller.role === 'platform_sub_admin' ||
+          reqCaller.role === 'admin' ||
+          reqCaller.role === 'sub_admin')
+    );
+    let restoredViaPrivilegedCloud = false;
+
     if (!fs.existsSync(filePath)) {
       const restoredFromVault = restoreImageFromPersistentVault(safeFilename, filePath);
       if (!restoredFromVault || !fs.existsSync(filePath)) {
-        const restored = await restoreFileFromCloudFirestore(safeFilename, IMAGES_DIR);
+        let tenantHintForRestore: string | undefined;
+        if (reqCaller) {
+          if (reqCaller.role === 'master_super_admin' || reqCaller.role === 'platform_sub_admin') {
+            authorizeSuperAdminCloudContextForCurrentRequest();
+            restoredViaPrivilegedCloud = true;
+          } else if (
+            (reqCaller.role === 'admin' || reqCaller.role === 'sub_admin') &&
+            reqCaller.tenantId &&
+            reqCaller.tenantId !== '*'
+          ) {
+            authorizeTenantCloudContextForCurrentRequest(reqCaller.tenantId);
+            tenantHintForRestore = reqCaller.tenantId;
+            restoredViaPrivilegedCloud = true;
+          }
+        }
+        const restored = await restoreFileFromCloudFirestore(safeFilename, IMAGES_DIR, {
+          tenantIdHint: tenantHintForRestore,
+        });
         if (!restored || !fs.existsSync(filePath)) {
           res.statusCode = 404;
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -689,7 +720,7 @@ export async function handleImageApi(
       const ext = path.extname(safeFilename);
       const mimeType = detectMimeFromFileHeader(filePath, ext);
       applyCorsAndSecurityHeaders(req, res, { isBinaryAsset: true });
-      if (proofProtection.isProtected) {
+      if (proofProtection.isProtected || (restoredViaPrivilegedCloud && isPrivilegedMediaCaller)) {
         res.statusCode = 200;
         res.setHeader('Content-Type', mimeType);
         res.setHeader('Content-Length', stat.size);

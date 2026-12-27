@@ -9,7 +9,6 @@ import {
   FileSpreadsheet,
   Download,
   Printer,
-  Receipt,
   User,
   ShieldCheck,
   Calendar,
@@ -36,7 +35,7 @@ import { getLocalizedText, SUPPORTED_LANGUAGES } from '../utils/languageEngine';
 interface TransparencyContributionsViewProps {
   contributions: UnifiedTransparencyContribution[];
   lang: Language;
-  onOpenReceipt: (contribution: UnifiedTransparencyContribution) => void;
+  onOpenReceipt?: (contribution: UnifiedTransparencyContribution) => void;
   onExportCSV?: (items: UnifiedTransparencyContribution[]) => void;
   currency?: string;
 }
@@ -44,7 +43,6 @@ interface TransparencyContributionsViewProps {
 export const TransparencyContributionsView: React.FC<TransparencyContributionsViewProps> = ({
   contributions,
   lang,
-  onOpenReceipt,
   onExportCSV,
   currency = 'د.م',
 }) => {
@@ -388,7 +386,6 @@ export const TransparencyContributionsView: React.FC<TransparencyContributionsVi
                   <th className="py-3.5 px-4 whitespace-nowrap">{tr('التاريخ والتوقيت', lang)}</th>
                   <th className="py-3.5 px-4 whitespace-nowrap">{tr('طريقة الأداء', lang)}</th>
                   <th className="py-3.5 px-4 whitespace-nowrap text-center">{tr('الحالة الرسمية', lang)}</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap text-center">{tr('الوصل الرسمي', lang)}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -560,18 +557,6 @@ export const TransparencyContributionsView: React.FC<TransparencyContributionsVi
                             <span>{tr('ملغاة / مرفوضة', lang)}</span>
                           </span>
                         )}
-                      </td>
-
-                      {/* Receipt Action */}
-                      <td className="py-3.5 px-4 whitespace-nowrap text-center">
-                        <button
-                          onClick={() => onOpenReceipt(item)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-900 text-xs font-bold transition-colors cursor-pointer border border-slate-200/80"
-                          title={tr('معاينة وطباعة الوصل المعتمد للمساهمة', lang)}
-                        >
-                          <Receipt className="w-3.5 h-3.5 text-emerald-700" />
-                          <span>{tr('معاينة الوصل', lang)}</span>
-                        </button>
                       </td>
                     </tr>
                   );

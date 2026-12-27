@@ -29,6 +29,7 @@ export const UI_PT = {
   financialTransparencyDesc: 'Acompanhamento em tempo real de todas as quotas, donativos e despesas solidárias',
   totalIncomes: 'Total de Receitas e Quotas',
   totalExpenses: 'Total de Despesas Solidárias',
+  totalPendingContributions: 'Total de Contribuições em Verificação',
   currentBalance: 'Saldo Financeiro Atual',
   totalMembers: 'Total de Membros',
   activeMembers: 'Membros Ativos',

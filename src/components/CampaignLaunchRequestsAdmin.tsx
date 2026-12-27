@@ -52,6 +52,10 @@ import {
   getAllAdCampaigns,
 } from '../adCampaignStorage';
 import { getAllTenants } from '../tenantStorage';
+import {
+  useAuthenticatedMediaUrl,
+  downloadAuthenticatedMediaFile,
+} from '../utils/authenticatedMediaPreview';
 
 interface CampaignLaunchRequestsAdminProps {
   onShowToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -181,6 +185,17 @@ export const CampaignLaunchRequestsAdmin: React.FC<CampaignLaunchRequestsAdminPr
   const [detailsModalRequest, setDetailsModalRequest] = useState<AdCampaignRequest | null>(null);
   const [reviewModalRequest, setReviewModalRequest] = useState<AdCampaignRequest | null>(null);
   const [proofViewerUrl, setProofViewerUrl] = useState<string | null>(null);
+  const {
+    resolvedUrl: proofViewerResolvedUrl,
+    isLoading: isProofViewerLoading,
+    error: proofViewerError,
+    retry: retryProofViewer,
+  } = useAuthenticatedMediaUrl(proofViewerUrl);
+  const {
+    resolvedUrl: detailsProofThumbUrl,
+  } = useAuthenticatedMediaUrl(detailsModalRequest?.proofDocumentUrl || null, {
+    tenantId: detailsModalRequest?.tenantId,
+  });
 
   // Review form state inside review modal
   const [reviewDecision, setReviewDecision] = useState<'approve' | 'reject' | 'correction_requested'>('approve');
@@ -1076,7 +1091,7 @@ export const CampaignLaunchRequestsAdmin: React.FC<CampaignLaunchRequestsAdminPr
                     </span>
                     <div className="flex items-center gap-3">
                       <img
-                        src={detailsModalRequest.proofDocumentUrl}
+                        src={detailsProofThumbUrl || detailsModalRequest.proofDocumentUrl}
                         alt="إثبات الدفع"
                         className="w-24 h-24 object-cover rounded-xl border border-slate-200 cursor-pointer hover:opacity-90"
                         onClick={() => setProofViewerUrl(detailsModalRequest.proofDocumentUrl || null)}
@@ -1426,24 +1441,41 @@ export const CampaignLaunchRequestsAdmin: React.FC<CampaignLaunchRequestsAdminPr
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-4 overflow-auto flex items-center justify-center bg-slate-900/5">
-              <img
-                src={proofViewerUrl}
-                alt="وصل الدفع"
-                className="max-h-[70vh] object-contain rounded-xl shadow-md border border-slate-200"
-              />
+            <div className="p-4 overflow-auto flex items-center justify-center bg-slate-900/5 min-h-[240px]">
+              {isProofViewerLoading ? (
+                <div className="flex flex-col items-center gap-2 py-8 text-slate-500">
+                  <RefreshCw className="w-6 h-6 animate-spin text-indigo-600" />
+                  <span className="text-xs font-bold">جاري تحميل إثبات الدفع...</span>
+                </div>
+              ) : proofViewerError ? (
+                <div className="flex flex-col items-center gap-2 py-8 text-center">
+                  <AlertCircle className="w-7 h-7 text-amber-500" />
+                  <p className="text-xs font-bold text-slate-700">{proofViewerError}</p>
+                  <button
+                    type="button"
+                    onClick={retryProofViewer}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    إعادة المحاولة
+                  </button>
+                </div>
+              ) : proofViewerResolvedUrl ? (
+                <img
+                  src={proofViewerResolvedUrl}
+                  alt="وصل الدفع"
+                  className="max-h-[70vh] object-contain rounded-xl shadow-md border border-slate-200"
+                />
+              ) : null}
             </div>
             <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
-              <a
-                href={proofViewerUrl}
-                download="recu_paiement.jpg"
-                target="_blank"
-                rel="noreferrer"
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs"
+              <button
+                type="button"
+                onClick={() => void downloadAuthenticatedMediaFile(proofViewerUrl, 'recu_paiement.jpg')}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>تحميل الصورة</span>
-              </a>
+              </button>
               <button
                 onClick={() => setProofViewerUrl(null)}
                 className="px-4 py-2 border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold transition-all"

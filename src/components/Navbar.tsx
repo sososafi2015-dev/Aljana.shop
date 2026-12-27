@@ -50,6 +50,8 @@ interface NavbarProps {
   onLogoutMember?: () => void;
   currentAdminSession?: CurrentAdminSession | null;
   isMasterPlatformAdmin?: boolean;
+  isBoardMember?: boolean;
+  canViewBalance?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -69,6 +71,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLogoutMember,
   currentAdminSession,
   isMasterPlatformAdmin,
+  isBoardMember = false,
+  canViewBalance,
 }) => {
   const { lang: ctxLang, dir, tr } = useLanguage();
   const activeLang = lang || ctxLang;
@@ -77,20 +81,32 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [copiedRib, setCopiedRib] = useState(false);
 
   const isAuthorizedAdmin = !loggedInMember && (role === 'admin' || isMasterPlatformAdmin) && Boolean(currentAdminSession);
+  const effectiveIsAdmin = !loggedInMember && Boolean(isAuthorizedAdmin || role === 'admin' || isMasterPlatformAdmin);
 
   const isVisible = (id: string) => {
     return isSectionVisibleForUser(id, {
-      isAdmin: Boolean(isAuthorizedAdmin || role === 'admin' || isMasterPlatformAdmin),
+      isAdmin: effectiveIsAdmin,
       isMember: Boolean(loggedInMember),
+      isBoardMember: Boolean(isBoardMember),
       uiElements: uiElements || [],
     });
   };
 
-  const isBalanceVisible = isCurrentBalanceVisibleForUser({
-    isAdmin: Boolean(isAuthorizedAdmin || role === 'admin' || isMasterPlatformAdmin),
-    isMember: Boolean(loggedInMember),
-    uiElements: uiElements || [],
-  });
+  const isBalanceVisible =
+    canViewBalance !== undefined
+      ? Boolean(canViewBalance) &&
+        isCurrentBalanceVisibleForUser({
+          isAdmin: effectiveIsAdmin,
+          isMember: Boolean(loggedInMember),
+          isBoardMember: Boolean(isBoardMember),
+          uiElements: uiElements || [],
+        })
+      : isCurrentBalanceVisibleForUser({
+          isAdmin: effectiveIsAdmin,
+          isMember: Boolean(loggedInMember),
+          isBoardMember: Boolean(isBoardMember),
+          uiElements: uiElements || [],
+        });
 
   // Hidden admin entrance: Triple-click detection on store logo
   const logoClickCountRef = useRef(0);

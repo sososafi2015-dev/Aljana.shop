@@ -220,6 +220,18 @@ class FirestoreSyncService {
   }
 
   /**
+   * Returns the signed-in Firebase UID for tenant-scoped collections whose Firestore Security Rules
+   * authorize either verified Super Admins or bound association Firebase Auth accounts
+   * (`isBoundTenantAdminByTenantDoc(tenantId)` does not require `email_verified`).
+   */
+  private getTenantWritableUid(): string | null {
+    if (isClientFirestoreQuotaCoolingDown()) return null;
+    const user = auth.currentUser;
+    if (!user || !user.uid) return null;
+    return user.uid;
+  }
+
+  /**
    * Ensures the user document in Firestore contains their role and profile metadata.
    * Skips redundant writes when the profile is already up to date.
    */
@@ -1344,7 +1356,7 @@ class FirestoreSyncService {
     tenantId: string,
     contribution: MemberContribution
   ): Promise<boolean> {
-    const uid = this.getVerifiedUid();
+    const uid = this.getTenantWritableUid();
     if (!uid) return false;
     try {
       if (!contribution || !contribution.id) return false;
@@ -1372,6 +1384,42 @@ class FirestoreSyncService {
       return true;
     } catch (err) {
       console.warn('[Firestore] Save single contribution error:', err);
+      return false;
+    }
+  }
+
+  public async saveSingleOperationToFirestore(
+    tenantId: string,
+    operation: FinancialOperation
+  ): Promise<boolean> {
+    const uid = this.getTenantWritableUid();
+    if (!uid) return false;
+    try {
+      if (!operation || !operation.id) return false;
+      const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
+      const nowIso = (operation as any).updatedAt || (operation as any)._updatedAt || new Date().toISOString();
+      const docId = `${cleanTenant}_${operation.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+      const docRef = doc(db, 'operations', docId);
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      const cleanOp = JSON.parse(JSON.stringify(this.stripSecretsDeep(operation)));
+      delete cleanOp.createdAt;
+      delete cleanOp.updatedAt;
+      await setDoc(docRef, {
+        ...cleanOp,
+        id: String(operation.id),
+        tenantId: cleanTenant,
+        associationId: cleanTenant,
+        ownerUid: existingData?.ownerUid || uid,
+        type: cleanOp.type || 'income',
+        amount: Math.max(0, Number(cleanOp.amount) || 0),
+        _updatedAt: nowIso,
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    } catch (err) {
+      console.warn('[Firestore] Save single operation error:', err);
       return false;
     }
   }

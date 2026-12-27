@@ -12,11 +12,11 @@
     "bankName": "التجاري وفا بنك / Attijariwafa Bank",
     "phone": "+212 6 89 56 32 48",
     "whatsapp": "+212 6 89 56 32 48",
-    "email": "contact@association-nour.ma",
-    "address": "الدار البيضاء - المغرب",
-    "licenseNumber": "W/2024/8492-MA",
+    "email": "",
+    "address": "الدار البيضاء، المغرب",
+    "licenseNumber": "",
     "foundingYear": "2024",
-    "adminPin": "2025",
+    "adminPin": "",
     "adminUsername": "mohamed4567",
     "currency": "د.م",
     "currencyFr": "DH",
@@ -26,16 +26,16 @@
     "heroBadgeTextFr": "",
     "heroBadgeTextEn": "",
     "themeColors": {
-      "primaryColor": "#047857",
       "secondaryColor": "#0f172a",
-      "buttonColor": "#059669",
+      "cardColor": "#ffffff",
       "headingColor": "#0f172a",
       "textColor": "#334155",
-      "backgroundColor": "#f8fafc",
-      "linkColor": "#047857",
-      "bannerOverlayColor": "#000000",
       "navbarColor": "#ffffff",
-      "cardColor": "#ffffff"
+      "linkColor": "#047857",
+      "buttonColor": "#059669",
+      "backgroundColor": "#f8fafc",
+      "bannerOverlayColor": "#000000",
+      "primaryColor": "#047857"
     },
     "enablePublicDonations": true,
     "associationDomains": [
@@ -47,7 +47,7 @@
     "defaultLanguage": "ar",
     "isAutoLanguage": true,
     "isAutoCurrency": true,
-    "description": "جمعية تنموية واجتماعية غير ربحية تهدف إلى خدمة الصالح العام وتنمية المبادرات التضامنية بمدينة الدار البيضاء.",
+    "description": "",
     "descriptionFr": "Association à but non lucratif œuvrant pour l'intérêt général et le développement solidaire à الدار البيضاء.",
     "descriptionEn": "Non-profit association dedicated to public benefit and community solidarity in الدار البيضاء.",
     "addressFr": "الدار البيضاء - المغرب",
@@ -56,7 +56,8 @@
     "heroTitleFr": "Ensemble pour le développement solidaire avec Association Al Amal",
     "heroTitleEn": "Together for community development with Association Al Amal",
     "heroSubtitle": "منصة رقمية شفافة تتيح لكل منخرط ومتبرع الاطلاع اللحظي على المداخيل، المصاريف، والأنشطة الميدانية الخاصة بـ جمعية الأمل.",
-    "aboutText": "تأسست جمعية الأمل لتكون نموذجًا للعمل الجمعوي المؤسساتي القائم على الشفافية المالية الكاملة وتوثيق الأنشطة الميدانية."
+    "aboutText": "تأسست جمعية الأمل لتكون نموذجًا للعمل الجمعوي المؤسساتي القائم على الشفافية المالية الكاملة وتوثيق الأنشطة الميدانية.",
+    "id": "tenant_1795258190139_2bwc"
   },
-  "lastUpdated": "1970-01-01T00:00:00.000Z"
+  "lastUpdated": "2026-11-21T21:11:55.646Z"
 }

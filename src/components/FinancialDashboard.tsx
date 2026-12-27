@@ -43,6 +43,8 @@ interface FinancialDashboardProps {
   onBackToHome?: () => void;
   uiElements?: UIElementConfig[];
   loggedInMember?: Member | null;
+  isBoardMember?: boolean;
+  canViewBalance?: boolean;
   canAdd?: boolean;
   unifiedCurrentBalance?: number;
   unifiedFinancials?: UnifiedAssociationFinancials;
@@ -60,6 +62,8 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
   onBackToHome,
   uiElements = [],
   loggedInMember = null,
+  isBoardMember = false,
+  canViewBalance: propCanViewBalance,
   canAdd = true,
   unifiedCurrentBalance,
   unifiedFinancials,
@@ -68,11 +72,15 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
   const assocCurrency = resolveAssociationCurrency(settings);
   const currLabel = getCurrencyLabel(assocCurrency, lang);
 
-  const isBalanceVisible = isCurrentBalanceVisibleForUser({
-    isAdmin: role === 'admin',
-    isMember: !!loggedInMember,
-    uiElements,
-  });
+  const isBalanceVisible =
+    propCanViewBalance !== undefined
+      ? Boolean(propCanViewBalance)
+      : isCurrentBalanceVisibleForUser({
+          isAdmin: !loggedInMember && role === 'admin',
+          isMember: !!loggedInMember,
+          isBoardMember: Boolean(isBoardMember),
+          uiElements,
+        });
 
   // Calculate numbers using the single unified financial engine (strictly paid incomes & approved expenses)
   const paidOpsTotalIncomes = (operations || [])

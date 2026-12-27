@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Plus,
   LogIn,
+  LogOut,
   ShieldCheck
 } from 'lucide-react';
 import { getAllTenants } from '../tenantStorage';
@@ -33,6 +34,8 @@ interface AssociationTopBannerProps {
   onBackToDonations?: () => void;
   onOpenMasterAdmin?: () => void;
   isMasterPlatformAdmin?: boolean;
+  isMemberLoggedIn?: boolean;
+  onLogoutMember?: () => void;
 }
 
 export const AssociationTopBanner: React.FC<AssociationTopBannerProps> = ({
@@ -46,6 +49,8 @@ export const AssociationTopBanner: React.FC<AssociationTopBannerProps> = ({
   onBackToDonations,
   onOpenMasterAdmin,
   isMasterPlatformAdmin = false,
+  isMemberLoggedIn = false,
+  onLogoutMember,
 }) => {
   const { lang: ctxLang, dir, tr } = useLanguage();
   const lang = propLang || ctxLang;
@@ -207,8 +212,20 @@ export const AssociationTopBanner: React.FC<AssociationTopBannerProps> = ({
 
           <LanguageSwitcher variant="dark" compact id="btn-assoc-banner-language-switcher" />
 
-          {onOpenLoginModal && (
+          {isMemberLoggedIn && onLogoutMember ? (
             <button
+              type="button"
+              id="btn-top-banner-member-logout"
+              onClick={onLogoutMember}
+              className="px-2.5 py-1.5 bg-rose-500/20 hover:bg-rose-600 text-rose-200 hover:text-white text-xs font-bold rounded-lg border border-rose-500/40 hover:border-rose-500 transition-all flex items-center gap-1 cursor-pointer active:scale-95"
+              title={tr('تسجيل الخروج من حساب المنخرط')}
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{tr('تسجيل الخروج')}</span>
+            </button>
+          ) : onOpenLoginModal ? (
+            <button
+              type="button"
               onClick={onOpenLoginModal}
               className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 hover:text-amber-200 text-xs font-bold rounded-lg border border-slate-700 transition-all flex items-center gap-1 cursor-pointer"
               title={tr('تسجيل الدخول إلى منصتك')}
@@ -216,7 +233,7 @@ export const AssociationTopBanner: React.FC<AssociationTopBannerProps> = ({
               <LogIn className="w-3.5 h-3.5" />
               <span>{tr('تسجيل الدخول')}</span>
             </button>
-          )}
+          ) : null}
 
           <button
             onClick={onOpenCreateWizard}

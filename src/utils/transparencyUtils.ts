@@ -688,7 +688,13 @@ export function unifyAndDeduplicateContributions(
   const rejectedList = contributionsList.filter((c) => c.status === 'rejected');
 
   const totalApprovedAmount = approvedList.reduce((sum, c) => sum + Math.abs(Number(c.amount) || 0), 0);
-  const totalPendingAmount = pendingList.reduce((sum, c) => sum + Math.abs(Number(c.amount) || 0), 0);
+  const totalPendingAmount = pendingList.reduce(
+    (sum, c) =>
+      c.isFinancial !== false && Number.isFinite(Number(c.amount)) && Math.abs(Number(c.amount)) > 0
+        ? sum + Math.abs(Number(c.amount))
+        : sum,
+    0
+  );
   const totalUnpaidAmount = unpaidList.reduce(
     (sum, c) =>
       c.isFinancial !== false && Number.isFinite(Number(c.amount)) && Math.abs(Number(c.amount)) > 0

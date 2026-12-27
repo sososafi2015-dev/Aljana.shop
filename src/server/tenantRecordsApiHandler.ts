@@ -28,9 +28,11 @@ import {
   saveSingleTenantDocToFirebaseServer,
   deleteDocFromFirebaseServer,
   authorizeTenantCloudContextForCurrentRequest,
+  authorizeSuperAdminCloudContextForCurrentRequest,
   deleteMediaUrlsFromServerAndCloud,
   isFirestoreReadQuotaCoolingDown,
   hasPendingCloudSyncForCollection,
+  getPendingCloudSyncIdsForCollection,
 } from './firebaseServerStorage';
 import {
   signAuthSessionToken,
@@ -64,6 +66,29 @@ const tenantRecordsCloudReconcileCache = new Map<string, number>();
 const TENANT_RECORDS_RECONCILE_TTL_MS = 5 * 60_000;
 const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
+function parseTimestampMsSafe(value?: string | number | null): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value !== 'string' || !value.trim()) return 0;
+  const parsed = Date.parse(value.trim());
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/**
+ * Generates a strictly monotonic server-authoritative ISO timestamp so browser clock skew
+ * (e.g. a client device 1 hour behind UTC) can NEVER cause Cloud Firestore reconciliation
+ * to treat an older Firestore snapshot as newer than a fresh status update.
+ */
+function computeMonotonicServerTimestampIso(...priorValues: Array<string | number | null | undefined>): string {
+  let maxPrior = 0;
+  for (const val of priorValues) {
+    const ms = parseTimestampMsSafe(val);
+    if (ms > maxPrior) maxPrior = ms;
+  }
+  const nowMs = Date.now();
+  const nextMs = maxPrior >= nowMs ? maxPrior + 1000 : nowMs;
+  return new Date(nextMs).toISOString();
+}
+
 interface TenantRecordsAccess {
   authenticated: boolean;
   role: 'master_super_admin' | 'platform_sub_admin' | 'admin' | 'sub_admin' | 'member' | 'visitor';
@@ -73,8 +98,25 @@ interface TenantRecordsAccess {
   canViewFullRecords: boolean;
   isActiveMember: boolean;
   canViewBoardMembers: boolean;
+  isBoardMember: boolean;
+  canViewFinancialBalance: boolean;
   subjectId: string;
   caller: VerifiedCaller | null;
+}
+
+function isVerifiedBoardMemberInDb(
+  memberId: string,
+  targetTenant: string,
+  db: TenantRecordsDatabase
+): boolean {
+  if (!memberId) return false;
+  const boardList = Array.isArray(db.boardMembers) ? db.boardMembers : [];
+  return boardList.some((bm: any) => {
+    if (!bm || typeof bm !== 'object') return false;
+    if (bm.tenantId && normalizeTenantId(bm.tenantId) !== targetTenant) return false;
+    if (bm.associationId && normalizeTenantId(bm.associationId) !== targetTenant) return false;
+    return bm.memberId === memberId || bm.id === memberId;
+  });
 }
 
 function readDiskSubAdminsForAuthCheck(tenantId: string, db: TenantRecordsDatabase): any[] {
@@ -112,6 +154,8 @@ function resolveTenantRecordsAccess(
     canViewFullRecords: false,
     isActiveMember: false,
     canViewBoardMembers: false,
+    isBoardMember: false,
+    canViewFinancialBalance: false,
     subjectId: '',
     caller: null,
   };
@@ -133,6 +177,8 @@ function resolveTenantRecordsAccess(
       canViewFullRecords: true,
       isActiveMember: false,
       canViewBoardMembers: true,
+      isBoardMember: false,
+      canViewFinancialBalance: true,
       subjectId: caller.subjectId || 'master',
       caller,
     };
@@ -153,6 +199,8 @@ function resolveTenantRecordsAccess(
       canViewFullRecords: canView,
       isActiveMember: false,
       canViewBoardMembers: true,
+      isBoardMember: false,
+      canViewFinancialBalance: canView,
       subjectId: caller.subjectId,
       caller,
     };
@@ -171,6 +219,8 @@ function resolveTenantRecordsAccess(
       canViewFullRecords: true,
       isActiveMember: false,
       canViewBoardMembers: true,
+      isBoardMember: false,
+      canViewFinancialBalance: true,
       subjectId: caller.subjectId || 'admin',
       caller,
     };
@@ -194,6 +244,8 @@ function resolveTenantRecordsAccess(
       canViewFullRecords: true,
       isActiveMember: false,
       canViewBoardMembers: true,
+      isBoardMember: false,
+      canViewFinancialBalance: true,
       subjectId: matchedSub.id,
       caller,
     };
@@ -219,6 +271,7 @@ function resolveTenantRecordsAccess(
     ) {
       return { ...visitor, authenticated: true, caller };
     }
+    const isBoardMember = isVerifiedBoardMemberInDb(liveMember.id, targetTenant, db);
     return {
       authenticated: true,
       role: 'member',
@@ -228,6 +281,8 @@ function resolveTenantRecordsAccess(
       canViewFullRecords: false,
       isActiveMember: true,
       canViewBoardMembers: true,
+      isBoardMember,
+      canViewFinancialBalance: isBoardMember,
       subjectId: liveMember.id,
       caller,
     };
@@ -312,18 +367,22 @@ function sanitizeRecordsForCaller(
 
   const filteredOperations = (Array.isArray(db.operations) ? db.operations : []).map((op) => {
     if (!op || typeof op !== 'object') return op;
-    if (Array.isArray(op.revisions)) {
-      return {
-        ...op,
-        revisions: op.revisions.map((r: any) => {
-          if (!r || typeof r !== 'object') return r;
-          const rc = { ...r };
-          delete rc.adminPhone;
-          return rc;
-        }),
-      };
+    const clone: Record<string, any> = { ...op };
+    if (!access.canViewFinancialBalance) {
+      delete clone.balanceAfter;
     }
-    return op;
+    if (Array.isArray(op.revisions)) {
+      clone.revisions = op.revisions.map((r: any) => {
+        if (!r || typeof r !== 'object') return r;
+        const rc = { ...r };
+        delete rc.adminPhone;
+        if (!access.canViewFinancialBalance) {
+          delete rc.balanceAfter;
+        }
+        return rc;
+      });
+    }
+    return clone;
   });
 
   return {
@@ -842,11 +901,14 @@ function reconcileServerUnpaidContributionsAndOperations(
         op.paymentStatus !== expectedPayStatus
       ) {
         didChange = true;
+        const opUpdatedIso = computeMonotonicServerTimestampIso(op.updatedAt, op._updatedAt);
         nextOps.push({
           ...op,
           status: expectedState,
           isPaid: expectedIsPaid,
           paymentStatus: expectedPayStatus,
+          updatedAt: opUpdatedIso,
+          _updatedAt: opUpdatedIso,
         });
         continue;
       }
@@ -1722,7 +1784,13 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
     if (method === 'GET' && url === '/api/tenant-records') {
       const preDiskDb = readTenantRecordsFromDisk(tenantId);
       const preAccess = resolveTenantRecordsAccess(req, tenantId, preDiskDb);
-      if (preAccess.isAdmin) {
+      const isVerifiedSameTenantMember =
+        preAccess.caller?.role === 'member' &&
+        normalizeTenantId(preAccess.caller.tenantId) === tenantId;
+      if (preAccess.role === 'master_super_admin' || preAccess.canPropagateGlobally) {
+        authorizeSuperAdminCloudContextForCurrentRequest();
+      }
+      if (preAccess.isAdmin || isVerifiedSameTenantMember) {
         authorizeTenantCloudContextForCurrentRequest(tenantId);
       }
       const effectiveForce = shouldAllowForceReconcile(
@@ -1735,10 +1803,20 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       const access = resolveTenantRecordsAccess(req, tenantId, db);
       const safeDb = sanitizeRecordsForCaller(db, access);
       const globalRegistrationFields = readGlobalRegistrationFieldsFromDisk();
+      const pendingContributionIds = getPendingCloudSyncIdsForCollection('contributions', tenantId);
+      const pendingOperationIds = getPendingCloudSyncIdsForCollection('operations', tenantId);
       return sendJson(res, 200, {
         success: true,
         tenantId,
         records: safeDb,
+        accessCapabilities: {
+          isBoardMember: access.isBoardMember,
+          canViewFinancialBalance: access.canViewFinancialBalance,
+        },
+        pendingCloudSync: {
+          contributions: pendingContributionIds,
+          operations: pendingOperationIds,
+        },
         globalRegistrationFields,
         updatedAt: db.updatedAt,
       }, req);
@@ -1765,6 +1843,9 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
           success: false,
           error: 'Access Denied (403 Forbidden): غير مصرح لك بتعديل حالة المساهمات والانخراطات.',
         }, req);
+      }
+      if (access.role === 'master_super_admin' || access.canPropagateGlobally) {
+        authorizeSuperAdminCloudContextForCurrentRequest();
       }
       authorizeTenantCloudContextForCurrentRequest(targetTenant);
 
@@ -1821,10 +1902,17 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         ? 'rejected'
         : 'pending';
       const nextIsPaid = nextStatus === 'completed' && !isNowNegative;
-      const nowIso =
-        typeof body?.updatedAt === 'string' && body.updatedAt.trim()
-          ? body.updatedAt.trim()
-          : new Date().toISOString();
+      // Server-authoritative strictly monotonic timestamp (defeats browser clock skew rollback)
+      const linkedOpBeforeSave = existingContrib.financialOperationId
+        ? (current.operations || []).find((op: any) => op && op.id === existingContrib.financialOperationId)
+        : null;
+      const nowIso = computeMonotonicServerTimestampIso(
+        existingContrib.updatedAt,
+        existingContrib._updatedAt,
+        linkedOpBeforeSave?.updatedAt,
+        linkedOpBeforeSave?._updatedAt,
+        current.updatedAt
+      );
 
       const updatedContrib = {
         ...existingContrib,
@@ -1839,6 +1927,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         associationId: targetTenant,
       };
 
+      const updatedSiblingContribs: any[] = [];
       const nextContributions = current.contributions.map((c: any, idx: number) => {
         if (idx === targetIdx) {
           return updatedContrib;
@@ -1856,7 +1945,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
           (c.id === `contrib-fee-${existingContrib.memberId}` ||
             existingContrib.id === `contrib-fee-${existingContrib.memberId}`)
         ) {
-          return {
+          const updatedSibling = {
             ...c,
             status: nextStatus,
             isNegative: isNowNegative,
@@ -1866,28 +1955,63 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
             updatedAt: nowIso,
             _updatedAt: nowIso,
           };
+          updatedSiblingContribs.push(updatedSibling);
+          return updatedSibling;
         }
         return c;
       });
       current.contributions = nextContributions;
+
+      // Also stamp linked FinancialOperation with the exact same monotonic timestamp before disk save
+      const targetLinkedOpId = updatedContrib.financialOperationId;
+      if (targetLinkedOpId && targetLinkedOpId !== 'op-inc-1' && targetLinkedOpId !== 'op-inc-2') {
+        const expectedOpState = isNowUnpaid ? 'unpaid' : nextStatus;
+        const expectedOpIsPaid = expectedOpState === 'completed';
+        const expectedOpPayStatus = expectedOpState === 'completed' ? 'paid' : expectedOpState;
+        current.operations = (current.operations || []).map((op: any) =>
+          op && op.id === targetLinkedOpId && op.type === 'income'
+            ? {
+                ...op,
+                status: expectedOpState,
+                isPaid: expectedOpIsPaid,
+                paymentStatus: expectedOpPayStatus,
+                updatedAt: nowIso,
+                _updatedAt: nowIso,
+              }
+            : op
+        );
+      }
+
       current.updatedAt = nowIso;
 
-      // Save atomically to disk with the exact same timestamp (preserveTimestamp = true)
+      // Save atomically to disk with the exact same monotonic timestamp (preserveTimestamp = true)
       const saved = writeTenantRecordsToDisk(current, targetTenant, false, true);
       const savedContrib =
         saved.contributions.find((c: any) => c && c.id === resolvedContribId) || updatedContrib;
 
-      // Persist ONLY the modified contribution doc + records_meta to Cloud Firestore
-      const cloudTasks: Promise<any>[] = [
-        saveSingleTenantDocToFirebaseServer('contributions', targetTenant, savedContrib, nowIso, false),
-        saveDocToFirebaseServer('settings', `${targetTenant}_records_meta`, {
-          tenantId: targetTenant,
-          updatedAt: nowIso,
-          _updatedAt: nowIso,
-          deletedOperationIds: saved.deletedOperationIds || [],
-          deletedContributionIds: saved.deletedContributionIds || [],
-        }),
-      ];
+      // Persist modified contribution doc(s) + linked operation FIRST, then verify cloud write success
+      const primaryContribTask = saveSingleTenantDocToFirebaseServer(
+        'contributions',
+        targetTenant,
+        savedContrib,
+        nowIso,
+        false
+      );
+      const siblingContribTasks = updatedSiblingContribs.map((sib) => {
+        const savedSib = saved.contributions.find((c: any) => c && c.id === sib.id) || sib;
+        return saveSingleTenantDocToFirebaseServer('contributions', targetTenant, savedSib, nowIso, false);
+      });
+
+      const linkedOpId = savedContrib.financialOperationId;
+      const linkedOp =
+        linkedOpId && linkedOpId !== 'op-inc-1' && linkedOpId !== 'op-inc-2'
+          ? saved.operations.find((op: any) => op && op.id === linkedOpId) || null
+          : null;
+      const linkedOpTask = linkedOp
+        ? saveSingleTenantDocToFirebaseServer('operations', targetTenant, linkedOp, nowIso, false)
+        : Promise.resolve(true);
+
+      const auxCloudTasks: Promise<any>[] = [];
 
       // Sync linked CampaignContribution & campaign totals when toggling a campaign donation status
       const ccIdCandidate = String(resolvedContribId).startsWith('contrib-don-')
@@ -1932,9 +2056,9 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
                 }
                 campDb.lastUpdated = nowIso;
                 writeJsonFileAtomicSync(campFile, campDb, `campaigns_${targetTenant}`);
-                cloudTasks.push(
-                  syncTenantCollectionToFirebaseServer('campaign_contributions', targetTenant, campDb.contributions).catch(() => {}),
-                  syncTenantCollectionToFirebaseServer('campaigns', targetTenant, campDb.campaigns || [], campDb.deletedCampaignIds || []).catch(() => {})
+                auxCloudTasks.push(
+                  syncTenantCollectionToFirebaseServer('campaign_contributions', targetTenant, campDb.contributions).catch(() => false),
+                  syncTenantCollectionToFirebaseServer('campaigns', targetTenant, campDb.campaigns || [], campDb.deletedCampaignIds || []).catch(() => false)
                 );
               }
             }
@@ -1942,26 +2066,44 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         } catch {}
       }
 
-      // Keep linked FinancialOperation payment status in sync in Firestore & delete any legacy synthetic offset doc
-      const linkedOpId = savedContrib.financialOperationId;
-      if (linkedOpId && linkedOpId !== 'op-inc-1' && linkedOpId !== 'op-inc-2') {
-        const linkedOp = saved.operations.find((op: any) => op && op.id === linkedOpId);
-        if (linkedOp) {
-          cloudTasks.push(
-            saveSingleTenantDocToFirebaseServer('operations', targetTenant, linkedOp, nowIso)
-          );
-        }
-      }
+      // Delete any legacy synthetic offset doc cleanly
       const deductionOpId = `op-unpaid-deduction-${resolvedContribId}`;
       const docId = `${targetTenant}_${deductionOpId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-      cloudTasks.push(deleteDocFromFirebaseServer('operations', docId).catch(() => {}));
+      auxCloudTasks.push(deleteDocFromFirebaseServer('operations', docId).catch(() => false));
 
-      await Promise.all(cloudTasks);
+      const [contribCloudOk, opCloudOk, siblingResults] = await Promise.all([
+        primaryContribTask,
+        linkedOpTask,
+        Promise.all(siblingContribTasks),
+        Promise.all(auxCloudTasks),
+      ]);
+
+      const allPrimaryCloudSynced =
+        Boolean(contribCloudOk) &&
+        Boolean(opCloudOk) &&
+        siblingResults.every(Boolean);
+
+      // Advance records_meta ONLY after primary contribution & linked operation succeeded in Cloud Firestore
+      if (allPrimaryCloudSynced) {
+        await saveDocToFirebaseServer('settings', `${targetTenant}_records_meta`, {
+          tenantId: targetTenant,
+          updatedAt: nowIso,
+          _updatedAt: nowIso,
+          deletedOperationIds: saved.deletedOperationIds || [],
+          deletedContributionIds: saved.deletedContributionIds || [],
+          deletedMemberIds: saved.deletedMemberIds || [],
+          deletedBoardMemberIds: saved.deletedBoardMemberIds || [],
+          deletedSubAdminIds: saved.deletedSubAdminIds || [],
+        }).catch(() => false);
+      }
 
       return sendJson(res, 200, {
         success: true,
+        cloudSynced: allPrimaryCloudSynced,
+        pendingCloudSync: !allPrimaryCloudSynced,
         tenantId: targetTenant,
         contribution: stripCredentialFieldsFromObj(savedContrib),
+        linkedOperation: linkedOp ? stripCredentialFieldsFromObj(linkedOp) : undefined,
         contributions: saved.contributions,
         operations: saved.operations,
         updatedAt: nowIso,
@@ -2001,6 +2143,9 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       const targetTenant = normalizeTenantId(body.tenantId || tenantId);
       const preDiskDb = readTenantRecordsFromDisk(targetTenant);
       const preAccess = resolveTenantRecordsAccess(req, targetTenant, preDiskDb);
+      if (preAccess.role === 'master_super_admin' || preAccess.canPropagateGlobally) {
+        authorizeSuperAdminCloudContextForCurrentRequest();
+      }
       if (preAccess.isAdmin) {
         authorizeTenantCloudContextForCurrentRequest(targetTenant);
       }
@@ -2008,6 +2153,9 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
 
       // Authoritative Verified Token Role & Authorization Check (never trust spoofable headers alone)
       const access = resolveTenantRecordsAccess(req, targetTenant, current);
+      if (access.role === 'master_super_admin' || access.canPropagateGlobally) {
+        authorizeSuperAdminCloudContextForCurrentRequest();
+      }
       if (access.isAdmin) {
         authorizeTenantCloudContextForCurrentRequest(targetTenant);
       }
@@ -2421,12 +2569,61 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
               return;
             }
             const prev = existingById.get(item.id);
-            const statusChanged = Boolean(prev && col === 'contributions' && item.status !== prev.status);
+            const prevTs = prev
+              ? Math.max(parseTimestampMsSafe(prev.updatedAt), parseTimestampMsSafe(prev._updatedAt))
+              : 0;
+            const incomingTs = Math.max(
+              parseTimestampMsSafe(item.updatedAt),
+              parseTimestampMsSafe(item._updatedAt)
+            );
+            const isStaleContributionPayload =
+              Boolean(prev) &&
+              col === 'contributions' &&
+              item.status !== prev.status &&
+              prevTs > 0 &&
+              incomingTs > 0 &&
+              incomingTs < prevTs - 1000;
+            const isStaleOperationPayload =
+              Boolean(prev) &&
+              col === 'operations' &&
+              item.status !== prev.status &&
+              prevTs > 0 &&
+              incomingTs > 0 &&
+              incomingTs < prevTs - 1000;
+            const statusChanged =
+              Boolean(prev) &&
+              (col === 'contributions' || col === 'operations') &&
+              item.status !== prev.status &&
+              !isStaleContributionPayload &&
+              !isStaleOperationPayload;
+            const monotonicStatusIso = statusChanged
+              ? computeMonotonicServerTimestampIso(prev?.updatedAt, prev?._updatedAt, mergeNowIso)
+              : undefined;
             let nextItem: any = prev
               ? {
                   ...prev,
                   ...item,
-                  ...(statusChanged ? { updatedAt: item.updatedAt || mergeNowIso, _updatedAt: mergeNowIso } : {}),
+                  ...(isStaleContributionPayload
+                    ? {
+                        status: prev.status,
+                        isPaid: prev.isPaid,
+                        paymentStatus: prev.paymentStatus,
+                        isNegative: prev.isNegative,
+                        amountSign: prev.amountSign,
+                        updatedAt: prev.updatedAt,
+                        _updatedAt: prev._updatedAt || prev.updatedAt,
+                      }
+                    : isStaleOperationPayload
+                    ? {
+                        status: prev.status,
+                        isPaid: prev.isPaid,
+                        paymentStatus: prev.paymentStatus,
+                        updatedAt: prev.updatedAt,
+                        _updatedAt: prev._updatedAt || prev.updatedAt,
+                      }
+                    : monotonicStatusIso
+                    ? { updatedAt: monotonicStatusIso, _updatedAt: monotonicStatusIso }
+                    : {}),
                   tenantId: item.tenantId || prev.tenantId || targetTenant,
                   associationId: item.associationId || prev.associationId || targetTenant,
                 }
