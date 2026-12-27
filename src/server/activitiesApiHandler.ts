@@ -24,6 +24,8 @@ import {
   restoreFileFromCloudFirestore,
   hasTenantCloudWriteCapability,
   deleteMediaUrlsFromServerAndCloud,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForCollection,
 } from './firebaseServerStorage';
 import { reconcileTenantRecordsFromCloudFirestore } from './tenantRecordsApiHandler';
 import { reconcileActivityExpensesWithOperations } from '../utils/activityExpenseReconciler';
@@ -50,7 +52,7 @@ import {
 } from './concurrencyEngine';
 
 const activitiesCloudReconcileCache = new Map<string, number>();
-const ACTIVITIES_RECONCILE_TTL_MS = 30_000;
+const ACTIVITIES_RECONCILE_TTL_MS = 5 * 60_000;
 const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 export interface ActivitiesDatabase {
@@ -401,6 +403,12 @@ async function reconcileActivitiesFromCloudFirestore(
   const cleanTenant = normalizeTenantId(tenantId);
   const localDb = loadActivitiesDatabase(cleanTenant);
   const isColdLocal = localDb.lastUpdated === COLD_SEED_EPOCH;
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return applyServerExpenseReconciliation(localDb, cleanTenant);
+  }
+  if (hasPendingCloudSyncForCollection('activities', cleanTenant) && !isColdLocal) {
+    return applyServerExpenseReconciliation(localDb, cleanTenant);
+  }
   const lastCheck = activitiesCloudReconcileCache.get(cleanTenant) || 0;
   if (!force && !isColdLocal && Date.now() - lastCheck < ACTIVITIES_RECONCILE_TTL_MS) {
     return applyServerExpenseReconciliation(localDb, cleanTenant);
@@ -409,6 +417,9 @@ async function reconcileActivitiesFromCloudFirestore(
   return singleflight(`reconcile:activities:${cleanTenant}`, async () => {
     const freshLocal = loadActivitiesDatabase(cleanTenant);
     const freshIsCold = freshLocal.lastUpdated === COLD_SEED_EPOCH;
+    if (isFirestoreReadQuotaCoolingDown()) {
+      return applyServerExpenseReconciliation(freshLocal, cleanTenant);
+    }
     const prevCheck = activitiesCloudReconcileCache.get(cleanTenant) || 0;
     if (!force && !freshIsCold && Date.now() - prevCheck < ACTIVITIES_RECONCILE_TTL_MS) {
       return applyServerExpenseReconciliation(freshLocal, cleanTenant);
@@ -729,7 +740,7 @@ export async function handleActivitiesApi(
       });
       if (!caller) return true;
 
-      const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, true);
+      const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, false);
 
       // Single activity create/upsert support
       if (body.activity && typeof body.activity === 'object' && !Array.isArray(body.activities)) {
@@ -934,7 +945,7 @@ export async function handleActivitiesApi(
       });
       if (!caller) return true;
 
-      const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, true);
+      const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, false);
       const actIndex = targetDb.activities.findIndex((a) => a.id === activityId);
 
       if (actIndex === -1) {
@@ -1006,7 +1017,7 @@ export async function handleActivitiesApi(
       });
       if (!caller) return true;
 
-      const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, true);
+      const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, false);
       const actIndex = targetDb.activities.findIndex((a) => a.id === activityId);
 
       if (actIndex === -1) {
@@ -1106,7 +1117,7 @@ export async function handleActivitiesApi(
     });
     if (!caller) return true;
 
-    const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, true);
+    const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, false);
     const actIndex = targetDb.activities.findIndex((a) => a.id === activityId);
 
     if (actIndex === -1) {
@@ -1225,7 +1236,7 @@ export async function handleActivitiesApi(
 
     const activityId = decodeURIComponent(deleteSingleMatch[1]);
     const targetIndex = parseInt(deleteSingleMatch[2], 10);
-    const db = await reconcileActivitiesFromCloudFirestore(tenantId, true);
+    const db = await reconcileActivitiesFromCloudFirestore(tenantId, false);
 
     const actIndex = db.activities.findIndex((a) => a.id === activityId);
     if (actIndex === -1) {
@@ -1303,7 +1314,7 @@ export async function handleActivitiesApi(
     });
     if (!caller) return true;
 
-    const db = await reconcileActivitiesFromCloudFirestore(tenantId, true);
+    const db = await reconcileActivitiesFromCloudFirestore(tenantId, false);
     const deletedSet = new Set<string>(Array.isArray(db.deletedActivityIds) ? db.deletedActivityIds : []);
     deletedSet.add(activityId);
     db.deletedActivityIds = Array.from(deletedSet);

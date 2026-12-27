@@ -12,7 +12,11 @@ import type { CurrentAdminSession, AdminSectionKey } from '../types';
 loadServerEnvOnce();
 hydrateAssistantApiKeyIntoEnv();
 void hydrateAssistantApiKeyFromCloudVaultIfMissing().catch(() => {});
-import { getActiveFirebaseAuthContext, runWithFirebaseAuthContext } from './firebaseServerStorage';
+import {
+  getActiveFirebaseAuthContext,
+  getFirestoreQuotaDiagnostics,
+  runWithFirebaseAuthContext,
+} from './firebaseServerStorage';
 import { handleVideoApi } from './videoApiHandler';
 import { handleActivitiesApi } from './activitiesApiHandler';
 import { handleSubAdminsApi, loadSubAdminsDatabase } from './subAdminsApiHandler';
@@ -153,6 +157,7 @@ export function associationApiPlugin(): Plugin {
         sendJson(res, 200, {
           success: true,
           ...getStorageSystemMetrics(),
+          firestoreQuota: getFirestoreQuotaDiagnostics(),
         }, req);
         return;
       }
@@ -340,7 +345,7 @@ export function associationApiPlugin(): Plugin {
             const canEdit = hasTenantSectionPermission(caller, section, 'canEdit');
             const canAdd = hasTenantSectionPermission(caller, section, 'canAdd');
             const canDelete = hasTenantSectionPermission(caller, section, 'canDelete');
-            const db = await reconcileTenantRecordsFromCloudFirestore(tenantId, true);
+            const db = await reconcileTenantRecordsFromCloudFirestore(tenantId, false);
 
             sendJson(res, 200, {
               success: true,

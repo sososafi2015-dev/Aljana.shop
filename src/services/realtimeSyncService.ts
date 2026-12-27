@@ -3,6 +3,7 @@ import {
   collection,
   query,
   where,
+  limit,
   onSnapshot,
   Unsubscribe,
 } from 'firebase/firestore';
@@ -13,6 +14,8 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   handleFirestoreError,
   FirestoreOperationType,
+  isFirestoreQuotaError,
+  markClientFirestoreQuotaExhausted,
 } from '../firebase';
 import type {
   AssociationSettings,
@@ -80,9 +83,22 @@ function stableSignature(data: unknown): string {
   }
 }
 
+let lastListenerQuotaWarnAt = 0;
+
 function reportListenerError(error: unknown, path: string): void {
   const code = (error as any)?.code || '';
   if (code === 'permission-denied' && (!auth.currentUser || !auth.currentUser.emailVerified)) {
+    return;
+  }
+  if (isFirestoreQuotaError(error)) {
+    markClientFirestoreQuotaExhausted(error);
+    const now = Date.now();
+    if (now - lastListenerQuotaWarnAt > 60_000) {
+      lastListenerQuotaWarnAt = now;
+      console.warn(
+        `[RealtimeSync] Firestore quota exceeded on ${path}. Upgrade the Firestore database instance from Free Tier in Firebase Console.`
+      );
+    }
     return;
   }
   try {
@@ -203,7 +219,7 @@ export function subscribePlatformRealtime(): Unsubscribe {
   // 3b. Tenants Collection (associations directory, logos, banners, activation status)
   unsubscribers.push(
     onSnapshot(
-      collection(db, 'tenants'),
+      query(collection(db, 'tenants'), limit(300)),
       (snap) => {
         if (snap.metadata.fromCache && !snap.metadata.hasPendingWrites) return;
         if (snap.empty) return;
@@ -249,8 +265,8 @@ export function subscribePlatformRealtime(): Unsubscribe {
     detachAuthScopedListeners();
 
     const adCampaignsQuery = isBootstrapAdminSession
-      ? collection(db, 'ad_campaigns')
-      : query(collection(db, 'ad_campaigns'), where('isActive', '==', true));
+      ? query(collection(db, 'ad_campaigns'), limit(100))
+      : query(collection(db, 'ad_campaigns'), where('isActive', '==', true), limit(100));
 
     authScopedUnsubs.push(
       onSnapshot(
@@ -279,7 +295,7 @@ export function subscribePlatformRealtime(): Unsubscribe {
     if (isVerified) {
       authScopedUnsubs.push(
         onSnapshot(
-          collection(db, 'tenant_payments'),
+          query(collection(db, 'tenant_payments'), limit(300)),
           (snap) => {
             const list: TenantPaymentRecord[] = [];
             snap.forEach((docSnap) => {
@@ -448,7 +464,7 @@ export function subscribeTenantRealtime(
   // 2. Activities & Photo Galleries (Live additions, edits, photo uploads & permanent deletions)
   if (handlers.onActivities) {
     const path = `activities[tenantId=${cleanTenant}]`;
-    const q = query(collection(db, 'activities'), where('tenantId', '==', cleanTenant));
+    const q = query(collection(db, 'activities'), where('tenantId', '==', cleanTenant), limit(250));
     const metaRef = doc(db, 'settings', `${cleanTenant}_activities_meta`);
 
     let latestActivitiesDocs: ActivityItem[] = [];
@@ -524,7 +540,7 @@ export function subscribeTenantRealtime(
   // 3. Donation Campaigns (Live cover images, videos, collected amounts, additions/permanent deletions)
   if (handlers.onCampaigns) {
     const path = `campaigns[tenantId=${cleanTenant}]`;
-    const q = query(collection(db, 'campaigns'), where('tenantId', '==', cleanTenant));
+    const q = query(collection(db, 'campaigns'), where('tenantId', '==', cleanTenant), limit(200));
     const bundleRef = doc(db, 'settings', `${cleanTenant}_campaigns_bundle`);
 
     let latestCollectionDocs: DonationCampaign[] = [];
@@ -796,7 +812,7 @@ export function subscribeTenantRealtime(
     // 4. Association Members
     if (handlers.onMembers) {
       const path = `members[tenantId=${cleanTenant}]`;
-      const q = query(collection(db, 'members'), where('tenantId', '==', cleanTenant));
+      const q = query(collection(db, 'members'), where('tenantId', '==', cleanTenant), limit(500));
       protectedUnsubs.push(
         onSnapshot(
           q,
@@ -821,7 +837,7 @@ export function subscribeTenantRealtime(
     // 5. Board Members
     if (handlers.onBoardMembers) {
       const path = `board_members[tenantId=${cleanTenant}]`;
-      const q = query(collection(db, 'board_members'), where('tenantId', '==', cleanTenant));
+      const q = query(collection(db, 'board_members'), where('tenantId', '==', cleanTenant), limit(100));
       protectedUnsubs.push(
         onSnapshot(
           q,
@@ -846,7 +862,7 @@ export function subscribeTenantRealtime(
     // 6. Financial Operations
     if (handlers.onOperations) {
       const path = `operations[tenantId=${cleanTenant}]`;
-      const q = query(collection(db, 'operations'), where('tenantId', '==', cleanTenant));
+      const q = query(collection(db, 'operations'), where('tenantId', '==', cleanTenant), limit(500));
       protectedUnsubs.push(
         onSnapshot(
           q,
@@ -871,7 +887,7 @@ export function subscribeTenantRealtime(
     // 7. Member Contributions
     if (handlers.onContributions) {
       const path = `contributions[tenantId=${cleanTenant}]`;
-      const q = query(collection(db, 'contributions'), where('tenantId', '==', cleanTenant));
+      const q = query(collection(db, 'contributions'), where('tenantId', '==', cleanTenant), limit(500));
       protectedUnsubs.push(
         onSnapshot(
           q,
@@ -921,7 +937,7 @@ export function subscribeTenantRealtime(
   // 8. Polls & Live Member Voting (with cloud deletion tombstone guard)
   if (handlers.onPolls) {
     const path = `polls[tenantId=${cleanTenant}]`;
-    const q = query(collection(db, 'polls'), where('tenantId', '==', cleanTenant));
+    const q = query(collection(db, 'polls'), where('tenantId', '==', cleanTenant), limit(150));
     const pollsMetaRef = doc(db, 'settings', `${cleanTenant}_polls_meta`);
 
     let latestPollsDocs: Poll[] = [];

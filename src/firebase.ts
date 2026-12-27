@@ -219,6 +219,51 @@ export function buildStructuredStoragePath(options: {
 /**
  * Standardized Firestore error handler adhering to security rules and debugging guidelines
  */
+const CLIENT_FIRESTORE_QUOTA_COOLDOWN_MS = 3 * 60 * 1000;
+let clientFirestoreQuotaExhaustedUntilMs = 0;
+
+export function getFirestoreDatabaseUpgradeUrl(): string {
+  return `https://console.firebase.google.com/project/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/firestore/databases/${encodeURIComponent(
+    firebaseConfig.firestoreDatabaseId
+  )}/data?openUpgradeDialog=true`;
+}
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const err = error as any;
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || error || '');
+  return (
+    code === 'resource-exhausted' ||
+    /resource_exhausted|quota\s+(limit\s+)?exceeded|free\s+daily\s+(read|write)\s+units/i.test(msg)
+  );
+}
+
+export function isClientFirestoreQuotaCoolingDown(): boolean {
+  return Date.now() < clientFirestoreQuotaExhaustedUntilMs;
+}
+
+export function markClientFirestoreQuotaExhausted(error?: unknown): void {
+  const wasCooling = isClientFirestoreQuotaCoolingDown();
+  clientFirestoreQuotaExhaustedUntilMs = Date.now() + CLIENT_FIRESTORE_QUOTA_COOLDOWN_MS;
+  if (!wasCooling && typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('syomax:firestore-quota-exceeded', {
+          detail: {
+            projectId: firebaseConfig.projectId,
+            databaseId: firebaseConfig.firestoreDatabaseId,
+            upgradeUrl: getFirestoreDatabaseUpgradeUrl(),
+            message: String((error as any)?.message || ''),
+            timestamp: Date.now(),
+          },
+        })
+      );
+    } catch {}
+  }
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: FirestoreOperationType | string,
@@ -256,9 +301,10 @@ export function handleFirestoreError(
   if (code === 'not-found') {
     return new Error(`المستند غير موجود في ${path}.`);
   }
-  if (code === 'resource-exhausted' || /quota\s+(limit\s+)?exceeded/i.test(msg)) {
+  if (isFirestoreQuotaError(error)) {
+    markClientFirestoreQuotaExhausted(error);
     return new Error(
-      'تم الوصول إلى الحد اليومي المجاني لعمليات الكتابة في قاعدة بيانات Firestore. سيتم تجديد الحصة تلقائياً منتصف الليل (بتوقيت المحيط الهادئ) أو يمكن ترقية الخطة من لوحة Firebase.'
+      'تم تجاوز الحصة اليومية المجانية لقاعدة بيانات Firestore (Free tier database). حتى بعد الترقية إلى باقة Blaze، يجب ترقية مثيل قاعدة البيانات نفسها من لوحة Firebase Console لإزالة القيد اليومي.'
     );
   }
   if (code === 'unavailable') {
@@ -349,47 +395,49 @@ export async function saveToFirestore<T extends Record<string, any>>(
 }
 
 /**
- * Server-first Firestore document read with fast timeout fallback to local SDK cache
- * when offline or transiently slow/unreachable.
+ * Cache-aware Firestore document read (avoids forcing unnecessary `getDocFromServer` roundtrips
+ * and never double-queries when Firestore quota is exceeded).
  */
 export async function getFreshDocSnap<T = DocumentData>(
   docRef: DocumentReference<T>
 ): Promise<DocumentSnapshot<T>> {
-  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  if (!isOffline) {
-    try {
-      return await raceWithTimeout(getDocFromServer(docRef), 4500);
-    } catch (err: any) {
-      const code = String(err?.code || '');
-      if (code === 'permission-denied') {
-        throw err;
-      }
-      // Fall through to cached read only on offline/unavailable/timeout network errors
-    }
+  if (isClientFirestoreQuotaCoolingDown()) {
+    throw new Error('Firestore quota cooldown active');
   }
-  return getDoc(docRef);
+  try {
+    const snap = await raceWithTimeout(getDoc(docRef), 5000);
+    clientFirestoreQuotaExhaustedUntilMs = 0;
+    return snap;
+  } catch (err: any) {
+    if (isFirestoreQuotaError(err)) {
+      markClientFirestoreQuotaExhausted(err);
+      throw err;
+    }
+    throw err;
+  }
 }
 
 /**
- * Server-first Firestore query/collection read with fast timeout fallback to local SDK cache
- * when offline or transiently slow/unreachable.
+ * Cache-aware Firestore query/collection read (avoids forcing unnecessary `getDocsFromServer`
+ * roundtrips and never double-queries when Firestore quota is exceeded).
  */
 export async function getFreshQuerySnap<T = DocumentData>(
   targetQuery: Query<T>
 ): Promise<QuerySnapshot<T>> {
-  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  if (!isOffline) {
-    try {
-      return await raceWithTimeout(getDocsFromServer(targetQuery), 5000);
-    } catch (err: any) {
-      const code = String(err?.code || '');
-      if (code === 'permission-denied') {
-        throw err;
-      }
-      // Fall through to cached read only on offline/unavailable/timeout network errors
-    }
+  if (isClientFirestoreQuotaCoolingDown()) {
+    throw new Error('Firestore quota cooldown active');
   }
-  return getDocs(targetQuery);
+  try {
+    const snap = await raceWithTimeout(getDocs(targetQuery), 6000);
+    clientFirestoreQuotaExhaustedUntilMs = 0;
+    return snap;
+  } catch (err: any) {
+    if (isFirestoreQuotaError(err)) {
+      markClientFirestoreQuotaExhausted(err);
+      throw err;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -752,7 +800,22 @@ export async function persistBlobToFirestoreChunks(
       .trim()
       .slice(0, 128);
 
-    // Persist chunks sequentially in small parallel waves of 3 to avoid saturating browser memory
+    const metaRef = doc(db, 'media_files', fileId);
+    const existingMetaSnap = await getDoc(metaRef).catch(() => null);
+    const existingMetaExists = Boolean(existingMetaSnap?.exists());
+    const existingMetaCreatedAt = existingMetaExists ? existingMetaSnap?.data()?.createdAt : null;
+
+    // Skip redundant re-uploads when exact same file size & chunk count are already persisted
+    if (
+      existingMetaExists &&
+      Number(existingMetaSnap?.data()?.size) === blob.size &&
+      Number(existingMetaSnap?.data()?.totalChunks) === totalChunks
+    ) {
+      return true;
+    }
+
+    // Persist chunks sequentially in small parallel waves of 3 to avoid saturating browser memory.
+    // For brand-new files (!existingMetaExists), skip per-chunk getDoc pre-reads to save N read units.
     const WAVE_SIZE = 3;
     for (let waveStart = 0; waveStart < totalChunks; waveStart += WAVE_SIZE) {
       const waveEnd = Math.min(totalChunks, waveStart + WAVE_SIZE);
@@ -769,7 +832,7 @@ export async function persistBlobToFirestoreChunks(
             const buf = await slice.arrayBuffer();
             const b64 = arrayBufferToBase64(buf);
             const chunkRef = doc(db, 'storage_chunks', chunkId);
-            const existingSnap = await getDoc(chunkRef).catch(() => null);
+            const existingSnap = existingMetaExists ? await getDoc(chunkRef).catch(() => null) : null;
             const existingCreatedAt = existingSnap?.exists() ? existingSnap.data()?.createdAt : null;
 
             await setDoc(chunkRef, {
@@ -790,10 +853,6 @@ export async function persistBlobToFirestoreChunks(
 
       await Promise.all(promises);
     }
-
-    const metaRef = doc(db, 'media_files', fileId);
-    const existingMetaSnap = await getDoc(metaRef).catch(() => null);
-    const existingMetaCreatedAt = existingMetaSnap?.exists() ? existingMetaSnap.data()?.createdAt : null;
 
     const mediaPayload: Record<string, any> = {
       id: fileId,
@@ -1092,6 +1151,12 @@ async function uploadViaServerAndFirestoreBridge(params: {
     serverFileId =
       data.fileId || data.filename || data.video?.fileName || sanitizeCloudMediaFileId(permanentUrl);
     serverCloudPersisted = data.cloudPersisted === true;
+    if (data.quotaCoolingDown === true || data.cloudQueued === true) {
+      markClientFirestoreQuotaExhausted({
+        message: 'Firestore write quota cooling down; media safely queued in server outbox.',
+      });
+      serverCloudPersisted = true; // Server outbox owns cloud sync retry; avoid duplicate client 429 storm
+    }
   }
 
   if (!permanentUrl) {
@@ -1101,7 +1166,7 @@ async function uploadViaServerAndFirestoreBridge(params: {
   // Guarantee permanent Cloud Firestore binary backup (`storage_chunks` + `media_files`)
   // if the server was unable to commit chunks directly during the upload request.
   const effectiveFileId = sanitizeCloudMediaFileId(serverFileId || permanentUrl);
-  if (!serverCloudPersisted && effectiveFileId && auth.currentUser) {
+  if (!serverCloudPersisted && effectiveFileId && auth.currentUser && !isClientFirestoreQuotaCoolingDown()) {
     await persistBlobToFirestoreChunks(blob, {
       fileId: effectiveFileId,
       originalName: fileName,
@@ -1112,7 +1177,7 @@ async function uploadViaServerAndFirestoreBridge(params: {
       storagePath,
       recordId,
     });
-  } else if (auth.currentUser && !effectiveFileId) {
+  } else if (auth.currentUser && !effectiveFileId && !isClientFirestoreQuotaCoolingDown()) {
     try {
       const cleanDocId = `mf_${storagePath.replace(/[^a-zA-Z0-9_\-]/g, '_')}`.slice(0, 128);
       const docRef = doc(db, 'media_files', cleanDocId);

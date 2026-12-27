@@ -25,6 +25,8 @@ import {
   syncTenantCollectionToFirebaseServer,
   deleteDocFromFirebaseServer,
   deleteTenantAllCloudDataFromFirebaseServer,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForCollection,
 } from './firebaseServerStorage';
 import {
   writeVaultFileWithPersistentMirror,
@@ -79,7 +81,7 @@ import {
 } from './concurrencyEngine';
 
 let tenantsCloudReconcileLastTs = 0;
-const TENANTS_RECONCILE_TTL_MS = 30_000;
+const TENANTS_RECONCILE_TTL_MS = 5 * 60_000;
 
 const tenantStatsCache = new BoundedLruCache<Record<string, any>>({ maxEntries: 512 });
 
@@ -433,12 +435,21 @@ export function writeTenantsToDisk(tenants: any[], syncFirestore = true): void {
 
 async function reconcileTenantsFromCloudFirestore(force = false): Promise<any[]> {
   const localTenants = readTenantsFromDisk();
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return localTenants;
+  }
+  if (hasPendingCloudSyncForCollection('tenants') && localTenants.length > 0) {
+    return localTenants;
+  }
   if (!force && Date.now() - tenantsCloudReconcileLastTs < TENANTS_RECONCILE_TTL_MS) {
     return localTenants;
   }
 
   return singleflight('reconcile:tenants', async () => {
     const freshLocalTenants = readTenantsFromDisk();
+    if (isFirestoreReadQuotaCoolingDown()) {
+      return freshLocalTenants;
+    }
     if (!force && Date.now() - tenantsCloudReconcileLastTs < TENANTS_RECONCILE_TTL_MS) {
       return freshLocalTenants;
     }
@@ -1213,8 +1224,8 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         try {
           let rec = readTenantRecordsFromDisk(t.id);
           let membersList = Array.isArray(rec.members) ? rec.members : [];
-          if (membersList.length === 0 && requestedTenantId && t.id === requestedTenantId) {
-            rec = await reconcileTenantRecordsFromCloudFirestore(t.id, true);
+          if (membersList.length === 0 && requestedTenantId && t.id === requestedTenantId && !isFirestoreReadQuotaCoolingDown()) {
+            rec = await reconcileTenantRecordsFromCloudFirestore(t.id, false);
             membersList = Array.isArray(rec.members) ? rec.members : [];
           }
           for (const m of membersList) {
@@ -2004,8 +2015,8 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                 (String(m.username).trim().toLowerCase() === cleanIdLower ||
                   (Boolean(normUsernameQuery) && normalizeOwnerUsername(m.username) === normUsernameQuery))
             );
-            if (!hasLocalMatch) {
-              rec = await reconcileTenantRecordsFromCloudFirestore(t.id, true);
+            if (!hasLocalMatch && !isFirestoreReadQuotaCoolingDown()) {
+              rec = await reconcileTenantRecordsFromCloudFirestore(t.id, false);
               membersList = Array.isArray(rec.members) ? rec.members : [];
             }
             for (const m of membersList) {
@@ -2777,6 +2788,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         : false;
 
       const nowIso = new Date().toISOString();
+      const existingTenantBeforeCreate = existing.find((t) => t.id === newTenantId);
       const rawTenant: Record<string, any> = {
         id: newTenantId,
         name: body.name.trim(),
@@ -2828,7 +2840,11 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         monthlyFee: Number(body.monthlyFee) || 299,
         isTemplate: isMaster,
         isVisibleOnPublicPortal: isMaster,
-        enablePublicDonations: body.enablePublicDonations !== undefined ? Boolean(body.enablePublicDonations) : true,
+        enablePublicDonations: isMaster
+          ? (body.enablePublicDonations !== undefined ? Boolean(body.enablePublicDonations) : true)
+          : existingTenantBeforeCreate?.enablePublicDonations !== undefined
+            ? Boolean(existingTenantBeforeCreate.enablePublicDonations)
+            : false,
         associationDomains: normalizeAssociationDomains(body.associationDomains),
         tagline: body.tagline || `منصة العمل الجمعوي الشفاف والتنمية المستدامة - ${body.city.trim()}`,
         stats: {
@@ -2912,19 +2928,27 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
       }
       try {
         initializeTenantSettings(newTenant);
-        if (createOverrideAuth) {
-          const initSettingsDb = loadSettingsDatabase(newTenantId);
-          if (initSettingsDb?.settings) {
+        const initSettingsDb = loadSettingsDatabase(newTenantId);
+        if (initSettingsDb?.settings) {
+          const settingsCloudPayload = {
+            ...initSettingsDb.settings,
+            enablePublicDonations: Boolean(newTenant.enablePublicDonations),
+            tenantId: newTenantId,
+            lastUpdated: nowIso,
+            _updatedAt: nowIso,
+          };
+          if (createOverrideAuth) {
             await saveDocToFirebaseServer(
               'settings',
               newTenantId,
-              {
-                ...initSettingsDb.settings,
-                tenantId: newTenantId,
-                lastUpdated: nowIso,
-                _updatedAt: nowIso,
-              },
+              settingsCloudPayload,
               createOverrideAuth
+            ).catch(() => {});
+          } else if (isPlatformAdmin) {
+            await saveDocToFirebaseServer(
+              'settings',
+              newTenantId,
+              settingsCloudPayload
             ).catch(() => {});
           }
         }
@@ -3335,7 +3359,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           ...(body.ribBank !== undefined && String(body.ribBank).trim() ? { ribBank: String(body.ribBank).trim() } : {}),
           ...(body.bankName !== undefined && String(body.bankName).trim() ? { bankName: String(body.bankName).trim() } : {}),
           ...(body.licenseNumber !== undefined ? { licenseNumber: body.licenseNumber } : {}),
-          ...(body.enablePublicDonations !== undefined ? { enablePublicDonations: body.enablePublicDonations } : {}),
+          ...(body.enablePublicDonations !== undefined ? { enablePublicDonations: Boolean(body.enablePublicDonations) } : {}),
           ...(body.associationDomains !== undefined ? { associationDomains: normalizeAssociationDomains(body.associationDomains) } : {}),
           ...(cleanIncomingUsername ? { adminUsername: cleanIncomingUsername } : {}),
         };
@@ -3344,8 +3368,20 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
             settings: nextSettings,
             lastUpdated: nowIso,
           },
-          id
+          id,
+          false
         );
+        await saveDocToFirebaseServer(
+          'settings',
+          id,
+          {
+            ...nextSettings,
+            tenantId: id,
+            lastUpdated: nowIso,
+            _updatedAt: nowIso,
+          },
+          putOverrideAuth
+        ).catch(() => {});
       } catch (settingsSyncErr) {
         console.warn('[tenantsApiHandler] Could not sync tenant settings:', settingsSyncErr);
       }

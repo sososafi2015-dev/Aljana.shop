@@ -1391,7 +1391,7 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
     monthlyFee: 180,
     isTemplate: false,
     isVisibleOnPublicPortal: false, // User created associations are strictly hidden from public portal
-    enablePublicDonations: true, // ظاهرة افتراضياً في قسم تبرع وشارك بمجرد التفعيل ويمكن التحكم بها من لوحة الإدارة
+    enablePublicDonations: false, // معطّلة افتراضياً للجمعيات الجديدة ولا تُفعّل إلا يدوياً من طرف مسؤول الجمعية
     tagline: `منصة العمل الجمعوي الشفاف والتنمية المستدامة - ${input.city}`,
     stats: {
       membersCount: 1,
@@ -1477,6 +1477,7 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
   // Cloned settings customized for the new association with official country currency
   const freshSettings: AssociationSettings = {
     ...initialSettings,
+    enablePublicDonations: false,
     name: cleanAssocName,
     nameFr: cleanAssocNameFr,
     nameEn: cleanAssocNameEn,
@@ -1638,6 +1639,7 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
         'Content-Type': 'application/json',
         'x-tenant-id': newTenantId,
         ...(resolvedToken ? { 'Authorization': `Bearer ${resolvedToken}` } : {}),
+        ...fbHeaders,
       };
       saveBoardMembers(initialBoard, newTenantId, true).catch(() => {});
       await Promise.all([

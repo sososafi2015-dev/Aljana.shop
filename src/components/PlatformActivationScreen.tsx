@@ -106,10 +106,14 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
 
   useEffect(() => {
     refreshPaymentStatus();
-    // Periodic refresh every 4 seconds in case admin confirms in another window
-    const timer = setInterval(refreshPaymentStatus, 4000);
+    if (currentTenant.status === 'active') return;
+    // Quota-safe periodic refresh every 30 seconds (paused in background tabs; realtime listener also updates immediately)
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      refreshPaymentStatus();
+    }, 30_000);
     return () => clearInterval(timer);
-  }, [tenant.id]);
+  }, [tenant.id, currentTenant.status]);
 
   // If status became active, trigger callback
   useEffect(() => {

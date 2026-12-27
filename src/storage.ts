@@ -370,44 +370,43 @@ export async function persistTenantCollectionToBackend(
     const isEffectiveAdmin = Boolean(adminSession) || currentRole === 'admin';
     const loggedInMemberId = getStoredLoggedInMemberId(cleanTenant);
 
-    // Mirror to Cloud Firestore in parallel with backend API persistence and AWAIT completion
-    let firestoreMirrorPromise: Promise<any> = Promise.resolve(true);
-    try {
-      if (key === 'members' && Array.isArray(data)) {
-        const membersToSync =
-          !isEffectiveAdmin && loggedInMemberId
-            ? data.filter((m: any) => m && m.id === loggedInMemberId)
-            : data;
-        if (membersToSync.length > 0 || (isEffectiveAdmin && removedIds.length > 0)) {
-          firestoreMirrorPromise = firestoreSyncService
-            .syncMembersToFirestore(cleanTenant, membersToSync, isEffectiveAdmin ? removedIds : [])
-            .catch(() => false);
+    const runClientFirestoreFallback = async (): Promise<boolean> => {
+      try {
+        if (key === 'members' && Array.isArray(data)) {
+          const membersToSync =
+            !isEffectiveAdmin && loggedInMemberId
+              ? data.filter((m: any) => m && m.id === loggedInMemberId)
+              : data;
+          if (membersToSync.length > 0 || (isEffectiveAdmin && removedIds.length > 0)) {
+            return Boolean(
+              await firestoreSyncService
+                .syncMembersToFirestore(cleanTenant, membersToSync, isEffectiveAdmin ? removedIds : [])
+                .catch(() => false)
+            );
+          }
+        } else if (key === 'boardMembers' && Array.isArray(data)) {
+          return Boolean(
+            await firestoreSyncService
+              .syncBoardMembersToFirestore(cleanTenant, data, isEffectiveAdmin ? removedIds : [])
+              .catch(() => false)
+          );
+        } else if (key === 'contributions' && Array.isArray(data)) {
+          return Boolean(await firestoreSyncService.syncContributionsToFirestore(cleanTenant, data).catch(() => false));
+        } else if (key === 'operations' && Array.isArray(data)) {
+          return Boolean(await firestoreSyncService.syncOperationsToFirestore(cleanTenant, data).catch(() => false));
+        } else if (key === 'subAdmins' && Array.isArray(data)) {
+          return Boolean(await firestoreSyncService.syncSubAdminsToFirestore(cleanTenant, data).catch(() => false));
+        } else if (key === 'registrationFields' && Array.isArray(data)) {
+          const isMaster = cleanTenant === 'tenant_nour';
+          return Boolean(
+            await firestoreSyncService.saveRegistrationFieldsToFirestore(cleanTenant, data, isMaster).catch(() => false)
+          );
         }
-      } else if (key === 'boardMembers' && Array.isArray(data)) {
-        firestoreMirrorPromise = firestoreSyncService
-          .syncBoardMembersToFirestore(cleanTenant, data, isEffectiveAdmin ? removedIds : [])
-          .catch(() => false);
-      } else if (key === 'contributions' && Array.isArray(data)) {
-        firestoreMirrorPromise = firestoreSyncService
-          .syncContributionsToFirestore(cleanTenant, data)
-          .catch(() => false);
-      } else if (key === 'operations' && Array.isArray(data)) {
-        firestoreMirrorPromise = firestoreSyncService
-          .syncOperationsToFirestore(cleanTenant, data)
-          .catch(() => false);
-      } else if (key === 'subAdmins' && Array.isArray(data)) {
-        firestoreMirrorPromise = firestoreSyncService
-          .syncSubAdminsToFirestore(cleanTenant, data)
-          .catch(() => false);
-      } else if (key === 'registrationFields' && Array.isArray(data)) {
-        const isMaster = cleanTenant === 'tenant_nour';
-        firestoreMirrorPromise = firestoreSyncService
-          .saveRegistrationFieldsToFirestore(cleanTenant, data, isMaster)
-          .catch(() => false);
+      } catch (syncErr) {
+        console.warn('[Storage] Firestore fallback notice:', syncErr);
       }
-    } catch (syncErr) {
-      console.warn('[Storage] Firestore sync notice:', syncErr);
-    }
+      return false;
+    };
 
     const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
     const headers: Record<string, string> = {
@@ -440,16 +439,15 @@ export async function persistTenantCollectionToBackend(
       bodyPayload.removedBoardMemberIds = removedIds;
     }
 
-    const [res, firestoreOk] = await Promise.all([
-      fetch(`/api/tenant-records?tenantId=${encodeURIComponent(cleanTenant)}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(bodyPayload),
-      }).catch(() => null),
-      firestoreMirrorPromise,
-    ]);
+    const res = await fetch(`/api/tenant-records?tenantId=${encodeURIComponent(cleanTenant)}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(bodyPayload),
+    }).catch(() => null);
 
-    if (!res || !res.ok) return Boolean(firestoreOk);
+    if (!res || !res.ok) {
+      return await runClientFirestoreFallback();
+    }
     const json = await res.json().catch(() => null);
     if (json?.success && json.records && Array.isArray(json.records[key])) {
       const storageKey = COLLECTION_KEY_TO_STORAGE_KEY[key];
@@ -457,7 +455,7 @@ export async function persistTenantCollectionToBackend(
         saveData(getScopedKey(storageKey, cleanTenant), json.records[key]);
       }
     }
-    return Boolean(json?.success || firestoreOk);
+    return Boolean(json?.success);
   } catch (err) {
     console.warn(`[Storage] Background sync warning for ${key}:`, err);
     return false;
@@ -1382,16 +1380,21 @@ export const saveContributionsAndOperations = async (
 
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return true;
 
-  // Mirror to Cloud Firestore (including deleting any removed deduction operations)
-  try {
-    firestoreSyncService.syncContributionsToFirestore(cleanTenant, reconciledContributions).catch(() => {});
-    firestoreSyncService.syncOperationsToFirestore(cleanTenant, reconciledOperations).catch(() => {});
-    for (const opId of firestoreRemovedIds) {
-      firestoreSyncService.deleteOperationFromFirestore(cleanTenant, opId).catch(() => {});
+  const runContributionsFirestoreFallback = async (): Promise<boolean> => {
+    try {
+      const [cOk, oOk] = await Promise.all([
+        firestoreSyncService.syncContributionsToFirestore(cleanTenant, reconciledContributions).catch(() => false),
+        firestoreSyncService.syncOperationsToFirestore(cleanTenant, reconciledOperations).catch(() => false),
+      ]);
+      for (const opId of firestoreRemovedIds) {
+        firestoreSyncService.deleteOperationFromFirestore(cleanTenant, opId).catch(() => {});
+      }
+      return Boolean(cOk && oOk);
+    } catch (syncErr) {
+      console.warn('[Storage] Firestore fallback notice in saveContributionsAndOperations:', syncErr);
+      return false;
     }
-  } catch (syncErr) {
-    console.warn('[Storage] Firestore sync notice in saveContributionsAndOperations:', syncErr);
-  }
+  };
 
   try {
     const currentRole = loadData<string>(KEYS.ROLE, 'member');
@@ -1444,8 +1447,10 @@ export const saveContributionsAndOperations = async (
         callerRole: isEffectiveAdmin ? 'admin' : (currentRole || 'member'),
         callerMemberId: loggedInMemberId || undefined,
       }),
-    });
-    if (!res.ok) return false;
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      return await runContributionsFirestoreFallback();
+    }
     const json = await res.json().catch(() => null);
     if (json?.success && json.records) {
       if (Array.isArray(json.records.contributions)) {
@@ -2459,9 +2464,6 @@ export const saveMemberCardSettings = (cardSettings: MemberCardSettings, tenantI
   const stampedSettings = { ...cardSettings, _updatedAt: nowIso, updatedAt: nowIso } as MemberCardSettings & { _updatedAt?: string; updatedAt?: string };
   saveData(getScopedKey(KEYS.MEMBER_CARD_SETTINGS, current), stampedSettings);
   recordLocalMutationTimestamp(`tenant:${cleanTenant}:member_card`, Date.now());
-  const firestorePromise = syncBackend
-    ? firestoreSyncService.saveMemberCardSettingsToFirestore(cleanTenant, stampedSettings).catch(() => false)
-    : Promise.resolve(true);
   // Synchronize with server backend database (forwarding Firebase ID token for Cloud Firestore persistence)
   if (syncBackend && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
     return (async () => {
@@ -2476,24 +2478,27 @@ export const saveMemberCardSettings = (cardSettings: MemberCardSettings, tenantI
         if (cardToken) {
           cardHeaders['Authorization'] = `Bearer ${cardToken}`;
         }
-        const [res, fsOk] = await Promise.all([
-          fetch(`/api/card-settings?tenantId=${encodeURIComponent(cleanTenant)}`, {
-            method: 'POST',
-            headers: cardHeaders,
-            body: JSON.stringify({ tenantId: cleanTenant, settings: stampedSettings }),
-          }).catch(() => null),
-          firestorePromise,
-        ]);
-        if (!res || !res.ok) return Boolean(fsOk);
+        const res = await fetch(`/api/card-settings?tenantId=${encodeURIComponent(cleanTenant)}`, {
+          method: 'POST',
+          headers: cardHeaders,
+          body: JSON.stringify({ tenantId: cleanTenant, settings: stampedSettings }),
+        }).catch(() => null);
+        if (!res || !res.ok) {
+          return Boolean(
+            await firestoreSyncService.saveMemberCardSettingsToFirestore(cleanTenant, stampedSettings).catch(() => false)
+          );
+        }
         const data = await res.json().catch(() => null);
         if (data?.success && data.settings) {
           saveData(getScopedKey(KEYS.MEMBER_CARD_SETTINGS, cleanTenant), data.settings);
           recordLocalMutationTimestamp(`tenant:${cleanTenant}:member_card`, data.settings.updatedAt || Date.now());
         }
-        return Boolean(data?.success || fsOk);
+        return Boolean(data?.success);
       } catch (err) {
         console.warn('[CardSettings] Background sync warning:', err);
-        return Boolean(await firestorePromise);
+        return Boolean(
+          await firestoreSyncService.saveMemberCardSettingsToFirestore(cleanTenant, stampedSettings).catch(() => false)
+        );
       }
     })();
   }

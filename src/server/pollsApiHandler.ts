@@ -19,6 +19,8 @@ import {
   getDocFromFirebaseServer,
   authorizeTenantCloudContextForCurrentRequest,
   hasTenantCloudWriteCapability,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForCollection,
 } from './firebaseServerStorage';
 import {
   sendSecureJson,
@@ -30,7 +32,7 @@ import {
 } from './securityMiddleware';
 
 const pollsCloudReconcileCache = new Map<string, number>();
-const POLLS_RECONCILE_TTL_MS = 2000;
+const POLLS_RECONCILE_TTL_MS = 5 * 60_000;
 const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 export interface PollsDatabase {
@@ -256,6 +258,12 @@ async function reconcilePollsFromCloudFirestore(
   const cleanTenant = normalizeTenantId(tenantId);
   const localDb = loadPollsDatabase(cleanTenant);
   const isColdLocal = localDb.lastUpdated === COLD_SEED_EPOCH;
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return localDb;
+  }
+  if (hasPendingCloudSyncForCollection('polls', cleanTenant) && !isColdLocal) {
+    return localDb;
+  }
   const lastCheck = pollsCloudReconcileCache.get(cleanTenant) || 0;
   if (!force && !isColdLocal && Date.now() - lastCheck < POLLS_RECONCILE_TTL_MS) {
     return localDb;
@@ -363,7 +371,7 @@ export async function handlePollsApi(
     return true;
   }
 
-  const db = await reconcilePollsFromCloudFirestore(tenantId, true);
+  const db = await reconcilePollsFromCloudFirestore(tenantId, false);
 
   // 2. POST /api/polls -> Create new poll (Admin / Sub-Admin with polls canAdd)
   if (method === 'POST' && (cleanPath === '/api/polls' || cleanPath === '/api/polls/')) {
@@ -434,7 +442,7 @@ export async function handlePollsApi(
       });
       if (!caller) return true;
 
-      const targetDb = await reconcilePollsFromCloudFirestore(targetTenant, true);
+      const targetDb = await reconcilePollsFromCloudFirestore(targetTenant, false);
       const deletedSet = new Set<string>(Array.isArray(targetDb.deletedPollIds) ? targetDb.deletedPollIds : []);
       if (Array.isArray(body?.deletedPollIds)) {
         for (const dId of body.deletedPollIds) {

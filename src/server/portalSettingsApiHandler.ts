@@ -8,6 +8,8 @@ import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
   persistFileToCloudFirestore,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForDoc,
 } from './firebaseServerStorage';
 import {
   sendSecureJson,
@@ -343,12 +345,18 @@ async function saveBase64Image(
 }
 
 let lastPortalCloudReconcileAt = 0;
-const PORTAL_CLOUD_RECONCILE_TTL_MS = 30_000;
+const PORTAL_CLOUD_RECONCILE_TTL_MS = 5 * 60_000;
 
 async function reconcilePortalSettingsWithCloud(
   localSettings: PlatformPortalSettings
 ): Promise<PlatformPortalSettings> {
   const isColdLocal = localSettings.lastUpdated === '1970-01-01T00:00:00.000Z';
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return localSettings;
+  }
+  if (hasPendingCloudSyncForDoc('portal_settings', 'main') && !isColdLocal) {
+    return localSettings;
+  }
   const now = Date.now();
   if (!isColdLocal && now - lastPortalCloudReconcileAt < PORTAL_CLOUD_RECONCILE_TTL_MS) {
     return localSettings;
@@ -356,6 +364,9 @@ async function reconcilePortalSettingsWithCloud(
 
   return singleflight('reconcile:portal_settings', async () => {
     const innerNow = Date.now();
+    if (isFirestoreReadQuotaCoolingDown()) {
+      return inMemoryPortalSettings || localSettings;
+    }
     if (!isColdLocal && innerNow - lastPortalCloudReconcileAt < PORTAL_CLOUD_RECONCILE_TTL_MS) {
       return inMemoryPortalSettings || localSettings;
     }

@@ -166,7 +166,7 @@ export async function apiSyncSettings(
       success: false,
       error: 'استجابة غير صالحة من الخادم أثناء حفظ الإعدادات.',
     }));
-    if (res.ok && data?.success && data?.cloudPersisted !== false) {
+    if (res.ok && data?.success) {
       if (data.authToken && typeof data.authToken === 'string') {
         setTenantAuthToken(activeTenant, data.authToken);
       }
@@ -174,8 +174,11 @@ export async function apiSyncSettings(
         `tenant:${activeTenant}:settings`,
         (data.settings as any)?._updatedAt || (data.settings as any)?.updatedAt || Date.now()
       );
-      if (data.settings) {
-        await firestoreSyncService.saveSettingsToFirestore(activeTenant, data.settings).catch(() => false);
+      if (data.cloudPersisted === false && data.settings) {
+        const clientOk = await firestoreSyncService.saveSettingsToFirestore(activeTenant, data.settings).catch(() => false);
+        if (clientOk) {
+          data.cloudPersisted = true;
+        }
       }
       return data;
     }

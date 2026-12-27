@@ -9,6 +9,8 @@ import {
   getDocFromFirebaseServer,
   listCollectionFromFirebaseServer,
   deleteDocFromFirebaseServer,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForCollection,
 } from './firebaseServerStorage';
 import {
   COLD_EPOCH_ISO,
@@ -49,7 +51,7 @@ function validateDataUrlBeforeOffload(val: any): { ok: true } | { ok: false; err
 }
 
 let paymentsCloudReconcileLastTs = 0;
-const PAYMENTS_RECONCILE_TTL_MS = 5000;
+const PAYMENTS_RECONCILE_TTL_MS = 5 * 60_000;
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -89,6 +91,9 @@ async function persistPaymentToCloudFirestore(payment: any): Promise<void> {
 
 export async function reconcilePaymentsFromCloudFirestore(force = false): Promise<any[]> {
   const localPayments = readPaymentsFromDisk();
+  if (isFirestoreReadQuotaCoolingDown() || hasPendingCloudSyncForCollection('tenant_payments')) {
+    return localPayments;
+  }
   if (!force && Date.now() - paymentsCloudReconcileLastTs < PAYMENTS_RECONCILE_TTL_MS) {
     return localPayments;
   }
@@ -731,7 +736,8 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
           monthlyFee: 180,
           isTemplate: false,
           isVisibleOnPublicPortal: false,
-          enablePublicDonations: true,
+          enablePublicDonations:
+            snap.enablePublicDonations !== undefined ? Boolean(snap.enablePublicDonations) : false,
         };
         tenants.unshift(reconstructedTenant);
         tIdx = 0;
@@ -1166,7 +1172,7 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
           monthlyFee: 180,
           isTemplate: false,
           isVisibleOnPublicPortal: false,
-          enablePublicDonations: true,
+          enablePublicDonations: false,
         });
         tIdx = 0;
       }

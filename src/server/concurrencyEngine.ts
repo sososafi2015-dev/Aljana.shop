@@ -131,16 +131,17 @@ export function shouldAllowForceReconcile(
   scopeKey: string,
   requestedForce: boolean,
   isAuthenticatedAdmin: boolean,
-  publicCooldownMs = 15_000
+  publicCooldownMs = 60_000
 ): boolean {
   if (!requestedForce) return false;
-  if (isAuthenticatedAdmin) return true;
   const now = Date.now();
-  const last = publicForceCooldownMap.get(scopeKey) || 0;
-  if (now - last < publicCooldownMs) {
+  const effectiveKey = isAuthenticatedAdmin ? `admin:${scopeKey}` : scopeKey;
+  const effectiveCooldown = isAuthenticatedAdmin ? 15_000 : publicCooldownMs;
+  const last = publicForceCooldownMap.get(effectiveKey) || 0;
+  if (now - last < effectiveCooldown) {
     return false;
   }
-  publicForceCooldownMap.set(scopeKey, now);
+  publicForceCooldownMap.set(effectiveKey, now);
   if (publicForceCooldownMap.size > 2000) {
     const oldest = publicForceCooldownMap.keys().next().value;
     if (oldest !== undefined) publicForceCooldownMap.delete(oldest);

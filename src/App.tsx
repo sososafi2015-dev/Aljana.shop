@@ -2608,10 +2608,12 @@ export default function App() {
   // Strictly isolated per `activeTenantId` — instantly pushes settings/logo/banner, activities & gallery photos,
   // donation campaigns, member profiles, board members, ledger operations, contributions, polls & UI visibility.
   useEffect(() => {
-    const cleanTenant =
-      !activeTenantId || activeTenantId === 'portal'
-        ? MASTER_TEMPLATE_TENANT_ID
-        : activeTenantId;
+    // Public portal visitors do not need 16 per-tenant Firestore real-time listeners;
+    // attach tenant streams only when actively inside an association workspace.
+    if (!activeTenantId || activeTenantId === 'portal') {
+      return;
+    }
+    const cleanTenant = activeTenantId;
 
     const mergeRealtimeItemsByTimestamp = <T extends { id?: string }>(
       prevList: T[],

@@ -72,7 +72,7 @@ function validateAdProofDataUrl(val: any): { ok: true } | { ok: false; error: st
 
 let adCampaignsCloudReconcileLastTs = 0;
 let adRequestsCloudReconcileLastTs = 0;
-const AD_RECONCILE_TTL_MS = 8000;
+const AD_RECONCILE_TTL_MS = 5 * 60_000;
 
 const SEED_HIST_ISO = '2025-01-01T00:00:00.000Z';
 

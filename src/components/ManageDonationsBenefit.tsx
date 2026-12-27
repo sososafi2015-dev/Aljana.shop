@@ -24,6 +24,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { getLocalizedAssociationName, getLocalizedCityName } from '../utils/languageEngine';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
 
 interface ManageDonationsBenefitProps {
   settings?: AssociationSettings;
@@ -119,14 +120,16 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
       // 4. Sync settings with server database
       const settingsSyncRes = await apiSyncSettings(updatedSettings, currentAdminSession, currentTenantId);
 
-      // 5. Update tenant in server database
-      let tenantSyncOk = true;
+      // 5. Update tenant in server database (and Cloud Firestore)
+      let tenantSyncOk = false;
       try {
         const authToken = getEffectiveAuthTokenForTenant(currentTenantId);
+        const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
         const tenantHeaders: Record<string, string> = {
           'Content-Type': 'application/json',
           'x-tenant-id': currentTenantId,
           ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {}),
+          ...fbHeaders,
         };
         const tenantRes = await fetch(`/api/tenants/${encodeURIComponent(currentTenantId)}`, {
           method: 'PUT',
@@ -135,11 +138,18 @@ export const ManageDonationsBenefit: React.FC<ManageDonationsBenefitProps> = ({
             enablePublicDonations: isEnabled,
           }),
         });
-        if (!tenantRes.ok) {
-          tenantSyncOk = false;
-        }
+        tenantSyncOk = tenantRes.ok;
       } catch (err) {
         console.warn('[ManageDonationsBenefit] Could not sync tenant PUT endpoint:', err);
+      }
+
+      if (!settingsSyncRes?.success && !tenantSyncOk) {
+        const errorMsg =
+          settingsSyncRes?.error ||
+          tr('تعذر حفظ حالة الظهور للعموم في قاعدة البيانات السحابية (Firebase). يرجى المحاولة مرة أخرى.', lang);
+        setSaveErrorMsg(errorMsg);
+        addToast?.('error', errorMsg);
+        return;
       }
 
       // 6. Dispatch custom event for UI updates in real-time

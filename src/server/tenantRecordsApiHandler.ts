@@ -29,6 +29,8 @@ import {
   deleteDocFromFirebaseServer,
   authorizeTenantCloudContextForCurrentRequest,
   deleteMediaUrlsFromServerAndCloud,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForCollection,
 } from './firebaseServerStorage';
 import {
   signAuthSessionToken,
@@ -59,7 +61,7 @@ import {
 } from './concurrencyEngine';
 
 const tenantRecordsCloudReconcileCache = new Map<string, number>();
-const TENANT_RECORDS_RECONCILE_TTL_MS = 30_000;
+const TENANT_RECORDS_RECONCILE_TTL_MS = 5 * 60_000;
 const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 interface TenantRecordsAccess {
@@ -1230,6 +1232,19 @@ export async function reconcileTenantRecordsFromCloudFirestore(
   const cleanTenant = normalizeTenantId(tenantId);
   const localDb = readTenantRecordsFromDisk(cleanTenant);
   const isColdLocal = localDb.updatedAt === COLD_SEED_EPOCH;
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return localDb;
+  }
+  const hasUnsyncedLocalMutations =
+    hasPendingCloudSyncForCollection('members', cleanTenant) ||
+    hasPendingCloudSyncForCollection('board_members', cleanTenant) ||
+    hasPendingCloudSyncForCollection('operations', cleanTenant) ||
+    hasPendingCloudSyncForCollection('contributions', cleanTenant) ||
+    hasPendingCloudSyncForCollection('sub_admins', cleanTenant) ||
+    hasPendingCloudSyncForCollection('settings', cleanTenant);
+  if (hasUnsyncedLocalMutations && !isColdLocal) {
+    return localDb;
+  }
   const lastCheck = tenantRecordsCloudReconcileCache.get(cleanTenant) || 0;
   if (!force && !isColdLocal && Date.now() - lastCheck < TENANT_RECORDS_RECONCILE_TTL_MS) {
     return localDb;
@@ -1238,6 +1253,9 @@ export async function reconcileTenantRecordsFromCloudFirestore(
   return singleflight(`reconcile:tenant_records:${cleanTenant}`, async () => {
     const freshLocalDb = readTenantRecordsFromDisk(cleanTenant);
     const freshIsCold = freshLocalDb.updatedAt === COLD_SEED_EPOCH;
+    if (isFirestoreReadQuotaCoolingDown()) {
+      return freshLocalDb;
+    }
     const prevCheck = tenantRecordsCloudReconcileCache.get(cleanTenant) || 0;
     if (!force && !freshIsCold && Date.now() - prevCheck < TENANT_RECORDS_RECONCILE_TTL_MS) {
       return freshLocalDb;
@@ -1986,7 +2004,7 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       if (preAccess.isAdmin) {
         authorizeTenantCloudContextForCurrentRequest(targetTenant);
       }
-      const current = await reconcileTenantRecordsFromCloudFirestore(targetTenant, true);
+      const current = await reconcileTenantRecordsFromCloudFirestore(targetTenant, false);
 
       // Authoritative Verified Token Role & Authorization Check (never trust spoofable headers alone)
       const access = resolveTenantRecordsAccess(req, targetTenant, current);

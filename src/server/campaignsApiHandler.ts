@@ -27,6 +27,8 @@ import {
   deleteMediaUrlsFromServerAndCloud,
   awaitPendingOffloadBackups,
   hasTenantCloudWriteCapability,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForCollection,
 } from './firebaseServerStorage';
 import { readTenantRecordsFromDisk, writeTenantRecordsToDisk } from './tenantRecordsApiHandler';
 import {
@@ -793,7 +795,7 @@ async function persistCampaignsDatabaseAndCloud(
 }
 
 const lastCloudHydrationByTenant = new Map<string, number>();
-const CAMPAIGNS_RECONCILE_TTL_MS = 30_000;
+const CAMPAIGNS_RECONCILE_TTL_MS = 5 * 60_000;
 
 async function ensureCampaignsHydratedFromCloud(
   tenantId: string,
@@ -802,16 +804,28 @@ async function ensureCampaignsHydratedFromCloud(
   const cleanTenant = normalizeTenantId(tenantId);
   const localDb = loadCampaignsDatabase(cleanTenant);
   const isColdLocal = localDb.lastUpdated === '1970-01-01T00:00:00.000Z';
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return localDb;
+  }
+  if (
+    !isColdLocal &&
+    (hasPendingCloudSyncForCollection('campaigns', cleanTenant) ||
+      hasPendingCloudSyncForCollection('campaign_contributions', cleanTenant))
+  ) {
+    return localDb;
+  }
   const now = Date.now();
   const lastHydrated = lastCloudHydrationByTenant.get(cleanTenant) || 0;
 
-  // Hydrate immediately on cold start, empty campaigns list, force=true, or every 30 seconds
   if (!force && !isColdLocal && localDb.campaigns.length > 0 && now - lastHydrated < CAMPAIGNS_RECONCILE_TTL_MS) {
     return localDb;
   }
 
   return singleflight(`reconcile:campaigns:${cleanTenant}`, async () => {
     const innerNow = Date.now();
+    if (isFirestoreReadQuotaCoolingDown()) {
+      return loadCampaignsDatabase(cleanTenant);
+    }
     const prevHydrated = lastCloudHydrationByTenant.get(cleanTenant) || 0;
     if (!force && !isColdLocal && localDb.campaigns.length > 0 && innerNow - prevHydrated < CAMPAIGNS_RECONCILE_TTL_MS) {
       return loadCampaignsDatabase(cleanTenant);

@@ -19,6 +19,8 @@ import {
   listCollectionFromFirebaseServer,
   awaitPendingOffloadBackups,
   hasTenantCloudWriteCapability,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForCollection,
 } from './firebaseServerStorage';
 import {
   normalizeLoginUsername,
@@ -50,7 +52,7 @@ import {
 } from './concurrencyEngine';
 
 const settingsCloudReconcileCache = new Map<string, number>();
-const SETTINGS_RECONCILE_TTL_MS = 30_000;
+const SETTINGS_RECONCILE_TTL_MS = 5 * 60_000;
 const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 export interface SettingsDatabase {
@@ -340,6 +342,13 @@ function ensureBankDefaults(
     isAutoCurrency,
     ribBank,
     bankName,
+    ...(settings?.enablePublicDonations !== undefined
+      ? { enablePublicDonations: Boolean(settings.enablePublicDonations) }
+      : tenantRecord?.enablePublicDonations !== undefined
+        ? { enablePublicDonations: Boolean(tenantRecord.enablePublicDonations) }
+        : fallbackSource?.enablePublicDonations !== undefined
+          ? { enablePublicDonations: Boolean(fallbackSource.enablePublicDonations) }
+          : {}),
     associationDomains: normalizeAssociationDomains(
       settings?.associationDomains ?? fallbackSource?.associationDomains ?? tenantRecord?.associationDomains
     ),
@@ -506,6 +515,12 @@ async function reconcileSettingsFromCloudFirestore(
   const cleanTenant = normalizeTenantId(tenantId);
   const localDb = loadSettingsDatabase(cleanTenant);
   const isColdLocal = localDb.lastUpdated === COLD_SEED_EPOCH;
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return localDb;
+  }
+  if (hasPendingCloudSyncForCollection('settings', cleanTenant) && !isColdLocal) {
+    return localDb;
+  }
   const lastCheck = settingsCloudReconcileCache.get(cleanTenant) || 0;
   if (!force && !isColdLocal && Date.now() - lastCheck < SETTINGS_RECONCILE_TTL_MS) {
     return localDb;
@@ -514,6 +529,9 @@ async function reconcileSettingsFromCloudFirestore(
   return singleflight(`reconcile:settings:${cleanTenant}`, async () => {
     const freshLocal = loadSettingsDatabase(cleanTenant);
     const freshIsCold = freshLocal.lastUpdated === COLD_SEED_EPOCH;
+    if (isFirestoreReadQuotaCoolingDown()) {
+      return freshLocal;
+    }
     const prevCheck = settingsCloudReconcileCache.get(cleanTenant) || 0;
     if (!force && !freshIsCold && Date.now() - prevCheck < SETTINGS_RECONCILE_TTL_MS) {
       return freshLocal;
@@ -543,7 +561,26 @@ async function reconcileSettingsFromCloudFirestore(
         (typeof localDb.settings.adminUsername === 'string' ? localDb.settings.adminUsername.trim() : '') ||
         getOwnerUsernameFromDisk(cleanTenant, cloudTenantDoc);
 
-      if (isColdLocal || cloudTs > localTs || (resolvedUsername && localDb.settings.adminUsername !== resolvedUsername)) {
+      const cloudTenantTs = new Date(
+        cloudTenantDoc?._updatedAt || cloudTenantDoc?.updatedAt || 0
+      ).getTime();
+      const resolvedCloudPublicDonations =
+        cloudTenantDoc?.enablePublicDonations !== undefined &&
+        (cloudDoc.enablePublicDonations === undefined || cloudTenantTs > cloudTs)
+          ? Boolean(cloudTenantDoc.enablePublicDonations)
+          : cloudDoc.enablePublicDonations !== undefined
+            ? Boolean(cloudDoc.enablePublicDonations)
+            : undefined;
+      const publicDonationsChanged =
+        resolvedCloudPublicDonations !== undefined &&
+        localDb.settings.enablePublicDonations !== resolvedCloudPublicDonations;
+
+      if (
+        isColdLocal ||
+        cloudTs > localTs ||
+        publicDonationsChanged ||
+        (resolvedUsername && localDb.settings.adminUsername !== resolvedUsername)
+      ) {
         const { _updatedAt, lastUpdated, tenantId: _tid, ...cloudSettingsFields } = cloudDoc;
         const baseForMerge = isColdLocal || cloudTs > localTs
           ? { ...localDb.settings, ...cloudSettingsFields }
@@ -551,6 +588,9 @@ async function reconcileSettingsFromCloudFirestore(
         const mergedSettings = ensureBankDefaults(
           sanitizeSettingsMedia({
             ...baseForMerge,
+            ...(resolvedCloudPublicDonations !== undefined
+              ? { enablePublicDonations: resolvedCloudPublicDonations }
+              : {}),
             ...(resolvedUsername ? { adminUsername: resolvedUsername } : {}),
             ...(cloudTenantDoc?.passwordHash ? { adminPin: '' } : {}),
           }),
@@ -566,10 +606,17 @@ async function reconcileSettingsFromCloudFirestore(
         saveSettingsDatabase(reconciledDb, cleanTenant, false);
         return reconciledDb;
       }
-    } else if (cloudTenantUsername && localDb.settings.adminUsername !== cloudTenantUsername) {
+    } else if (
+      (cloudTenantUsername && localDb.settings.adminUsername !== cloudTenantUsername) ||
+      (cloudTenantDoc?.enablePublicDonations !== undefined &&
+        localDb.settings.enablePublicDonations !== Boolean(cloudTenantDoc.enablePublicDonations))
+    ) {
       localDb.settings = {
         ...localDb.settings,
-        adminUsername: cloudTenantUsername,
+        ...(cloudTenantUsername ? { adminUsername: cloudTenantUsername } : {}),
+        ...(cloudTenantDoc?.enablePublicDonations !== undefined
+          ? { enablePublicDonations: Boolean(cloudTenantDoc.enablePublicDonations) }
+          : {}),
         ...(cloudTenantDoc?.passwordHash ? { adminPin: '' } : {}),
       };
       saveSettingsDatabase(localDb, cleanTenant, false);
@@ -912,7 +959,7 @@ export async function handleSettingsApi(
       if (!caller) return true;
 
       const [targetDb, cloudTenantCurrent, allCloudTenants] = await Promise.all([
-        reconcileSettingsFromCloudFirestore(targetTenant, true),
+        reconcileSettingsFromCloudFirestore(targetTenant, false),
         getDocFromFirebaseServer<any>('tenants', targetTenant).catch(() => null),
         listCollectionFromFirebaseServer<any>('tenants').catch(() => []),
       ]);

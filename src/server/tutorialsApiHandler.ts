@@ -85,7 +85,7 @@ function getTenantIdFromRequest(req: IncomingMessage, parsedUrl?: URL): string {
 }
 
 const tutorialsCloudReconcileTs = new Map<string, number>();
-const TUTORIALS_RECONCILE_TTL_MS = 3000;
+const TUTORIALS_RECONCILE_TTL_MS = 5 * 60_000;
 
 function getFirestoreDocIdForTutorials(tenantId?: string): string {
   return isMainPortalWatchScope(tenantId) ? 'main_portal_watch_videos' : 'platform_tutorials';

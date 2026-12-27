@@ -9,7 +9,10 @@ import {
   getFreshDocSnap,
   getFreshQuerySnap,
   uploadToFirebaseStorage,
-  BOOTSTRAP_ADMIN_EMAIL
+  BOOTSTRAP_ADMIN_EMAIL,
+  isClientFirestoreQuotaCoolingDown,
+  isFirestoreQuotaError,
+  markClientFirestoreQuotaExhausted
 } from '../firebase';
 import { 
   doc, 
@@ -104,7 +107,7 @@ class FirestoreSyncService {
     'primaryColor', 'themeColors', 'ribBank', 'bankName', 'phone', 'whatsapp',
     'email', 'address', 'city', 'country', 'currency', 'defaultLanguage',
     'facebookUrl', 'instagramUrl', 'youtubeUrl', 'websiteUrl',
-    'associationDomains', 'legalDocument', 'monthlyFee', 'registrationFee',
+    'associationDomains', 'enablePublicDonations', 'legalDocument', 'monthlyFee', 'registrationFee',
     'annualFee', 'membershipFee', 'campaigns', 'removedIds', 'tutorials',
     'registrationFields', 'stampUrl', 'signatureUrl', 'presidentName',
     'cardTemplate', 'cardTitle', 'cardSubtitle', 'cardFooter', 'showQrCode',
@@ -162,20 +165,73 @@ class FirestoreSyncService {
     return out;
   }
 
+  private syncedDocFingerprints = new Map<string, string>();
+  private ensuredProfileUids = new Set<string>();
+  private static readonly VOLATILE_FP_KEYS = new Set([
+    '_updatedAt',
+    'updatedAt',
+    'createdAt',
+    'lastSyncedAt',
+    'ownerUid',
+    'donorUid',
+    'actorUid',
+    '__v',
+  ]);
+
+  private canonicalizeForFingerprint(val: any): any {
+    if (val === null || val === undefined) return null;
+    if (typeof val !== 'object') return val;
+    if (Array.isArray(val)) return val.map((x) => this.canonicalizeForFingerprint(x));
+    const sorted: Record<string, any> = {};
+    for (const k of Object.keys(val).sort()) {
+      if (FirestoreSyncService.VOLATILE_FP_KEYS.has(k)) continue;
+      if (val[k] === undefined) continue;
+      sorted[k] = this.canonicalizeForFingerprint(val[k]);
+    }
+    return sorted;
+  }
+
+  private computeFingerprint(data: any): string {
+    try {
+      return JSON.stringify(this.canonicalizeForFingerprint(this.stripSecretsDeep(data)));
+    } catch {
+      return '';
+    }
+  }
+
+  private isFingerprintUnchanged(key: string, fp: string): boolean {
+    return Boolean(fp) && this.syncedDocFingerprints.get(key) === fp;
+  }
+
+  private rememberFingerprint(key: string, fp: string): void {
+    if (!fp) return;
+    if (this.syncedDocFingerprints.size >= 4000 && !this.syncedDocFingerprints.has(key)) {
+      const oldest = this.syncedDocFingerprints.keys().next().value;
+      if (oldest !== undefined) this.syncedDocFingerprints.delete(oldest);
+    }
+    this.syncedDocFingerprints.set(key, fp);
+  }
+
   private getVerifiedUid(): string | null {
+    if (isClientFirestoreQuotaCoolingDown()) return null;
     const user = auth.currentUser;
     if (!user || !user.emailVerified) return null;
     return user.uid;
   }
 
   /**
-   * Ensures the user document in Firestore contains their role and profile metadata
+   * Ensures the user document in Firestore contains their role and profile metadata.
+   * Skips redundant writes when the profile is already up to date.
    */
   public async ensureUserProfile(
     user: User,
     extra?: { displayName?: string; role?: string; tenantId?: string; username?: string }
   ): Promise<void> {
-    if (!user.emailVerified) return;
+    if (!user.emailVerified || isClientFirestoreQuotaCoolingDown()) return;
+    const hasExtraUpdates = Boolean(extra?.displayName || extra?.username || extra?.tenantId);
+    if (!hasExtraUpdates && this.ensuredProfileUids.has(user.uid)) {
+      return;
+    }
     try {
       const userRef = doc(db, 'users', user.uid);
       const userSnap = await getDoc(userRef);
@@ -198,23 +254,41 @@ class FirestoreSyncService {
         await setDoc(userRef, createPayload);
       } else {
         const existingData = userSnap.data() || {};
+        const nextEmail = existingData.email || user.email || '';
+        const nextDisplayName = (extra?.displayName || existingData.displayName || resolvedName).slice(0, 160);
+        const nextRole = isSuper ? 'admin' : existingData.role || 'member';
+        const nextUsername = extra?.username || existingData.username ? String(extra?.username || existingData.username).slice(0, 100) : undefined;
+        const alreadyUpToDate =
+          existingData.uid === user.uid &&
+          existingData.email === nextEmail &&
+          existingData.displayName === nextDisplayName &&
+          existingData.role === nextRole &&
+          (existingData.username || undefined) === nextUsername;
+        if (alreadyUpToDate) {
+          this.ensuredProfileUids.add(user.uid);
+          return;
+        }
         const updatePayload: Record<string, any> = {
           uid: existingData.uid || user.uid,
-          email: existingData.email || user.email || '',
-          displayName: (extra?.displayName || existingData.displayName || resolvedName).slice(0, 160),
-          role: isSuper ? 'admin' : existingData.role || 'member',
+          email: nextEmail,
+          displayName: nextDisplayName,
+          role: nextRole,
           createdAt: existingData.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
-        if (extra?.username || existingData.username) {
-          updatePayload.username = String(extra?.username || existingData.username).slice(0, 100);
+        if (nextUsername) {
+          updatePayload.username = nextUsername;
         }
         if (existingData.tenantId) {
           updatePayload.tenantId = existingData.tenantId;
         }
         await setDoc(userRef, updatePayload);
       }
+      this.ensuredProfileUids.add(user.uid);
     } catch (e) {
+      if (isFirestoreQuotaError(e)) {
+        markClientFirestoreQuotaExhausted(e);
+      }
       console.warn('[Firestore] Could not sync user profile record:', e);
     }
   }
@@ -326,33 +400,46 @@ class FirestoreSyncService {
       const nowIso = new Date().toISOString();
 
       for (const act of activities || []) {
+        if (isClientFirestoreQuotaCoolingDown()) return false;
         if (!act || !act.id) continue;
         const docId = `${cleanTenant}_${act.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
-        const docRef = doc(col, docId);
-        const existingSnap = await getDoc(docRef).catch(() => null);
-        const existingData = existingSnap?.exists() ? existingSnap.data() : null;
-
+        const fpKey = `activities/${docId}`;
         const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...publicAct } = act as any;
         const filtered = this.filterAllowedFields(publicAct, FirestoreSyncService.ACTIVITY_KEYS);
-
-        const payload: Record<string, any> = {
+        const baseFields: Record<string, any> = {
           ...filtered,
           id: String(act.id).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160),
           tenantId: cleanTenant,
-          ownerUid: existingData?.ownerUid || uid,
           title: String(filtered.title || 'نشاط الجمعية').slice(0, 300),
           date: String(filtered.date || nowIso.slice(0, 10)).slice(0, 64),
           isActive: typeof filtered.isActive === 'boolean' ? filtered.isActive : true,
+        };
+        const fp = this.computeFingerprint(baseFields);
+        if (this.isFingerprintUnchanged(fpKey, fp)) continue;
+
+        const docRef = doc(col, docId);
+        const existingSnap = await getDoc(docRef).catch(() => null);
+        const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+        if (existingData && this.computeFingerprint(this.filterAllowedFields(existingData, FirestoreSyncService.ACTIVITY_KEYS)) === fp) {
+          this.rememberFingerprint(fpKey, fp);
+          continue;
+        }
+
+        const payload: Record<string, any> = {
+          ...baseFields,
+          ownerUid: existingData?.ownerUid || uid,
           _updatedAt: nowIso,
           createdAt: existingData?.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
 
         await setDoc(docRef, payload);
+        this.rememberFingerprint(fpKey, fp);
       }
 
       return true;
     } catch (err) {
+      if (isFirestoreQuotaError(err)) markClientFirestoreQuotaExhausted(err);
       console.warn('[Firestore] Sync activities error:', err);
       return false;
     }
@@ -395,10 +482,6 @@ class FirestoreSyncService {
     if (!uid) return false;
     try {
       const cleanTenant = (tenantId || 'tenant_nour').replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
-      const docRef = doc(db, 'settings', cleanTenant);
-      const existingSnap = await getDoc(docRef).catch(() => null);
-      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
-
       const cleanRibBank = (settings?.ribBank && String(settings.ribBank).trim()) || '011 780 0000 123456789012 45';
       const cleanBankName = (settings?.bankName && String(settings.bankName).trim()) || 'التجاري وفا بنك / Attijariwafa Bank';
       const nowIso = new Date().toISOString();
@@ -412,6 +495,15 @@ class FirestoreSyncService {
         },
         FirestoreSyncService.SETTING_KEYS
       );
+      const fpKey = `settings/${cleanTenant}`;
+      const fp = this.computeFingerprint({ ...filtered, id: cleanTenant, tenantId: cleanTenant });
+      if (this.isFingerprintUnchanged(fpKey, fp)) {
+        return true;
+      }
+
+      const docRef = doc(db, 'settings', cleanTenant);
+      const existingSnap = await getDoc(docRef).catch(() => null);
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
 
       const payload: Record<string, any> = {
         ...filtered,
@@ -423,8 +515,10 @@ class FirestoreSyncService {
         updatedAt: serverTimestamp(),
       };
       await setDoc(docRef, payload);
+      this.rememberFingerprint(fpKey, fp);
       return true;
     } catch (err) {
+      if (isFirestoreQuotaError(err)) markClientFirestoreQuotaExhausted(err);
       console.warn('[Firestore] Save settings error:', err);
       return false;
     }
@@ -691,49 +785,59 @@ class FirestoreSyncService {
     tenantId: string,
     items: T[]
   ): Promise<boolean> {
-    if (!this.getVerifiedUid()) return false;
+    const uid = this.getVerifiedUid();
+    if (!uid) return false;
     try {
-      const uid = this.getVerifiedUid();
-      if (!uid) return false;
       const cleanTenant = tenantId || 'tenant_nour';
       const col = collection(db, collectionName);
       const nowIso = new Date().toISOString();
 
       const writePromises: Promise<void>[] = [];
       for (const item of items || []) {
+        if (isClientFirestoreQuotaCoolingDown()) return false;
         if (!item || !item.id) continue;
         const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+        const fpKey = `${collectionName}/${docId}`;
+        const cleanItem = JSON.parse(JSON.stringify(this.stripSecretsDeep(item)));
+        delete cleanItem.createdAt;
+        delete cleanItem.updatedAt;
+        const previewDoc: Record<string, any> = {
+          ...cleanItem,
+          id: String(item.id),
+          tenantId: cleanTenant,
+        };
+        if (collectionName === 'operations') {
+          previewDoc.type = previewDoc.type || 'income';
+          previewDoc.amount = Math.max(0, Number(previewDoc.amount) || 0);
+        } else if (collectionName === 'contributions') {
+          previewDoc.amount = Math.max(0, Number(previewDoc.amount) || 0);
+          previewDoc.status = previewDoc.status || 'completed';
+        } else if (collectionName === 'sub_admins') {
+          previewDoc.fullName = String(previewDoc.fullName || 'مسؤول مساعد');
+          previewDoc.permissions = previewDoc.permissions || {};
+        }
+        const fp = this.computeFingerprint(previewDoc);
+        if (this.isFingerprintUnchanged(fpKey, fp)) continue;
+
         writePromises.push(
           (async () => {
+            if (isClientFirestoreQuotaCoolingDown()) return;
             const ref = doc(col, docId);
             const existingSnap = await getDoc(ref).catch(() => null);
             const existingData = existingSnap?.exists() ? existingSnap.data() : null;
-            const cleanItem = JSON.parse(JSON.stringify(this.stripSecretsDeep(item)));
-            delete cleanItem.createdAt;
-            delete cleanItem.updatedAt;
-
+            if (existingData && this.computeFingerprint(existingData) === fp) {
+              this.rememberFingerprint(fpKey, fp);
+              return;
+            }
             const baseDoc: Record<string, any> = {
-              ...cleanItem,
-              id: String(item.id),
-              tenantId: cleanTenant,
+              ...previewDoc,
               ownerUid: existingData?.ownerUid || uid,
               _updatedAt: (item as any)._updatedAt || (item as any).updatedAt || nowIso,
               createdAt: existingData?.createdAt || serverTimestamp(),
               updatedAt: serverTimestamp(),
             };
-
-            if (collectionName === 'operations') {
-              baseDoc.type = baseDoc.type || 'income';
-              baseDoc.amount = Math.max(0, Number(baseDoc.amount) || 0);
-            } else if (collectionName === 'contributions') {
-              baseDoc.amount = Math.max(0, Number(baseDoc.amount) || 0);
-              baseDoc.status = baseDoc.status || 'completed';
-            } else if (collectionName === 'sub_admins') {
-              baseDoc.fullName = String(baseDoc.fullName || 'مسؤول مساعد');
-              baseDoc.permissions = baseDoc.permissions || {};
-            }
-
             await setDoc(ref, baseDoc);
+            this.rememberFingerprint(fpKey, fp);
           })()
         );
       }
@@ -743,6 +847,7 @@ class FirestoreSyncService {
 
       return true;
     } catch (err) {
+      if (isFirestoreQuotaError(err)) markClientFirestoreQuotaExhausted(err);
       console.warn(`[Firestore] Sync ${collectionName} error:`, err);
       return false;
     }
@@ -828,37 +933,48 @@ class FirestoreSyncService {
 
       const writePromises: Promise<void>[] = [];
       for (const item of items || []) {
+        if (isClientFirestoreQuotaCoolingDown()) return false;
         if (!item || !item.id || removedSet.has(item.id)) continue;
         const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+        const fpKey = `${collectionName}/${docId}`;
+        const cleanItem = JSON.parse(JSON.stringify(this.stripSecretsDeep(item)));
+        delete cleanItem.createdAt;
+        delete cleanItem.updatedAt;
+        const previewDoc: Record<string, any> = {
+          ...cleanItem,
+          id: String(item.id),
+          tenantId: cleanTenant,
+          associationId: (item as any).associationId || cleanTenant,
+        };
+        if (collectionName === 'members') {
+          previewDoc.fullName = String(previewDoc.fullName || 'منخرط');
+          previewDoc.status = previewDoc.status || 'active';
+        } else if (collectionName === 'board_members') {
+          previewDoc.fullName = String(previewDoc.fullName || 'عضو مكتب');
+          previewDoc.position = String(previewDoc.position || previewDoc.role || 'عضو المكتب المسير');
+        }
+        const fp = this.computeFingerprint(previewDoc);
+        if (this.isFingerprintUnchanged(fpKey, fp)) continue;
+
         writePromises.push(
           (async () => {
+            if (isClientFirestoreQuotaCoolingDown()) return;
             const ref = doc(col, docId);
             const existingSnap = await getDoc(ref).catch(() => null);
             const existingData = existingSnap?.exists() ? existingSnap.data() : null;
-            const cleanItem = JSON.parse(JSON.stringify(this.stripSecretsDeep(item)));
-            delete cleanItem.createdAt;
-            delete cleanItem.updatedAt;
-
+            if (existingData && this.computeFingerprint(existingData) === fp) {
+              this.rememberFingerprint(fpKey, fp);
+              return;
+            }
             const baseDoc: Record<string, any> = {
-              ...cleanItem,
-              id: String(item.id),
-              tenantId: cleanTenant,
-              associationId: (item as any).associationId || cleanTenant,
+              ...previewDoc,
               ownerUid: existingData?.ownerUid || uid,
               _updatedAt: (item as any)._updatedAt || (item as any).updatedAt || nowIso,
               createdAt: existingData?.createdAt || serverTimestamp(),
               updatedAt: serverTimestamp(),
             };
-
-            if (collectionName === 'members') {
-              baseDoc.fullName = String(baseDoc.fullName || 'منخرط');
-              baseDoc.status = baseDoc.status || 'active';
-            } else if (collectionName === 'board_members') {
-              baseDoc.fullName = String(baseDoc.fullName || 'عضو مكتب');
-              baseDoc.position = String(baseDoc.position || baseDoc.role || 'عضو المكتب المسير');
-            }
-
             await setDoc(ref, baseDoc);
+            this.rememberFingerprint(fpKey, fp);
           })()
         );
       }
@@ -866,10 +982,11 @@ class FirestoreSyncService {
         await Promise.all(writePromises);
       }
 
-      if (removedSet.size > 0) {
+      if (removedSet.size > 0 && !isClientFirestoreQuotaCoolingDown()) {
         const deletions: Promise<void>[] = [];
         for (const remId of removedSet) {
           const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+          this.syncedDocFingerprints.delete(`${collectionName}/${docId}`);
           deletions.push(deleteDoc(doc(col, docId)).catch(() => {}));
         }
         await Promise.all(deletions);
@@ -877,6 +994,7 @@ class FirestoreSyncService {
 
       return true;
     } catch (err) {
+      if (isFirestoreQuotaError(err)) markClientFirestoreQuotaExhausted(err);
       console.warn(`[Firestore] Safe sync ${collectionName} error:`, err);
       return false;
     }
@@ -995,40 +1113,48 @@ class FirestoreSyncService {
       const removedSet = new Set<string>(removedCampaignIds || []);
 
       for (const camp of campaigns || []) {
+        if (isClientFirestoreQuotaCoolingDown()) return false;
         if (!camp || !camp.id || removedSet.has(camp.id)) continue;
         const docId = `${cleanTenant}_${camp.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
-        const docRef = doc(col, docId);
-        const existingSnap = await getDoc(docRef).catch(() => null);
-        const existingData = existingSnap?.exists() ? existingSnap.data() : null;
-
+        const fpKey = `campaigns/${docId}`;
         const filtered = this.filterAllowedFields(camp as any, FirestoreSyncService.CAMPAIGN_KEYS);
         const validStatus = ['active', 'completed', 'paused'].includes(String(filtered.status))
           ? filtered.status
           : 'active';
-
-        const payload: Record<string, any> = {
+        const baseFields: Record<string, any> = {
           ...filtered,
           id: String(camp.id).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160),
           tenantId: cleanTenant,
           associationId: cleanTenant,
-          ownerUid: existingData?.ownerUid || uid,
           title: String(filtered.title || 'حملة تبرع').slice(0, 300),
           targetAmount: Math.max(0, Number(filtered.targetAmount) || 0),
           collectedAmount: Math.max(0, Number(filtered.collectedAmount) || 0),
           status: validStatus,
           coverImage: camp.coverImage ? String(camp.coverImage).trim().slice(0, 2048) : '',
           videoUrl: camp.videoUrl ? String(camp.videoUrl).trim().slice(0, 2048) : '',
+        };
+        const fp = this.computeFingerprint(baseFields);
+        if (this.isFingerprintUnchanged(fpKey, fp)) continue;
+
+        const docRef = doc(col, docId);
+        const existingSnap = await getDoc(docRef).catch(() => null);
+        const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+        const payload: Record<string, any> = {
+          ...baseFields,
+          ownerUid: existingData?.ownerUid || uid,
           _updatedAt: nowIso,
           createdAt: existingData?.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
         await setDoc(docRef, payload);
+        this.rememberFingerprint(fpKey, fp);
       }
 
-      if (removedSet.size > 0) {
+      if (removedSet.size > 0 && !isClientFirestoreQuotaCoolingDown()) {
         const delPromises: Promise<void>[] = [];
         for (const remId of removedSet) {
           const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
+          this.syncedDocFingerprints.delete(`campaigns/${docId}`);
           delPromises.push(deleteDoc(doc(col, docId)).catch(() => {}));
         }
         await Promise.all(delPromises);
@@ -1049,26 +1175,36 @@ class FirestoreSyncService {
               }))
           )
         );
-        const bundleRef = doc(db, 'settings', `${cleanTenant}_campaigns_bundle`);
-        const existingBundleSnap = await getDoc(bundleRef).catch(() => null);
-        const existingBundleData = existingBundleSnap?.exists() ? existingBundleSnap.data() : null;
-        await setDoc(bundleRef, {
-          id: `${cleanTenant}_campaigns_bundle`,
-          tenantId: cleanTenant,
-          ownerUid: existingBundleData?.ownerUid || uid,
+        const bundleKey = `settings/${cleanTenant}_campaigns_bundle`;
+        const bundleFp = this.computeFingerprint({
           campaigns: sanitizedList,
-          ...(removedSet.size > 0 ? { removedIds: Array.from(removedSet) } : {}),
-          lastUpdated: nowIso,
-          _updatedAt: nowIso,
-          createdAt: existingBundleData?.createdAt || serverTimestamp(),
-          updatedAt: serverTimestamp(),
+          removedIds: Array.from(removedSet).sort(),
         });
+        if (!this.isFingerprintUnchanged(bundleKey, bundleFp) && !isClientFirestoreQuotaCoolingDown()) {
+          const bundleRef = doc(db, 'settings', `${cleanTenant}_campaigns_bundle`);
+          const existingBundleSnap = await getDoc(bundleRef).catch(() => null);
+          const existingBundleData = existingBundleSnap?.exists() ? existingBundleSnap.data() : null;
+          await setDoc(bundleRef, {
+            id: `${cleanTenant}_campaigns_bundle`,
+            tenantId: cleanTenant,
+            ownerUid: existingBundleData?.ownerUid || uid,
+            campaigns: sanitizedList,
+            ...(removedSet.size > 0 ? { removedIds: Array.from(removedSet) } : {}),
+            lastUpdated: nowIso,
+            _updatedAt: nowIso,
+            createdAt: existingBundleData?.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          this.rememberFingerprint(bundleKey, bundleFp);
+        }
       } catch (bundleErr) {
+        if (isFirestoreQuotaError(bundleErr)) markClientFirestoreQuotaExhausted(bundleErr);
         console.warn('[Firestore] Campaigns bundle sync notice:', bundleErr);
       }
 
       return true;
     } catch (err) {
+      if (isFirestoreQuotaError(err)) markClientFirestoreQuotaExhausted(err);
       console.warn('[Firestore] Sync campaigns error:', err);
       return false;
     }

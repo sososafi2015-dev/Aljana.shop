@@ -16,6 +16,8 @@ import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
   awaitPendingOffloadBackups,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForDoc,
 } from './firebaseServerStorage';
 import {
   sendSecureJson,
@@ -26,7 +28,7 @@ import {
 } from './securityMiddleware';
 
 const cardSettingsCloudReconcileCache = new Map<string, number>();
-const CARD_RECONCILE_TTL_MS = 2000;
+const CARD_RECONCILE_TTL_MS = 5 * 60_000;
 const COLD_SEED_EPOCH = '1970-01-01T00:00:00.000Z';
 
 export interface CardSettingsDatabase extends MemberCardSettings {
@@ -132,6 +134,12 @@ async function reconcileCardSettingsFromCloudFirestore(
   const cleanTenant = normalizeTenantId(tenantId);
   const localSettings = readCardSettingsFromDisk(cleanTenant);
   const isColdLocal = localSettings.updatedAt === COLD_SEED_EPOCH;
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return localSettings;
+  }
+  if (hasPendingCloudSyncForDoc('settings', `${cleanTenant}_member_card`) && !isColdLocal) {
+    return localSettings;
+  }
   const lastCheck = cardSettingsCloudReconcileCache.get(cleanTenant) || 0;
   if (!force && !isColdLocal && Date.now() - lastCheck < CARD_RECONCILE_TTL_MS) {
     return localSettings;
@@ -233,7 +241,7 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
       });
       if (!caller) return true;
 
-      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, true);
+      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, false);
       const incoming = body.settings || body;
 
       let stampImageUrl = incoming.stampImageUrl !== undefined ? incoming.stampImageUrl : current.stampImageUrl;
@@ -293,7 +301,7 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
         return sendJson(res, 400, { success: false, error: mediaErr }, req);
       }
 
-      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, true);
+      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, false);
       if (finalUrl.startsWith('data:')) {
         finalUrl = offloadBase64ToDisk(finalUrl, 'official_stamp');
       }
@@ -324,7 +332,7 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
       });
       if (!caller) return true;
 
-      const current = await reconcileCardSettingsFromCloudFirestore(tenantId, true);
+      const current = await reconcileCardSettingsFromCloudFirestore(tenantId, false);
       const next: CardSettingsDatabase = {
         ...current,
         stampImageUrl: '',
@@ -363,7 +371,7 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
         return sendJson(res, 400, { success: false, error: mediaErr }, req);
       }
 
-      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, true);
+      const current = await reconcileCardSettingsFromCloudFirestore(targetTenant, false);
       if (finalUrl.startsWith('data:')) {
         finalUrl = offloadBase64ToDisk(finalUrl, 'president_signature');
       }
@@ -394,7 +402,7 @@ export async function handleCardSettingsApi(req: IncomingMessage, res: ServerRes
       });
       if (!caller) return true;
 
-      const current = await reconcileCardSettingsFromCloudFirestore(tenantId, true);
+      const current = await reconcileCardSettingsFromCloudFirestore(tenantId, false);
       const next: CardSettingsDatabase = {
         ...current,
         signatureImageUrl: '',

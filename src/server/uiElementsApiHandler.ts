@@ -15,6 +15,8 @@ import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
   hasTenantCloudWriteCapability,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForDoc,
 } from './firebaseServerStorage';
 import {
   sendSecureJson,
@@ -25,7 +27,7 @@ import {
 } from './securityMiddleware';
 
 const uiElementsCloudReconcileCache = new Map<string, number>();
-const UI_RECONCILE_TTL_MS = 2000;
+const UI_RECONCILE_TTL_MS = 5 * 60_000;
 
 function getUIElementsFile(tenantId?: string | null): string {
   const clean = normalizeTenantId(tenantId);
@@ -164,6 +166,9 @@ async function reconcileUIElementsFromCloudFirestore(
 ): Promise<UIElementConfig[]> {
   const cleanTenant = normalizeTenantId(tenantId);
   const localElements = readUIElementsFromDisk(cleanTenant);
+  if (isFirestoreReadQuotaCoolingDown() || hasPendingCloudSyncForDoc('ui_elements', cleanTenant)) {
+    return localElements;
+  }
   const cacheKey = `ui_${cleanTenant}`;
   const lastCheck = uiElementsCloudReconcileCache.get(cacheKey) || 0;
   if (!force && Date.now() - lastCheck < UI_RECONCILE_TTL_MS) {
@@ -305,7 +310,7 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
         if (!authorizeUiMutation(req, res, targetTenant, 'canEdit')) return true;
 
-        const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
+        const current = await reconcileUIElementsFromCloudFirestore(targetTenant, false);
         const idx = current.findIndex((e) => e.id === elementId);
         if (idx === -1) {
           return sendJson(res, 404, { success: false, error: 'العنصر غير موجود.' }, req);
@@ -338,7 +343,7 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
 
         if (method === 'DELETE') {
           if (!authorizeUiMutation(req, res, tenantId, 'canDelete')) return true;
-          const current = await reconcileUIElementsFromCloudFirestore(tenantId, true);
+          const current = await reconcileUIElementsFromCloudFirestore(tenantId, false);
           const updatedList = current.filter((e) => e.id !== elementId);
           await persistUIElementsAndCloud(updatedList, tenantId);
           return sendJson(
@@ -363,7 +368,7 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
           if (!authorizeUiMutation(req, res, targetTenant, 'canEdit')) return true;
 
           const incoming = body?.element || body || {};
-          const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
+          const current = await reconcileUIElementsFromCloudFirestore(targetTenant, false);
           const idx = current.findIndex((e) => e.id === elementId);
           let updatedElement: UIElementConfig;
           if (idx >= 0) {
@@ -408,7 +413,7 @@ export async function handleUIElementsApi(req: IncomingMessage, res: ServerRespo
         const targetTenant = normalizeTenantId(body?.tenantId || tenantId);
         if (!authorizeUiMutation(req, res, targetTenant, 'canEdit')) return true;
 
-        const current = await reconcileUIElementsFromCloudFirestore(targetTenant, true);
+        const current = await reconcileUIElementsFromCloudFirestore(targetTenant, false);
 
         if (Array.isArray(body?.elements)) {
           const map = new Map<string, UIElementConfig>();

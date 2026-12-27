@@ -20,6 +20,8 @@ import {
   persistFileToCloudFirestore,
   runWithFirebaseAuthContext,
   getActiveFirebaseAuthContext,
+  isFirestoreReadQuotaCoolingDown,
+  hasPendingCloudSyncForDoc,
 } from './firebaseServerStorage';
 import {
   signAuthSessionToken,
@@ -597,13 +599,19 @@ async function bindAndPersistSuperAdminIdentity(
 }
 
 let lastCloudReconcileAt = 0;
-const CLOUD_RECONCILE_TTL_MS = 2000;
+const CLOUD_RECONCILE_TTL_MS = 5 * 60_000;
 
 async function reconcilePlatformIdentityWithCloud(
   localDb: PlatformIdentityDatabase,
   force = false
 ): Promise<PlatformIdentityDatabase> {
   const isColdLocal = localDb.updatedAt === '1970-01-01T00:00:00.000Z';
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return localDb;
+  }
+  if (hasPendingCloudSyncForDoc('platform_identity', 'main') && !isColdLocal) {
+    return localDb;
+  }
   const now = Date.now();
   if (!force && !isColdLocal && now - lastCloudReconcileAt < CLOUD_RECONCILE_TTL_MS) {
     return localDb;

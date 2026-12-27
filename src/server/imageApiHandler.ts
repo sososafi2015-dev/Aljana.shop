@@ -19,6 +19,7 @@ import {
   getDocFromFirebaseServer,
   syncLocalMediaToCloudInBackground,
   authorizeTenantCloudContextForCurrentRequest,
+  isFirestoreWriteQuotaCoolingDown,
 } from './firebaseServerStorage';
 import {
   applyCorsAndSecurityHeaders,
@@ -436,6 +437,7 @@ export async function handleImageApi(
         uploadedByUid: authCheck.actorUid,
       });
 
+      const quotaCoolingDown = isFirestoreWriteQuotaCoolingDown();
       sendJson(
         res,
         201,
@@ -447,6 +449,8 @@ export async function handleImageApi(
           size: buffer.length,
           mimeType: validation.mime,
           cloudPersisted,
+          quotaCoolingDown,
+          cloudQueued: !cloudPersisted && quotaCoolingDown,
         },
         req
       );
@@ -543,6 +547,7 @@ export async function handleImageApi(
         });
       }
 
+      const quotaCoolingDown = isFirestoreWriteQuotaCoolingDown();
       sendJson(
         res,
         201,
@@ -554,6 +559,8 @@ export async function handleImageApi(
           mimeType: validation.mime,
           size: rawBuf.length,
           cloudPersisted,
+          quotaCoolingDown,
+          cloudQueued: !cloudPersisted && quotaCoolingDown,
         },
         req
       );

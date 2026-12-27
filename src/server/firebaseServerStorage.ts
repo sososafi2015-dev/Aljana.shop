@@ -202,13 +202,263 @@ const PLATFORM_ADMIN_ONLY_COLLECTIONS = new Set([
   'ad_campaigns',
 ]);
 
-// Circuit breaker when Firestore free-tier daily write quota (HTTP 429 RESOURCE_EXHAUSTED) is hit
+// Circuit breakers when Firestore daily quota (HTTP 429 RESOURCE_EXHAUSTED) is hit
 const FIRESTORE_QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
 let firestoreWriteQuotaExhaustedUntilMs = 0;
+let firestoreReadQuotaExhaustedUntilMs = 0;
 let lastQuotaWarningLoggedAtMs = 0;
+let lastReadQuotaWarningLoggedAtMs = 0;
+let lastQuotaErrorMessage = '';
+
+// Short negative cache (60s) so repeated 404 image requests don't hammer Firestore media_files
+const MISSING_MEDIA_CACHE_TTL_MS = 60_000;
+const missingMediaFileCache = new Map<string, number>();
+
+// ============================================================================
+// Diff-Only Content-Hash Cache & Durable Persistent Cloud-Sync Outbox
+// ============================================================================
+// Prevents redundant Firestore reads/writes when documents have not changed, and
+// durably queues any mutation blocked by HTTP 429 quota cooldown or transient
+// network outages so edits NEVER disappear on reload and auto-sync once Firestore
+// accepts writes again.
+const MAX_SYNCED_HASH_ENTRIES = 8000;
+const lastSyncedDocHashMap = new Map<string, string>();
+
+const VOLATILE_HASH_KEYS = new Set([
+  '_updatedAt',
+  'updatedAt',
+  'createdAt',
+  'lastSyncedAt',
+  'ownerUid',
+  'donorUid',
+  'actorUid',
+  '__v',
+]);
+
+function canonicalizeForHash(value: any): any {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeForHash(item));
+  }
+  const sorted: Record<string, any> = {};
+  const keys = Object.keys(value).sort();
+  for (const k of keys) {
+    if (VOLATILE_HASH_KEYS.has(k)) continue;
+    const v = value[k];
+    if (v === undefined) continue;
+    sorted[k] = canonicalizeForHash(v);
+  }
+  return sorted;
+}
+
+export function computeNormalizedDocHash(data: Record<string, any>): string {
+  const safe = stripSecretsDeep(data || {});
+  const canonical = JSON.stringify(canonicalizeForHash(safe));
+  return crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 32);
+}
+
+function docCacheKey(collectionName: string, docId: string): string {
+  return `${collectionName}/${docId}`;
+}
+
+function rememberSyncedDocHash(collectionName: string, docId: string, hash: string): void {
+  const key = docCacheKey(collectionName, docId);
+  if (pendingCloudOutboxMap.has(key)) return;
+  if (lastSyncedDocHashMap.size >= MAX_SYNCED_HASH_ENTRIES && !lastSyncedDocHashMap.has(key)) {
+    const firstKey = lastSyncedDocHashMap.keys().next().value;
+    if (firstKey !== undefined) lastSyncedDocHashMap.delete(firstKey);
+  }
+  lastSyncedDocHashMap.set(key, hash);
+}
+
+export interface PendingCloudSyncEntry {
+  key: string;
+  kind: 'upsert_doc' | 'upsert_tenant_item' | 'delete_doc' | 'media_upload';
+  collectionName: string;
+  docId: string;
+  tenantId?: string;
+  data?: Record<string, any>;
+  mediaMeta?: CloudMediaMetadata;
+  queuedAt: string;
+  attempts: number;
+  lastError?: string;
+}
+
+const OUTBOX_FILENAME = 'pending_firestore_sync_queue.json';
+const MAX_OUTBOX_ENTRIES = 2500;
+let pendingOutboxLoaded = false;
+const pendingCloudOutboxMap = new Map<string, PendingCloudSyncEntry>();
+let outboxFlushInFlight: Promise<number> | null = null;
+let lastOutboxFlushAttemptMs = 0;
+
+function getPrimaryOutboxPath(): string {
+  return path.join(process.cwd(), 'data', OUTBOX_FILENAME);
+}
+
+function loadPendingOutboxIfNeeded(): void {
+  if (pendingOutboxLoaded) return;
+  pendingOutboxLoaded = true;
+  const candidatePaths = [
+    getPrimaryOutboxPath(),
+    ...getPersistentMirrorDirs().map((dir) => path.join(dir, OUTBOX_FILENAME)),
+  ];
+  for (const p of candidatePaths) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const raw = fs.readFileSync(p, 'utf8');
+      if (!raw.trim()) continue;
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.entries) ? parsed.entries : [];
+      for (const entry of list) {
+        if (entry && typeof entry.key === 'string' && entry.kind && entry.collectionName && entry.docId) {
+          pendingCloudOutboxMap.set(entry.key, entry);
+        }
+      }
+      if (pendingCloudOutboxMap.size > 0) {
+        break;
+      }
+    } catch {
+      // Try next mirror candidate
+    }
+  }
+}
+
+function persistPendingOutboxToDisk(): void {
+  try {
+    const entries = Array.from(pendingCloudOutboxMap.values());
+    const payload = JSON.stringify({ updatedAt: new Date().toISOString(), entries }, null, 2);
+    const primaryPath = getPrimaryOutboxPath();
+    const primaryDir = path.dirname(primaryPath);
+    if (!fs.existsSync(primaryDir)) {
+      fs.mkdirSync(primaryDir, { recursive: true });
+    }
+    const tmpPath = `${primaryPath}.tmp.${process.pid}`;
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fs.renameSync(tmpPath, primaryPath);
+
+    for (const mirrorDir of getPersistentMirrorDirs()) {
+      try {
+        if (!fs.existsSync(mirrorDir)) fs.mkdirSync(mirrorDir, { recursive: true });
+        const mirrorPath = path.join(mirrorDir, OUTBOX_FILENAME);
+        const mirrorTmp = `${mirrorPath}.tmp.${process.pid}`;
+        fs.writeFileSync(mirrorTmp, payload, 'utf8');
+        fs.renameSync(mirrorTmp, mirrorPath);
+      } catch {
+        // Non-fatal mirror write failure
+      }
+    }
+  } catch (err) {
+    console.warn('[FirebaseServerStorage] Failed to persist cloud sync outbox:', err);
+  }
+}
+
+function enqueuePendingCloudSync(entry: Omit<PendingCloudSyncEntry, 'queuedAt' | 'attempts'>): void {
+  loadPendingOutboxIfNeeded();
+  const prev = pendingCloudOutboxMap.get(entry.key);
+  if (!prev && pendingCloudOutboxMap.size >= MAX_OUTBOX_ENTRIES) {
+    const oldestKey = pendingCloudOutboxMap.keys().next().value;
+    if (oldestKey !== undefined) pendingCloudOutboxMap.delete(oldestKey);
+  }
+  const safeData = entry.data ? stripSecretsDeep(entry.data) : undefined;
+  pendingCloudOutboxMap.set(entry.key, {
+    ...entry,
+    data: safeData,
+    queuedAt: new Date().toISOString(),
+    attempts: (prev?.attempts || 0) + 1,
+    lastError: lastQuotaErrorMessage || entry.lastError || 'queued_for_cloud_sync',
+  });
+  lastSyncedDocHashMap.delete(entry.key);
+  persistPendingOutboxToDisk();
+}
+
+function clearPendingCloudSync(key: string): void {
+  loadPendingOutboxIfNeeded();
+  if (pendingCloudOutboxMap.delete(key)) {
+    persistPendingOutboxToDisk();
+  }
+}
+
+export function getPendingCloudSyncCount(): number {
+  loadPendingOutboxIfNeeded();
+  return pendingCloudOutboxMap.size;
+}
+
+export function hasPendingCloudSyncForDoc(collectionName: string, docId: string): boolean {
+  loadPendingOutboxIfNeeded();
+  return pendingCloudOutboxMap.has(docCacheKey(collectionName, docId));
+}
+
+export function hasPendingCloudSyncForCollection(collectionName: string, tenantId?: string): boolean {
+  loadPendingOutboxIfNeeded();
+  if (pendingCloudOutboxMap.size === 0) return false;
+  const cleanTenant = tenantId ? sanitizeTenantId(tenantId) : undefined;
+  for (const entry of pendingCloudOutboxMap.values()) {
+    if (entry.collectionName !== collectionName) continue;
+    if (!cleanTenant) return true;
+    if (entry.tenantId === cleanTenant || entry.docId.startsWith(`${cleanTenant}_`) || entry.docId === cleanTenant) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scheduleBackgroundOutboxFlushIfReady(): void {
+  loadPendingOutboxIfNeeded();
+  if (pendingCloudOutboxMap.size === 0) return;
+  if (outboxFlushInFlight) return;
+  if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) return;
+  const now = Date.now();
+  if (now - lastOutboxFlushAttemptMs < 60_000) return;
+  lastOutboxFlushAttemptMs = now;
+  void flushPendingCloudSyncOutbox(15).catch(() => {});
+}
 
 export function isFirestoreWriteQuotaCoolingDown(): boolean {
   return Date.now() < firestoreWriteQuotaExhaustedUntilMs;
+}
+
+export function isFirestoreReadQuotaCoolingDown(): boolean {
+  return Date.now() < firestoreReadQuotaExhaustedUntilMs;
+}
+
+export function getFirestoreQuotaDiagnostics(): {
+  projectId: string;
+  databaseId: string;
+  readQuotaCoolingDown: boolean;
+  writeQuotaCoolingDown: boolean;
+  readCooldownRemainingSec: number;
+  writeCooldownRemainingSec: number;
+  pendingOutboxCount: number;
+  lastQuotaError: string;
+  upgradeDatabaseUrl: string;
+} {
+  const now = Date.now();
+  return {
+    projectId: PROJECT_ID,
+    databaseId: DATABASE_ID,
+    readQuotaCoolingDown: now < firestoreReadQuotaExhaustedUntilMs,
+    writeQuotaCoolingDown: now < firestoreWriteQuotaExhaustedUntilMs,
+    readCooldownRemainingSec: Math.max(0, Math.ceil((firestoreReadQuotaExhaustedUntilMs - now) / 1000)),
+    writeCooldownRemainingSec: Math.max(0, Math.ceil((firestoreWriteQuotaExhaustedUntilMs - now) / 1000)),
+    pendingOutboxCount: getPendingCloudSyncCount(),
+    lastQuotaError: lastQuotaErrorMessage,
+    upgradeDatabaseUrl: `https://console.firebase.google.com/project/${encodeURIComponent(
+      PROJECT_ID
+    )}/firestore/databases/${encodeURIComponent(DATABASE_ID)}/data?openUpgradeDialog=true`,
+  };
+}
+
+function markFirestoreReadQuotaExhausted(statusCode: number, summary: { status?: string; message: string }): void {
+  const now = Date.now();
+  firestoreReadQuotaExhaustedUntilMs = now + FIRESTORE_QUOTA_COOLDOWN_MS;
+  lastQuotaErrorMessage = summary.message || `HTTP ${statusCode} RESOURCE_EXHAUSTED`;
+  if (now - lastReadQuotaWarningLoggedAtMs > FIRESTORE_QUOTA_COOLDOWN_MS) {
+    lastReadQuotaWarningLoggedAtMs = now;
+    console.warn(
+      `[FirebaseServerStorage] Firestore daily read quota reached (HTTP ${statusCode} ${summary.status || 'RESOURCE_EXHAUSTED'}); pausing cloud reads for 5m while local cache serves traffic. Details: ${summary.message}`
+    );
+  }
 }
 
 function summarizeFirestoreRestError(rawText: string): {
@@ -437,6 +687,9 @@ export function authorizeSuperAdminCloudContextForCurrentRequest(): void {
 }
 
 export function hasTenantCloudWriteCapability(tenantId?: string): boolean {
+  if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+    return false;
+  }
   const ctx = getActiveFirebaseAuthContext();
   if (ctx.verified && ctx.emailVerified && ctx.verifiedAdminRole === 'master_super_admin' && ctx.firebaseIdToken) {
     return true;
@@ -720,8 +973,11 @@ async function fetchRawFirestoreDoc(
   docId: string,
   overrideAuth?: FirestoreOverrideAuth,
   tenantIdHint?: string
-): Promise<{ exists: boolean; raw?: any; data?: Record<string, any> }> {
+): Promise<{ exists: boolean; raw?: any; data?: Record<string, any>; quotaExhausted?: boolean }> {
   if (!PROJECT_ID || !docId) return { exists: false };
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return { exists: false, quotaExhausted: true };
+  }
   const url = `${FIRESTORE_DOC_BASE}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
   const buildHeadersWithToken = (token?: string): Record<string, string> => {
     const h: Record<string, string> = {
@@ -739,10 +995,17 @@ async function fetchRawFirestoreDoc(
       headers: buildHeadersWithToken(initialToken),
       signal: AbortSignal.timeout(10000),
     });
+    if (res.status === 429) {
+      const errText = await res.text().catch(() => '');
+      markFirestoreReadQuotaExhausted(res.status, summarizeFirestoreRestError(errText));
+      return { exists: false, quotaExhausted: true };
+    }
     if (res.status === 404) {
+      firestoreReadQuotaExhaustedUntilMs = 0;
       return { exists: false };
     }
     if (res.ok) {
+      firestoreReadQuotaExhaustedUntilMs = 0;
       const raw = await res.json();
       return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
     }
@@ -762,8 +1025,14 @@ async function fetchRawFirestoreDoc(
             headers: buildHeadersWithToken(saAuth.idToken),
             signal: AbortSignal.timeout(10000),
           });
+          if (saRes.status === 429) {
+            const errText = await saRes.text().catch(() => '');
+            markFirestoreReadQuotaExhausted(saRes.status, summarizeFirestoreRestError(errText));
+            return { exists: false, quotaExhausted: true };
+          }
           if (saRes.status === 404) return { exists: false };
           if (saRes.ok) {
+            firestoreReadQuotaExhaustedUntilMs = 0;
             const raw = await saRes.json();
             return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
           }
@@ -780,8 +1049,14 @@ async function fetchRawFirestoreDoc(
             headers: buildHeadersWithToken(tenantAuth.idToken),
             signal: AbortSignal.timeout(10000),
           });
+          if (tenantRes.status === 429) {
+            const errText = await tenantRes.text().catch(() => '');
+            markFirestoreReadQuotaExhausted(tenantRes.status, summarizeFirestoreRestError(errText));
+            return { exists: false, quotaExhausted: true };
+          }
           if (tenantRes.status === 404) return { exists: false };
           if (tenantRes.ok) {
+            firestoreReadQuotaExhaustedUntilMs = 0;
             const raw = await tenantRes.json();
             return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
           }
@@ -795,7 +1070,13 @@ async function fetchRawFirestoreDoc(
           headers: buildRestHeaders(false),
           signal: AbortSignal.timeout(10000),
         });
+        if (pubRes.status === 429) {
+          const errText = await pubRes.text().catch(() => '');
+          markFirestoreReadQuotaExhausted(pubRes.status, summarizeFirestoreRestError(errText));
+          return { exists: false, quotaExhausted: true };
+        }
         if (pubRes.ok) {
+          firestoreReadQuotaExhaustedUntilMs = 0;
           const raw = await pubRes.json();
           return { exists: true, raw, data: fromFirestoreDocument(raw) || undefined };
         }
@@ -921,6 +1202,7 @@ async function commitFirestoreWrites(
       const now = Date.now();
       if (res.status === 429 || summary.isQuotaExceeded) {
         firestoreWriteQuotaExhaustedUntilMs = now + FIRESTORE_QUOTA_COOLDOWN_MS;
+        lastQuotaErrorMessage = summary.message || `HTTP ${res.status} RESOURCE_EXHAUSTED`;
         if (now - lastQuotaWarningLoggedAtMs > FIRESTORE_QUOTA_COOLDOWN_MS) {
           lastQuotaWarningLoggedAtMs = now;
           console.warn(
@@ -992,11 +1274,24 @@ export async function persistFileToCloudFirestore(
     if (!buffer || buffer.length === 0 || buffer.length > MAX_CLOUD_FILE_BYTES) {
       return false;
     }
-    if (isFirestoreWriteQuotaCoolingDown()) {
-      return false;
-    }
     const ctx = getActiveFirebaseAuthContext();
     const tenantId = sanitizeTenantId(meta.tenantId || ctx.authorizedTenantId);
+    const fileId = sanitizeFileId(meta.filename);
+    if (!fileId) return false;
+    const mediaOutboxKey = `media:${fileId}`;
+
+    if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+      enqueuePendingCloudSync({
+        key: mediaOutboxKey,
+        kind: 'media_upload',
+        collectionName: 'media_files',
+        docId: fileId,
+        tenantId,
+        mediaMeta: { ...meta, tenantId, filename: fileId },
+      });
+      return false;
+    }
+
     const resolvedAuth = await resolveEffectiveFirestoreAuth({
       collectionName: 'media_files',
       tenantId,
@@ -1012,9 +1307,6 @@ export async function persistFileToCloudFirestore(
       allowUnverifiedTenantOwner: true,
     };
 
-    const fileId = sanitizeFileId(meta.filename);
-    if (!fileId) return false;
-
     const category = normalizeServerMediaCategory(meta.category, fileId);
     const isPublic = isPublicMediaCategory(category, fileId);
     const totalChunks = Math.max(1, Math.ceil(buffer.length / CLOUD_CHUNK_RAW_BYTES));
@@ -1024,16 +1316,30 @@ export async function persistFileToCloudFirestore(
 
     // Deduplicate: skip re-writing identical media chunks already stored in Firestore
     const existingMetaCheck = await fetchRawFirestoreDoc('media_files', fileId, mediaOverride, tenantId);
+    if (existingMetaCheck.quotaExhausted) {
+      enqueuePendingCloudSync({
+        key: mediaOutboxKey,
+        kind: 'media_upload',
+        collectionName: 'media_files',
+        docId: fileId,
+        tenantId,
+        mediaMeta: { ...meta, tenantId, filename: fileId },
+      });
+      return false;
+    }
     if (
       existingMetaCheck.exists &&
       existingMetaCheck.data &&
       Number(existingMetaCheck.data.size) === buffer.length &&
       Number(existingMetaCheck.data.totalChunks) === totalChunks
     ) {
+      missingMediaFileCache.delete(fileId);
+      clearPendingCloudSync(mediaOutboxKey);
       return true;
     }
 
     // Write chunks in batches of 4 (~2.7 MB per HTTP commit)
+    // For brand-new files (!existingMetaCheck.exists), skip per-chunk pre-reads to save N read units.
     const CHUNKS_PER_BATCH = 4;
     for (let batchStart = 0; batchStart < totalChunks; batchStart += CHUNKS_PER_BATCH) {
       const writes: any[] = [];
@@ -1045,7 +1351,9 @@ export async function persistFileToCloudFirestore(
         const chunkDataB64 = buffer.subarray(start, end).toString('base64');
         const chunkId = `${fileId}_chunk_${i}`.slice(0, 160);
 
-        const existingChunk = await fetchRawFirestoreDoc('storage_chunks', chunkId, mediaOverride, tenantId);
+        const existingChunk = existingMetaCheck.exists
+          ? await fetchRawFirestoreDoc('storage_chunks', chunkId, mediaOverride, tenantId)
+          : { exists: false, raw: undefined, data: undefined };
         writes.push(
           buildUpsertWrite({
             collectionName: 'storage_chunks',
@@ -1067,12 +1375,19 @@ export async function persistFileToCloudFirestore(
 
       const batchOk = await commitFirestoreWrites(writes, true, mediaOverride, tenantId);
       if (!batchOk) {
+        enqueuePendingCloudSync({
+          key: mediaOutboxKey,
+          kind: 'media_upload',
+          collectionName: 'media_files',
+          docId: fileId,
+          tenantId,
+          mediaMeta: { ...meta, tenantId, filename: fileId },
+        });
         return false;
       }
     }
 
-    // Commit the authoritative media_files metadata document
-    const existingMeta = await fetchRawFirestoreDoc('media_files', fileId, mediaOverride, tenantId);
+    // Commit the authoritative media_files metadata document (reusing existingMetaCheck to avoid a duplicate read)
     const mediaPayload: Record<string, any> = {
       id: fileId,
       fileName: fileId.slice(0, 255),
@@ -1089,7 +1404,7 @@ export async function persistFileToCloudFirestore(
       storageBackend: 'firestore_chunks',
       uploadedAt: new Date().toISOString(),
       uploadedBy: String(meta.uploadedBy || ctx.email || `tenant_admin_${tenantId}`).slice(0, 254),
-      uploadedByUid: existingMeta.data?.uploadedByUid || resolvedAuth.uid,
+      uploadedByUid: existingMetaCheck.data?.uploadedByUid || resolvedAuth.uid,
     };
     if (meta.recordId) mediaPayload.recordId = String(meta.recordId).slice(0, 160);
     if (meta.thumbnailUrl) mediaPayload.thumbnailUrl = String(meta.thumbnailUrl).slice(0, 2048);
@@ -1101,13 +1416,24 @@ export async function persistFileToCloudFirestore(
     const metaWrite = buildUpsertWrite({
       collectionName: 'media_files',
       docId: fileId,
-      existingRaw: existingMeta.raw,
+      existingRaw: existingMetaCheck.raw,
       fieldsObj: mediaPayload,
     });
 
     const metaOk = await commitFirestoreWrites([metaWrite], true, mediaOverride, tenantId);
     if (metaOk) {
+      missingMediaFileCache.delete(fileId);
+      clearPendingCloudSync(mediaOutboxKey);
       console.log(`[FirebaseServerStorage] Persisted ${fileId} (${buffer.length} bytes, ${totalChunks} chunks, public=${isPublic}) to Cloud Firestore.`);
+    } else {
+      enqueuePendingCloudSync({
+        key: mediaOutboxKey,
+        kind: 'media_upload',
+        collectionName: 'media_files',
+        docId: fileId,
+        tenantId,
+        mediaMeta: { ...meta, tenantId, filename: fileId },
+      });
     }
     return metaOk;
   } catch (err) {
@@ -1176,9 +1502,22 @@ export async function restoreFileFromCloudFirestore(
     // 3. Authoritative cloud recovery from Cloud Firestore (`media_files` + `storage_chunks`)
     const fileId = sanitizeFileId(safeFilename);
     if (!fileId) return null;
+    if (isFirestoreReadQuotaCoolingDown()) return null;
+
+    const cachedMissUntil = missingMediaFileCache.get(fileId) || 0;
+    if (cachedMissUntil > Date.now()) {
+      return null;
+    }
 
     const metaLookup = await fetchRawFirestoreDoc('media_files', fileId);
     if (!metaLookup.exists || !metaLookup.data) {
+      if (!metaLookup.quotaExhausted) {
+        missingMediaFileCache.set(fileId, Date.now() + MISSING_MEDIA_CACHE_TTL_MS);
+        if (missingMediaFileCache.size > 500) {
+          const oldestKey = missingMediaFileCache.keys().next().value;
+          if (oldestKey) missingMediaFileCache.delete(oldestKey);
+        }
+      }
       return null;
     }
 
@@ -1386,7 +1725,12 @@ export async function getDocFromFirebaseServer<T = any>(
   overrideAuth?: FirestoreOverrideAuth
 ): Promise<T | null> {
   const res = await fetchRawFirestoreDoc(collectionName, docId, overrideAuth, tenantIdHint);
-  return res.exists && res.data ? (res.data as T) : null;
+  if (res.exists && res.data) {
+    rememberSyncedDocHash(collectionName, docId, computeNormalizedDocHash(res.data));
+    scheduleBackgroundOutboxFlushIfReady();
+    return res.data as T;
+  }
+  return null;
 }
 
 export async function saveDocToFirebaseServer(
@@ -1395,10 +1739,7 @@ export async function saveDocToFirebaseServer(
   data: Record<string, any>,
   overrideAuth?: FirestoreOverrideAuth
 ): Promise<boolean> {
-  if (isFirestoreWriteQuotaCoolingDown()) {
-    return false;
-  }
-
+  loadPendingOutboxIfNeeded();
   const inferredTenantId =
     typeof data?.tenantId === 'string' && data.tenantId.trim()
       ? sanitizeTenantId(data.tenantId)
@@ -1408,6 +1749,36 @@ export async function saveDocToFirebaseServer(
       ? deriveTenantIdFromSettingsDocId(docId)
       : undefined;
 
+  const key = docCacheKey(collectionName, docId);
+  const preHashPayload: Record<string, any> = {
+    ...stripSecretsDeep(data),
+    ...(collectionName !== 'admins' && collectionName !== 'users' ? { id: data.id || docId } : {}),
+  };
+  if (collectionName === 'settings' && !preHashPayload.tenantId) {
+    preHashPayload.tenantId = deriveTenantIdFromSettingsDocId(docId);
+  }
+  if (collectionName === 'ui_elements' && !preHashPayload.tenantId) {
+    preHashPayload.tenantId = sanitizeTenantId(docId);
+  }
+  const incomingHash = computeNormalizedDocHash(preHashPayload);
+
+  // Skip completely if this exact document payload was already synced to Firestore
+  if (!pendingCloudOutboxMap.has(key) && lastSyncedDocHashMap.get(key) === incomingHash) {
+    return true;
+  }
+
+  if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'upsert_doc',
+      collectionName,
+      docId,
+      tenantId: inferredTenantId,
+      data: preHashPayload,
+    });
+    return false;
+  }
+
   const resolvedAuth = await resolveEffectiveFirestoreAuth({
     collectionName,
     tenantId: inferredTenantId,
@@ -1415,6 +1786,15 @@ export async function saveDocToFirebaseServer(
   });
 
   if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'upsert_doc',
+      collectionName,
+      docId,
+      tenantId: inferredTenantId,
+      data: preHashPayload,
+      lastError: 'missing_firebase_auth_token',
+    });
     return false;
   }
 
@@ -1422,6 +1802,17 @@ export async function saveDocToFirebaseServer(
   const effectiveUid = resolvedAuth.uid;
 
   const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, inferredTenantId);
+  if (existing.quotaExhausted) {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'upsert_doc',
+      collectionName,
+      docId,
+      tenantId: inferredTenantId,
+      data: preHashPayload,
+    });
+    return false;
+  }
   let payload: Record<string, any> = {
     ...stripSecretsDeep(data),
     ...(collectionName !== 'admins' && collectionName !== 'users' ? { id: data.id || docId } : {}),
@@ -1445,9 +1836,9 @@ export async function saveDocToFirebaseServer(
     ]);
     const mergedSafe: Record<string, any> = { ...stripSecretsDeep(existing.data) };
     const incomingClean = stripSecretsDeep(data);
-    for (const key of TENANT_OWNER_ALLOWED_KEYS) {
-      if (incomingClean[key] !== undefined) {
-        mergedSafe[key] = incomingClean[key];
+    for (const allowedKey of TENANT_OWNER_ALLOWED_KEYS) {
+      if (incomingClean[allowedKey] !== undefined) {
+        mergedSafe[allowedKey] = incomingClean[allowedKey];
       }
     }
     mergedSafe.id = existing.data.id || docId;
@@ -1486,23 +1877,50 @@ export async function saveDocToFirebaseServer(
   if (collectionName === 'platform_support_donations' && !payload.donorUid) {
     payload.donorUid = existing.data?.donorUid || effectiveUid;
   }
+
+  const finalHash = computeNormalizedDocHash(payload);
+  if (existing.exists && existing.data && computeNormalizedDocHash(existing.data) === finalHash) {
+    clearPendingCloudSync(key);
+    rememberSyncedDocHash(collectionName, docId, incomingHash);
+    return true;
+  }
+
   const write = buildUpsertWrite({
     collectionName,
     docId,
     fieldsObj: payload,
     existingRaw: existing.raw,
   });
-  return commitFirestoreWrites([write], false, activeOverride, resolvedAuth.tenantId);
+  const ok = await commitFirestoreWrites([write], false, activeOverride, resolvedAuth.tenantId);
+  if (ok) {
+    clearPendingCloudSync(key);
+    rememberSyncedDocHash(collectionName, docId, incomingHash);
+    scheduleBackgroundOutboxFlushIfReady();
+  } else {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'upsert_doc',
+      collectionName,
+      docId,
+      tenantId: inferredTenantId,
+      data: preHashPayload,
+    });
+  }
+  return ok;
 }
 
 export async function listCollectionFromFirebaseServerDetailed<T = any>(
   collectionName: string
 ): Promise<{ ok: boolean; items: T[] }> {
   if (!PROJECT_ID) return { ok: false, items: [] };
+  if (isFirestoreReadQuotaCoolingDown()) {
+    return { ok: false, items: [] };
+  }
   const results: T[] = [];
   let pageToken = '';
   let restListFailed = false;
   let restSucceeded = false;
+  let hitQuotaLimit = false;
 
   const ctx = getActiveFirebaseAuthContext();
   let authHeaders = buildRestHeaders(true);
@@ -1527,10 +1945,17 @@ export async function listCollectionFromFirebaseServerDetailed<T = any>(
         headers: authHeaders,
         signal: AbortSignal.timeout(10000),
       });
+      if (res.status === 429) {
+        const errText = await res.text().catch(() => '');
+        markFirestoreReadQuotaExhausted(res.status, summarizeFirestoreRestError(errText));
+        hitQuotaLimit = true;
+        break;
+      }
       if (!res.ok) {
         if (page === 0) restListFailed = true;
         break;
       }
+      firestoreReadQuotaExhaustedUntilMs = 0;
       restSucceeded = true;
       const json = await res.json();
       const docs = Array.isArray(json.documents) ? json.documents : [];
@@ -1547,7 +1972,8 @@ export async function listCollectionFromFirebaseServerDetailed<T = any>(
 
   // Fallback to Firestore structuredQuery (:runQuery), which succeeds reliably on named databases
   // where REST GET collection list returns 403 even when allow list is permitted.
-  if (restListFailed && results.length === 0) {
+  // NEVER retry with :runQuery if GET already returned HTTP 429 quota exceeded.
+  if (restListFailed && !hitQuotaLimit && !isFirestoreReadQuotaCoolingDown() && results.length === 0) {
     try {
       const queryUrl = `${FIRESTORE_DOC_BASE}:runQuery`;
       const qRes = await fetch(queryUrl, {
@@ -1561,7 +1987,11 @@ export async function listCollectionFromFirebaseServerDetailed<T = any>(
         }),
         signal: AbortSignal.timeout(12000),
       });
-      if (qRes.ok) {
+      if (qRes.status === 429) {
+        const errText = await qRes.text().catch(() => '');
+        markFirestoreReadQuotaExhausted(qRes.status, summarizeFirestoreRestError(errText));
+      } else if (qRes.ok) {
+        firestoreReadQuotaExhaustedUntilMs = 0;
         restSucceeded = true;
         const rows = await qRes.json();
         if (Array.isArray(rows)) {
@@ -1594,7 +2024,18 @@ export async function deleteDocFromFirebaseServer(
   tenantId?: string,
   overrideAuth?: FirestoreOverrideAuth
 ): Promise<boolean> {
-  if (isFirestoreWriteQuotaCoolingDown()) {
+  loadPendingOutboxIfNeeded();
+  const key = docCacheKey(collectionName, docId);
+  lastSyncedDocHashMap.delete(key);
+
+  if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'delete_doc',
+      collectionName,
+      docId,
+      tenantId: tenantId ? sanitizeTenantId(tenantId) : undefined,
+    });
     return false;
   }
   const resolvedAuth = await resolveEffectiveFirestoreAuth({
@@ -1603,14 +2044,33 @@ export async function deleteDocFromFirebaseServer(
     overrideAuth,
   });
   if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'delete_doc',
+      collectionName,
+      docId,
+      tenantId: tenantId ? sanitizeTenantId(tenantId) : undefined,
+      lastError: 'missing_firebase_auth_token',
+    });
     return false;
   }
   const activeOverride = toFirestoreOverrideAuth(resolvedAuth);
   const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, resolvedAuth.tenantId);
+  if (existing.quotaExhausted) {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'delete_doc',
+      collectionName,
+      docId,
+      tenantId: tenantId ? sanitizeTenantId(tenantId) : undefined,
+    });
+    return false;
+  }
   if (!existing.exists) {
+    clearPendingCloudSync(key);
     return true;
   }
-  return commitFirestoreWrites(
+  const ok = await commitFirestoreWrites(
     [
       {
         delete: `${FIRESTORE_DB_ROOT}/${collectionName}/${docId}`,
@@ -1620,6 +2080,19 @@ export async function deleteDocFromFirebaseServer(
     activeOverride,
     resolvedAuth.tenantId
   );
+  if (ok) {
+    clearPendingCloudSync(key);
+    scheduleBackgroundOutboxFlushIfReady();
+  } else {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'delete_doc',
+      collectionName,
+      docId,
+      tenantId: tenantId ? sanitizeTenantId(tenantId) : undefined,
+    });
+  }
+  return ok;
 }
 
 export function extractStoragePathFromFirebaseUrl(rawUrl?: string | null): string | null {
@@ -2104,22 +2577,67 @@ export async function saveSingleTenantDocToFirebaseServer(
   _merge: boolean = true,
   overrideAuth?: FirestoreOverrideAuth
 ): Promise<boolean> {
-  if (isFirestoreWriteQuotaCoolingDown() || !item?.id) {
+  if (!item?.id) return false;
+  loadPendingOutboxIfNeeded();
+  const cleanTenant = sanitizeTenantId(tenantId);
+  const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  const key = docCacheKey(collectionName, docId);
+  const previewPayload = buildTenantItemPayload({
+    collectionName,
+    cleanTenant,
+    item,
+    effectiveUid: 'hash_placeholder',
+    timestamp: timestamp || new Date().toISOString(),
+  });
+  const incomingHash = computeNormalizedDocHash(previewPayload);
+
+  if (!pendingCloudOutboxMap.has(key) && lastSyncedDocHashMap.get(key) === incomingHash) {
+    return true;
+  }
+
+  if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'upsert_tenant_item',
+      collectionName,
+      docId,
+      tenantId: cleanTenant,
+      data: stripSecretsDeep(item),
+    });
     return false;
   }
-  const cleanTenant = sanitizeTenantId(tenantId);
+
   const resolvedAuth = await resolveEffectiveFirestoreAuth({
     collectionName,
     tenantId: cleanTenant,
     overrideAuth,
   });
   if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'upsert_tenant_item',
+      collectionName,
+      docId,
+      tenantId: cleanTenant,
+      data: stripSecretsDeep(item),
+      lastError: 'missing_firebase_auth_token',
+    });
     return false;
   }
   const activeOverride = toFirestoreOverrideAuth(resolvedAuth);
 
-  const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
   const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, cleanTenant);
+  if (existing.quotaExhausted) {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'upsert_tenant_item',
+      collectionName,
+      docId,
+      tenantId: cleanTenant,
+      data: stripSecretsDeep(item),
+    });
+    return false;
+  }
   const payload = buildTenantItemPayload({
     collectionName,
     cleanTenant,
@@ -2128,21 +2646,43 @@ export async function saveSingleTenantDocToFirebaseServer(
     effectiveUid: resolvedAuth.uid,
     timestamp: timestamp || new Date().toISOString(),
   });
+  const finalHash = computeNormalizedDocHash(payload);
+  if (existing.exists && existing.data && computeNormalizedDocHash(existing.data) === finalHash) {
+    clearPendingCloudSync(key);
+    rememberSyncedDocHash(collectionName, docId, incomingHash);
+    return true;
+  }
+
   const write = buildUpsertWrite({
     collectionName,
     docId,
     fieldsObj: payload,
     existingRaw: existing.raw,
   });
-  return commitFirestoreWrites([write], false, activeOverride, cleanTenant);
+  const ok = await commitFirestoreWrites([write], false, activeOverride, cleanTenant);
+  if (ok) {
+    clearPendingCloudSync(key);
+    rememberSyncedDocHash(collectionName, docId, incomingHash);
+    scheduleBackgroundOutboxFlushIfReady();
+  } else {
+    enqueuePendingCloudSync({
+      key,
+      kind: 'upsert_tenant_item',
+      collectionName,
+      docId,
+      tenantId: cleanTenant,
+      data: stripSecretsDeep(item),
+    });
+  }
+  return ok;
 }
 
 /**
- * Syncs tenant items to Cloud Firestore safely:
- * - Resolves verified admin or bound tenant Firebase Auth once for the entire batch
- * - Upserts provided items in fast parallel waves with preserved ownerUid/createdAt
+ * Syncs tenant items to Cloud Firestore safely with diff-only optimization and durable outbox fallback:
+ * - Skips items whose normalized content hash matches the last synced Firestore state (0 reads + 0 writes!)
+ * - Upserts only changed items in fast parallel waves with preserved ownerUid/createdAt
  * - ONLY deletes IDs explicitly listed in `removedItemIds` (NEVER blind-deletes existing records!)
- * Returns true if all requested Firestore operations succeeded.
+ * - Queues any quota-blocked or failed item/deletion into the persistent outbox so no edit is ever lost.
  */
 export async function syncTenantCollectionToFirebaseServer(
   collectionName: string,
@@ -2151,88 +2691,357 @@ export async function syncTenantCollectionToFirebaseServer(
   removedItemIds: string[] = [],
   _options?: { reconcileDeletions?: boolean; overrideAuth?: FirestoreOverrideAuth }
 ): Promise<boolean> {
-  if (isFirestoreWriteQuotaCoolingDown()) {
+  loadPendingOutboxIfNeeded();
+  const cleanTenant = sanitizeTenantId(tenantId);
+  const nowIso = new Date().toISOString();
+  const removedSet = new Set((removedItemIds || []).filter(Boolean));
+  const validItems = (items || []).filter((item) => item && item.id && !removedSet.has(String(item.id)));
+
+  // Filter out items already confirmed identical in Firestore (0 reads, 0 writes for unchanged docs!)
+  const changedItems: Array<{ item: any; docId: string; key: string; hash: string }> = [];
+  for (const item of validItems) {
+    const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+    const key = docCacheKey(collectionName, docId);
+    const previewPayload = buildTenantItemPayload({
+      collectionName,
+      cleanTenant,
+      item,
+      effectiveUid: 'hash_placeholder',
+      timestamp: nowIso,
+    });
+    const hash = computeNormalizedDocHash(previewPayload);
+    if (!pendingCloudOutboxMap.has(key) && lastSyncedDocHashMap.get(key) === hash) {
+      continue;
+    }
+    changedItems.push({ item, docId, key, hash });
+  }
+
+  const removalList = Array.from(removedSet);
+  if (changedItems.length === 0 && removalList.length === 0) {
+    return true;
+  }
+
+  const queueRemainingChanges = (
+    startItemIdx: number,
+    startRemovalIdx: number,
+    reason?: string
+  ) => {
+    for (let j = startItemIdx; j < changedItems.length; j++) {
+      const entry = changedItems[j];
+      enqueuePendingCloudSync({
+        key: entry.key,
+        kind: 'upsert_tenant_item',
+        collectionName,
+        docId: entry.docId,
+        tenantId: cleanTenant,
+        data: stripSecretsDeep(entry.item),
+        lastError: reason,
+      });
+    }
+    for (let j = startRemovalIdx; j < removalList.length; j++) {
+      const remId = removalList[j];
+      const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+      const key = docCacheKey(collectionName, docId);
+      lastSyncedDocHashMap.delete(key);
+      enqueuePendingCloudSync({
+        key,
+        kind: 'delete_doc',
+        collectionName,
+        docId,
+        tenantId: cleanTenant,
+        lastError: reason,
+      });
+    }
+  };
+
+  if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+    queueRemainingChanges(0, 0);
     return false;
   }
-  const cleanTenant = sanitizeTenantId(tenantId);
+
   const resolvedAuth = await resolveEffectiveFirestoreAuth({
     collectionName,
     tenantId: cleanTenant,
     overrideAuth: _options?.overrideAuth,
   });
   if (!resolvedAuth?.idToken || !resolvedAuth?.uid) {
+    queueRemainingChanges(0, 0, 'missing_firebase_auth_token');
     return false;
   }
   const activeOverride = toFirestoreOverrideAuth(resolvedAuth);
 
-  const nowIso = new Date().toISOString();
-  const removedSet = new Set((removedItemIds || []).filter(Boolean));
-  const validItems = (items || []).filter((item) => item && item.id && !removedSet.has(String(item.id)));
-
   let allSucceeded = true;
 
-  // Prepare & commit upserts in fast batches of 10
+  // Prepare & commit only changed upserts in fast batches of 10
   const BATCH_SIZE = 10;
-  for (let i = 0; i < validItems.length; i += BATCH_SIZE) {
-    const slice = validItems.slice(i, i + BATCH_SIZE);
-    const writes = await Promise.all(
-      slice.map(async (item) => {
-        const docId = `${cleanTenant}_${item.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-        const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, cleanTenant);
+  for (let i = 0; i < changedItems.length; i += BATCH_SIZE) {
+    if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+      queueRemainingChanges(i, 0);
+      allSucceeded = false;
+      return false;
+    }
+    const slice = changedItems.slice(i, i + BATCH_SIZE);
+    const prepared = await Promise.all(
+      slice.map(async (entry) => {
+        const existing = await fetchRawFirestoreDoc(collectionName, entry.docId, activeOverride, cleanTenant);
+        if (existing.quotaExhausted) {
+          return { entry, status: 'quota' as const, write: null };
+        }
         const payload = buildTenantItemPayload({
           collectionName,
           cleanTenant,
-          item,
+          item: entry.item,
           existingData: existing.data,
           effectiveUid: resolvedAuth.uid,
           timestamp: nowIso,
         });
-        return buildUpsertWrite({
-          collectionName,
-          docId,
-          fieldsObj: payload,
-          existingRaw: existing.raw,
-        });
+        const finalHash = computeNormalizedDocHash(payload);
+        if (existing.exists && existing.data && computeNormalizedDocHash(existing.data) === finalHash) {
+          clearPendingCloudSync(entry.key);
+          rememberSyncedDocHash(collectionName, entry.docId, entry.hash);
+          return { entry, status: 'unchanged' as const, write: null };
+        }
+        return {
+          entry,
+          status: 'write' as const,
+          write: buildUpsertWrite({
+            collectionName,
+            docId: entry.docId,
+            fieldsObj: payload,
+            existingRaw: existing.raw,
+          }),
+        };
       })
     );
-    const batchOk = await commitFirestoreWrites(writes, false, activeOverride, cleanTenant);
-    if (!batchOk) {
+
+    const quotaFailed = prepared.filter((p) => p.status === 'quota');
+    for (const q of quotaFailed) {
+      allSucceeded = false;
+      enqueuePendingCloudSync({
+        key: q.entry.key,
+        kind: 'upsert_tenant_item',
+        collectionName,
+        docId: q.entry.docId,
+        tenantId: cleanTenant,
+        data: stripSecretsDeep(q.entry.item),
+      });
+    }
+
+    const toCommit = prepared.filter((p) => p.status === 'write' && p.write !== null);
+    if (toCommit.length === 0) {
+      if (isFirestoreReadQuotaCoolingDown() || isFirestoreWriteQuotaCoolingDown()) {
+        queueRemainingChanges(i + BATCH_SIZE, 0);
+        return false;
+      }
+      continue;
+    }
+
+    const batchOk = await commitFirestoreWrites(
+      toCommit.map((c) => c.write),
+      false,
+      activeOverride,
+      cleanTenant
+    );
+    if (batchOk) {
+      for (const c of toCommit) {
+        clearPendingCloudSync(c.entry.key);
+        rememberSyncedDocHash(collectionName, c.entry.docId, c.entry.hash);
+      }
+    } else {
+      if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+        for (const c of toCommit) {
+          enqueuePendingCloudSync({
+            key: c.entry.key,
+            kind: 'upsert_tenant_item',
+            collectionName,
+            docId: c.entry.docId,
+            tenantId: cleanTenant,
+            data: stripSecretsDeep(c.entry.item),
+          });
+        }
+        queueRemainingChanges(i + BATCH_SIZE, 0);
+        return false;
+      }
       // Fallback to individual item writes if a single doc in the batch failed validation
-      for (const singleWrite of writes) {
-        const singleOk = await commitFirestoreWrites([singleWrite], false, activeOverride, cleanTenant);
-        if (!singleOk) allSucceeded = false;
+      for (const c of toCommit) {
+        if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+          enqueuePendingCloudSync({
+            key: c.entry.key,
+            kind: 'upsert_tenant_item',
+            collectionName,
+            docId: c.entry.docId,
+            tenantId: cleanTenant,
+            data: stripSecretsDeep(c.entry.item),
+          });
+          allSucceeded = false;
+          continue;
+        }
+        const singleOk = await commitFirestoreWrites([c.write], false, activeOverride, cleanTenant);
+        if (singleOk) {
+          clearPendingCloudSync(c.entry.key);
+          rememberSyncedDocHash(collectionName, c.entry.docId, c.entry.hash);
+        } else {
+          allSucceeded = false;
+          enqueuePendingCloudSync({
+            key: c.entry.key,
+            kind: 'upsert_tenant_item',
+            collectionName,
+            docId: c.entry.docId,
+            tenantId: cleanTenant,
+            data: stripSecretsDeep(c.entry.item),
+          });
+        }
       }
     }
   }
 
-  // Commit explicit tombstoned deletions in batches (skipping IDs already deleted from Firestore
-  // so Firestore security rules never evaluate resource.data.tenantId on a null/missing doc)
-  const removalList = Array.from(removedSet);
+  // Commit explicit tombstoned deletions in batches
   for (let i = 0; i < removalList.length; i += BATCH_SIZE) {
+    if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+      queueRemainingChanges(changedItems.length, i);
+      allSucceeded = false;
+      return false;
+    }
     const slice = removalList.slice(i, i + BATCH_SIZE);
     const checks = await Promise.all(
       slice.map(async (remId) => {
         const docId = `${cleanTenant}_${remId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+        const key = docCacheKey(collectionName, docId);
+        lastSyncedDocHashMap.delete(key);
         const existing = await fetchRawFirestoreDoc(collectionName, docId, activeOverride, cleanTenant);
-        return { docId, exists: existing.exists };
+        return { docId, key, exists: existing.exists, quotaExhausted: Boolean(existing.quotaExhausted) };
       })
     );
-    const deleteWrites = checks
-      .filter((c) => c.exists)
-      .map((c) => ({
-        delete: `${FIRESTORE_DB_ROOT}/${collectionName}/${c.docId}`,
-      }));
-    if (deleteWrites.length === 0) continue;
+    for (const c of checks) {
+      if (c.quotaExhausted) {
+        allSucceeded = false;
+        enqueuePendingCloudSync({
+          key: c.key,
+          kind: 'delete_doc',
+          collectionName,
+          docId: c.docId,
+          tenantId: cleanTenant,
+        });
+      } else if (!c.exists) {
+        clearPendingCloudSync(c.key);
+      }
+    }
+    const existingToDelete = checks.filter((c) => c.exists && !c.quotaExhausted);
+    if (existingToDelete.length === 0) continue;
+    const deleteWrites = existingToDelete.map((c) => ({
+      delete: `${FIRESTORE_DB_ROOT}/${collectionName}/${c.docId}`,
+    }));
     const delOk = await commitFirestoreWrites(deleteWrites, false, activeOverride, cleanTenant);
-    if (!delOk) {
-      for (const singleDel of deleteWrites) {
-        const singleOk = await commitFirestoreWrites([singleDel], false, activeOverride, cleanTenant);
-        if (!singleOk) allSucceeded = false;
+    if (delOk) {
+      for (const c of existingToDelete) clearPendingCloudSync(c.key);
+    } else {
+      if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+        for (const c of existingToDelete) {
+          enqueuePendingCloudSync({
+            key: c.key,
+            kind: 'delete_doc',
+            collectionName,
+            docId: c.docId,
+            tenantId: cleanTenant,
+          });
+        }
+        queueRemainingChanges(changedItems.length, i + BATCH_SIZE);
+        return false;
+      }
+      for (let idx = 0; idx < existingToDelete.length; idx++) {
+        const c = existingToDelete[idx];
+        const singleOk = await commitFirestoreWrites([deleteWrites[idx]], false, activeOverride, cleanTenant);
+        if (singleOk) {
+          clearPendingCloudSync(c.key);
+        } else {
+          allSucceeded = false;
+          enqueuePendingCloudSync({
+            key: c.key,
+            kind: 'delete_doc',
+            collectionName,
+            docId: c.docId,
+            tenantId: cleanTenant,
+          });
+        }
       }
     }
   }
 
+  if (allSucceeded) {
+    scheduleBackgroundOutboxFlushIfReady();
+  }
   return allSucceeded;
+}
+
+/**
+ * Replays any durably queued Firestore mutations/media backups that were postponed during
+ * a Firestore HTTP 429 quota cooldown or transient outage. Safe to call repeatedly (single-flight).
+ */
+export async function flushPendingCloudSyncOutbox(maxEntries: number = 25): Promise<number> {
+  loadPendingOutboxIfNeeded();
+  if (pendingCloudOutboxMap.size === 0) return 0;
+  if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) return 0;
+  if (outboxFlushInFlight) return outboxFlushInFlight;
+
+  outboxFlushInFlight = (async () => {
+    let flushedCount = 0;
+    const snapshot = Array.from(pendingCloudOutboxMap.values()).slice(0, Math.max(1, maxEntries));
+    for (const entry of snapshot) {
+      if (isFirestoreWriteQuotaCoolingDown() || isFirestoreReadQuotaCoolingDown()) {
+        break;
+      }
+      try {
+        if (entry.kind === 'upsert_doc' && entry.data) {
+          const ok = await saveDocToFirebaseServer(entry.collectionName, entry.docId, entry.data);
+          if (ok) flushedCount++;
+        } else if (entry.kind === 'upsert_tenant_item' && entry.data && entry.tenantId) {
+          const ok = await saveSingleTenantDocToFirebaseServer(entry.collectionName, entry.tenantId, entry.data);
+          if (ok) flushedCount++;
+        } else if (entry.kind === 'delete_doc') {
+          const ok = await deleteDocFromFirebaseServer(entry.collectionName, entry.docId, entry.tenantId);
+          if (ok) flushedCount++;
+        } else if (entry.kind === 'media_upload' && entry.mediaMeta) {
+          const safeFile = path.basename(entry.mediaMeta.filename || entry.docId);
+          const candidateFiles = [
+            path.join(IMAGES_DIR, safeFile),
+            path.join(VIDEOS_DIR, safeFile),
+            path.join(THUMBNAILS_DIR, safeFile),
+            ...getPersistentMirrorDirs().flatMap((dir) => [
+              path.join(dir, 'vault_media', 'images', safeFile),
+              path.join(dir, 'vault_media', 'videos', safeFile),
+              path.join(dir, 'vault_media', 'thumbnails', safeFile),
+            ]),
+          ];
+          const foundPath = candidateFiles.find((fp) => {
+            try {
+              return fs.existsSync(fp);
+            } catch {
+              return false;
+            }
+          });
+          if (!foundPath) {
+            clearPendingCloudSync(entry.key);
+            continue;
+          }
+          const buffer = fs.readFileSync(foundPath);
+          const ok = await persistFileToCloudFirestore(buffer, entry.mediaMeta);
+          if (ok) flushedCount++;
+        }
+      } catch {
+        // Keep entry in outbox for next retry window
+      }
+    }
+    if (flushedCount > 0) {
+      console.log(
+        `[FirebaseServerStorage] Flushed ${flushedCount} pending cloud sync operation(s); remaining=${pendingCloudOutboxMap.size}.`
+      );
+    }
+    return flushedCount;
+  })().finally(() => {
+    outboxFlushInFlight = null;
+  });
+
+  return outboxFlushInFlight;
 }
 
 const OWNER_UID_SCOPED_COLLECTIONS = new Set([
@@ -2250,6 +3059,7 @@ export async function fetchTenantCollectionFromFirebaseServer<T = any>(
   options?: { allowTenantVaultAuth?: boolean }
 ): Promise<T[]> {
   if (!PROJECT_ID) return [];
+  if (isFirestoreReadQuotaCoolingDown()) return [];
   const cleanTenant = sanitizeTenantId(tenantId);
   const url = `${FIRESTORE_DOC_BASE}:runQuery`;
 
@@ -2264,7 +3074,7 @@ export async function fetchTenantCollectionFromFirebaseServer<T = any>(
             value: { stringValue: filterValue },
           },
         },
-        limit: 2000,
+        limit: 500,
       },
     });
 
@@ -2272,14 +3082,23 @@ export async function fetchTenantCollectionFromFirebaseServer<T = any>(
     headers: Record<string, string>,
     filterField: 'tenantId' | 'ownerUid',
     filterValue: string
-  ): Promise<{ ok: boolean; status: number; items: T[] }> => {
+  ): Promise<{ ok: boolean; status: number; items: T[]; quotaExhausted?: boolean }> => {
+    if (isFirestoreReadQuotaCoolingDown()) {
+      return { ok: false, status: 429, items: [], quotaExhausted: true };
+    }
     const res = await fetch(url, {
       method: 'POST',
       headers,
       body: buildQueryBody(filterField, filterValue),
       signal: AbortSignal.timeout(10000),
     });
+    if (res.status === 429) {
+      const errText = await res.text().catch(() => '');
+      markFirestoreReadQuotaExhausted(res.status, summarizeFirestoreRestError(errText));
+      return { ok: false, status: 429, items: [], quotaExhausted: true };
+    }
     if (!res.ok) return { ok: false, status: res.status, items: [] };
+    firestoreReadQuotaExhaustedUntilMs = 0;
     const rows = await res.json();
     if (!Array.isArray(rows)) return { ok: true, status: res.status, items: [] };
     const out: T[] = [];
@@ -2291,10 +3110,27 @@ export async function fetchTenantCollectionFromFirebaseServer<T = any>(
           if (filterField === 'ownerUid' && parsed.tenantId && sanitizeTenantId(parsed.tenantId) !== cleanTenant) {
             continue;
           }
+          if (parsed.id) {
+            const docId = `${cleanTenant}_${parsed.id}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+            rememberSyncedDocHash(
+              collectionName,
+              docId,
+              computeNormalizedDocHash(
+                buildTenantItemPayload({
+                  collectionName,
+                  cleanTenant,
+                  item: parsed,
+                  effectiveUid: 'hash_placeholder',
+                  timestamp: '',
+                })
+              )
+            );
+          }
           out.push(parsed as T);
         }
       }
     }
+    scheduleBackgroundOutboxFlushIfReady();
     return { ok: true, status: res.status, items: out };
   };
 
