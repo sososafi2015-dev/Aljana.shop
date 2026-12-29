@@ -33,6 +33,8 @@ import {
   isFirestoreReadQuotaCoolingDown,
   hasPendingCloudSyncForCollection,
   getPendingCloudSyncIdsForCollection,
+  syncTenantBoardAccessToFirebaseServer,
+  syncTenantFinancialBalanceToFirebaseServer,
 } from './firebaseServerStorage';
 import {
   signAuthSessionToken,
@@ -113,10 +115,27 @@ function isVerifiedBoardMemberInDb(
   const boardList = Array.isArray(db.boardMembers) ? db.boardMembers : [];
   return boardList.some((bm: any) => {
     if (!bm || typeof bm !== 'object') return false;
+    if (bm.isActive === false || bm.status === 'inactive') return false;
     if (bm.tenantId && normalizeTenantId(bm.tenantId) !== targetTenant) return false;
     if (bm.associationId && normalizeTenantId(bm.associationId) !== targetTenant) return false;
     return bm.memberId === memberId || bm.id === memberId;
   });
+}
+
+function computeServerOperationalBalance(operations: any[]): number {
+  let totalIncome = 0;
+  let totalExpense = 0;
+  for (const op of Array.isArray(operations) ? operations : []) {
+    if (!op || typeof op !== 'object') continue;
+    const amt = Number(op.amount) || 0;
+    if (amt <= 0) continue;
+    if (isPaidIncomeOperation(op)) {
+      totalIncome += amt;
+    } else if (isApprovedExpenseOperation(op)) {
+      totalExpense += amt;
+    }
+  }
+  return totalIncome - totalExpense;
 }
 
 function readDiskSubAdminsForAuthCheck(tenantId: string, db: TenantRecordsDatabase): any[] {
@@ -261,17 +280,23 @@ function resolveTenantRecordsAccess(
     ) {
       return { ...visitor, authenticated: true, caller };
     }
-    const liveMember = (Array.isArray(db.members) ? db.members : []).find(
+    const membersList = Array.isArray(db.members) ? db.members : [];
+    const liveMember = membersList.find(
       (m: any) => m && m.id === caller.subjectId
     );
-    if (
-      !liveMember ||
-      liveMember.status !== 'active' ||
-      (liveMember.tenantId && normalizeTenantId(liveMember.tenantId) !== targetTenant)
-    ) {
+    if (liveMember) {
+      if (
+        liveMember.status !== 'active' ||
+        (liveMember.tenantId && normalizeTenantId(liveMember.tenantId) !== targetTenant)
+      ) {
+        return { ...visitor, authenticated: true, caller };
+      }
+    } else if (membersList.length > 0) {
+      // Members list is populated and this subject is absent (deleted/revoked)
       return { ...visitor, authenticated: true, caller };
     }
-    const isBoardMember = isVerifiedBoardMemberInDb(liveMember.id, targetTenant, db);
+    const verifiedMemberId = liveMember ? liveMember.id : caller.subjectId;
+    const isBoardMember = isVerifiedBoardMemberInDb(verifiedMemberId, targetTenant, db);
     return {
       authenticated: true,
       role: 'member',
@@ -283,7 +308,7 @@ function resolveTenantRecordsAccess(
       canViewBoardMembers: true,
       isBoardMember,
       canViewFinancialBalance: isBoardMember,
-      subjectId: liveMember.id,
+      subjectId: verifiedMemberId,
       caller,
     };
   }
@@ -1109,6 +1134,9 @@ export function writeTenantRecordsToDisk(
       registrationFields: sanitizedDb.registrationFields,
       _updatedAt: sanitizedDb.updatedAt,
     }).catch(() => {});
+    syncTenantBoardAccessToFirebaseServer(cleanTenant, sanitizedDb.members, sanitizedDb.boardMembers || []).catch(() => {});
+    const opBalance = computeServerOperationalBalance(sanitizedDb.operations);
+    syncTenantFinancialBalanceToFirebaseServer(cleanTenant, opBalance, opBalance).catch(() => {});
     saveDocToFirebaseServer('settings', `${cleanTenant}_records_meta`, {
       tenantId: cleanTenant,
       updatedAt: sanitizedDb.updatedAt,
@@ -1197,6 +1225,21 @@ export async function writeTenantRecordsToDiskAndCloud(
         { reconcileDeletions: true }
       )
     );
+    const opBalance = computeServerOperationalBalance(saved.operations || []);
+    collectionTasks.push(
+      syncTenantFinancialBalanceToFirebaseServer(cleanTenant, opBalance, opBalance)
+    );
+  }
+  if (
+    syncAll ||
+    touchedCollections.has('members') ||
+    touchedCollections.has('boardMembers') ||
+    removedMemberIds.length > 0 ||
+    removedBoardMemberIds.length > 0
+  ) {
+    collectionTasks.push(
+      syncTenantBoardAccessToFirebaseServer(cleanTenant, saved.members || [], saved.boardMembers || [])
+    );
   }
   if ((syncAll || touchedCollections.has('subAdmins') || removedSubAdminIds.length > 0) && Array.isArray(saved.subAdmins)) {
     collectionTasks.push(
@@ -1269,6 +1312,10 @@ export async function writeSingleOperationToDiskAndCloud(
       saveSingleTenantDocToFirebaseServer('contributions', cleanTenant, linkedContrib, nowIso, false)
     );
   }
+  const singleOpBalance = computeServerOperationalBalance(saved.operations || []);
+  cloudTasks.push(
+    syncTenantFinancialBalanceToFirebaseServer(cleanTenant, singleOpBalance, singleOpBalance)
+  );
 
   const results = await Promise.all(cloudTasks);
   if (results.length === 0 || results.every(Boolean)) {
@@ -1417,7 +1464,7 @@ export async function reconcileTenantRecordsFromCloudFirestore(
       const filteredCloudMembers = sanitizeMembersArray(cloudMembers).filter(
         (m: any) => m && m.id && !deletedMemberSet.has(m.id)
       );
-      if ((filteredCloudMembers.length > 0 || isMetaNewer) && (isColdLocal || membersMax > localTs || isMetaNewer)) {
+      if (filteredCloudMembers.length > 0 && (isColdLocal || membersMax > localTs || isMetaNewer)) {
         if (isColdLocal || isMetaNewer) {
           const prevLocalById = new Map<string, any>();
           for (const lm of nextDb.members || []) {
@@ -1793,12 +1840,19 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       if (preAccess.isAdmin || isVerifiedSameTenantMember) {
         authorizeTenantCloudContextForCurrentRequest(tenantId);
       }
-      const effectiveForce = shouldAllowForceReconcile(
-        `tenant_records:${tenantId}`,
-        forceCloud,
-        preAccess.isAdmin,
-        15_000
-      );
+      const needsMemberHydration =
+        isVerifiedSameTenantMember &&
+        (!Array.isArray(preDiskDb.members) ||
+          !preDiskDb.members.some((m: any) => m && m.id === preAccess.caller?.subjectId) ||
+          !Array.isArray(preDiskDb.boardMembers));
+      const effectiveForce =
+        needsMemberHydration ||
+        shouldAllowForceReconcile(
+          `tenant_records:${tenantId}`,
+          forceCloud,
+          preAccess.isAdmin,
+          15_000
+        );
       const db = await reconcileTenantRecordsFromCloudFirestore(tenantId, effectiveForce);
       const access = resolveTenantRecordsAccess(req, tenantId, db);
       const safeDb = sanitizeRecordsForCaller(db, access);

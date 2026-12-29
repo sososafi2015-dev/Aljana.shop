@@ -287,14 +287,17 @@ export async function apiDeleteActivity(
   activities?: ActivityItem[];
   deletedActivityId?: string;
 }> {
-  const activeTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+  const rawTenant = tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+  const activeTenant = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
   const url = `/api/activities/${encodeURIComponent(activityId)}?tenantId=${encodeURIComponent(activeTenant)}`;
 
   try {
     const res = await fetch(url, {
       method: 'DELETE',
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
         'x-tenant-id': activeTenant,
         ...(await getAdminWriteHeaders(session, activeTenant)),
       },
@@ -302,21 +305,39 @@ export async function apiDeleteActivity(
 
     const data = await res.json().catch(() => null);
 
-    if (res.ok && data && data.success && data.cloudPersisted !== false) {
-      // Record tombstone in persistent storage and await Firestore deletion
+    if (res.ok && data && data.success) {
+      // Record tombstone in persistent storage & merge any server tombstones
       recordDeletedActivityId(activityId, activeTenant);
+      if (Array.isArray(data.deletedActivityIds)) {
+        for (const delId of data.deletedActivityIds) {
+          if (delId) recordDeletedActivityId(String(delId), activeTenant);
+        }
+      }
+      const deletedIds = getDeletedActivityIds(activeTenant);
+      const deletedSet = new Set(deletedIds);
       recordLocalMutationTimestamp(`tenant:${activeTenant}:activities`, Date.now());
-      await firestoreSyncService.deleteActivityFromFirestore(activeTenant, activityId).catch(() => {});
 
-      // Reconcile and save updated local storage immediately
-      const current = getStoredActivities(activeTenant);
-      const updated = current.filter((a) => a.id !== activityId);
-      saveActivities(updated, true, activeTenant);
+      // Save authoritative list locally WITHOUT triggering a slow redundant full-collection Firestore sync
+      const authoritativeList: ActivityItem[] = (
+        Array.isArray(data.activities) ? data.activities : getStoredActivities(activeTenant)
+      ).filter((a: ActivityItem) => a && a.id && a.id !== activityId && !deletedSet.has(a.id));
+      saveActivities(authoritativeList, false, activeTenant);
+
+      // If server did not have cloud write capability (e.g. client-only Firebase session), await direct client Firestore deletion + meta tombstone
+      if (data.cloudPersisted === false) {
+        await firestoreSyncService
+          .deleteActivityFromFirestore(activeTenant, activityId, authoritativeList, deletedIds)
+          .catch(() => {});
+      } else {
+        firestoreSyncService
+          .deleteActivityFromFirestore(activeTenant, activityId, authoritativeList, deletedIds)
+          .catch(() => {});
+      }
 
       return {
         success: true,
         message: data.message || 'تم حذف النشاط بنجاح من قاعدة البيانات.',
-        activities: Array.isArray(data.activities) ? data.activities : updated,
+        activities: authoritativeList,
         deletedActivityId: activityId,
       };
     } else {
@@ -520,10 +541,19 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
         firestoreSyncService.fetchActivitiesFromFirestore(activeTenant).catch(() => []),
       ]);
 
-      const deletedIds = getDeletedActivityIds(activeTenant);
+      const deletedSet = new Set<string>(getDeletedActivityIds(activeTenant));
 
       if (res && res.ok) {
         const data = await res.json();
+        if (Array.isArray(data?.deletedActivityIds)) {
+          for (const delId of data.deletedActivityIds) {
+            if (delId) {
+              deletedSet.add(String(delId));
+              recordDeletedActivityId(String(delId), activeTenant);
+            }
+          }
+        }
+        const deletedIds = Array.from(deletedSet);
         if (data.success && Array.isArray(data.activities)) {
           const allowProofFields = Boolean(data.proofAccessGranted || hasAuthToken);
           const serverActivities: ActivityItem[] = data.activities
@@ -645,7 +675,7 @@ export async function apiFetchActivitiesWithMeta(tenantId?: string): Promise<Act
       if (Array.isArray(firestoreActivities) && firestoreActivities.length > 0) {
         return {
           activities: firestoreActivities
-            .filter((a) => !deletedIds.includes(a.id))
+            .filter((a) => !deletedSet.has(a.id))
             .map((a) => {
               const { proofDocumentUrl: _docUrl, proofAttachment: _att, ...safeA } = a as any;
               return {

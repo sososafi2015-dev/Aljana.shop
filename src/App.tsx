@@ -78,7 +78,10 @@ import {
   getSubAdminsTimestamp,
   setSubAdminsTimestamp,
   recordDeletedActivityId,
+  unrecordDeletedActivityId,
   getDeletedActivityIds,
+  recordDeletedCampaignId,
+  unrecordDeletedCampaignId,
   getDeletedCampaignIds,
   recordDeletedOperationId,
   getDeletedOperationIds,
@@ -99,7 +102,7 @@ import {
   apiUpdateOperationInPlace,
   apiDeleteOperation,
 } from './api/operationsApi';
-import { campaignsApi } from './api/campaignsApi';
+import { campaignsApi, apiDeleteCampaign } from './api/campaignsApi';
 import { apiFetchPolls, apiVotePoll } from './api/pollsApi';
 import {
   apiAddGalleryPhotos,
@@ -481,6 +484,10 @@ export default function App() {
   useEffect(() => {
     contributionsRef.current = contributions;
   }, [contributions]);
+  const activitiesRef = useRef<ActivityItem[]>(activities);
+  useEffect(() => {
+    activitiesRef.current = activities;
+  }, [activities]);
   const syncedRecoveredActivitiesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -696,6 +703,15 @@ export default function App() {
   const [campaignContributions, setCampaignContributions] = useState<CampaignContribution[]>(getStoredCampaignContributions);
   const [contributionTypes, setContributionTypes] = useState<ContributionTypeConfig[]>(getStoredContributionTypes);
   const [donationModalCampaign, setDonationModalCampaign] = useState<DonationCampaign | null>(null);
+
+  const campaignsRef = useRef<DonationCampaign[]>(campaigns);
+  useEffect(() => {
+    campaignsRef.current = campaigns;
+  }, [campaigns]);
+  const campaignContributionsRef = useRef<CampaignContribution[]>(campaignContributions);
+  useEffect(() => {
+    campaignContributionsRef.current = campaignContributions;
+  }, [campaignContributions]);
 
   // Sync campaigns and contribution types with backend JSON storage & Cloud Firestore on mount / tenant switch / auth state change
   useEffect(() => {
@@ -1349,19 +1365,133 @@ export default function App() {
           ? activeTenantId
           : MASTER_TEMPLATE_TENANT_ID
         : rawActive;
-    setCampaigns(updated);
-    saveCampaigns(updated, cleanTenant, true);
-    campaignsApi.saveCampaigns(updated, cleanTenant).catch(console.error);
+    const deletedSet = new Set(getDeletedCampaignIds(cleanTenant));
+    const filtered = (updated || []).filter((c) => c && c.id && !deletedSet.has(c.id));
+    campaignsRef.current = filtered;
+    setCampaigns(filtered);
+    saveCampaigns(filtered, cleanTenant, true);
+    campaignsApi.saveCampaigns(filtered, cleanTenant).catch(console.error);
+  };
+
+  const handleDeleteCampaign = async (
+    campaignId: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const permCheck = checkAdminPermission(currentAdminSession, subAdmins, 'campaigns', 'canDelete');
+    if (!permCheck.allowed) {
+      const msg = permCheck.reason || 'ليس لديك صلاحية أمنية لحذف حملات التبرع والمشاريع.';
+      addToast('error', msg);
+      return { success: false, error: msg };
+    }
+
+    const rawActive = getActiveTenantId();
+    const cleanTenant =
+      !rawActive || rawActive === 'portal'
+        ? activeTenantId && activeTenantId !== 'portal'
+          ? activeTenantId
+          : MASTER_TEMPLATE_TENANT_ID
+        : rawActive;
+
+    const prevCampaigns = campaignsRef.current;
+    const prevContribs = campaignContributionsRef.current;
+    const targetCampaign = prevCampaigns.find((c) => c.id === campaignId);
+
+    // 1. Optimistic UI removal immediately upon confirmation
+    recordDeletedCampaignId(campaignId, cleanTenant);
+    recordLocalMutationTimestamp(`tenant:${cleanTenant}:campaigns`, Date.now());
+    const optimisticCampaigns = prevCampaigns.filter((c) => c.id !== campaignId);
+    const optimisticContribs = prevContribs.filter((c) => c.campaignId !== campaignId);
+    campaignsRef.current = optimisticCampaigns;
+    campaignContributionsRef.current = optimisticContribs;
+    setCampaigns(optimisticCampaigns);
+    setCampaignContributions(optimisticContribs);
+    saveCampaigns(optimisticCampaigns, cleanTenant, false);
+    saveCampaignContributions(optimisticContribs, cleanTenant);
+
+    try {
+      // 2. Authoritative immediate deletion from server + Firebase Firestore
+      const res = await apiDeleteCampaign(campaignId, currentAdminSession, cleanTenant);
+
+      if (!res.success) {
+        // 3a. Rollback UI & local cache cleanly on failure
+        unrecordDeletedCampaignId(campaignId, cleanTenant);
+        campaignsRef.current = prevCampaigns;
+        campaignContributionsRef.current = prevContribs;
+        setCampaigns(prevCampaigns);
+        setCampaignContributions(prevContribs);
+        saveCampaigns(prevCampaigns, cleanTenant, false);
+        saveCampaignContributions(prevContribs, cleanTenant);
+        const errMsg = res.error || 'تعذر حذف الحملة من قاعدة البيانات.';
+        addToast('error', errMsg);
+        return { success: false, error: errMsg };
+      }
+
+      // 3b. Reconcile state with authoritative server response (no redundant re-sync)
+      const deletedSet = new Set(getDeletedCampaignIds(cleanTenant));
+      const finalCampaigns = (Array.isArray(res.campaigns) ? res.campaigns : optimisticCampaigns).filter(
+        (c) => c && c.id && c.id !== campaignId && !deletedSet.has(c.id)
+      );
+      const finalContribs = (Array.isArray(res.contributions) ? res.contributions : optimisticContribs).filter(
+        (c) => c && c.campaignId !== campaignId
+      );
+      campaignsRef.current = finalCampaigns;
+      campaignContributionsRef.current = finalContribs;
+      setCampaigns(finalCampaigns);
+      setCampaignContributions(finalContribs);
+      saveCampaigns(finalCampaigns, cleanTenant, false);
+      saveCampaignContributions(finalContribs, cleanTenant);
+
+      // Audit Log
+      const updatedLogs = addAuditLog(
+        'delete',
+        'campaign',
+        `حذف حملة تبرع نهائياً: ${targetCampaign?.title || campaignId}`,
+        currentAdminSession?.fullName || settings.name || 'إدارة الجمعية'
+      );
+      setAuditLogs(updatedLogs);
+
+      // 4. Display success toast ONLY after confirmed server + Firestore deletion
+      addToast(
+        'success',
+        `تم حذف الحملة وجميع سجلات مساهماتها نهائياً بنجاح: «${targetCampaign?.title || campaignId}»`
+      );
+      return { success: true };
+    } catch (err: any) {
+      unrecordDeletedCampaignId(campaignId, cleanTenant);
+      campaignsRef.current = prevCampaigns;
+      campaignContributionsRef.current = prevContribs;
+      setCampaigns(prevCampaigns);
+      setCampaignContributions(prevContribs);
+      saveCampaigns(prevCampaigns, cleanTenant, false);
+      saveCampaignContributions(prevContribs, cleanTenant);
+      const errMsg = err?.message || 'حدث خطأ غير متوقع أثناء حذف الحملة.';
+      addToast('error', errMsg);
+      return { success: false, error: errMsg };
+    }
   };
 
   const handleUpdateCampaignContributions = (updated: CampaignContribution[]) => {
+    const rawActive = getActiveTenantId();
+    const cleanTenant =
+      !rawActive || rawActive === 'portal'
+        ? activeTenantId && activeTenantId !== 'portal'
+          ? activeTenantId
+          : MASTER_TEMPLATE_TENANT_ID
+        : rawActive;
+    const deletedSet = new Set(getDeletedCampaignIds(cleanTenant));
+    const latestCampaigns = (campaignsRef.current || []).filter(
+      (c) => c && c.id && !deletedSet.has(c.id)
+    );
+    campaignContributionsRef.current = updated;
     setCampaignContributions(updated);
-    saveCampaignContributions(updated, activeTenantId);
-    const recalc = recalculateCampaignsFromContributions(campaigns, updated);
+    saveCampaignContributions(updated, cleanTenant);
+    const recalc = recalculateCampaignsFromContributions(latestCampaigns, updated).filter(
+      (c) => c && c.id && !deletedSet.has(c.id)
+    );
+    campaignsRef.current = recalc;
     setCampaigns(recalc);
-    saveCampaigns(recalc, activeTenantId);
-    campaignsApi.saveContributions(updated, activeTenantId).catch(console.error);
-    campaignsApi.saveCampaigns(recalc, activeTenantId).catch(console.error);
+    saveCampaigns(recalc, cleanTenant, false);
+    campaignsApi.saveContributions(updated, cleanTenant).catch(console.error);
+    campaignsApi.saveCampaigns(recalc, cleanTenant).catch(console.error);
 
     // Keep linked MemberContributions synchronized when a campaign contribution payment status changes
     const updatedById = new Map<string, CampaignContribution>();
@@ -1761,6 +1891,7 @@ export default function App() {
     setIsMemberAuthOpen(false);
     setIsMemberRegistrationOpen(false);
     setHighlightedCampaignId(null);
+    setServerBalanceAccess(null);
 
     if (newTenantId === 'portal') {
       setLoggedInMember(null);
@@ -2318,6 +2449,7 @@ export default function App() {
     }
     return boardMembers.some((bm) => {
       if (!bm) return false;
+      if ((bm as any).isActive === false || (bm as any).status === 'inactive') return false;
       const bmTenantId = (bm as any).tenantId;
       const bmAssocId = (bm as any).associationId;
       if (bmTenantId && bmTenantId !== cleanTenant) return false;
@@ -2673,16 +2805,17 @@ export default function App() {
     const mergeRealtimeItemsByTimestamp = <T extends { id?: string }>(
       prevList: T[],
       incomingList: T[],
-      scopeKey: string
+      scopeKey: string,
+      deletedIds?: Set<string>
     ): T[] => {
       const localGuardTs = getLocalMutationTimestamp(scopeKey);
       const prevById = new Map<string, T>();
       for (const p of Array.isArray(prevList) ? prevList : []) {
-        if (p && p.id) prevById.set(p.id, p);
+        if (p && p.id && (!deletedIds || !deletedIds.has(p.id))) prevById.set(p.id, p);
       }
       const nextById = new Map<string, T>();
       for (const inc of Array.isArray(incomingList) ? incomingList : []) {
-        if (!inc || !inc.id) continue;
+        if (!inc || !inc.id || (deletedIds && deletedIds.has(inc.id))) continue;
         const prev = prevById.get(inc.id);
         if (!prev) {
           nextById.set(inc.id, inc);
@@ -2699,6 +2832,7 @@ export default function App() {
       // Keep any freshly created local item whose timestamp is at/after localGuardTs and not yet in stale snapshot
       if (localGuardTs > 0) {
         for (const [id, prev] of prevById.entries()) {
+          if (deletedIds && deletedIds.has(id)) continue;
           if (!nextById.has(id)) {
             const prevTs = extractRecordTimestampMs(prev);
             if (prevTs >= localGuardTs - 500) {
@@ -2739,24 +2873,41 @@ export default function App() {
         });
       },
       onActivities: (liveActivities) => {
+        const deletedIds = new Set(getDeletedActivityIds(cleanTenant));
+        const filteredLive = (liveActivities || []).filter((a) => a && a.id && !deletedIds.has(a.id));
         setActivities((prev) => {
-          const merged = mergeRealtimeItemsByTimestamp(prev, liveActivities, `tenant:${cleanTenant}:activities`);
+          const merged = mergeRealtimeItemsByTimestamp(
+            prev,
+            filteredLive,
+            `tenant:${cleanTenant}:activities`,
+            deletedIds
+          );
           const { activities: reconciled } = reconcileActivityExpensesWithOperations(
             merged,
             operationsRef.current,
             cleanTenant
           );
-          saveData(getScopedKey(KEYS.ACTIVITIES, cleanTenant), reconciled);
-          return reconciled;
+          const finalActivities = reconciled.filter((a) => a && a.id && !deletedIds.has(a.id));
+          activitiesRef.current = finalActivities;
+          saveActivities(finalActivities, false, cleanTenant);
+          return finalActivities;
         });
       },
       onCampaigns: (liveCampaigns) => {
         const deletedIds = new Set(getDeletedCampaignIds(cleanTenant));
         const filtered = (liveCampaigns || []).filter((c) => c && c.id && !deletedIds.has(c.id));
         setCampaigns((prev) => {
-          const merged = mergeRealtimeItemsByTimestamp(prev, filtered, `tenant:${cleanTenant}:campaigns`);
+          const merged = mergeRealtimeItemsByTimestamp(
+            prev,
+            filtered,
+            `tenant:${cleanTenant}:campaigns`,
+            deletedIds
+          );
           const contribs = getStoredCampaignContributions(cleanTenant);
-          const recalculated = recalculateCampaignsFromContributions(merged, contribs, false);
+          const recalculated = recalculateCampaignsFromContributions(merged, contribs, false).filter(
+            (c) => c && c.id && !deletedIds.has(c.id)
+          );
+          campaignsRef.current = recalculated;
           saveCampaigns(recalculated, cleanTenant, false);
           return recalculated;
         });
@@ -3992,7 +4143,8 @@ export default function App() {
       return false;
     }
 
-    const actToDelete = activities.find((a) => a.id === id);
+    const prevActivities = activitiesRef.current;
+    const actToDelete = prevActivities.find((a) => a.id === id);
     if (!actToDelete) {
       addToast('error', 'تعذر العثور على النشاط المطلوب حذفه.');
       return false;
@@ -4000,31 +4152,45 @@ export default function App() {
 
     const currentTenant = (!activeTenantId || activeTenantId === 'portal') ? MASTER_TEMPLATE_TENANT_ID : activeTenantId;
 
+    // 1. Optimistic UI removal immediately upon confirmation
+    recordDeletedActivityId(id, currentTenant);
+    recordLocalMutationTimestamp(`tenant:${currentTenant}:activities`, Date.now());
+    const optimisticActivities = prevActivities.filter((a) => a.id !== id);
+    activitiesRef.current = optimisticActivities;
+    setActivities(optimisticActivities);
+    saveActivities(optimisticActivities, false, currentTenant);
+
     try {
-      // 1. Authoritative Backend Deletion First
+      // 2. Authoritative Immediate Backend + Firestore Deletion
       const result = await apiDeleteActivity(id, currentAdminSession, currentTenant);
 
       if (!result.success) {
+        // 3a. Rollback UI & local cache cleanly on failure
+        unrecordDeletedActivityId(id, currentTenant);
+        activitiesRef.current = prevActivities;
+        setActivities(prevActivities);
+        saveActivities(prevActivities, false, currentTenant);
         addToast('error', result.error || 'فشلت عملية حذف النشاط من قاعدة البيانات.');
         return false;
       }
 
-      // 2. Only after backend success: update state & localStorage
-      recordDeletedActivityId(id, currentTenant);
-      const updated = Array.isArray(result.activities)
-        ? result.activities
-        : activities.filter((a) => a.id !== id);
-      saveActivities(updated, true, currentTenant);
+      // 3b. Reconcile with authoritative server response (no redundant client Firestore full-sync)
+      const deletedSet = new Set(getDeletedActivityIds(currentTenant));
+      const updated = (Array.isArray(result.activities) ? result.activities : optimisticActivities).filter(
+        (a) => a && a.id && a.id !== id && !deletedSet.has(a.id)
+      );
+      activitiesRef.current = updated;
       setActivities(updated);
+      saveActivities(updated, false, currentTenant);
 
-      // 3. Clean up uploaded video and thumbnails from Object Storage
+      // 4. Clean up uploaded video and thumbnails from Object Storage in background
       if (actToDelete?.videoMetadata?.id && actToDelete.videoMetadata.isUploadedDirectly) {
         deleteVideoFromObjectStorage(actToDelete.videoMetadata.id).catch((err) =>
           console.warn('Background cleanup of deleted activity video failed:', err)
         );
       }
 
-      // 4. Reset featured activity if the deleted one was selected
+      // 5. Reset featured activity if the deleted one was selected
       if (settings.featuredActivityId === id) {
         const updatedSettings = {
           ...settings,
@@ -4035,7 +4201,7 @@ export default function App() {
         localStorage.removeItem('achayef_featured_manually_selected');
       }
 
-      // 5. Audit Log
+      // 6. Audit Log
       const updatedLogs = addAuditLog(
         'delete',
         'activity',
@@ -4044,11 +4210,16 @@ export default function App() {
       );
       setAuditLogs(updatedLogs);
 
-      // 6. Display Success Toast ONLY when confirmed
+      // 7. Display Success Toast ONLY after confirmed server + Firestore deletion
       addToast('success', result.message || `تم حذف النشاط «${actToDelete.title}» بنجاح من قاعدة البيانات.`);
       return true;
     } catch (err: any) {
       console.error('[App] Failed to delete activity:', err);
+      // Rollback UI & local cache cleanly on network/unexpected error
+      unrecordDeletedActivityId(id, currentTenant);
+      activitiesRef.current = prevActivities;
+      setActivities(prevActivities);
+      saveActivities(prevActivities, false, currentTenant);
       addToast('error', 'تعذر الاتصال بالخادم لإتمام حذف النشاط.');
       return false;
     }
@@ -4305,7 +4476,11 @@ export default function App() {
   };
 
   // ---------------- MEMBER ACCOUNT & AUTH HANDLERS ----------------
-  const handleMemberLogin = (member: Member, targetTenant?: AssociationTenant) => {
+  const handleMemberLogin = (
+    member: Member,
+    targetTenant?: AssociationTenant,
+    accessMeta?: { isBoardMember?: boolean; canViewFinancialBalance?: boolean }
+  ) => {
     if (!activeTenantId || activeTenantId === 'portal') {
       addToast(
         'error',
@@ -4345,7 +4520,15 @@ export default function App() {
     clearAllLocalMutationGuards();
     saveMembers(updatedMembers, targetTenantId, false);
     saveLoggedInMemberId(scopedMember.id, targetTenantId);
-    setServerBalanceAccess(null);
+    if (typeof accessMeta?.isBoardMember === 'boolean') {
+      setServerBalanceAccess({
+        tenantId: targetTenantId,
+        isBoardMember: accessMeta.isBoardMember,
+        canViewFinancialBalance: Boolean(accessMeta.canViewFinancialBalance ?? accessMeta.isBoardMember),
+      });
+    } else {
+      setServerBalanceAccess(null);
+    }
     setMembers(updatedMembers);
     setLoggedInMember(scopedMember);
     setIsMemberAuthOpen(false);
@@ -6246,7 +6429,18 @@ export default function App() {
               campaignContributions={campaignContributions}
               contributionTypes={contributionTypes}
               campaigns={campaigns}
-              unifiedFinancials={unifiedFinancials}
+              unifiedFinancials={
+                canViewFinancialBalance
+                  ? unifiedFinancials
+                  : {
+                      ...unifiedFinancials,
+                      currentBalance: 0,
+                      processedOperations: unifiedFinancials.processedOperations.map((op) => {
+                        const { balanceAfter: _omitted, ...safeOp } = op as any;
+                        return safeOp as FinancialOperation;
+                      }),
+                    }
+              }
               role={role}
               lang={lang}
               tenantId={activeTenantId}
@@ -6370,6 +6564,7 @@ export default function App() {
             activities={activities}
             campaigns={campaigns}
             onUpdateCampaigns={handleUpdateCampaigns}
+            onDeleteCampaign={handleDeleteCampaign}
             campaignContributions={campaignContributions}
             onUpdateCampaignContributions={handleUpdateCampaignContributions}
             contributionTypes={contributionTypes}
@@ -6886,8 +7081,22 @@ export default function App() {
             onClose={() => setReceiptModalData(null)}
             type={receiptModalData.type}
             member={receiptModalData.member}
-            operation={receiptModalData.operation}
-            operations={operations}
+            operation={
+              receiptModalData.operation && !canViewFinancialBalance
+                ? (() => {
+                    const { balanceAfter: _omitted, ...safeOp } = receiptModalData.operation as any;
+                    return safeOp as FinancialOperation;
+                  })()
+                : receiptModalData.operation
+            }
+            operations={
+              canViewFinancialBalance
+                ? operations
+                : operations.map((op) => {
+                    const { balanceAfter: _omitted, ...safeOp } = op as any;
+                    return safeOp as FinancialOperation;
+                  })
+            }
             members={members}
             contributions={contributions}
             settings={settings}
@@ -6895,7 +7104,18 @@ export default function App() {
             lang={lang}
             canViewBalance={canViewFinancialBalance}
             canPrintFinancialStatement={canPrintOfficialReport}
-            unifiedFinancials={unifiedFinancials}
+            unifiedFinancials={
+              canViewFinancialBalance
+                ? unifiedFinancials
+                : {
+                    ...unifiedFinancials,
+                    currentBalance: 0,
+                    processedOperations: unifiedFinancials.processedOperations.map((op) => {
+                      const { balanceAfter: _omitted, ...safeOp } = op as any;
+                      return safeOp as FinancialOperation;
+                    }),
+                  }
+            }
           />
         </Suspense>
       )}

@@ -721,6 +721,9 @@ export function hasTenantCloudWriteCapability(tenantId?: string): boolean {
     return true;
   }
   const cleanTenant = sanitizeTenantId(tenantId || ctx.authorizedTenantId);
+  if (ctx.verified && ctx.firebaseIdToken && ctx.uid && (ctx.emailVerified || ctx.authorizedTenantId === cleanTenant)) {
+    return true;
+  }
   if (ctx.authorizedTenantId !== cleanTenant) {
     return false;
   }
@@ -1929,6 +1932,17 @@ export async function saveDocToFirebaseServer(
     ...stripSecretsDeep(data),
     ...(collectionName !== 'admins' && collectionName !== 'users' ? { id: data.id || docId } : {}),
   };
+  if (collectionName === 'tenants') {
+    delete preHashPayload.totalBalance;
+    delete preHashPayload.currentBalance;
+    delete preHashPayload.operationalBalance;
+    delete preHashPayload.balanceAfter;
+    if (preHashPayload.stats && typeof preHashPayload.stats === 'object') {
+      const safeStats = { ...preHashPayload.stats };
+      delete safeStats.totalBalance;
+      preHashPayload.stats = safeStats;
+    }
+  }
   if (collectionName === 'settings' && !preHashPayload.tenantId) {
     preHashPayload.tenantId = deriveTenantIdFromSettingsDocId(docId);
   }
@@ -2020,6 +2034,17 @@ export async function saveDocToFirebaseServer(
     payload = mergedSafe;
   } else if (collectionName === 'tenants' && !existing.exists && activeOverride?.uid && !payload.ownerUid) {
     payload.ownerUid = activeOverride.uid;
+  }
+  if (collectionName === 'tenants') {
+    delete payload.totalBalance;
+    delete payload.currentBalance;
+    delete payload.operationalBalance;
+    delete payload.balanceAfter;
+    if (!activeOverride?.allowUnverifiedTenantOwner && payload.stats && typeof payload.stats === 'object') {
+      const safeStats = { ...payload.stats };
+      delete safeStats.totalBalance;
+      payload.stats = safeStats;
+    }
   }
   if (collectionName === 'settings' && !payload.tenantId) {
     payload.tenantId = deriveTenantIdFromSettingsDocId(docId);
@@ -2724,6 +2749,17 @@ function buildTenantItemPayload(params: {
   if (collectionName === 'operations') {
     payload.amount = Math.max(0, Number(payload.amount) || 0);
     if (typeof payload.type !== 'string') payload.type = 'income';
+    // Never persist running financial balances into publicly-readable Firestore operations docs
+    delete payload.balanceAfter;
+    delete payload.currentBalance;
+    delete payload.operationalBalance;
+    if (Array.isArray(payload.revisions)) {
+      payload.revisions = payload.revisions.map((r: any) => {
+        if (!r || typeof r !== 'object') return r;
+        const { balanceAfter: _omitted, ...safeRev } = r;
+        return safeRev;
+      });
+    }
   }
   if (collectionName === 'contributions') {
     payload.amount = Math.max(0, Number(payload.amount) || 0);
@@ -3432,3 +3468,78 @@ export async function awaitPendingOffloadBackups(): Promise<void> {
   if (pendingOffloadBackups.size === 0) return;
   await Promise.allSettled(Array.from(pendingOffloadBackups));
 }
+
+/**
+ * Synchronizes verified Firebase Auth UID access documents (`tenant_board_access/{tenantId}_{uid}`)
+ * so Firestore Security Rules (`isTenantBoardMember`) can cryptographically verify board members
+ * for `tenant_financial_balances/{tenantId}` without trusting client-supplied role claims.
+ */
+export async function syncTenantBoardAccessToFirebaseServer(
+  tenantId: string,
+  members: any[],
+  boardMembers: any[]
+): Promise<boolean> {
+  const cleanTenant = sanitizeTenantId(tenantId);
+  if (!cleanTenant) return false;
+  const activeBoardMemberIds = new Set<string>();
+  for (const bm of Array.isArray(boardMembers) ? boardMembers : []) {
+    if (!bm || typeof bm !== 'object') continue;
+    if (bm.isActive === false || bm.status === 'inactive') continue;
+    if (bm.tenantId && sanitizeTenantId(bm.tenantId) !== cleanTenant) continue;
+    if (bm.associationId && sanitizeTenantId(bm.associationId) !== cleanTenant) continue;
+    if (bm.memberId) activeBoardMemberIds.add(String(bm.memberId));
+    if (bm.id) activeBoardMemberIds.add(String(bm.id));
+  }
+
+  const tasks: Promise<boolean>[] = [];
+  for (const m of Array.isArray(members) ? members : []) {
+    if (!m || !m.id || !m.firebaseAuthUid) continue;
+    const uid = String(m.firebaseAuthUid).trim();
+    if (uid.length < 6) continue;
+    if (m.tenantId && sanitizeTenantId(m.tenantId) !== cleanTenant) continue;
+    const isActiveBoard = m.status === 'active' && activeBoardMemberIds.has(String(m.id));
+    const accessDocId = `${cleanTenant}_${uid}`;
+    if (isActiveBoard) {
+      tasks.push(
+        saveDocToFirebaseServer('tenant_board_access', accessDocId, {
+          id: accessDocId,
+          tenantId: cleanTenant,
+          memberId: String(m.id),
+          uid,
+          active: true,
+        }).catch(() => false)
+      );
+    } else {
+      tasks.push(
+        deleteDocFromFirebaseServer('tenant_board_access', accessDocId, cleanTenant).catch(() => false)
+      );
+    }
+  }
+  if (tasks.length === 0) return true;
+  const results = await Promise.all(tasks);
+  return results.every(Boolean);
+}
+
+/**
+ * Persists the association's current & operational financial balance snapshot strictly inside the
+ * board-member & admin-only Firestore collection `tenant_financial_balances/{tenantId}`.
+ */
+export async function syncTenantFinancialBalanceToFirebaseServer(
+  tenantId: string,
+  currentBalance: number,
+  operationalBalance?: number
+): Promise<boolean> {
+  const cleanTenant = sanitizeTenantId(tenantId);
+  if (!cleanTenant) return false;
+  const safeCurrent = Number.isFinite(Number(currentBalance)) ? Number(currentBalance) : 0;
+  const safeOperational = Number.isFinite(Number(operationalBalance))
+    ? Number(operationalBalance)
+    : safeCurrent;
+  return saveDocToFirebaseServer('tenant_financial_balances', cleanTenant, {
+    id: cleanTenant,
+    tenantId: cleanTenant,
+    currentBalance: safeCurrent,
+    operationalBalance: safeOperational,
+  }).catch(() => false);
+}
+

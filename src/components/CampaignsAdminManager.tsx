@@ -86,6 +86,7 @@ interface CampaignsAdminManagerProps {
   canEdit?: boolean;
   canDelete?: boolean;
   onCampaignsUpdated: (updatedCampaigns: DonationCampaign[]) => void;
+  onDeleteCampaign?: (campaignId: string) => Promise<{ success: boolean; error?: string }>;
   onContributionsUpdated: (updatedContributions: CampaignContribution[]) => void;
   onContributionTypesUpdated?: (updatedTypes: ContributionTypeConfig[]) => void;
   addToast: (type: 'success' | 'error' | 'info', message: string) => void;
@@ -102,6 +103,7 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
   canEdit,
   canDelete,
   onCampaignsUpdated,
+  onDeleteCampaign,
   onContributionsUpdated,
   onContributionTypesUpdated,
   addToast,
@@ -454,22 +456,36 @@ export const CampaignsAdminManager: React.FC<CampaignsAdminManagerProps> = ({
   };
 
   const handleConfirmDeleteCampaign = async () => {
-    if (!campaignToDelete) return;
+    if (!campaignToDelete || isDeletingCampaign) return;
     if (!effectiveCanDelete) {
       addToast('error', tr('ليس لديك صلاحية أمنية لحذف حملات التبرع والمشاريع.', lang));
       return;
     }
 
+    const targetCampaign = campaignToDelete;
     setIsDeletingCampaign(true);
-    const targetTenantId = (settings as any)?.id || currentSession?.tenantId || getActiveTenantIdFromStorage() || 'tenant_nour';
+
+    if (onDeleteCampaign) {
+      // Close confirmation dialog immediately so Optimistic UI removal is instantly visible;
+      // onDeleteCampaign handles optimistic removal, Firestore deletion, rollback on failure, and confirmed-only success toast.
+      setCampaignToDelete(null);
+      try {
+        await onDeleteCampaign(targetCampaign.id);
+      } finally {
+        setIsDeletingCampaign(false);
+      }
+      return;
+    }
+
+    const targetTenantId = resolveActiveCampaignTenantId();
     try {
-      const res = await apiDeleteCampaign(campaignToDelete.id, currentSession, targetTenantId);
+      const res = await apiDeleteCampaign(targetCampaign.id, currentSession, targetTenantId);
       if (res.success) {
-        const remainingCampaigns = campaigns.filter((c) => c.id !== campaignToDelete.id);
-        const remainingContribs = contributions.filter((c) => c.campaignId !== campaignToDelete.id);
+        const remainingCampaigns = Array.isArray(res.campaigns)
+          ? res.campaigns
+          : campaigns.filter((c) => c.id !== targetCampaign.id);
         onCampaignsUpdated(remainingCampaigns);
-        onContributionsUpdated(remainingContribs);
-        addToast('success', `${tr('تم حذف الحملة وجميع سجلات مساهماتها نهائياً بنجاح:', lang)} «${campaignToDelete.title}»`);
+        addToast('success', `${tr('تم حذف الحملة وجميع سجلات مساهماتها نهائياً بنجاح:', lang)} «${targetCampaign.title}»`);
         setCampaignToDelete(null);
       } else {
         addToast('error', res.error || tr('تعذر حذف الحملة من قاعدة البيانات.', lang));

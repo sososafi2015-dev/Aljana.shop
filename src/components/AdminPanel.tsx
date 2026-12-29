@@ -142,6 +142,7 @@ interface AdminPanelProps {
   activities: ActivityItem[];
   campaigns?: DonationCampaign[];
   onUpdateCampaigns?: (campaigns: DonationCampaign[]) => void;
+  onDeleteCampaign?: (campaignId: string) => Promise<{ success: boolean; error?: string }>;
   campaignContributions?: CampaignContribution[];
   onUpdateCampaignContributions?: (contributions: CampaignContribution[]) => void;
   contributionTypes?: ContributionTypeConfig[];
@@ -230,6 +231,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   activities,
   campaigns = [],
   onUpdateCampaigns,
+  onDeleteCampaign,
   campaignContributions = [],
   onUpdateCampaignContributions,
   contributionTypes = [],
@@ -1990,6 +1992,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           canEdit={hasPermission('campaigns', 'canEdit')}
           canDelete={hasPermission('campaigns', 'canDelete')}
           onCampaignsUpdated={onUpdateCampaigns || (() => {})}
+          onDeleteCampaign={onDeleteCampaign}
           onContributionsUpdated={onUpdateCampaignContributions || (() => {})}
           onContributionTypesUpdated={onUpdateContributionTypes || (() => {})}
           addToast={addToast || ((_, msg) => alert(msg))}

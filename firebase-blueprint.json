@@ -982,6 +982,35 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerUid", "tenantId", "userRole", "messages", "createdAt", "updatedAt"]
+    },
+    "TenantBoardAccess": {
+      "title": "TenantBoardAccess",
+      "description": "Admin-managed association board member UID binding used by Firestore rules to verify board identity.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "memberId", "uid", "active", "createdAt", "updatedAt"]
+    },
+    "TenantFinancialBalance": {
+      "title": "TenantFinancialBalance",
+      "description": "Protected association current and operational financial balances restricted strictly to verified board members and association admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currentBalance": { "type": "number" },
+        "operationalBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "currentBalance", "operationalBalance", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1064,6 +1093,14 @@
     "/board_members/{boardId}": {
       "schema": { "$ref": "#/entities/BoardMember" },
       "description": "Executive board member roster per association."
+    },
+    "/tenant_board_access/{accessId}": {
+      "schema": { "$ref": "#/entities/TenantBoardAccess" },
+      "description": "Verified Firebase UID index for association board members."
+    },
+    "/tenant_financial_balances/{tenantId}": {
+      "schema": { "$ref": "#/entities/TenantFinancialBalance" },
+      "description": "Board-member and admin-only protected financial balances per association."
     },
     "/sub_admins/{subAdminId}": {
       "schema": { "$ref": "#/entities/SubAdmin" },

@@ -475,14 +475,49 @@ class FirestoreSyncService {
     }
   }
 
-  public async deleteActivityFromFirestore(tenantId: string, activityId: string): Promise<void> {
-    if (!this.getVerifiedUid()) return;
+  public async deleteActivityFromFirestore(
+    tenantId: string,
+    activityId: string,
+    remainingActivities?: ActivityItem[],
+    deletedActivityIds?: string[]
+  ): Promise<boolean> {
+    const uid = this.getTenantWritableUid();
+    if (!uid) return false;
     try {
-      const cleanTenant = (tenantId || 'tenant_nour').replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
-      const docRef = doc(db, 'activities', `${cleanTenant}_${activityId}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160));
-      await deleteDoc(docRef);
+      const rawTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
+      const cleanTenant = rawTenant.replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
+      const primaryDocId = `${cleanTenant}_${activityId}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
+      const tasks: Promise<any>[] = [deleteDoc(doc(db, 'activities', primaryDocId))];
+      if (cleanTenant === 'tenant_nour') {
+        const portalDocId = `portal_${activityId}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
+        if (portalDocId !== primaryDocId) {
+          tasks.push(deleteDoc(doc(db, 'activities', portalDocId)).catch(() => {}));
+        }
+      }
+      if (Array.isArray(deletedActivityIds)) {
+        const nowIso = new Date().toISOString();
+        const uniqueDeleted = Array.from(new Set([...deletedActivityIds, activityId].filter(Boolean)));
+        tasks.push(
+          setDoc(
+            doc(db, 'settings', `${cleanTenant}_activities_meta`),
+            {
+              tenantId: cleanTenant,
+              lastUpdated: nowIso,
+              _updatedAt: nowIso,
+              count: Array.isArray(remainingActivities) ? remainingActivities.length : undefined,
+              deletedActivityIds: uniqueDeleted,
+              ownerUid: uid,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          ).catch(() => {})
+        );
+      }
+      await Promise.all(tasks);
+      return true;
     } catch (err) {
       console.warn('[Firestore] Delete activity notice:', err);
+      return false;
     }
   }
 
@@ -1302,17 +1337,50 @@ class FirestoreSyncService {
     }
   }
 
-  public async deleteCampaignFromFirestore(tenantId: string, campaignId: string): Promise<void> {
+  public async deleteCampaignFromFirestore(
+    tenantId: string,
+    campaignId: string,
+    remainingCampaigns?: DonationCampaign[],
+    deletedCampaignIds?: string[]
+  ): Promise<boolean> {
+    const uid = this.getTenantWritableUid();
+    if (!uid) return false;
     try {
       const cleanTenant = !tenantId || tenantId === 'portal' ? 'tenant_nour' : tenantId;
       const docId = `${cleanTenant}_${campaignId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-      await deleteDoc(doc(db, 'campaigns', docId));
+      const tasks: Promise<any>[] = [deleteDoc(doc(db, 'campaigns', docId))];
       if (cleanTenant === 'tenant_nour') {
         const portalDocId = `portal_${campaignId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
-        await deleteDoc(doc(db, 'campaigns', portalDocId)).catch(() => {});
+        if (portalDocId !== docId) {
+          tasks.push(deleteDoc(doc(db, 'campaigns', portalDocId)).catch(() => {}));
+        }
       }
+      if (Array.isArray(remainingCampaigns) || Array.isArray(deletedCampaignIds)) {
+        const nowIso = new Date().toISOString();
+        const uniqueDeleted = Array.from(new Set([...(deletedCampaignIds || []), campaignId].filter(Boolean)));
+        tasks.push(
+          setDoc(
+            doc(db, 'settings', `${cleanTenant}_campaigns_bundle`),
+            {
+              tenantId: cleanTenant,
+              ...(Array.isArray(remainingCampaigns)
+                ? { campaigns: remainingCampaigns.filter((c) => c && c.id && !uniqueDeleted.includes(c.id)) }
+                : {}),
+              removedIds: uniqueDeleted,
+              lastUpdated: nowIso,
+              _updatedAt: nowIso,
+              ownerUid: uid,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          ).catch(() => {})
+        );
+      }
+      await Promise.all(tasks);
+      return true;
     } catch (err) {
       console.warn('[Firestore] Delete campaign notice:', err);
+      return false;
     }
   }
 

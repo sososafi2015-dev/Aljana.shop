@@ -406,23 +406,36 @@ function resolveVerifiedBearerCaller(req: IncomingMessage): VerifiedCaller | nul
 
   if (role === 'member') {
     if (!tenantId || tenantId === '*' || tenantId === 'portal') return null;
+    const deletedIds = safeReadJsonList<string>(
+      path.join(DATA_DIR, 'deleted_tenants_database.json'),
+      'deletedIds'
+    );
+    if (deletedIds.includes(tenantId)) return null;
     const safeTenant = tenantId.replace(/[^a-zA-Z0-9_-]/g, '');
-    const tenantRecFile = path.join(DATA_DIR, `tenant_records_database_${safeTenant}.json`);
-    const fallbackRecFile = path.join(DATA_DIR, 'tenant_records_database.json');
-    const recDb = fs.existsSync(tenantRecFile)
-      ? safeReadJson<any>(tenantRecFile, {})
-      : safeReadJson<any>(fallbackRecFile, {});
-    const member = (recDb.members || []).find((m: any) => m && m.id === subjectId);
-    if (!member || member.status !== 'active') return null;
-    const revokedBefore = getCredentialsRevokedBeforeMs(member);
-    if (revokedBefore > payload.iat + 1000) return null;
+    const recFile =
+      safeTenant === 'tenant_nour'
+        ? path.join(DATA_DIR, 'tenant_records_database.json')
+        : path.join(DATA_DIR, `tenant_records_database_${safeTenant}.json`);
+    const recDb = fs.existsSync(recFile) ? safeReadJson<any>(recFile, {}) : {};
+    const deletedMemberIds: string[] = Array.isArray(recDb.deletedMemberIds) ? recDb.deletedMemberIds : [];
+    if (deletedMemberIds.includes(subjectId)) return null;
+    const membersList: any[] = Array.isArray(recDb.members) ? recDb.members : [];
+    const member = membersList.find((m: any) => m && m.id === subjectId);
+    if (member) {
+      if (member.status !== 'active') return null;
+      if (member.tenantId && String(member.tenantId).trim() !== tenantId) return null;
+      const revokedBefore = getCredentialsRevokedBeforeMs(member);
+      if (revokedBefore > payload.iat + 1000) return null;
+    } else if (membersList.length > 0) {
+      return null;
+    }
 
     return {
       tokenPayload: payload,
       role,
       tenantId,
-      subjectId: member.id,
-      displayName: member.fullName || member.username || 'منخرط',
+      subjectId: member ? member.id : subjectId,
+      displayName: member?.fullName || member?.username || 'منخرط',
     };
   }
 

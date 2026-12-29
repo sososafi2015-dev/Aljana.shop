@@ -1067,29 +1067,12 @@ export const DonationProjectsPage: React.FC<DonationProjectsPageProps> = ({
                         );
                         const totalTarget = assocCampaigns.reduce((acc, c) => acc + (Number(c.targetAmount) || 0), 0);
                         const totalCollected = assocCampaigns.reduce((acc, c) => acc + (Number(c.collectedAmount) || 0), 0);
-                        const hasAuthorizedBalance = typeof stats.totalBalance === 'number' && Number.isFinite(stats.totalBalance);
-                        const totalBalance = hasAuthorizedBalance ? stats.totalBalance : 0;
                         const hasCampaigns = totalTarget > 0 || totalCollected > 0;
                         const pct = totalTarget > 0 ? Math.min(100, Math.round((totalCollected / totalTarget) * 100)) : 0;
                         return (
                           <div className="p-3 bg-emerald-50/40 rounded-2xl border border-emerald-200/70 space-y-2">
-                            <div className={`grid ${hasAuthorizedBalance ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 text-center`}>
-                              {hasAuthorizedBalance && (
-                                <div>
-                                  <span className="text-[10px] text-slate-500 block font-medium">{tr('الرصيد', lang)}</span>
-                                  <span className="text-[11px] font-black text-slate-900">
-                                    <SmartAmount
-                                      amount={totalBalance}
-                                      baseCurrencyCode={assocCurr.code}
-                                      lang={lang}
-                                      displayMode="visitor"
-                                      layout="stacked"
-                                      equivalentClassName="text-[9px] text-slate-500 mt-0.5"
-                                    />
-                                  </span>
-                                </div>
-                              )}
-                              <div className={hasAuthorizedBalance ? 'border-x border-emerald-200/70 px-1' : 'border-e border-emerald-200/70 px-1'}>
+                            <div className="grid grid-cols-2 gap-1.5 text-center">
+                              <div className="border-e border-emerald-200/70 px-1">
                                 <span className="text-[10px] text-slate-500 block font-medium">{tr('تم جمع', lang)}</span>
                                 <span className="text-[11px] font-black text-emerald-700">
                                   <SmartAmount

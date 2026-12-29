@@ -60,6 +60,28 @@ service cloud.firestore {
               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tenantId == tenantId);
     }
 
+    function isTenantBoardMember(tenantId) {
+      return request.auth != null &&
+             isValidDocId(tenantId) &&
+             exists(/databases/$(database)/documents/tenant_board_access/$(tenantId + '_' + request.auth.uid)) &&
+             get(/databases/$(database)/documents/tenant_board_access/$(tenantId + '_' + request.auth.uid)).data.active == true &&
+             get(/databases/$(database)/documents/tenant_board_access/$(tenantId + '_' + request.auth.uid)).data.tenantId == tenantId &&
+             get(/databases/$(database)/documents/tenant_board_access/$(tenantId + '_' + request.auth.uid)).data.uid == request.auth.uid;
+    }
+
+    function canReadTenantFinancialBalance(tenantId) {
+      return isTenantAdmin(tenantId) || isTenantBoardMember(tenantId);
+    }
+
+    function hasNoPublicBalanceFields(d) {
+      return d is map &&
+             !('totalBalance' in d) &&
+             !('currentBalance' in d) &&
+             !('operationalBalance' in d) &&
+             !('balanceAfter' in d) &&
+             (!('stats' in d) || !(d.stats is map) || !('totalBalance' in d.stats));
+    }
+
     function isSettingIdScopedToTenant(settingId, tenantId) {
       return isValidDocId(tenantId) &&
              (settingId == tenantId ||
@@ -140,6 +162,7 @@ service cloud.firestore {
       allow get, list: if true;
       allow create: if isValidDocId(tenantId) &&
                        noSecrets(request.resource.data) &&
+                       hasNoPublicBalanceFields(request.resource.data) &&
                        isValidTenantAuthBindingFields(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'name', 'slug', 'status', 'createdAt', 'updatedAt']) &&
                        request.resource.data.id == tenantId &&
@@ -159,6 +182,10 @@ service cloud.firestore {
                        );
       allow update: if isValidDocId(tenantId) &&
                        noSecrets(request.resource.data) &&
+                       !('totalBalance' in request.resource.data) &&
+                       !('currentBalance' in request.resource.data) &&
+                       !('operationalBalance' in request.resource.data) &&
+                       (!('stats' in request.resource.data.diff(resource.data).affectedKeys()) || hasNoPublicBalanceFields(request.resource.data)) &&
                        isValidTenantAuthBindingFields(request.resource.data) &&
                        request.resource.data.id == resource.data.id &&
                        request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
@@ -461,6 +488,9 @@ service cloud.firestore {
     match /operations/{operationId} {
       allow get, list: if true;
       allow create: if noSecrets(request.resource.data) &&
+                       !('balanceAfter' in request.resource.data) &&
+                       !('currentBalance' in request.resource.data) &&
+                       !('operationalBalance' in request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'type', 'amount', 'createdAt', 'updatedAt']) &&
                        request.resource.data.amount is number && request.resource.data.amount >= 0 && request.resource.data.amount <= 1000000000 &&
                        request.resource.data.ownerUid == request.auth.uid &&
@@ -468,6 +498,9 @@ service cloud.firestore {
                        request.resource.data.updatedAt == request.time &&
                        isTenantAdmin(request.resource.data.tenantId);
       allow update: if noSecrets(request.resource.data) &&
+                       !('balanceAfter' in request.resource.data) &&
+                       !('currentBalance' in request.resource.data) &&
+                       !('operationalBalance' in request.resource.data) &&
                        request.resource.data.amount is number && request.resource.data.amount >= 0 && request.resource.data.amount <= 1000000000 &&
                        request.resource.data.id == resource.data.get('id', request.resource.data.id) &&
                        request.resource.data.tenantId == resource.data.get('tenantId', request.resource.data.tenantId) &&
@@ -539,6 +572,67 @@ service cloud.firestore {
                        request.resource.data.updatedAt == request.time &&
                        isTenantAdmin(resource.data.get('tenantId', request.resource.data.tenantId));
       allow delete: if isTenantAdmin(resource.data.tenantId);
+    }
+
+    // Verified Association Board Member Access Index (Admin-Managed Only)
+    // Authoritative lookup used by Firestore Security Rules to verify board member identity without trusting client claims.
+    match /tenant_board_access/{accessId} {
+      allow get: if isTenantAdmin(resource.data.tenantId) ||
+                    (request.auth != null && resource.data.uid == request.auth.uid);
+      allow list: if isBootstrapAdmin() ||
+                     (request.auth != null && resource.data.uid == request.auth.uid);
+      allow create: if isValidDocId(accessId) &&
+                       noSecrets(request.resource.data) &&
+                       request.resource.data.keys().hasAll(['id', 'tenantId', 'memberId', 'uid', 'active', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.id == accessId &&
+                       accessId == request.resource.data.tenantId + '_' + request.resource.data.uid &&
+                       request.resource.data.tenantId is string && isValidDocId(request.resource.data.tenantId) &&
+                       request.resource.data.memberId is string && request.resource.data.memberId.size() >= 1 && request.resource.data.memberId.size() <= 128 &&
+                       request.resource.data.uid is string && request.resource.data.uid.size() >= 6 && request.resource.data.uid.size() <= 128 &&
+                       request.resource.data.active is bool &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time &&
+                       isTenantAdmin(request.resource.data.tenantId);
+      allow update: if isValidDocId(accessId) &&
+                       noSecrets(request.resource.data) &&
+                       request.resource.data.keys().hasAll(['id', 'tenantId', 'memberId', 'uid', 'active', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.id == resource.data.get('id', accessId) &&
+                       request.resource.data.tenantId == resource.data.tenantId &&
+                       request.resource.data.uid == resource.data.uid &&
+                       accessId == request.resource.data.tenantId + '_' + request.resource.data.uid &&
+                       request.resource.data.active is bool &&
+                       request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
+                       request.resource.data.updatedAt == request.time &&
+                       isTenantAdmin(resource.data.tenantId);
+      allow delete: if isTenantAdmin(resource.data.tenantId);
+    }
+
+    // Protected Association Financial Balances (Strictly Board Members & Association/Platform Admins Only)
+    // Regular members and public visitors are permanently denied read access at the Firebase rules layer.
+    match /tenant_financial_balances/{tenantId} {
+      allow get: if canReadTenantFinancialBalance(tenantId);
+      allow list: if isBootstrapAdmin();
+      allow create: if isValidDocId(tenantId) &&
+                       noSecrets(request.resource.data) &&
+                       request.resource.data.keys().hasAll(['id', 'tenantId', 'currentBalance', 'operationalBalance', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.id == tenantId &&
+                       request.resource.data.tenantId == tenantId &&
+                       request.resource.data.currentBalance is number &&
+                       request.resource.data.operationalBalance is number &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time &&
+                       isTenantAdmin(tenantId);
+      allow update: if isValidDocId(tenantId) &&
+                       noSecrets(request.resource.data) &&
+                       request.resource.data.keys().hasAll(['id', 'tenantId', 'currentBalance', 'operationalBalance', 'createdAt', 'updatedAt']) &&
+                       request.resource.data.id == tenantId &&
+                       request.resource.data.tenantId == tenantId &&
+                       request.resource.data.currentBalance is number &&
+                       request.resource.data.operationalBalance is number &&
+                       request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
+                       request.resource.data.updatedAt == request.time &&
+                       isTenantAdmin(tenantId);
+      allow delete: if isAdmin();
     }
 
     // Sub-admins contain internal PII (names, phones, usernames, permission matrices); restrict reads to tenant/platform admins

@@ -28,6 +28,8 @@ import {
   ensureLocalImagePersistedToCloudFirestore,
   isFirestoreReadQuotaCoolingDown,
   hasPendingCloudSyncForCollection,
+  syncTenantBoardAccessToFirebaseServer,
+  authorizeTenantCloudContextForCurrentRequest,
 } from './firebaseServerStorage';
 import {
   writeVaultFileWithPersistentMirror,
@@ -687,13 +689,14 @@ function isMemberInAssociationBoardOnDisk(
     if (liveMember) {
       if (liveMember.status !== 'active') return false;
       if (liveMember.tenantId && String(liveMember.tenantId).trim() !== tenantId) return false;
-    } else if (!knownActive) {
+    } else if (!knownActive && membersList.length > 0) {
       return false;
     }
 
     const boardList = Array.isArray(recordsDb?.boardMembers) ? recordsDb.boardMembers : [];
     return boardList.some((bm: any) => {
       if (!bm || typeof bm !== 'object') return false;
+      if (bm.isActive === false || bm.status === 'inactive') return false;
       if (bm.tenantId && String(bm.tenantId).trim() !== tenantId) return false;
       if (bm.associationId && String(bm.associationId).trim() !== tenantId) return false;
       return bm.memberId === memberId || bm.id === memberId;
@@ -2239,14 +2242,28 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
             delete finalMember.confirmPassword;
 
             try {
-              const rec = readTenantRecordsFromDisk(memberTenant.id);
-              rec.members = (rec.members || []).map((m: any) => (m.id === finalMember.id ? finalMember : m));
+              authorizeTenantCloudContextForCurrentRequest(memberTenant.id);
+              let rec = readTenantRecordsFromDisk(memberTenant.id);
+              if (!Array.isArray(rec.boardMembers) || rec.boardMembers.length === 0) {
+                rec = await reconcileTenantRecordsFromCloudFirestore(memberTenant.id, true).catch(() => rec);
+              }
+              const currentRecMembers = Array.isArray(rec.members) ? rec.members : [];
+              rec.members = currentRecMembers.some((m: any) => m && m.id === finalMember.id)
+                ? currentRecMembers.map((m: any) => (m && m.id === finalMember.id ? finalMember : m))
+                : [finalMember, ...currentRecMembers];
               writeTenantRecordsToDisk(rec, memberTenant.id);
               if (memberNeedsFirebaseEnroll && finalMember.firebaseAuthUid) {
                 await syncTenantCollectionToFirebaseServer(
                   'members',
                   memberTenant.id,
                   stripSecretsDeep(rec.members)
+                ).catch(() => {});
+              }
+              if (finalMember.firebaseAuthUid) {
+                syncTenantBoardAccessToFirebaseServer(
+                  memberTenant.id,
+                  rec.members,
+                  rec.boardMembers || []
                 ).catch(() => {});
               }
             } catch {}

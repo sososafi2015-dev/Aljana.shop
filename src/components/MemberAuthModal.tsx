@@ -25,7 +25,11 @@ import { tr } from '../i18n/tr';
 interface MemberAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onLoginSuccess: (member: Member, targetTenant?: AssociationTenant) => void;
+  onLoginSuccess: (
+    member: Member,
+    targetTenant?: AssociationTenant,
+    accessMeta?: { isBoardMember?: boolean; canViewFinancialBalance?: boolean }
+  ) => void;
   members: Member[];
   lang: Language;
   activeTenantId?: string;
@@ -118,7 +122,10 @@ export const MemberAuthModal: React.FC<MemberAuthModalProps> = ({
           setErrorCode('TENANT_MISMATCH');
           return;
         }
-        onLoginSuccess(platformRes.member, platformRes.tenant);
+        onLoginSuccess(platformRes.member, platformRes.tenant, {
+          isBoardMember: platformRes.isBoardMember,
+          canViewFinancialBalance: platformRes.canViewFinancialBalance,
+        });
         onClose();
         return;
       }

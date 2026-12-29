@@ -862,7 +862,6 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                         );
                         const totalTarget = assocCampaigns.reduce((acc, c) => acc + (Number(c.targetAmount) || 0), 0);
                         const totalCollected = assocCampaigns.reduce((acc, c) => acc + (Number(c.collectedAmount) || 0), 0);
-                        const totalBalance = Number(assoc.stats?.totalBalance ?? 0);
                         return (
                           <div className="pt-2 space-y-2.5">
                             <div className="flex items-center justify-between flex-wrap gap-2 text-[11px]">
@@ -874,23 +873,7 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                               </span>
                             </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
-                                <span className="text-[11px] font-bold text-slate-500 block">
-                                  {tr('رصيد الجمعية الشفاف', lang)}
-                                </span>
-                                <div className="text-sm sm:text-base font-black text-slate-900 mt-0.5">
-                                  <SmartAmount
-                                    amount={totalBalance}
-                                    baseCurrencyCode={assocCurr.code}
-                                    lang={lang}
-                                    displayMode="visitor"
-                                    layout="stacked"
-                                    equivalentClassName="text-[10px] font-semibold text-slate-500 mt-0.5"
-                                  />
-                                </div>
-                              </div>
-
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                               <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/80">
                                 <span className="text-[11px] font-bold text-emerald-800 block">
                                   {tr(`التبرعات المحصلة (${assocCampaigns.length} حملات)`, lang)}
@@ -996,7 +979,6 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                 );
                 const totalTarget = assocCampaigns.reduce((acc, c) => acc + (Number(c.targetAmount) || 0), 0);
                 const totalCollected = assocCampaigns.reduce((acc, c) => acc + (Number(c.collectedAmount) || 0), 0);
-                const totalBalance = Number(assoc.stats?.totalBalance ?? 0);
 
                 return (
                   <div
@@ -1064,21 +1046,8 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
                       </div>
 
                       {/* Reactive Financial Metrics Strip */}
-                      <div className="grid grid-cols-3 gap-2 py-2.5 px-2.5 bg-slate-50 rounded-2xl border border-slate-100 text-center">
-                        <div>
-                          <span className="text-[10px] text-slate-400 block font-medium">{tr('الرصيد', lang)}</span>
-                          <span className="text-xs font-black text-slate-800">
-                            <SmartAmount
-                              amount={totalBalance}
-                              baseCurrencyCode={assocCurr.code}
-                              lang={lang}
-                              displayMode="visitor"
-                              layout="stacked"
-                              equivalentClassName="text-[9px] text-slate-400 mt-0.5"
-                            />
-                          </span>
-                        </div>
-                        <div className="border-x border-slate-200/80 px-1">
+                      <div className="grid grid-cols-2 gap-2 py-2.5 px-2.5 bg-slate-50 rounded-2xl border border-slate-100 text-center">
+                        <div className="border-e border-slate-200/80 px-1">
                           <span className="text-[10px] text-slate-400 block font-medium">{tr('تم جمع', lang)}</span>
                           <span className="text-xs font-black text-emerald-700">
                             <SmartAmount

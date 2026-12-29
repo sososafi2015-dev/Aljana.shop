@@ -396,15 +396,15 @@ export const ManageActivities: React.FC<ManageActivitiesProps> = ({
 
   const handleConfirmDelete = async () => {
     if (!canDelete || !activityToDelete || isDeleting) return;
+    const targetId = activityToDelete.id;
     setIsDeleting(true);
     setDeleteError(null);
+    // Close modal immediately so Optimistic UI removal is instantly visible;
+    // onDeleteActivity performs rollback + error toast if backend/Firestore deletion fails,
+    // and only shows a success toast after actual deletion is confirmed.
+    setActivityToDelete(null);
     try {
-      const res = await onDeleteActivity(activityToDelete.id);
-      if (res === false) {
-        setDeleteError('تعذر إتمام عملية الحذف من قاعدة البيانات.');
-      } else {
-        setActivityToDelete(null);
-      }
+      await onDeleteActivity(targetId);
     } catch (err: any) {
       setDeleteError(err?.message || 'حدث خطأ أثناء تنفيذ الحذف من قاعدة البيانات.');
     } finally {

@@ -218,20 +218,31 @@ export const getScopedKey = (baseKey: string, tenantId?: string): string => {
 
 // Tombstone / Deleted IDs tracking for absolute deletion persistence across refreshes and syncs
 export const getDeletedActivityIds = (tenantId?: string): string[] => {
-  const current = tenantId || getActiveTenantIdFromStorage();
+  const rawTenant = tenantId || getActiveTenantIdFromStorage();
+  const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
   const key = `chayef_tenant_${current}_deleted_activity_ids`;
+  const result = new Set<string>();
   try {
     const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) parsed.forEach((id) => id && result.add(String(id)));
+    }
+    if (current === 'tenant_nour') {
+      const legacyRaw = localStorage.getItem('chayef_tenant_portal_deleted_activity_ids');
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw);
+        if (Array.isArray(legacyParsed)) legacyParsed.forEach((id) => id && result.add(String(id)));
+      }
     }
   } catch {}
-  return [];
+  return Array.from(result);
 };
 
 export const recordDeletedActivityId = (activityId: string, tenantId?: string): void => {
-  const current = tenantId || getActiveTenantIdFromStorage();
+  if (!activityId) return;
+  const rawTenant = tenantId || getActiveTenantIdFromStorage();
+  const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
   const key = `chayef_tenant_${current}_deleted_activity_ids`;
   const existing = getDeletedActivityIds(current);
   if (!existing.includes(activityId)) {
@@ -240,6 +251,29 @@ export const recordDeletedActivityId = (activityId: string, tenantId?: string): 
       localStorage.setItem(key, JSON.stringify(existing));
     } catch {}
   }
+};
+
+export const unrecordDeletedActivityId = (activityId: string, tenantId?: string): void => {
+  if (!activityId) return;
+  const rawTenant = tenantId || getActiveTenantIdFromStorage();
+  const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
+  const key = `chayef_tenant_${current}_deleted_activity_ids`;
+  const filtered = getDeletedActivityIds(current).filter((id) => id !== activityId);
+  try {
+    localStorage.setItem(key, JSON.stringify(filtered));
+    if (current === 'tenant_nour') {
+      const legacyRaw = localStorage.getItem('chayef_tenant_portal_deleted_activity_ids');
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw);
+        if (Array.isArray(legacyParsed)) {
+          localStorage.setItem(
+            'chayef_tenant_portal_deleted_activity_ids',
+            JSON.stringify(legacyParsed.filter((id) => String(id) !== activityId))
+          );
+        }
+      }
+    }
+  } catch {}
 };
 
 export const getDeletedCampaignIds = (tenantId?: string): string[] => {
@@ -257,6 +291,7 @@ export const getDeletedCampaignIds = (tenantId?: string): string[] => {
 };
 
 export const recordDeletedCampaignId = (campaignId: string, tenantId?: string): void => {
+  if (!campaignId) return;
   const rawTenant = tenantId || getActiveTenantIdFromStorage();
   const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
   const key = `chayef_tenant_${current}_deleted_campaign_ids`;
@@ -267,6 +302,17 @@ export const recordDeletedCampaignId = (campaignId: string, tenantId?: string): 
       localStorage.setItem(key, JSON.stringify(existing));
     } catch {}
   }
+};
+
+export const unrecordDeletedCampaignId = (campaignId: string, tenantId?: string): void => {
+  if (!campaignId) return;
+  const rawTenant = tenantId || getActiveTenantIdFromStorage();
+  const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
+  const key = `chayef_tenant_${current}_deleted_campaign_ids`;
+  const filtered = getDeletedCampaignIds(current).filter((id) => id !== campaignId);
+  try {
+    localStorage.setItem(key, JSON.stringify(filtered));
+  } catch {}
 };
 
 // Calculate real-time balance from operations list with absolute isolation from platform support funds
@@ -1788,11 +1834,14 @@ export const setActivitiesTimestamp = (ts: number = Date.now(), tenantId?: strin
 export const saveActivities = (activities: ActivityItem[], updateTimestamp: boolean = true, tenantId?: string) => {
   const rawTenant = tenantId || getActiveTenantIdFromStorage();
   const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
+  const deletedSet = new Set(getDeletedActivityIds(current));
   const normalizedActivities = Array.isArray(activities)
-    ? activities.map((act) => ({
-        ...act,
-        isActive: act.isActive !== false && (act as any).isActive !== 'false',
-      }))
+    ? activities
+        .filter((act) => act && act.id && !deletedSet.has(act.id))
+        .map((act) => ({
+          ...act,
+          isActive: act.isActive !== false && (act as any).isActive !== 'false',
+        }))
     : [];
   if (typeof window !== 'undefined') {
     localStorage.setItem(`chayef_tenant_${current}_activities_initialized`, 'true');
@@ -3184,9 +3233,13 @@ export const saveCampaignContributions = (
   const rawTenant = tenantId || getActiveTenantIdFromStorage();
   const current = !rawTenant || rawTenant === 'portal' ? 'tenant_nour' : rawTenant;
   saveData(getScopedKey(KEYS.CAMPAIGN_CONTRIBUTIONS, current), contributions);
-  // Auto-sync campaigns amounts when contributions change without losing custom coverImage/videoUrl
+  // Auto-sync campaigns amounts when contributions change without resurrecting deleted campaigns
   const isMaster = !current || current === 'tenant_nour' || current === 'portal';
-  const currentCampaigns = loadData<DonationCampaign[]>(getScopedKey(KEYS.CAMPAIGNS, current), isMaster ? initialCampaigns : []);
+  const deletedSet = new Set(getDeletedCampaignIds(current));
+  const currentCampaigns = loadData<DonationCampaign[]>(
+    getScopedKey(KEYS.CAMPAIGNS, current),
+    isMaster ? initialCampaigns : []
+  ).filter((c) => c && c.id && !deletedSet.has(c.id));
   const updatedCampaigns = recalculateCampaignsFromContributions(
     currentCampaigns,
     contributions,

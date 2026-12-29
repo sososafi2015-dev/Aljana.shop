@@ -49,7 +49,9 @@ import { applyRealtimeTutorials } from '../api/tutorialsApi';
 import { MAIN_PORTAL_WATCH_VIDEOS_SCOPE } from '../initialTutorials';
 import {
   getDeletedActivityIds,
+  recordDeletedActivityId,
   getDeletedCampaignIds,
+  recordDeletedCampaignId,
   getDeletedOperationIds,
   getDeletedContributionIds,
 } from '../storage';
@@ -225,9 +227,18 @@ export function subscribePlatformRealtime(): Unsubscribe {
         if (snap.empty) return;
         const tenantsList: AssociationTenant[] = [];
         snap.forEach((docSnap) => {
-          const data = docSnap.data() as AssociationTenant;
-          if (data && data.id) {
-            tenantsList.push(data);
+          const raw = docSnap.data() as Record<string, any>;
+          if (raw && raw.id) {
+            const cleaned: Record<string, any> = { ...raw };
+            delete cleaned.totalBalance;
+            delete cleaned.currentBalance;
+            delete cleaned.operationalBalance;
+            if (cleaned.stats && typeof cleaned.stats === 'object') {
+              const s = { ...cleaned.stats };
+              delete s.totalBalance;
+              cleaned.stats = s;
+            }
+            tenantsList.push(cleaned as AssociationTenant);
           }
         });
         if (tenantsList.length === 0) return;
@@ -501,11 +512,13 @@ export function subscribeTenantRealtime(
           if (!snap.exists()) return;
           hasActivitiesMeta = true;
           const data = snap.data() as { deletedActivityIds?: string[] };
-          cloudDeletedActivityIds = new Set(
-            Array.isArray(data?.deletedActivityIds)
-              ? data.deletedActivityIds.filter(Boolean).map(String)
-              : []
-          );
+          const incomingDeleted = Array.isArray(data?.deletedActivityIds)
+            ? data.deletedActivityIds.filter(Boolean).map(String)
+            : [];
+          cloudDeletedActivityIds = new Set(incomingDeleted);
+          for (const delId of incomingDeleted) {
+            recordDeletedActivityId(delId, cleanTenant);
+          }
           emitActivities();
         },
         (error) => reportListenerError(error, `settings/${cleanTenant}_activities_meta`)
@@ -653,6 +666,9 @@ export function subscribeTenantRealtime(
           latestBundleRemovedIds = Array.isArray(bData?.removedIds)
             ? bData.removedIds.filter(Boolean).map(String)
             : [];
+          for (const remId of latestBundleRemovedIds) {
+            recordDeletedCampaignId(remId, cleanTenant);
+          }
           emitMergedCampaigns();
         },
         (error) => reportListenerError(error, `${path}_bundle`)
@@ -871,9 +887,20 @@ export function subscribeTenantRealtime(
             opsLoaded = true;
             const list: FinancialOperation[] = [];
             snap.forEach((docSnap) => {
-              const data = docSnap.data() as FinancialOperation;
-              if (data && data.id) {
-                list.push(data);
+              const raw = docSnap.data() as Record<string, any>;
+              if (raw && raw.id) {
+                const cleaned: Record<string, any> = { ...raw };
+                delete cleaned.balanceAfter;
+                delete cleaned.currentBalance;
+                delete cleaned.operationalBalance;
+                if (Array.isArray(cleaned.revisions)) {
+                  cleaned.revisions = cleaned.revisions.map((r: any) => {
+                    if (!r || typeof r !== 'object') return r;
+                    const { balanceAfter: _omitted, ...safeRev } = r;
+                    return safeRev;
+                  });
+                }
+                list.push(cleaned as FinancialOperation);
               }
             });
             latestOpsDocs = list;

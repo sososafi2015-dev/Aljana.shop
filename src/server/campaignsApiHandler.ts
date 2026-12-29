@@ -29,6 +29,8 @@ import {
   hasTenantCloudWriteCapability,
   isFirestoreReadQuotaCoolingDown,
   hasPendingCloudSyncForCollection,
+  authorizeTenantCloudContextForCurrentRequest,
+  authorizeSuperAdminCloudContextForCurrentRequest,
 } from './firebaseServerStorage';
 import { readTenantRecordsFromDisk, writeTenantRecordsToDisk } from './tenantRecordsApiHandler';
 import {
@@ -1306,7 +1308,7 @@ export async function handleCampaignsApi(
     if (method === 'GET') {
       const isAdminCaller = isCallerTenantAdmin(req, tenantId);
       if (!isAdminCaller) {
-        const cacheKey = `campaigns:pub:${tenantId}:${db.lastUpdated || '0'}:${db.campaigns.length}:${db.contributions.length}`;
+        const cacheKey = `campaigns:pub:${tenantId}:${db.lastUpdated || '0'}:${db.campaigns.length}:${db.contributions.length}:${(db.deletedCampaignIds || []).length}`;
         return sendCachedPublicJson(
           req,
           res,
@@ -1318,6 +1320,7 @@ export async function handleCampaignsApi(
               campaigns: db.campaigns,
               contributions: sanitizeCampaignContributionsForCaller(db.contributions, false),
               contributionTypes: db.contributionTypes,
+              deletedCampaignIds: db.deletedCampaignIds || [],
               lastUpdated: db.lastUpdated,
             }),
           20_000
@@ -1332,6 +1335,7 @@ export async function handleCampaignsApi(
           campaigns: db.campaigns,
           contributions: sanitizeCampaignContributionsForCaller(db.contributions, true),
           contributionTypes: db.contributionTypes,
+          deletedCampaignIds: db.deletedCampaignIds || [],
           lastUpdated: db.lastUpdated,
         },
         req
@@ -1354,6 +1358,10 @@ export async function handleCampaignsApi(
           allowPlatformSubAdminPermission: 'content_manage',
         });
         if (!caller) return true;
+        if (caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin') {
+          authorizeSuperAdminCloudContextForCurrentRequest();
+        }
+        authorizeTenantCloudContextForCurrentRequest(targetTenant);
 
         const mediaErr = validateCampaignMediaUrl(rawCamp.coverImage, false);
         if (mediaErr) {
@@ -2232,9 +2240,15 @@ export async function handleCampaignsApi(
       });
       if (!caller) return true;
 
-      const targetDb = await ensureCampaignsHydratedFromCloud(targetTenant, true);
-      const targetCampaign = targetDb.campaigns.find((c) => c.id === campaignId);
-      const removedContribs = targetDb.contributions.filter((c) => c.campaignId === campaignId);
+      if (caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin') {
+        authorizeSuperAdminCloudContextForCurrentRequest();
+      }
+      authorizeTenantCloudContextForCurrentRequest(targetTenant);
+
+      // Load local DB directly (avoid slow forced full-collection Firestore scans prior to deleting)
+      const prevDb = loadCampaignsDatabase(targetTenant);
+      const targetCampaign = prevDb.campaigns.find((c) => c.id === campaignId);
+      const removedContribs = prevDb.contributions.filter((c) => c.campaignId === campaignId);
       const removedContribIds = removedContribs.map((c) => c.id).filter(Boolean);
 
       const mediaUrlsToDelete: Array<string | undefined> = [
@@ -2243,24 +2257,52 @@ export async function handleCampaignsApi(
         ...removedContribs.flatMap((c) => [c.proofImageUrl, c.receiptUrl]),
       ];
 
-      targetDb.campaigns = targetDb.campaigns.filter((c) => c.id !== campaignId);
-      targetDb.contributions = targetDb.contributions.filter((c) => c.campaignId !== campaignId);
-      const deletedSet = new Set<string>(targetDb.deletedCampaignIds || []);
+      const deletedSet = new Set<string>(Array.isArray(prevDb.deletedCampaignIds) ? prevDb.deletedCampaignIds : []);
       deletedSet.add(campaignId);
-      targetDb.deletedCampaignIds = Array.from(deletedSet);
-      targetDb.lastUpdated = new Date().toISOString();
-      const { db: persistedDb, cloudPersisted } = await persistCampaignsDatabaseAndCloud(targetDb, targetTenant, {
-        syncContributions: true,
-        removedContributionIds: removedContribIds,
-      });
-      await deleteDocFromFirebaseServer(
-        'campaigns',
-        `${targetTenant}_${campaignId}`.replace(/[^a-zA-Z0-9_.-]/g, '_'),
-        targetTenant
-      ).catch(() => {});
-      if (mediaUrlsToDelete.filter(Boolean).length > 0) {
-        await deleteMediaUrlsFromServerAndCloud(mediaUrlsToDelete, targetTenant).catch(() => {});
-      }
+      const nextDeletedCampaignIds = Array.from(deletedSet);
+      const nowIso = new Date().toISOString();
+
+      const nextDb: CampaignsDatabase = {
+        ...prevDb,
+        campaigns: (prevDb.campaigns || []).filter((c) => c && c.id && !deletedSet.has(c.id)),
+        contributions: (prevDb.contributions || []).filter((c) => c && c.campaignId !== campaignId),
+        deletedCampaignIds: nextDeletedCampaignIds,
+        lastUpdated: nowIso,
+      };
+
+      // Direct O(1) Firestore deletion of target campaign doc + bundle update + linked contribution docs in parallel
+      const primaryCampaignDocId = `${targetTenant}_${campaignId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+      const legacyPortalCampaignDocId =
+        targetTenant === 'tenant_nour'
+          ? `portal_${campaignId}`.replace(/[^a-zA-Z0-9_.-]/g, '_')
+          : null;
+
+      const [campaignDocOk, bundleOk, contribsOk] = await Promise.all([
+        deleteDocFromFirebaseServer('campaigns', primaryCampaignDocId, targetTenant).catch(() => false),
+        saveDocToFirebaseServer('settings', `${targetTenant}_campaigns_bundle`, {
+          tenantId: targetTenant,
+          campaigns: nextDb.campaigns,
+          removedIds: nextDeletedCampaignIds,
+          lastUpdated: nowIso,
+          _updatedAt: nowIso,
+        }).catch(() => false),
+        removedContribIds.length > 0
+          ? Promise.all(
+              removedContribIds.map((cid) =>
+                deleteDocFromFirebaseServer(
+                  'campaign_contributions',
+                  `${targetTenant}_${cid}`.replace(/[^a-zA-Z0-9_.-]/g, '_'),
+                  targetTenant
+                ).catch(() => false)
+              )
+            ).then((results) => results.every(Boolean))
+          : Promise.resolve(true),
+        ...(legacyPortalCampaignDocId && legacyPortalCampaignDocId !== primaryCampaignDocId
+          ? [deleteDocFromFirebaseServer('campaigns', legacyPortalCampaignDocId, targetTenant).catch(() => true)]
+          : []),
+      ]);
+
+      const cloudPersisted = Boolean(campaignDocOk && bundleOk && contribsOk);
       if (!cloudPersisted && hasTenantCloudWriteCapability(targetTenant)) {
         sendJson(
           res,
@@ -2274,13 +2316,27 @@ export async function handleCampaignsApi(
         );
         return true;
       }
+
+      // Commit atomically to disk and invalidate caches ONLY after cloud deletion succeeds
+      saveCampaignsDatabase(nextDb, targetTenant, false);
+      lastCloudHydrationByTenant.set(targetTenant, Date.now());
+
+      // Run orphaned media cleanup in background so deletion responds immediately
+      if (mediaUrlsToDelete.filter(Boolean).length > 0) {
+        deleteMediaUrlsFromServerAndCloud(mediaUrlsToDelete, targetTenant).catch(() => {});
+      }
+
       sendJson(
         res,
         200,
         {
           success: true,
           cloudPersisted,
-          campaigns: persistedDb.campaigns,
+          deletedId: campaignId,
+          campaigns: nextDb.campaigns,
+          contributions: sanitizeCampaignContributionsForCaller(nextDb.contributions, true),
+          deletedCampaignIds: nextDeletedCampaignIds,
+          lastUpdated: nextDb.lastUpdated,
           message: 'تم حذف الحملة وملفاتها نهائياً بنجاح.',
         },
         req

@@ -670,8 +670,15 @@ export function applyRealtimeTenants(
     }
   }
 
-  for (const incoming of incomingTenants) {
-    if (!incoming || !incoming.id || !incoming.name || deletedIds.has(incoming.id)) continue;
+  for (const rawIncoming of incomingTenants) {
+    if (!rawIncoming || !rawIncoming.id || !rawIncoming.name || deletedIds.has(rawIncoming.id)) continue;
+    const incoming: AssociationTenant = rawIncoming.stats && typeof rawIncoming.stats === 'object'
+      ? (() => {
+          const cleanStats = { ...(rawIncoming.stats as any) };
+          delete cleanStats.totalBalance;
+          return { ...rawIncoming, stats: cleanStats };
+        })()
+      : rawIncoming;
     const prev = mergedMap.get(incoming.id) || currentById.get(incoming.id);
     if (!prev) {
       mergedMap.set(incoming.id, incoming);
@@ -2469,6 +2476,8 @@ export interface PlatformAuthResult {
   role?: UserRole;
   owner?: AssociationOwner;
   member?: Member;
+  isBoardMember?: boolean;
+  canViewFinancialBalance?: boolean;
   error?: string;
   errorCode?:
     | 'EMPTY_FIELDS'
@@ -2616,6 +2625,8 @@ export async function authenticatePlatformAccount(
             session: undefined,
             role: 'member',
             member: data.member,
+            isBoardMember: Boolean(data.isBoardMember),
+            canViewFinancialBalance: Boolean(data.canViewFinancialBalance ?? data.isBoardMember),
           };
         }
 

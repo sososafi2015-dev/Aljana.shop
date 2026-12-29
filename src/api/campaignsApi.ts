@@ -92,6 +92,14 @@ export async function apiFetchCampaigns(tenantId?: string): Promise<{
           });
           if (res.ok) {
             const data = await res.json();
+            if (Array.isArray(data?.deletedCampaignIds)) {
+              for (const delId of data.deletedCampaignIds) {
+                if (delId) {
+                  deletedIds.add(String(delId));
+                  recordDeletedCampaignId(String(delId), currentTenant);
+                }
+              }
+            }
             if (data.success && Array.isArray(data.campaigns)) {
               serverRespondedOk = true;
               if (Array.isArray(data.contributionTypes)) {
@@ -431,13 +439,20 @@ export async function apiDeleteCampaign(
   campaignId: string,
   session: CurrentAdminSession | null,
   tenantId?: string
-): Promise<{ success: boolean; error?: string; campaigns?: DonationCampaign[] }> {
-  const activeTenant = tenantId || getActiveTenantIdFromStorage();
+): Promise<{
+  success: boolean;
+  error?: string;
+  campaigns?: DonationCampaign[];
+  contributions?: CampaignContribution[];
+}> {
+  const activeTenant = normalizeCampaignTenant(tenantId || getActiveTenantIdFromStorage());
   try {
     const res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}?tenantId=${encodeURIComponent(activeTenant)}`, {
       method: 'DELETE',
+      cache: 'no-store',
       headers: {
         'Accept': 'application/json',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
         ...(await getAdminWriteHeaders(session, activeTenant)),
         'x-tenant-id': activeTenant,
       },
@@ -454,23 +469,49 @@ export async function apiDeleteCampaign(
       return { success: false, error: errorMsg };
     }
 
-    const data = await res.json();
-    if (data.success) {
-      // Record tombstone locally and permanently remove from Firestore collection AND campaigns bundle
+    const data = await res.json().catch(() => null);
+    if (data && data.success) {
+      // Record tombstone locally & merge any server tombstones
       recordDeletedCampaignId(campaignId, activeTenant);
-      const current = getStoredCampaigns(activeTenant);
-      const remaining = current.filter((c) => c.id !== campaignId);
+      if (Array.isArray(data.deletedCampaignIds)) {
+        for (const delId of data.deletedCampaignIds) {
+          if (delId) recordDeletedCampaignId(String(delId), activeTenant);
+        }
+      }
+      const deletedIds = getDeletedCampaignIds(activeTenant);
+      const deletedSet = new Set(deletedIds);
       recordLocalMutationTimestamp(`tenant:${activeTenant}:campaigns`, Date.now());
-      saveCampaigns(remaining, activeTenant, false);
-      await firestoreSyncService.deleteCampaignFromFirestore(activeTenant, campaignId).catch(() => {});
-      await firestoreSyncService
-        .syncCampaignsToFirestore(activeTenant, remaining, getDeletedCampaignIds(activeTenant))
-        .catch(() => {});
-      const contribs = getStoredCampaignContributions(activeTenant);
-      saveCampaignContributions(contribs.filter((c) => c.campaignId !== campaignId), activeTenant);
-      return { success: true, campaigns: remaining };
+
+      const remainingCampaigns: DonationCampaign[] = (
+        Array.isArray(data.campaigns) ? data.campaigns : getStoredCampaigns(activeTenant)
+      ).filter((c: DonationCampaign) => c && c.id && c.id !== campaignId && !deletedSet.has(c.id));
+
+      const remainingContributions: CampaignContribution[] = (
+        Array.isArray(data.contributions) ? data.contributions : getStoredCampaignContributions(activeTenant)
+      ).filter((c: CampaignContribution) => c && c.campaignId !== campaignId);
+
+      // Update local caches directly (server already performed authoritative O(1) Firestore deletion + bundle update)
+      saveCampaigns(remainingCampaigns, activeTenant, false);
+      saveCampaignContributions(remainingContributions, activeTenant);
+
+      // If server did not have cloud write capability, await direct client Firestore deletion + bundle tombstone
+      if (data.cloudPersisted === false) {
+        await firestoreSyncService
+          .deleteCampaignFromFirestore(activeTenant, campaignId, remainingCampaigns, deletedIds)
+          .catch(() => {});
+      } else {
+        firestoreSyncService
+          .deleteCampaignFromFirestore(activeTenant, campaignId, remainingCampaigns, deletedIds)
+          .catch(() => {});
+      }
+
+      return {
+        success: true,
+        campaigns: remainingCampaigns,
+        contributions: remainingContributions,
+      };
     }
-    return { success: false, error: data.error || 'فشل حذف الحملة من قاعدة البيانات.' };
+    return { success: false, error: data?.error || 'فشل حذف الحملة من قاعدة البيانات.' };
   } catch (err: any) {
     console.error('[CampaignsAPI] Failed to delete campaign on backend:', err);
     return {

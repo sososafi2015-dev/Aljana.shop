@@ -26,6 +26,8 @@ import {
   deleteMediaUrlsFromServerAndCloud,
   isFirestoreReadQuotaCoolingDown,
   hasPendingCloudSyncForCollection,
+  authorizeTenantCloudContextForCurrentRequest,
+  authorizeSuperAdminCloudContextForCurrentRequest,
 } from './firebaseServerStorage';
 import { reconcileTenantRecordsFromCloudFirestore } from './tenantRecordsApiHandler';
 import { reconcileActivityExpensesWithOperations } from '../utils/activityExpenseReconciler';
@@ -281,11 +283,14 @@ export function saveActivitiesDatabase(
 
   // Mirror activities (including galleryImages & deletions) permanently to Cloud Firestore without restricted proof documents
   if (syncFirestore) {
+    const deletedActivityIds = Array.isArray(cleanDb.deletedActivityIds)
+      ? Array.from(new Set(cleanDb.deletedActivityIds.filter(Boolean)))
+      : [];
     syncTenantCollectionToFirebaseServer(
       'activities',
       cleanTenant,
       sanitizedActivities.map(redactActivityProof),
-      [],
+      deletedActivityIds,
       {
         reconcileDeletions,
       }
@@ -295,6 +300,7 @@ export function saveActivitiesDatabase(
       lastUpdated: cleanDb.lastUpdated,
       _updatedAt: cleanDb.lastUpdated,
       count: sanitizedActivities.length,
+      deletedActivityIds,
     }).catch(() => {});
   }
 }
@@ -566,7 +572,7 @@ export async function handleActivitiesApi(
     );
     const db = await reconcileActivitiesFromCloudFirestore(tenantId, effectiveForce);
     if (!verifiedViewer) {
-      const cacheKey = `activities:pub:${tenantId}:${db.lastUpdated || '0'}:${db.activities.length}`;
+      const cacheKey = `activities:pub:${tenantId}:${db.lastUpdated || '0'}:${db.activities.length}:${(db.deletedActivityIds || []).length}`;
       return sendCachedPublicJson(
         req,
         res,
@@ -576,6 +582,7 @@ export async function handleActivitiesApi(
             success: true,
             tenantId,
             activities: db.activities.map(redactActivityProof),
+            deletedActivityIds: db.deletedActivityIds || [],
             proofAccessGranted: false,
             referenceVersionId: db.referenceVersionId,
             referencePublishedAt: db.referencePublishedAt,
@@ -592,6 +599,7 @@ export async function handleActivitiesApi(
         success: true,
         tenantId,
         activities: db.activities,
+        deletedActivityIds: db.deletedActivityIds || [],
         proofAccessGranted: true,
         referenceVersionId: db.referenceVersionId,
         referencePublishedAt: db.referencePublishedAt,
@@ -739,6 +747,10 @@ export async function handleActivitiesApi(
         allowPlatformSubAdminPermission: 'content_manage',
       });
       if (!caller) return true;
+      if (caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin') {
+        authorizeSuperAdminCloudContextForCurrentRequest();
+      }
+      authorizeTenantCloudContextForCurrentRequest(targetTenant);
 
       const targetDb = await reconcileActivitiesFromCloudFirestore(targetTenant, false);
 
@@ -1299,7 +1311,7 @@ export async function handleActivitiesApi(
     return true;
   }
 
-  // 6. DELETE /api/activities/:id -> Permanently delete an activity and its associated media
+  // 6. DELETE /api/activities/:id -> Immediately & permanently delete an activity from Firestore + disk (O(1))
   const deleteActivityMatch = cleanPath.match(/^\/api\/activities\/([^/]+)$/);
   if (req.method === 'DELETE' && deleteActivityMatch) {
     const activityId = decodeURIComponent(deleteActivityMatch[1]);
@@ -1314,58 +1326,103 @@ export async function handleActivitiesApi(
     });
     if (!caller) return true;
 
-    const db = await reconcileActivitiesFromCloudFirestore(tenantId, false);
-    const deletedSet = new Set<string>(Array.isArray(db.deletedActivityIds) ? db.deletedActivityIds : []);
+    if (caller.role === 'master_super_admin' || caller.role === 'platform_sub_admin') {
+      authorizeSuperAdminCloudContextForCurrentRequest();
+    }
+    authorizeTenantCloudContextForCurrentRequest(tenantId);
+
+    const prevDb = loadActivitiesDatabase(tenantId);
+    const db: ActivitiesDatabase = {
+      ...prevDb,
+      activities: Array.isArray(prevDb.activities) ? [...prevDb.activities] : [],
+      deletedActivityIds: Array.isArray(prevDb.deletedActivityIds) ? [...prevDb.deletedActivityIds] : [],
+    };
+    const deletedSet = new Set<string>(db.deletedActivityIds || []);
     deletedSet.add(activityId);
-    db.deletedActivityIds = Array.from(deletedSet);
+    const nextDeletedActivityIds = Array.from(deletedSet);
 
     const actIndex = db.activities.findIndex((a) => a.id === activityId);
-    if (actIndex === -1) {
-      db.lastUpdated = new Date().toISOString();
-      await persistActivitiesDatabaseAndCloud(db, tenantId, [activityId], true).catch(() => {});
-      await deleteDocFromFirebaseServer('activities', `${tenantId}_${activityId}`, tenantId).catch(() => {});
-      sendJson(
-        res,
-        200,
-        {
-          success: true,
-          deletedId: activityId,
-          activities: db.activities,
-          lastUpdated: db.lastUpdated,
-          message: 'تم حذف النشاط من قاعدة البيانات بنجاح.',
-        },
-        req
-      );
-      return true;
-    }
+    const deletedActivity = actIndex !== -1 ? db.activities[actIndex] : undefined;
+    const mediaUrlsToDelete: Array<string | undefined> = deletedActivity
+      ? [
+          deletedActivity.coverImage,
+          ...(Array.isArray(deletedActivity.galleryImages) ? deletedActivity.galleryImages : []),
+          deletedActivity.videoUrl,
+          deletedActivity.videoMetadata?.thumbnailUrl,
+          deletedActivity.proofDocumentUrl,
+          deletedActivity.proofAttachment?.url,
+        ]
+      : [];
 
-    const deletedActivity = db.activities[actIndex];
-    const mediaUrlsToDelete: Array<string | undefined> = [
-      deletedActivity.coverImage,
-      ...(Array.isArray(deletedActivity.galleryImages) ? deletedActivity.galleryImages : []),
-      deletedActivity.videoUrl,
-      deletedActivity.videoMetadata?.thumbnailUrl,
-      deletedActivity.proofDocumentUrl,
-      deletedActivity.proofAttachment?.url,
-    ];
-
-    db.activities = db.activities.filter((a) => a.id !== activityId);
-    db.lastUpdated = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    const nextDb: ActivitiesDatabase = {
+      ...db,
+      activities: db.activities.filter((a) => a && a.id && !deletedSet.has(a.id)),
+      deletedActivityIds: nextDeletedActivityIds,
+      lastUpdated: nowIso,
+    };
 
     try {
-      const savedDb = await persistActivitiesDatabaseAndCloud(db, tenantId, [activityId], true);
-      await deleteDocFromFirebaseServer('activities', `${tenantId}_${activityId}`, tenantId).catch(() => {});
-      await deleteMediaUrlsFromServerAndCloud(mediaUrlsToDelete, tenantId).catch(() => {});
+      // Direct O(1) Firestore deletion + tombstone metadata update in parallel (no slow full-collection scan)
+      const primaryDocId = `${tenantId}_${activityId}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160);
+      const legacyPortalDocId =
+        tenantId === 'tenant_nour'
+          ? `portal_${activityId}`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 160)
+          : null;
+
+      const cloudTasks: Promise<boolean>[] = [
+        deleteDocFromFirebaseServer('activities', primaryDocId, tenantId).catch(() => false),
+        saveDocToFirebaseServer('settings', `${tenantId}_activities_meta`, {
+          tenantId,
+          lastUpdated: nowIso,
+          _updatedAt: nowIso,
+          count: nextDb.activities.length,
+          deletedActivityIds: nextDeletedActivityIds,
+        }).catch(() => false),
+      ];
+      if (legacyPortalDocId && legacyPortalDocId !== primaryDocId) {
+        cloudTasks.push(
+          deleteDocFromFirebaseServer('activities', legacyPortalDocId, tenantId).catch(() => true)
+        );
+      }
+
+      const [docDeletedOk, metaSavedOk] = await Promise.all(cloudTasks);
+      const cloudPersisted = Boolean(docDeletedOk && metaSavedOk);
+
+      if (!cloudPersisted && hasTenantCloudWriteCapability(tenantId)) {
+        sendJson(
+          res,
+          502,
+          {
+            success: false,
+            cloudPersisted: false,
+            error: 'تعذر حذف النشاط من قاعدة البيانات السحابية (Firebase Firestore). يرجى المحاولة مرة أخرى.',
+          },
+          req
+        );
+        return true;
+      }
+
+      // Commit atomically to disk and invalidate caches ONLY after cloud deletion is verified
+      saveActivitiesDatabase(nextDb, tenantId, false, false);
+      activitiesCloudReconcileCache.set(tenantId, Date.now());
+
+      // Clean up orphaned media files in the background without blocking deletion latency
+      if (mediaUrlsToDelete.filter(Boolean).length > 0) {
+        deleteMediaUrlsFromServerAndCloud(mediaUrlsToDelete, tenantId).catch(() => {});
+      }
+
       sendJson(
         res,
         200,
         {
           success: true,
-          cloudPersisted: savedDb.cloudPersisted,
+          cloudPersisted,
           deletedId: activityId,
-          deletedActivity,
-          activities: savedDb.activities,
-          lastUpdated: savedDb.lastUpdated,
+          ...(deletedActivity ? { deletedActivity } : {}),
+          activities: nextDb.activities,
+          deletedActivityIds: nextDeletedActivityIds,
+          lastUpdated: nextDb.lastUpdated,
           message: 'تم حذف النشاط وملفاته نهائيًا من قاعدة البيانات بنجاح.',
         },
         req
