@@ -124,5 +124,19 @@
     "updatedAt": "1970-01-01T00:00:00.000Z",
     "credentialsUpdatedAt": "2026-12-17T16:35:40.878Z",
     "recoveredAccount": false
+  },
+  {
+    "id": "owner_1798371586235_1da0",
+    "username": "sosi7788",
+    "fullName": "yassin sosi",
+    "phone": "+212 6 23 56 89 56",
+    "passwordHash": "",
+    "passwordSalt": "",
+    "hasCustomPassword": true,
+    "tenantId": "tenant_1798371586235_1ilh",
+    "status": "active",
+    "createdAt": "2026-12-27T12:40:03.814Z",
+    "recoveredAccount": true,
+    "updatedAt": "1970-01-01T00:00:00.000Z"
   }
 ]

@@ -57,6 +57,7 @@ import {
   isPdfMediaDocument,
   downloadAuthenticatedMediaFile,
 } from '../utils/authenticatedMediaPreview';
+import { PaymentMethodCountrySelector } from './PaymentMethodCountrySelector';
 
 interface PlatformPaymentsAdminProps {
   onShowToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -1224,6 +1225,22 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
           rib: (formSettings.bankAccount.rib ?? '').trim(),
           iban: (formSettings.bankAccount.iban ?? '').trim(),
           additionalInstructions: (formSettings.bankAccount.additionalInstructions ?? '').trim(),
+          countriesMode: formSettings.bankAccount.countriesMode || 'all',
+          allowedCountries: Array.isArray(formSettings.bankAccount.allowedCountries) && formSettings.bankAccount.allowedCountries.length > 0
+            ? formSettings.bankAccount.allowedCountries
+            : ['المغرب'],
+        },
+        cihBankAccount: {
+          enabled: Boolean(formSettings.cihBankAccount?.enabled ?? true),
+          accountHolder: (formSettings.cihBankAccount?.accountHolder ?? 'youssef rebbahi').trim(),
+          bankName: (formSettings.cihBankAccount?.bankName ?? 'سياش بنك (CIH Bank)').trim(),
+          rib: (formSettings.cihBankAccount?.rib ?? '230590387709621103240016').trim(),
+          iban: (formSettings.cihBankAccount?.iban ?? 'MA6423059038770621103240016').trim(),
+          additionalInstructions: (formSettings.cihBankAccount?.additionalInstructions ?? '').trim(),
+          countriesMode: formSettings.cihBankAccount?.countriesMode || 'all',
+          allowedCountries: Array.isArray(formSettings.cihBankAccount?.allowedCountries) && formSettings.cihBankAccount!.allowedCountries!.length > 0
+            ? formSettings.cihBankAccount!.allowedCountries!
+            : ['المغرب'],
         },
         cashPlus: {
           ...formSettings.cashPlus,
@@ -1232,6 +1249,10 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
           phone: (formSettings.cashPlus.phone ?? '').trim(),
           accountOrRef: (formSettings.cashPlus.accountOrRef ?? '').trim(),
           instructions: (formSettings.cashPlus.instructions ?? '').trim(),
+          countriesMode: formSettings.cashPlus.countriesMode || 'specific',
+          allowedCountries: Array.isArray(formSettings.cashPlus.allowedCountries) && formSettings.cashPlus.allowedCountries.length > 0
+            ? formSettings.cashPlus.allowedCountries
+            : ['المغرب'],
         },
         creditCard: {
           ...formSettings.creditCard,
@@ -1286,7 +1307,14 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
             <Building2 className="w-3.5 h-3.5" />
-            حساب بنكي
+            التجاري وفا بنك
+          </span>
+        );
+      case 'bank_transfer_cih':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+            <Building2 className="w-3.5 h-3.5" />
+            سياش بنك (CIH Bank)
           </span>
         );
       case 'cash_plus':
@@ -1967,8 +1995,129 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                   className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 text-xs"
                 />
               </div>
+
+              <div className="sm:col-span-2">
+                <PaymentMethodCountrySelector
+                  methodName="التجاري وفا بنك (Attijariwafa Bank)"
+                  countriesMode={formSettings.bankAccount.countriesMode || 'all'}
+                  allowedCountries={formSettings.bankAccount.allowedCountries || ['المغرب']}
+                  onChange={(mode, countries) =>
+                    updateFormDraft({
+                      ...formSettings,
+                      bankAccount: {
+                        ...formSettings.bankAccount,
+                        countriesMode: mode,
+                        allowedCountries: countries,
+                      },
+                    })
+                  }
+                />
+              </div>
             </div>
           </div>
+
+          {/* CIH Bank Settings */}
+          {(() => {
+            const cih = formSettings.cihBankAccount || {
+              enabled: true,
+              accountHolder: 'youssef rebbahi',
+              bankName: 'سياش بنك (CIH Bank)',
+              rib: '230590387709621103240016',
+              iban: 'MA6423059038770621103240016',
+              additionalInstructions: '',
+              countriesMode: 'all' as const,
+              allowedCountries: ['المغرب'],
+            };
+            const updateCihDraft = (patch: Partial<typeof cih>) =>
+              updateFormDraft({
+                ...formSettings,
+                cihBankAccount: { ...cih, ...patch },
+              });
+            return (
+              <div className="bg-white p-6 rounded-2xl border border-indigo-200 shadow-sm space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-indigo-600" />
+                    <h3 className="font-bold text-slate-800 text-sm">معلومات التحويل البنكي — سياش بنك (CIH Bank)</h3>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cih.enabled)}
+                      onChange={(e) => updateCihDraft({ enabled: e.target.checked })}
+                      className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>تفعيل خيار CIH Bank</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">اسم صاحب الحساب</label>
+                    <input
+                      type="text"
+                      value={cih.accountHolder}
+                      onChange={(e) => updateCihDraft({ accountHolder: e.target.value })}
+                      className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">اسم البنك</label>
+                    <input
+                      type="text"
+                      value={cih.bankName}
+                      onChange={(e) => updateCihDraft({ bankName: e.target.value })}
+                      className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">رقم الحساب / RIB (24 رقم)</label>
+                    <input
+                      type="text"
+                      value={cih.rib}
+                      onChange={(e) => updateCihDraft({ rib: e.target.value })}
+                      dir="ltr"
+                      className="w-full p-3 rounded-xl border border-slate-300 font-mono focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">رمز IBAN</label>
+                    <input
+                      type="text"
+                      value={cih.iban}
+                      onChange={(e) => updateCihDraft({ iban: e.target.value })}
+                      dir="ltr"
+                      className="w-full p-3 rounded-xl border border-slate-300 font-mono focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-slate-700 mb-1">تعليمات إضافية للمستخدمين</label>
+                    <textarea
+                      rows={2}
+                      value={cih.additionalInstructions}
+                      onChange={(e) => updateCihDraft({ additionalInstructions: e.target.value })}
+                      className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 text-xs"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <PaymentMethodCountrySelector
+                      methodName="سياش بنك (CIH Bank)"
+                      countriesMode={cih.countriesMode || 'all'}
+                      allowedCountries={cih.allowedCountries || ['المغرب']}
+                      onChange={(mode, countries) =>
+                        updateCihDraft({ countriesMode: mode, allowedCountries: countries })
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Cash Plus Settings */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
@@ -2053,6 +2202,24 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                     })
                   }
                   className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-amber-500 text-xs"
+                />
+              </div>
+
+              <div className="sm:col-span-3">
+                <PaymentMethodCountrySelector
+                  methodName="كاش بليس (Cash Plus)"
+                  countriesMode={formSettings.cashPlus.countriesMode || 'specific'}
+                  allowedCountries={formSettings.cashPlus.allowedCountries || ['المغرب']}
+                  onChange={(mode, countries) =>
+                    updateFormDraft({
+                      ...formSettings,
+                      cashPlus: {
+                        ...formSettings.cashPlus,
+                        countriesMode: mode,
+                        allowedCountries: countries,
+                      },
+                    })
+                  }
                 />
               </div>
             </div>

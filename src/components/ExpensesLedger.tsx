@@ -516,7 +516,7 @@ export const ExpensesLedger: React.FC<ExpensesLedgerProps> = ({
             </div>
           </div>
 
-          {/* Card 4: Current Association Operational Balance (Visible ONLY to logged-in members and admins) */}
+          {/* Card 4: Current Association Operational Balance (Visible ONLY to verified association board members and admins) */}
           {canViewBalance && (
             <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs flex flex-col justify-between space-y-2">
               <div className="flex items-center justify-between">

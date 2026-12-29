@@ -81,7 +81,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [copiedRib, setCopiedRib] = useState(false);
 
   const isAuthorizedAdmin = !loggedInMember && (role === 'admin' || isMasterPlatformAdmin) && Boolean(currentAdminSession);
-  const effectiveIsAdmin = !loggedInMember && Boolean(isAuthorizedAdmin || role === 'admin' || isMasterPlatformAdmin);
+  const effectiveIsAdmin = isAuthorizedAdmin;
 
   const isVisible = (id: string) => {
     return isSectionVisibleForUser(id, {
@@ -101,7 +101,8 @@ export const Navbar: React.FC<NavbarProps> = ({
           isBoardMember: Boolean(isBoardMember),
           uiElements: uiElements || [],
         })
-      : isCurrentBalanceVisibleForUser({
+      : Boolean(effectiveIsAdmin || isBoardMember) &&
+        isCurrentBalanceVisibleForUser({
           isAdmin: effectiveIsAdmin,
           isMember: Boolean(loggedInMember),
           isBoardMember: Boolean(isBoardMember),

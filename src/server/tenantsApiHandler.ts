@@ -230,7 +230,6 @@ const INITIAL_SERVER_TENANTS = [
     stats: {
       membersCount: 14,
       activitiesCount: 8,
-      totalBalance: 46250,
       campaignsCount: 3,
     },
   },
@@ -260,7 +259,6 @@ const INITIAL_SERVER_TENANTS = [
     stats: {
       membersCount: 8,
       activitiesCount: 4,
-      totalBalance: 24300,
       campaignsCount: 2,
     },
   },
@@ -289,7 +287,6 @@ const INITIAL_SERVER_TENANTS = [
     stats: {
       membersCount: 1,
       activitiesCount: 8,
-      totalBalance: 0,
       campaignsCount: 3,
     },
     recoveredAccount: true,
@@ -319,7 +316,6 @@ const INITIAL_SERVER_TENANTS = [
     stats: {
       membersCount: 1,
       activitiesCount: 8,
-      totalBalance: 0,
       campaignsCount: 3,
     },
     recoveredAccount: true,
@@ -2124,7 +2120,13 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         rawPassword: string,
         memberObj: any,
         tenantIdForMember: string
-      ): Promise<{ valid: boolean; needsUpgrade: boolean; needsFirebaseEnroll: boolean }> => {
+      ): Promise<{
+        valid: boolean;
+        needsUpgrade: boolean;
+        needsFirebaseEnroll: boolean;
+        fbEmail?: string;
+        fbUid?: string;
+      }> => {
         const fbCheck = await verifyScopedFirebaseAccountPassword({
           kind: 'member',
           tenantId: tenantIdForMember,
@@ -2137,7 +2139,9 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           return {
             valid: true,
             needsUpgrade: !String(memberObj.passwordHash || '').startsWith('scrypt$'),
-            needsFirebaseEnroll: !memberObj.firebaseAuthUid,
+            needsFirebaseEnroll: false,
+            fbEmail: fbCheck.firebaseAuthEmail || memberObj.firebaseAuthEmail,
+            fbUid: fbCheck.firebaseAuthUid || memberObj.firebaseAuthUid,
           };
         }
         const localCheck = verifyMemberPasswordServer(rawPassword, memberObj);
@@ -2178,12 +2182,16 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           let verifiedMemberCand: { member: any; tenant: any } | undefined;
           let memberNeedsUpgrade = false;
           let memberNeedsFirebaseEnroll = false;
+          let verifiedFbEmail: string | undefined;
+          let verifiedFbUid: string | undefined;
           for (const mc of scopedMemberCandidates) {
             const mCheck = await verifyMemberPasswordCloudOrLocal(password, mc.member, mc.tenant.id);
             if (mCheck.valid) {
               verifiedMemberCand = mc;
               memberNeedsUpgrade = mCheck.needsUpgrade;
               memberNeedsFirebaseEnroll = mCheck.needsFirebaseEnroll;
+              verifiedFbEmail = mCheck.fbEmail;
+              verifiedFbUid = mCheck.fbUid;
               break;
             }
           }
@@ -2214,7 +2222,12 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               ...matchedMember,
               tenantId: matchedMember.tenantId || memberTenant.id,
               lastLoginDate: new Date().toISOString(),
+              ...(verifiedFbEmail ? { firebaseAuthEmail: verifiedFbEmail } : {}),
+              ...(verifiedFbUid ? { firebaseAuthUid: verifiedFbUid } : {}),
             };
+            const fbBindingHydratedFromSignIn =
+              (!matchedMember.firebaseAuthEmail && Boolean(verifiedFbEmail)) ||
+              (!matchedMember.firebaseAuthUid && Boolean(verifiedFbUid));
             if (memberNeedsFirebaseEnroll) {
               const fbEnroll = await enrollOrUpdateScopedFirebaseAccount({
                 kind: 'member',
@@ -2244,15 +2257,20 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
             try {
               authorizeTenantCloudContextForCurrentRequest(memberTenant.id);
               let rec = readTenantRecordsFromDisk(memberTenant.id);
-              if (!Array.isArray(rec.boardMembers) || rec.boardMembers.length === 0) {
-                rec = await reconcileTenantRecordsFromCloudFirestore(memberTenant.id, true).catch(() => rec);
-              }
+              const hasLocalBoardAndMember =
+                Array.isArray(rec.boardMembers) &&
+                rec.boardMembers.length > 0 &&
+                Array.isArray(rec.members) &&
+                rec.members.some((m: any) => m && m.id === finalMember.id);
+              rec = await reconcileTenantRecordsFromCloudFirestore(memberTenant.id, !hasLocalBoardAndMember).catch(
+                () => rec
+              );
               const currentRecMembers = Array.isArray(rec.members) ? rec.members : [];
               rec.members = currentRecMembers.some((m: any) => m && m.id === finalMember.id)
                 ? currentRecMembers.map((m: any) => (m && m.id === finalMember.id ? finalMember : m))
                 : [finalMember, ...currentRecMembers];
               writeTenantRecordsToDisk(rec, memberTenant.id);
-              if (memberNeedsFirebaseEnroll && finalMember.firebaseAuthUid) {
+              if ((memberNeedsFirebaseEnroll || fbBindingHydratedFromSignIn) && finalMember.firebaseAuthUid) {
                 await syncTenantCollectionToFirebaseServer(
                   'members',
                   memberTenant.id,
@@ -2260,7 +2278,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
                 ).catch(() => {});
               }
               if (finalMember.firebaseAuthUid) {
-                syncTenantBoardAccessToFirebaseServer(
+                await syncTenantBoardAccessToFirebaseServer(
                   memberTenant.id,
                   rec.members,
                   rec.boardMembers || []
@@ -2291,7 +2309,10 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
               isBoardMember,
               canViewFinancialBalance: isBoardMember,
               member: safeMemberForClient,
-              tenant: sanitizeTenantForCaller(memberTenant, memberCaller as any),
+              tenant: {
+                ...sanitizeTenantForCaller(memberTenant, memberCaller as any),
+                stats: computeLiveTenantStatsForServer(memberTenant, isBoardMember),
+              },
               session: null,
               authToken,
               message: `مرحباً بك يا ${finalMember.fullName}! جاري توجيهك إلى واجهة «${memberTenant.name}»...`,
@@ -2716,6 +2737,10 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         );
       }
 
+      if (caller.role === 'member' && caller.tenantId) {
+        await reconcileTenantRecordsFromCloudFirestore(caller.tenantId, false).catch(() => null);
+      }
+
       const deletedIds = loadDeletedTenantIdsFromDisk();
       const baseFilteredTenants = isPublicOnly
         ? allTenants.filter((t) => (t.isTemplate || t.id === 'tenant_nour') && t.isVisibleOnPublicPortal !== false)
@@ -2957,7 +2982,6 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         stats: {
           membersCount: 1,
           activitiesCount: 8,
-          totalBalance: 0,
           campaignsCount: 3,
         },
       };
@@ -3125,7 +3149,11 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
       return sendJson(res, 201, {
         success: true,
-        tenant: sanitizePublicTenant(newTenant),
+        tenant: sanitizeTenantForCaller(newTenant, {
+          role: 'admin',
+          tenantId: newTenantId,
+          subjectId: newOwnerId,
+        } as any),
         owner: sanitizePublicOwner(ownerRecord),
         authToken,
         message: 'تم إنشاء منصة الجمعية وحفظها في قاعدة البيانات السحابية بنجاح.',
@@ -3254,7 +3282,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
         return sendJson(res, 200, {
           success: true,
-          tenants: finalTenants.map((t) => sanitizePublicTenant(t)),
+          tenants: finalTenants.map((t) => sanitizeTenantForCaller(t, caller)),
           deletedTenantIds: Array.from(explicitlyDeletedTenantIds),
           count: finalTenants.length,
           message: 'تمت مزامنة جميع الجمعيات مع الخادم بنجاح.',
@@ -3540,7 +3568,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
       return sendJson(res, 200, {
         success: true,
-        tenant: sanitizePublicTenant(updatedTenant),
+        tenant: sanitizeTenantForCaller(updatedTenant, caller),
         ...(refreshedToken ? { authToken: refreshedToken } : {}),
         message: 'تم تحديث بيانات الجمعية وحفظها بشكل دائم في قاعدة البيانات الرئيسية.',
       }, req);
@@ -3617,7 +3645,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
 
       return sendJson(res, 200, {
         success: true,
-        tenant: sanitizePublicTenant(tenants[index]),
+        tenant: sanitizeTenantForCaller(tenants[index], caller),
         newStatus: tenants[index].status,
         message: tenants[index].status === 'active' ? 'تم تفعيل منصة الجمعية بنجاح.' : 'تم تعطيل منصة الجمعية بنجاح.',
       }, req);
@@ -3780,7 +3808,7 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
         deletedStoragePaths: cloudCascade.deletedStoragePaths,
         allStoragePathsFound: cloudCascade.allStoragePathsFound,
         deletedMediaFiles: cloudCascade.deletedMediaFiles,
-        tenants: filtered.map((t) => sanitizePublicTenant(t)),
+        tenants: filtered.map((t) => sanitizeTenantForCaller(t, caller)),
         deletedTenantIds: Array.from(explicitlyDeletedTenantIds),
         message: 'تم حذف منصة الجمعية وجميع بياناتها وملفاتها نهائياً من قاعدة البيانات السحابية بنجاح.',
       }, req);

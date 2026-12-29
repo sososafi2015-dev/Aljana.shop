@@ -1786,6 +1786,7 @@ export default function App() {
     resetAllClientCachesOnAuthChange({ clearLocalDataCache: true, preserveLanguage: true });
     saveData(KEYS.ROLE, 'member');
     setCurrentAdminSession(null);
+    setServerBalanceAccess(null);
     setRole('member');
     setActiveTab('home');
     dispatchAuthoritativeResyncEvent('admin_logout');
@@ -2444,19 +2445,14 @@ export default function App() {
         ? MASTER_TEMPLATE_TENANT_ID
         : activeTenantId;
     if (loggedInMember.tenantId && loggedInMember.tenantId !== cleanTenant) return false;
-    if (serverBalanceAccess && serverBalanceAccess.tenantId === cleanTenant) {
-      return Boolean(serverBalanceAccess.isBoardMember);
-    }
-    return boardMembers.some((bm) => {
-      if (!bm) return false;
-      if ((bm as any).isActive === false || (bm as any).status === 'inactive') return false;
-      const bmTenantId = (bm as any).tenantId;
-      const bmAssocId = (bm as any).associationId;
-      if (bmTenantId && bmTenantId !== cleanTenant) return false;
-      if (bmAssocId && bmAssocId !== cleanTenant) return false;
-      return bm.memberId === loggedInMember.id || bm.id === loggedInMember.id;
-    });
-  }, [loggedInMember, boardMembers, activeTenantId, serverBalanceAccess]);
+    // Fail-closed: ONLY trust backend-verified accessCapabilities for board member balance visibility
+    return Boolean(
+      serverBalanceAccess &&
+        serverBalanceAccess.tenantId === cleanTenant &&
+        serverBalanceAccess.isBoardMember &&
+        serverBalanceAccess.canViewFinancialBalance
+    );
+  }, [loggedInMember, activeTenantId, serverBalanceAccess]);
 
   const canViewFinancialBalance = Boolean(isVerifiedAdminForBalance || isLoggedInBoardMember);
 
@@ -2931,6 +2927,19 @@ export default function App() {
               saveData(getScopedKey(KEYS.BOARD_MEMBERS, cleanTenant), merged);
               return merged;
             });
+            if (getStoredLoggedInMemberId(cleanTenant)) {
+              syncTenantRecordsFromBackend(cleanTenant)
+                .then((synced) => {
+                  if (synced?.accessCapabilities) {
+                    setServerBalanceAccess({
+                      tenantId: cleanTenant,
+                      isBoardMember: Boolean(synced.accessCapabilities.isBoardMember),
+                      canViewFinancialBalance: Boolean(synced.accessCapabilities.canViewFinancialBalance),
+                    });
+                  }
+                })
+                .catch(() => {});
+            }
           }
         : undefined,
       onOperations: (liveOps) => {
@@ -4659,10 +4668,23 @@ export default function App() {
 
     if (newMember.status === 'active') {
       const loginIdentifier = newMember.username || newMember.phone || newMember.memberCode;
+      let selfRegAuthRes: Awaited<ReturnType<typeof authenticatePlatformAccount>> | null = null;
       if (loginIdentifier && plainPassword) {
-        await authenticatePlatformAccount(loginIdentifier, plainPassword, cleanTenant, {
+        selfRegAuthRes = await authenticatePlatformAccount(loginIdentifier, plainPassword, cleanTenant, {
           loginContext: 'association_member',
         }).catch(() => null);
+      }
+
+      if (typeof selfRegAuthRes?.isBoardMember === 'boolean') {
+        setServerBalanceAccess({
+          tenantId: cleanTenant,
+          isBoardMember: selfRegAuthRes.isBoardMember,
+          canViewFinancialBalance: Boolean(
+            selfRegAuthRes.canViewFinancialBalance ?? selfRegAuthRes.isBoardMember
+          ),
+        });
+      } else {
+        setServerBalanceAccess(null);
       }
 
       // Log the approved active member in and direct to the association's general public interface

@@ -1608,7 +1608,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
           </button>
         </div>
 
-        {/* 1. التحويل البنكي (Bank Transfer) */}
+        {/* 1. التحويل البنكي - التجاري وفا بنك (Attijariwafa Bank) */}
         <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
@@ -1616,8 +1616,8 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                 <Building2 className="w-5 h-5" />
               </div>
               <div>
-                <span className="font-bold text-sm text-slate-900 block">التحويل البنكي (Bank Transfer)</span>
-                <span className="text-[11px] text-slate-500">يتضمن اسم البنك، صاحب الحساب، RIB، ورفع صورة الوصل من المعرض</span>
+                <span className="font-bold text-sm text-slate-900 block">التحويل البنكي — التجاري وفا بنك (Attijariwafa Bank)</span>
+                <span className="text-[11px] text-slate-500">يتضمن اسم البنك، صاحب الحساب، RIB، IBAN، ورفع صورة الوصل من المعرض</span>
               </div>
             </div>
 
@@ -1675,7 +1675,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                 />
               </div>
 
-              <div className="md:col-span-2">
+              <div>
                 <label className="block text-slate-700 font-bold mb-1">رقم الحساب (RIB - 24 رقماً):</label>
                 <input
                   type="text"
@@ -1685,6 +1685,23 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                     setSettings(prev => ({
                       ...prev,
                       bankAccount: { ...prev.bankAccount, rib: e.target.value }
+                    }));
+                    markChanged();
+                  }}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">رقم الحساب الدولي (IBAN):</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={settings.bankAccount.iban || ''}
+                  onChange={(e) => {
+                    setSettings(prev => ({
+                      ...prev,
+                      bankAccount: { ...prev.bankAccount, iban: e.target.value }
                     }));
                     markChanged();
                   }}
@@ -1711,7 +1728,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
               {/* تخصيص ظهور التحويل البنكي حسب الدولة */}
               <div className="md:col-span-2">
                 <PaymentMethodCountrySelector
-                  methodName="التحويل البنكي"
+                  methodName="التجاري وفا بنك (Attijariwafa Bank)"
                   countriesMode={settings.bankAccount.countriesMode || 'all'}
                   allowedCountries={settings.bankAccount.allowedCountries || ['المغرب']}
                   onChange={(mode, countries) => {
@@ -1730,6 +1747,116 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
             </div>
           )}
         </div>
+
+        {/* 1b. التحويل البنكي المستقل - سياش بنك (CIH Bank) */}
+        {(() => {
+          const cih = settings.cihBankAccount || defaultPlatformSupportSettings.cihBankAccount!;
+          const updateCih = (patch: Partial<typeof cih>) => {
+            setSettings(prev => ({
+              ...prev,
+              cihBankAccount: {
+                ...(prev.cihBankAccount || defaultPlatformSupportSettings.cihBankAccount!),
+                ...patch,
+              },
+            }));
+            markChanged();
+          };
+          return (
+            <div className="p-5 rounded-2xl border border-indigo-200 bg-indigo-50/30 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                    <Building2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <span className="font-bold text-sm text-slate-900 block">التحويل البنكي المستقل — سياش بنك (CIH Bank)</span>
+                    <span className="text-[11px] text-slate-500">طريقة دفع بنكية مستقلة متاحة لجميع الدول (RIB و IBAN)</span>
+                  </div>
+                </div>
+
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(cih.enabled)}
+                    onChange={(e) => updateCih({ enabled: e.target.checked })}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:right-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                  <span className="mr-2 text-xs font-bold text-slate-700">
+                    {cih.enabled ? 'مفعلة' : 'معطلة'}
+                  </span>
+                </label>
+              </div>
+
+              {cih.enabled && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-indigo-200/70 text-xs">
+                  <div>
+                    <label className="block text-slate-700 font-bold mb-1">اسم البنك:</label>
+                    <input
+                      type="text"
+                      value={cih.bankName}
+                      onChange={(e) => updateCih({ bankName: e.target.value })}
+                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold mb-1">صاحب الحساب:</label>
+                    <input
+                      type="text"
+                      value={cih.accountHolder}
+                      onChange={(e) => updateCih({ accountHolder: e.target.value })}
+                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold mb-1">رقم الحساب (RIB - 24 رقماً):</label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={cih.rib}
+                      onChange={(e) => updateCih({ rib: e.target.value })}
+                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold mb-1">رقم الحساب الدولي (IBAN):</label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={cih.iban}
+                      onChange={(e) => updateCih({ iban: e.target.value })}
+                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <label className="block text-slate-700 font-bold mb-1">تعليمات التحويل الإضافية:</label>
+                    <input
+                      type="text"
+                      value={cih.additionalInstructions}
+                      onChange={(e) => updateCih({ additionalInstructions: e.target.value })}
+                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <PaymentMethodCountrySelector
+                      methodName="سياش بنك (CIH Bank)"
+                      countriesMode={cih.countriesMode || 'all'}
+                      allowedCountries={cih.allowedCountries || ['المغرب']}
+                      onChange={(mode, countries) =>
+                        updateCih({ countriesMode: mode, allowedCountries: countries })
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* 2. كاش بليس (Cash Plus) */}
         <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-4">
@@ -1836,7 +1963,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                 <div className="pt-2 border-t border-slate-100">
                   <PaymentMethodCountrySelector
                     methodName="كاش بليس (Cash Plus)"
-                    countriesMode={settings.cashPlus.countriesMode || 'all'}
+                    countriesMode={settings.cashPlus.countriesMode || 'specific'}
                     allowedCountries={settings.cashPlus.allowedCountries || ['المغرب']}
                     onChange={(mode, countries) => {
                       setSettings(prev => ({

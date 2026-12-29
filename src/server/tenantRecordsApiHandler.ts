@@ -58,6 +58,7 @@ import {
   isPaidIncomeOperation,
   isApprovedExpenseOperation,
 } from '../utils/paymentStatus';
+import { calculateUnifiedAssociationFinancials } from '../utils/transparencyUtils';
 import {
   singleflight,
   shouldAllowForceReconcile,
@@ -136,6 +137,39 @@ function computeServerOperationalBalance(operations: any[]): number {
     }
   }
   return totalIncome - totalExpense;
+}
+
+function computeServerUnifiedBalances(
+  db: Partial<TenantRecordsDatabase> | null | undefined,
+  cleanTenant: string
+): { currentBalance: number; operationalBalance: number } {
+  const operations = Array.isArray(db?.operations) ? db!.operations : [];
+  const contributions = Array.isArray(db?.contributions) ? db!.contributions : [];
+  try {
+    const campFile =
+      cleanTenant === 'tenant_nour'
+        ? path.join(DATA_DIR, 'campaigns_database.json')
+        : path.join(DATA_DIR, `campaigns_database_${cleanTenant}.json`);
+    const campDb = fs.existsSync(campFile) ? readJsonFileSync<any>(campFile, null) : null;
+    const campaigns = Array.isArray(campDb?.campaigns) ? campDb.campaigns : [];
+    const campaignContributions = Array.isArray(campDb?.contributions) ? campDb.contributions : [];
+    const contributionTypes = Array.isArray(campDb?.contributionTypes) ? campDb.contributionTypes : [];
+    const unified = calculateUnifiedAssociationFinancials({
+      operations,
+      contributions,
+      campaignContributions,
+      contributionTypes,
+      campaigns,
+      tenantId: cleanTenant,
+    });
+    return {
+      currentBalance: unified.currentBalance,
+      operationalBalance: unified.currentBalance,
+    };
+  } catch {
+    const fallback = computeServerOperationalBalance(operations);
+    return { currentBalance: fallback, operationalBalance: fallback };
+  }
 }
 
 function readDiskSubAdminsForAuthCheck(tenantId: string, db: TenantRecordsDatabase): any[] {
@@ -1135,8 +1169,12 @@ export function writeTenantRecordsToDisk(
       _updatedAt: sanitizedDb.updatedAt,
     }).catch(() => {});
     syncTenantBoardAccessToFirebaseServer(cleanTenant, sanitizedDb.members, sanitizedDb.boardMembers || []).catch(() => {});
-    const opBalance = computeServerOperationalBalance(sanitizedDb.operations);
-    syncTenantFinancialBalanceToFirebaseServer(cleanTenant, opBalance, opBalance).catch(() => {});
+    const unifiedBalances = computeServerUnifiedBalances(sanitizedDb, cleanTenant);
+    syncTenantFinancialBalanceToFirebaseServer(
+      cleanTenant,
+      unifiedBalances.currentBalance,
+      unifiedBalances.operationalBalance
+    ).catch(() => {});
     saveDocToFirebaseServer('settings', `${cleanTenant}_records_meta`, {
       tenantId: cleanTenant,
       updatedAt: sanitizedDb.updatedAt,
@@ -1225,9 +1263,13 @@ export async function writeTenantRecordsToDiskAndCloud(
         { reconcileDeletions: true }
       )
     );
-    const opBalance = computeServerOperationalBalance(saved.operations || []);
+    const unifiedBalances = computeServerUnifiedBalances(saved, cleanTenant);
     collectionTasks.push(
-      syncTenantFinancialBalanceToFirebaseServer(cleanTenant, opBalance, opBalance)
+      syncTenantFinancialBalanceToFirebaseServer(
+        cleanTenant,
+        unifiedBalances.currentBalance,
+        unifiedBalances.operationalBalance
+      )
     );
   }
   if (
@@ -1312,9 +1354,13 @@ export async function writeSingleOperationToDiskAndCloud(
       saveSingleTenantDocToFirebaseServer('contributions', cleanTenant, linkedContrib, nowIso, false)
     );
   }
-  const singleOpBalance = computeServerOperationalBalance(saved.operations || []);
+  const unifiedBalances = computeServerUnifiedBalances(saved, cleanTenant);
   cloudTasks.push(
-    syncTenantFinancialBalanceToFirebaseServer(cleanTenant, singleOpBalance, singleOpBalance)
+    syncTenantFinancialBalanceToFirebaseServer(
+      cleanTenant,
+      unifiedBalances.currentBalance,
+      unifiedBalances.operationalBalance
+    )
   );
 
   const results = await Promise.all(cloudTasks);
@@ -2124,6 +2170,14 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
       const deductionOpId = `op-unpaid-deduction-${resolvedContribId}`;
       const docId = `${targetTenant}_${deductionOpId}`.replace(/[^a-zA-Z0-9_.-]/g, '_');
       auxCloudTasks.push(deleteDocFromFirebaseServer('operations', docId).catch(() => false));
+      const patchUnifiedBalances = computeServerUnifiedBalances(saved, targetTenant);
+      auxCloudTasks.push(
+        syncTenantFinancialBalanceToFirebaseServer(
+          targetTenant,
+          patchUnifiedBalances.currentBalance,
+          patchUnifiedBalances.operationalBalance
+        ).catch(() => false)
+      );
 
       const [contribCloudOk, opCloudOk, siblingResults] = await Promise.all([
         primaryContribTask,
@@ -2156,6 +2210,10 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         cloudSynced: allPrimaryCloudSynced,
         pendingCloudSync: !allPrimaryCloudSynced,
         tenantId: targetTenant,
+        accessCapabilities: {
+          isBoardMember: access.isBoardMember,
+          canViewFinancialBalance: access.canViewFinancialBalance,
+        },
         contribution: stripCredentialFieldsFromObj(savedContrib),
         linkedOperation: linkedOp ? stripCredentialFieldsFromObj(linkedOp) : undefined,
         contributions: saved.contributions,
@@ -2846,6 +2904,10 @@ export async function handleTenantRecordsApi(req: IncomingMessage, res: ServerRe
         success: true,
         tenantId: targetTenant,
         records: safeSaved,
+        accessCapabilities: {
+          isBoardMember: access.isBoardMember,
+          canViewFinancialBalance: access.canViewFinancialBalance,
+        },
         ...(refreshedAuthToken ? { authToken: refreshedAuthToken } : {}),
         propagatedToAllTenants: Boolean(body.propagateToAllTenants && canPropagateGlobally),
         updatedAt: saved.updatedAt,

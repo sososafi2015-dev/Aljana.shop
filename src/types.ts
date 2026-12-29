@@ -435,6 +435,9 @@ export interface SubAdmin {
   notes?: string;
   tenantId?: string;
   associationId?: string;
+  firebaseAuthEmail?: string;
+  firebaseAuthUid?: string;
+  firebaseAuthVersion?: number;
 }
 
 export type PlatformPermissionKey =
@@ -764,7 +767,7 @@ export interface AssociationTenant {
   stats?: {
     membersCount: number;
     activitiesCount: number;
-    totalBalance: number;
+    totalBalance?: number;
     campaignsCount: number;
   };
   // Subscription Renewal & Expiration Fields
@@ -916,7 +919,7 @@ export interface PlatformPortalSettings {
 
 // ==================== PLATFORM ACTIVATION & PAYMENT TYPES ====================
 
-export type PaymentMethod = 'bank_transfer' | 'cash_plus' | 'credit_card' | 'paypal' | 'other' | (string & {});
+export type PaymentMethod = 'bank_transfer' | 'bank_transfer_cih' | 'cash_plus' | 'credit_card' | 'paypal' | 'other' | (string & {});
 export type PaymentStatus = 'pending' | 'verified' | 'confirmed' | 'rejected' | 'cancelled';
 export type PaymentType = 'activation' | 'renewal' | 'ad_campaign' | 'platform_support';
 
@@ -1008,6 +1011,18 @@ export interface PlatformPaymentSettings {
     rib: string;
     iban: string;
     additionalInstructions: string;
+    countriesMode?: 'all' | 'specific';
+    allowedCountries?: string[];
+  };
+  cihBankAccount?: {
+    enabled: boolean;
+    accountHolder: string;
+    bankName: string;
+    rib: string;
+    iban: string;
+    additionalInstructions: string;
+    countriesMode?: 'all' | 'specific';
+    allowedCountries?: string[];
   };
   cashPlus: {
     enabled: boolean;
@@ -1015,6 +1030,12 @@ export interface PlatformPaymentSettings {
     phone: string;
     accountOrRef: string;
     instructions: string;
+    countriesMode?: 'all' | 'specific';
+    allowedCountries?: string[];
+    qrCodeEnabled?: boolean;
+    qrCodeUrl?: string;
+    qrCodeFileName?: string;
+    qrCodeInstructions?: string;
   };
   creditCard: {
     enabled: boolean;
@@ -1035,6 +1056,7 @@ export interface PlatformPaymentSettings {
     countriesMode?: 'all' | 'specific';
     allowedCountries?: string[];
   };
+  _unifiedBankMigrationV3?: boolean;
   lastUpdated?: string;
   updatedBy?: string;
 }
@@ -1063,6 +1085,16 @@ export interface PlatformSupportSettings {
   minCustomAmountMad: number;
   minCustomAmountUsd: number;
   bankAccount: {
+    enabled: boolean;
+    accountHolder: string;
+    bankName: string;
+    rib: string;
+    iban: string;
+    additionalInstructions: string;
+    countriesMode?: 'all' | 'specific';
+    allowedCountries?: string[];
+  };
+  cihBankAccount?: {
     enabled: boolean;
     accountHolder: string;
     bankName: string;
@@ -1107,6 +1139,7 @@ export interface PlatformSupportSettings {
     allowedCountries?: string[];
   };
   customMethods: CustomSupportPaymentMethod[];
+  _unifiedBankMigrationV3?: boolean;
   lastUpdated?: string;
   updatedBy?: string;
 }

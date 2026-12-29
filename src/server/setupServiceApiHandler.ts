@@ -462,7 +462,13 @@ export async function handleSetupServiceApi(
         amount,
         currency: currentConfig.currency || 'MAD',
         paymentMethod: reqData.paymentMethod || 'bank_transfer',
-        paymentMethodLabel: reqData.paymentMethodLabel || 'تحويل بنكي',
+        paymentMethodLabel:
+          reqData.paymentMethodLabel ||
+          (reqData.paymentMethod === 'bank_transfer_cih'
+            ? 'تحويل بنكي (CIH Bank)'
+            : reqData.paymentMethod === 'bank_transfer'
+            ? 'تحويل بنكي (Attijariwafa Bank)'
+            : 'تحويل بنكي'),
         proofDocumentUrl,
         proofFileName: reqData.proofFileName || '',
         transactionReference: reqData.transactionReference || '',

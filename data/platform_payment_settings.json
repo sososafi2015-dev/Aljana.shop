@@ -7,28 +7,36 @@
   "exchangeRate": 10,
   "bankAccount": {
     "enabled": true,
-    "accountHolder": "SYOMAX منصة العمل الجمعوي - حساب دعم المنصة (SMART ASSOC SARL)",
+    "accountHolder": "youssef rebbahi",
     "bankName": "التجاري وفا بنك (Attijariwafa Bank)",
-    "rib": "007 780 0001234567890123 45",
-    "iban": "MA64007780000123456789012345",
-    "additionalInstructions": "يرجى كتابة «دعم المنصة» أو «رسوم الإعلان» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.",
-    "allowedCountries": [
-      "المغرب"
-    ],
+    "rib": "007590000708570030085640",
+    "iban": "MA64007590000708570030085640",
+    "additionalInstructions": "يرجى كتابة اسم الجمعية أو «دعم المنصة» في خانة موضوع التحويل البنكي، ثم إرفاق صورة أو ملف PDF لإشعار التحويل.",
+    "allowedCountries": [],
+    "countriesMode": "all"
+  },
+  "cihBankAccount": {
+    "enabled": true,
+    "accountHolder": "youssef rebbahi",
+    "bankName": "سياش بنك (CIH Bank)",
+    "rib": "230590387709621103240016",
+    "iban": "MA6423059038770621103240016",
+    "additionalInstructions": "يرجى كتابة اسم الجمعية أو «دعم المنصة» في خانة موضوع التحويل البنكي، ثم إرفاق صورة أو ملف PDF لإشعار التحويل.",
+    "allowedCountries": [],
     "countriesMode": "all"
   },
   "cashPlus": {
     "enabled": true,
-    "beneficiaryName": "SYOMAX منصة العمل الجمعوي (صندوق دعم وتطوير المنصة)",
-    "phone": "+212 661-234567",
-    "accountOrRef": "CP-8849201",
-    "instructions": "يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع، أو مسح رمز QR Code للدفع الفوري.",
+    "beneficiaryName": "youssef rebbahi",
+    "phone": "0718861646",
+    "accountOrRef": "E76X7N6A",
+    "instructions": "يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع، ثم إرفاق صورة واضحة لوصل الإيداع من المعرض.",
     "qrCodeInstructions": "امسح رمز الاستجابة السريعة (QR Code) عبر تطبيق كاش بليس لإتمام التحويل والدعم فوراً وبكل سهولة.",
     "allowedCountries": [
       "المغرب"
     ],
     "qrCodeFileName": "",
-    "countriesMode": "all",
+    "countriesMode": "specific",
     "qrCodeUrl": "",
     "qrCodeEnabled": false
   },
@@ -55,13 +63,14 @@
     "configured": false,
     "hasSecret": false
   },
-  "lastUpdated": "2026-12-25T16:41:19.751Z",
+  "lastUpdated": "2026-12-29T12:00:00.000Z",
   "updatedBy": "الإدارة العامة للمنصة",
-  "version": 9,
-  "updatedAt": "2026-12-25T15:42:27.265Z",
+  "version": 10,
+  "updatedAt": "2026-12-29T12:00:00.000Z",
   "id": "main",
-  "_updatedAt": "2026-12-25T15:42:25.501Z",
+  "_updatedAt": "2026-12-29T12:00:00.000Z",
   "updatedByUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
   "_feeMigratedV2": true,
+  "_unifiedBankMigrationV3": true,
   "createdAt": "2026-12-14T11:07:20.843Z"
 }

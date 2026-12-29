@@ -492,6 +492,19 @@ export async function writePaymentSettingsToFirestoreAndVerify(
     const nowIso = settings.lastUpdated || new Date().toISOString();
 
     const bankPayload = sanitizeBankAccountForFirestore(settings.bankAccount, true);
+    const cihBankPayload = sanitizeBankAccountForFirestore(
+      settings.cihBankAccount || {
+        enabled: true,
+        accountHolder: 'youssef rebbahi',
+        bankName: 'سياش بنك (CIH Bank)',
+        rib: '230590387709621103240016',
+        iban: 'MA6423059038770621103240016',
+        additionalInstructions: settings.bankAccount?.additionalInstructions || '',
+        countriesMode: 'all',
+        allowedCountries: [],
+      },
+      true
+    );
     const cashPlusPayload = sanitizeCashPlusForFirestore(settings.cashPlus, true);
     const creditCardPayload = sanitizeCreditCardForFirestore(settings.creditCard, true);
     const paypalPayload = sanitizePayPalForFirestore(settings.paypal, true);
@@ -514,9 +527,11 @@ export async function writePaymentSettingsToFirestoreAndVerify(
       exchangeRate: rate,
       activationNoticeText: clampStr(settings.activationNoticeText || '', 2000),
       bankAccount: bankPayload,
+      cihBankAccount: cihBankPayload,
       cashPlus: cashPlusPayload,
       creditCard: creditCardPayload,
       paypal: paypalPayload,
+      _unifiedBankMigrationV3: true,
       lastUpdated: clampStr(nowIso, 64),
       updatedBy: clampStr(actorName || adminCheck.user.displayName || 'الإدارة العامة للمنصة', 160),
       updatedByUid: cleanValidId(adminCheck.user.uid, 'admin'),
@@ -539,6 +554,7 @@ export async function writePaymentSettingsToFirestoreAndVerify(
     const verifiedData = verifiedSnap.data();
     if (
       !isBankEqual(bankPayload, verifiedData.bankAccount) ||
+      !isBankEqual(cihBankPayload, verifiedData.cihBankAccount) ||
       !isCashPlusEqual(cashPlusPayload, verifiedData.cashPlus)
     ) {
       return {
@@ -594,6 +610,19 @@ export async function writeSupportSettingsToFirestoreAndVerify(
     const nowIso = settings.lastUpdated || new Date().toISOString();
 
     const bankPayload = sanitizeBankAccountForFirestore(settings.bankAccount, true);
+    const cihBankPayload = sanitizeBankAccountForFirestore(
+      settings.cihBankAccount || {
+        enabled: true,
+        accountHolder: 'youssef rebbahi',
+        bankName: 'سياش بنك (CIH Bank)',
+        rib: '230590387709621103240016',
+        iban: 'MA6423059038770621103240016',
+        additionalInstructions: settings.bankAccount?.additionalInstructions || '',
+        countriesMode: 'all',
+        allowedCountries: [],
+      },
+      true
+    );
     const cashPlusPayload = sanitizeCashPlusForFirestore(settings.cashPlus, true);
     const creditCardPayload = sanitizeCreditCardForFirestore(settings.creditCard, true);
     const paypalPayload = sanitizePayPalForFirestore(settings.paypal, true);
@@ -618,10 +647,12 @@ export async function writeSupportSettingsToFirestoreAndVerify(
       minCustomAmountMad: Math.max(0, Math.min(1000000, Number(settings.minCustomAmountMad ?? 50))),
       minCustomAmountUsd: Math.max(0, Math.min(1000000, Number(settings.minCustomAmountUsd ?? 5))),
       bankAccount: bankPayload,
+      cihBankAccount: cihBankPayload,
       cashPlus: cashPlusPayload,
       creditCard: creditCardPayload,
       paypal: paypalPayload,
       customMethods: customMethodsPayload,
+      _unifiedBankMigrationV3: true,
       lastUpdated: clampStr(nowIso, 64),
       updatedBy: clampStr(actorName || adminCheck.user.displayName || 'الإدارة العامة للمنصة', 160),
       updatedByUid: cleanValidId(adminCheck.user.uid, 'admin'),
@@ -644,6 +675,7 @@ export async function writeSupportSettingsToFirestoreAndVerify(
     const verifiedData = verifiedSnap.data();
     if (
       !isBankEqual(bankPayload, verifiedData.bankAccount) ||
+      !isBankEqual(cihBankPayload, verifiedData.cihBankAccount) ||
       !isCashPlusEqual(cashPlusPayload, verifiedData.cashPlus)
     ) {
       return {

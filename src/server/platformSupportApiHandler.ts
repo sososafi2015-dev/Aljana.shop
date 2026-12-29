@@ -133,21 +133,31 @@ export const DEFAULT_PLATFORM_SUPPORT_SETTINGS: PlatformSupportSettings = {
   minCustomAmountUsd: 5,
   bankAccount: {
     enabled: true,
-    accountHolder: 'SYOMAX منصة العمل الجمعوي - حساب دعم المنصة (SMART ASSOC SARL)',
+    accountHolder: 'youssef rebbahi',
     bankName: 'التجاري وفا بنك (Attijariwafa Bank)',
-    rib: '007 780 0001234567890123 45',
-    iban: 'MA64007780000123456789012345',
+    rib: '007590000708570030085640',
+    iban: 'MA64007590000708570030085640',
     additionalInstructions: 'يرجى كتابة «دعم المنصة» أو «رسوم الإعلان» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.',
     countriesMode: 'all',
-    allowedCountries: ['المغرب'],
+    allowedCountries: [],
+  },
+  cihBankAccount: {
+    enabled: true,
+    accountHolder: 'youssef rebbahi',
+    bankName: 'سياش بنك (CIH Bank)',
+    rib: '230590387709621103240016',
+    iban: 'MA6423059038770621103240016',
+    additionalInstructions: 'يرجى كتابة «دعم المنصة» أو «رسوم الإعلان» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.',
+    countriesMode: 'all',
+    allowedCountries: [],
   },
   cashPlus: {
     enabled: true,
-    beneficiaryName: 'SYOMAX منصة العمل الجمعوي (صندوق دعم وتطوير المنصة)',
-    phone: '+212 661-234567',
-    accountOrRef: 'CP-8849201',
-    instructions: 'يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع، أو مسح رمز QR Code للدفع الفوري.',
-    countriesMode: 'all',
+    beneficiaryName: 'youssef rebbahi',
+    phone: '0718861646',
+    accountOrRef: 'E76X7N6A',
+    instructions: 'يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع، ثم إرفاق صورة واضحة لوصل الإيداع من المعرض.',
+    countriesMode: 'specific',
     allowedCountries: ['المغرب'],
     qrCodeEnabled: false,
     qrCodeUrl: '',
@@ -173,9 +183,111 @@ export const DEFAULT_PLATFORM_SUPPORT_SETTINGS: PlatformSupportSettings = {
     allowedCountries: [],
   },
   customMethods: [],
+  _unifiedBankMigrationV3: true,
   lastUpdated: COLD_EPOCH_ISO,
   updatedBy: 'الإدارة العامة للمنصة',
 };
+
+function isLegacyUnmigratedSupportDoc(obj: any): boolean {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj._unifiedBankMigrationV3 === true) return false;
+  if (!obj.cihBankAccount) return true;
+  return /007\s*780|2305\s*9038|CP-8849201|835780030017096516760223|\+212\s*661-234567|SMART ASSOC SARL|SYOMAX منصة العمل الجمعوي/i.test(
+    JSON.stringify({ bank: obj.bankAccount, cash: obj.cashPlus })
+  );
+}
+
+function normalizeServerSupportSettings(raw: any): PlatformSupportSettings {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const ppConfig = readPayPalConfig();
+  const upgradeLegacy = isLegacyUnmigratedSupportDoc(src);
+  const srcBank = src.bankAccount || {};
+  const srcCih = src.cihBankAccount || {};
+  const srcCash = src.cashPlus || {};
+  const def = DEFAULT_PLATFORM_SUPPORT_SETTINGS;
+  const defCih = def.cihBankAccount!;
+
+  const resolvedMode = ppConfig.mode || 'live';
+  const candidateEmail =
+    ppConfig.businessEmail || src.paypal?.email || def.paypal.email;
+  const isSandboxEmail =
+    /@business\.example\.com$/i.test(String(candidateEmail || '').trim()) ||
+    /^sb-/i.test(String(candidateEmail || '').trim());
+
+  return {
+    ...def,
+    ...src,
+    _unifiedBankMigrationV3: true,
+    bankAccount: upgradeLegacy
+      ? {
+          ...def.bankAccount,
+          enabled: typeof srcBank.enabled === 'boolean' ? srcBank.enabled : def.bankAccount.enabled,
+          additionalInstructions:
+            typeof srcBank.additionalInstructions === 'string'
+              ? srcBank.additionalInstructions
+              : def.bankAccount.additionalInstructions,
+          countriesMode: 'all',
+          allowedCountries: [],
+        }
+      : {
+          ...def.bankAccount,
+          ...srcBank,
+          countriesMode: srcBank.countriesMode || 'all',
+          allowedCountries: Array.isArray(srcBank.allowedCountries) ? srcBank.allowedCountries : [],
+        },
+    cihBankAccount: upgradeLegacy
+      ? {
+          ...defCih,
+          enabled: true,
+          countriesMode: 'all',
+          allowedCountries: [],
+        }
+      : {
+          ...defCih,
+          ...srcCih,
+          countriesMode: srcCih.countriesMode || 'all',
+          allowedCountries: Array.isArray(srcCih.allowedCountries) ? srcCih.allowedCountries : [],
+        },
+    cashPlus: upgradeLegacy
+      ? {
+          ...def.cashPlus,
+          enabled: typeof srcCash.enabled === 'boolean' ? srcCash.enabled : def.cashPlus.enabled,
+          instructions:
+            typeof srcCash.instructions === 'string' ? srcCash.instructions : def.cashPlus.instructions,
+          qrCodeEnabled: typeof srcCash.qrCodeEnabled === 'boolean' ? srcCash.qrCodeEnabled : false,
+          qrCodeUrl: typeof srcCash.qrCodeUrl === 'string' ? srcCash.qrCodeUrl : '',
+          qrCodeFileName: typeof srcCash.qrCodeFileName === 'string' ? srcCash.qrCodeFileName : '',
+          qrCodeInstructions:
+            typeof srcCash.qrCodeInstructions === 'string'
+              ? srcCash.qrCodeInstructions
+              : def.cashPlus.qrCodeInstructions,
+          countriesMode: 'specific',
+          allowedCountries: ['المغرب'],
+        }
+      : {
+          ...def.cashPlus,
+          ...srcCash,
+          countriesMode: srcCash.countriesMode || 'specific',
+          allowedCountries:
+            Array.isArray(srcCash.allowedCountries) && srcCash.allowedCountries.length > 0
+              ? srcCash.allowedCountries
+              : ['المغرب'],
+        },
+    creditCard: {
+      ...def.creditCard,
+      ...(src.creditCard || {}),
+    },
+    paypal: {
+      ...def.paypal,
+      ...(src.paypal || {}),
+      clientId: ppConfig.clientId || '',
+      mode: resolvedMode,
+      isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
+      email: resolvedMode === 'live' && isSandboxEmail ? '' : candidateEmail,
+    },
+    customMethods: Array.isArray(src.customMethods) ? src.customMethods : [],
+  };
+}
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -189,62 +301,13 @@ export function readSupportSettingsFromDisk(): PlatformSupportSettings {
   try {
     const parsed = readJsonFileSync<any>(SETTINGS_FILE, null);
     if (parsed && typeof parsed === 'object') {
-      const ppConfig = readPayPalConfig();
-
-      return {
-        ...DEFAULT_PLATFORM_SUPPORT_SETTINGS,
-        ...parsed,
-        bankAccount: {
-          ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.bankAccount,
-          ...(parsed.bankAccount || {}),
-        },
-        cashPlus: {
-          ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.cashPlus,
-          ...(parsed.cashPlus || {}),
-        },
-        creditCard: {
-          ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.creditCard,
-          ...(parsed.creditCard || {}),
-        },
-        paypal: (() => {
-          const resolvedMode = ppConfig.mode || 'live';
-          const candidateEmail =
-            ppConfig.businessEmail || parsed.paypal?.email || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.email;
-          const isSandboxEmail =
-            /@business\.example\.com$/i.test(String(candidateEmail || '').trim()) ||
-            /^sb-/i.test(String(candidateEmail || '').trim());
-          return {
-            ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal,
-            ...(parsed.paypal || {}),
-            clientId: ppConfig.clientId || '',
-            mode: resolvedMode,
-            isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
-            email: resolvedMode === 'live' && isSandboxEmail ? '' : candidateEmail,
-          };
-        })(),
-        customMethods: Array.isArray(parsed.customMethods) ? parsed.customMethods : [],
-      };
+      return normalizeServerSupportSettings(parsed);
     }
   } catch (err) {
     console.error('[platformSupportApiHandler] Error reading settings file:', err);
   }
 
-  const ppConfig = readPayPalConfig();
-  const initialMode = ppConfig.mode || 'live';
-  const initialEmail = ppConfig.businessEmail || DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal.email;
-  const isInitialSandboxEmail =
-    /@business\.example\.com$/i.test(String(initialEmail || '').trim()) ||
-    /^sb-/i.test(String(initialEmail || '').trim());
-  return {
-    ...DEFAULT_PLATFORM_SUPPORT_SETTINGS,
-    paypal: {
-      ...DEFAULT_PLATFORM_SUPPORT_SETTINGS.paypal,
-      clientId: ppConfig.clientId || '',
-      mode: initialMode,
-      isConnected: Boolean(ppConfig.isConnected && ppConfig.clientId && ppConfig.clientSecret),
-      email: initialMode === 'live' && isInitialSandboxEmail ? '' : initialEmail,
-    },
-  };
+  return normalizeServerSupportSettings(DEFAULT_PLATFORM_SUPPORT_SETTINGS);
 }
 
 export function writeSupportSettingsToDisk(settings: PlatformSupportSettings): void {
@@ -315,17 +378,12 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
             Date.parse(String(cloudDoc.updatedAt || '')) || 0
           );
           if (isColdDisk || cloudTs > diskTs) {
-            const mergedCloud: PlatformSupportSettings = {
+            const normalizedCloud = normalizeServerSupportSettings({
               ...settings,
               ...cloudDoc,
-              bankAccount: { ...settings.bankAccount, ...(cloudDoc.bankAccount || {}) },
-              cashPlus: { ...settings.cashPlus, ...(cloudDoc.cashPlus || {}) },
-              creditCard: { ...settings.creditCard, ...(cloudDoc.creditCard || {}) },
-              paypal: { ...settings.paypal, ...(cloudDoc.paypal || {}) },
-              customMethods: Array.isArray(cloudDoc.customMethods) ? cloudDoc.customMethods : settings.customMethods,
               lastUpdated: cloudDoc.lastUpdated || cloudDoc._updatedAt || cloudDoc.updatedAt || new Date().toISOString(),
-            };
-            writeSupportSettingsToDisk(mergedCloud);
+            });
+            writeSupportSettingsToDisk(normalizedCloud);
             settings = readSupportSettingsFromDisk();
           }
         }
@@ -344,12 +402,16 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
       const current = readSupportSettingsFromDisk();
       const { clientSecret: _discardSecret, ...safeIncomingPayPal } = body.paypal || {};
       const nowIso = new Date().toISOString();
-      const updated: PlatformSupportSettings = {
+      const updated: PlatformSupportSettings = normalizeServerSupportSettings({
         ...current,
         ...body,
         bankAccount: {
           ...current.bankAccount,
           ...(body.bankAccount || {}),
+        },
+        cihBankAccount: {
+          ...(current.cihBankAccount || DEFAULT_PLATFORM_SUPPORT_SETTINGS.cihBankAccount),
+          ...(body.cihBankAccount || {}),
         },
         cashPlus: {
           ...current.cashPlus,
@@ -364,9 +426,10 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
           ...safeIncomingPayPal,
         },
         customMethods: Array.isArray(body.customMethods) ? body.customMethods : current.customMethods,
+        _unifiedBankMigrationV3: true,
         lastUpdated: nowIso,
         updatedBy: caller.displayName || body.updatedBy || 'الإدارة العامة للمنصة',
-      };
+      });
 
       const ppConfig = readPayPalConfig();
       updated.paypal = {

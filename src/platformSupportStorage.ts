@@ -36,21 +36,31 @@ export const defaultPlatformSupportSettings: PlatformSupportSettings = {
   minCustomAmountUsd: 5,
   bankAccount: {
     enabled: true,
-    accountHolder: 'SYOMAX منصة العمل الجمعوي - حساب دعم المنصة (SMART ASSOC SARL)',
+    accountHolder: 'youssef rebbahi',
     bankName: 'التجاري وفا بنك (Attijariwafa Bank)',
-    rib: '007 780 0001234567890123 45',
-    iban: 'MA64007780000123456789012345',
-    additionalInstructions: 'يرجى كتابة «دعم المنصة» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.',
+    rib: '007590000708570030085640',
+    iban: 'MA64007590000708570030085640',
+    additionalInstructions: 'يرجى كتابة «دعم المنصة» أو «رسوم الإعلان» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.',
     countriesMode: 'all',
-    allowedCountries: ['المغرب'],
+    allowedCountries: [],
+  },
+  cihBankAccount: {
+    enabled: true,
+    accountHolder: 'youssef rebbahi',
+    bankName: 'سياش بنك (CIH Bank)',
+    rib: '230590387709621103240016',
+    iban: 'MA6423059038770621103240016',
+    additionalInstructions: 'يرجى كتابة «دعم المنصة» أو «رسوم الإعلان» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.',
+    countriesMode: 'all',
+    allowedCountries: [],
   },
   cashPlus: {
     enabled: true,
-    beneficiaryName: 'SYOMAX منصة العمل الجمعوي (صندوق دعم وتطوير المنصة)',
-    phone: '+212 661-234567',
-    accountOrRef: 'CP-8849201',
-    instructions: 'يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع، أو مسح رمز QR Code للدفع الفوري.',
-    countriesMode: 'all',
+    beneficiaryName: 'youssef rebbahi',
+    phone: '0718861646',
+    accountOrRef: 'E76X7N6A',
+    instructions: 'يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع، ثم إرفاق صورة واضحة لوصل الإيداع من المعرض.',
+    countriesMode: 'specific',
     allowedCountries: ['المغرب'],
     qrCodeEnabled: false,
     qrCodeUrl: '',
@@ -76,6 +86,7 @@ export const defaultPlatformSupportSettings: PlatformSupportSettings = {
     allowedCountries: [],
   },
   customMethods: [],
+  _unifiedBankMigrationV3: true,
   lastUpdated: '1970-01-01T00:00:00.000Z',
   updatedBy: 'الإدارة العامة',
 };
@@ -93,15 +104,100 @@ function cleanBrandText(val: string): string {
 
 export function normalizePlatformSupportSettings(raw: any): PlatformSupportSettings {
   const src = raw && typeof raw === 'object' ? raw : {};
+  const needsLegacyV3Upgrade =
+    src._unifiedBankMigrationV3 !== true &&
+    (!src.cihBankAccount ||
+      /007\s*780|2305\s*9038|CP-8849201|835780030017096516760223|\+212\s*661-234567|SMART ASSOC SARL|SYOMAX منصة العمل الجمعوي/i.test(
+        JSON.stringify({ bank: src.bankAccount, cash: src.cashPlus })
+      ));
+
   const srcBank = src.bankAccount || {};
+  const srcCih = src.cihBankAccount || {};
   const srcCash = src.cashPlus || {};
   const srcCard = src.creditCard || {};
   const srcPaypal = src.paypal || {};
   const def = defaultPlatformSupportSettings;
+  const defCih = def.cihBankAccount!;
+
+  const normalizedBank = needsLegacyV3Upgrade
+    ? {
+        ...def.bankAccount,
+        enabled: typeof srcBank.enabled === 'boolean' ? srcBank.enabled : def.bankAccount.enabled,
+        additionalInstructions: pickStr(srcBank.additionalInstructions, def.bankAccount.additionalInstructions),
+        countriesMode: 'all' as const,
+        allowedCountries: [],
+      }
+    : {
+        ...def.bankAccount,
+        ...srcBank,
+        enabled: typeof srcBank.enabled === 'boolean' ? srcBank.enabled : def.bankAccount.enabled,
+        accountHolder: cleanBrandText(pickStr(srcBank.accountHolder, def.bankAccount.accountHolder)),
+        bankName: pickStr(srcBank.bankName, def.bankAccount.bankName),
+        rib: pickStr(srcBank.rib, def.bankAccount.rib),
+        iban: pickStr(srcBank.iban, def.bankAccount.iban),
+        additionalInstructions: pickStr(srcBank.additionalInstructions, def.bankAccount.additionalInstructions),
+        countriesMode: srcBank.countriesMode || 'all',
+        allowedCountries: Array.isArray(srcBank.allowedCountries)
+          ? srcBank.allowedCountries
+          : def.bankAccount.allowedCountries,
+      };
+
+  const normalizedCihBank = needsLegacyV3Upgrade
+    ? {
+        ...defCih,
+        enabled: true,
+        countriesMode: 'all' as const,
+        allowedCountries: [],
+      }
+    : {
+        ...defCih,
+        ...srcCih,
+        enabled: typeof srcCih.enabled === 'boolean' ? srcCih.enabled : defCih.enabled,
+        accountHolder: cleanBrandText(pickStr(srcCih.accountHolder, defCih.accountHolder)),
+        bankName: pickStr(srcCih.bankName, defCih.bankName),
+        rib: pickStr(srcCih.rib, defCih.rib),
+        iban: pickStr(srcCih.iban, defCih.iban),
+        additionalInstructions: pickStr(srcCih.additionalInstructions, defCih.additionalInstructions),
+        countriesMode: srcCih.countriesMode || 'all',
+        allowedCountries: Array.isArray(srcCih.allowedCountries)
+          ? srcCih.allowedCountries
+          : defCih.allowedCountries,
+      };
+
+  const normalizedCash = needsLegacyV3Upgrade
+    ? {
+        ...def.cashPlus,
+        enabled: typeof srcCash.enabled === 'boolean' ? srcCash.enabled : def.cashPlus.enabled,
+        instructions: pickStr(srcCash.instructions, def.cashPlus.instructions),
+        qrCodeEnabled: typeof srcCash.qrCodeEnabled === 'boolean' ? srcCash.qrCodeEnabled : false,
+        qrCodeUrl: typeof srcCash.qrCodeUrl === 'string' ? srcCash.qrCodeUrl : '',
+        qrCodeFileName: typeof srcCash.qrCodeFileName === 'string' ? srcCash.qrCodeFileName : '',
+        qrCodeInstructions: pickStr(srcCash.qrCodeInstructions, def.cashPlus.qrCodeInstructions || ''),
+        countriesMode: 'specific' as const,
+        allowedCountries: ['المغرب'],
+      }
+    : {
+        ...def.cashPlus,
+        ...srcCash,
+        enabled: typeof srcCash.enabled === 'boolean' ? srcCash.enabled : def.cashPlus.enabled,
+        beneficiaryName: cleanBrandText(pickStr(srcCash.beneficiaryName, def.cashPlus.beneficiaryName)),
+        phone: pickStr(srcCash.phone, def.cashPlus.phone),
+        accountOrRef: pickStr(srcCash.accountOrRef, def.cashPlus.accountOrRef),
+        instructions: pickStr(srcCash.instructions, def.cashPlus.instructions),
+        qrCodeEnabled: typeof srcCash.qrCodeEnabled === 'boolean' ? srcCash.qrCodeEnabled : false,
+        qrCodeUrl: typeof srcCash.qrCodeUrl === 'string' ? srcCash.qrCodeUrl : '',
+        qrCodeFileName: typeof srcCash.qrCodeFileName === 'string' ? srcCash.qrCodeFileName : '',
+        qrCodeInstructions: pickStr(srcCash.qrCodeInstructions, def.cashPlus.qrCodeInstructions || ''),
+        countriesMode: srcCash.countriesMode || 'specific',
+        allowedCountries: Array.isArray(srcCash.allowedCountries)
+          ? srcCash.allowedCountries
+          : def.cashPlus.allowedCountries,
+      };
 
   return {
     ...def,
     ...src,
+    _unifiedBankMigrationV3: true,
     presetAmountsMad:
       Array.isArray(src.presetAmountsMad) && src.presetAmountsMad.length > 0
         ? src.presetAmountsMad
@@ -113,37 +209,9 @@ export function normalizePlatformSupportSettings(raw: any): PlatformSupportSetti
     allowCustomAmount: typeof src.allowCustomAmount === 'boolean' ? src.allowCustomAmount : true,
     minCustomAmountMad: typeof src.minCustomAmountMad === 'number' ? src.minCustomAmountMad : def.minCustomAmountMad,
     minCustomAmountUsd: typeof src.minCustomAmountUsd === 'number' ? src.minCustomAmountUsd : def.minCustomAmountUsd,
-    bankAccount: {
-      ...def.bankAccount,
-      ...srcBank,
-      enabled: typeof srcBank.enabled === 'boolean' ? srcBank.enabled : def.bankAccount.enabled,
-      accountHolder: cleanBrandText(pickStr(srcBank.accountHolder, def.bankAccount.accountHolder)),
-      bankName: pickStr(srcBank.bankName, def.bankAccount.bankName),
-      rib: pickStr(srcBank.rib, def.bankAccount.rib),
-      iban: pickStr(srcBank.iban, def.bankAccount.iban),
-      additionalInstructions: pickStr(srcBank.additionalInstructions, def.bankAccount.additionalInstructions),
-      countriesMode: srcBank.countriesMode || 'all',
-      allowedCountries: Array.isArray(srcBank.allowedCountries)
-        ? srcBank.allowedCountries
-        : def.bankAccount.allowedCountries,
-    },
-    cashPlus: {
-      ...def.cashPlus,
-      ...srcCash,
-      enabled: typeof srcCash.enabled === 'boolean' ? srcCash.enabled : def.cashPlus.enabled,
-      beneficiaryName: cleanBrandText(pickStr(srcCash.beneficiaryName, def.cashPlus.beneficiaryName)),
-      phone: pickStr(srcCash.phone, def.cashPlus.phone),
-      accountOrRef: pickStr(srcCash.accountOrRef, def.cashPlus.accountOrRef),
-      instructions: pickStr(srcCash.instructions, def.cashPlus.instructions),
-      qrCodeEnabled: typeof srcCash.qrCodeEnabled === 'boolean' ? srcCash.qrCodeEnabled : false,
-      qrCodeUrl: typeof srcCash.qrCodeUrl === 'string' ? srcCash.qrCodeUrl : '',
-      qrCodeFileName: typeof srcCash.qrCodeFileName === 'string' ? srcCash.qrCodeFileName : '',
-      qrCodeInstructions: pickStr(srcCash.qrCodeInstructions, def.cashPlus.qrCodeInstructions || ''),
-      countriesMode: srcCash.countriesMode || 'all',
-      allowedCountries: Array.isArray(srcCash.allowedCountries)
-        ? srcCash.allowedCountries
-        : def.cashPlus.allowedCountries,
-    },
+    bankAccount: normalizedBank,
+    cihBankAccount: normalizedCihBank,
+    cashPlus: normalizedCash,
     creditCard: {
       ...def.creditCard,
       ...srcCard,
@@ -292,6 +360,10 @@ export async function syncPlatformSupportSettingsFromBackend(
         ...normalized.bankAccount,
         ...(firestorePayment.bankAccount || {}),
       },
+      cihBankAccount: {
+        ...(normalized.cihBankAccount || defaultPlatformSupportSettings.cihBankAccount),
+        ...(firestorePayment.cihBankAccount || {}),
+      },
       cashPlus: {
         ...normalized.cashPlus,
         ...(firestorePayment.cashPlus || {}),
@@ -307,6 +379,9 @@ export async function syncPlatformSupportSettingsFromBackend(
         mode: firestorePayment.paypal?.mode || normalized.paypal.mode,
         isConnected: firestorePayment.paypal?.isConnected ?? normalized.paypal.isConnected,
       },
+      _unifiedBankMigrationV3: Boolean(
+        (firestorePayment as any)._unifiedBankMigrationV3 || normalized._unifiedBankMigrationV3
+      ),
       lastUpdated: firestorePayment.lastUpdated || new Date(fsPaymentTs).toISOString(),
     });
   }
@@ -391,9 +466,11 @@ export async function savePlatformSupportSettingsPermanent(
         basePayment.activationNoticeText ||
         'لا يُسمح بالدخول إلى لوحة التحكم أو استخدام واجهة المنصة أو عرضها للعموم قبل تسديد مبلغ الاشتراك المطلوب والحصول على موافقة الإدارة العامة.',
       bankAccount: confirmedSupport.bankAccount,
+      cihBankAccount: confirmedSupport.cihBankAccount,
       cashPlus: confirmedSupport.cashPlus,
       creditCard: confirmedSupport.creditCard,
       paypal: confirmedSupport.paypal,
+      _unifiedBankMigrationV3: true,
       lastUpdated: confirmedSupport.lastUpdated || new Date().toISOString(),
       updatedBy,
     };

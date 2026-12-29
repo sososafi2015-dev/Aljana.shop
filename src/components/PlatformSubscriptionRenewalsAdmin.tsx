@@ -48,6 +48,7 @@ import {
   getActivationFeeForCountry
 } from '../paymentStorage';
 import { getCountryFlag } from './CreateAssociationWizardModal';
+import { isPaymentMethodAllowedInCountry } from '../data/countriesData';
 import {
   useAuthenticatedMediaUrl,
   downloadAuthenticatedMediaFile,
@@ -426,6 +427,32 @@ export const PlatformSubscriptionRenewalsAdmin: React.FC<PlatformSubscriptionRen
       ? `منتهي الصلاحية منذ ${Math.abs(subInfo.remainingDays)} يوم`
       : `قريب من الانتهاء (متبقي ${subInfo.remainingDays} يوم)`;
 
+    const bankSections: string[] = [];
+    if (settings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.bankAccount, tenant.country)) {
+      bankSections.push(
+        `1) ${settings.bankAccount.bankName || 'التجاري وفا بنك (Attijariwafa Bank)'}:\n` +
+        `- صاحب الحساب: ${settings.bankAccount.accountHolder || 'youssef rebbahi'}\n` +
+        `- RIB: ${settings.bankAccount.rib || '007590000708570030085640'}` +
+        (settings.bankAccount.iban ? `\n- IBAN: ${settings.bankAccount.iban}` : '')
+      );
+    }
+    if (settings.cihBankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.cihBankAccount, tenant.country)) {
+      bankSections.push(
+        `2) ${settings.cihBankAccount.bankName || 'سياش بنك (CIH Bank)'}:\n` +
+        `- صاحب الحساب: ${settings.cihBankAccount.accountHolder || 'youssef rebbahi'}\n` +
+        `- RIB: ${settings.cihBankAccount.rib || '230590387709621103240016'}` +
+        (settings.cihBankAccount.iban ? `\n- IBAN: ${settings.cihBankAccount.iban}` : '')
+      );
+    }
+    if (settings.cashPlus?.enabled && isPaymentMethodAllowedInCountry(settings.cashPlus, tenant.country)) {
+      bankSections.push(
+        `كاش بليس (Cash Plus - المغرب):\n` +
+        `- اسم المستفيد: ${settings.cashPlus.beneficiaryName || 'youssef rebbahi'}\n` +
+        `- الهاتف: ${settings.cashPlus.phone || '0718861646'}\n` +
+        `- رقم الحساب/المرجع: ${settings.cashPlus.accountOrRef || 'E76X7N6A'}`
+      );
+    }
+
     const msg = `السلام عليكم ورحمة الله وبركاته،
 تحية طيبة السيد(ة) / ${tenant.ownerName || 'المسؤول الإداري'}،
 بخصوص اشتراك منصة جمعيتكم «${tenant.name}» في SYOMAX منصة العمل الجمعوي:
@@ -436,10 +463,8 @@ export const PlatformSubscriptionRenewalsAdmin: React.FC<PlatformSubscriptionRen
 
 يرجى تسوية رسوم التجديد السنوي لضمان استمرارية تشغيل خدمات الجمعية الإلكترونية وحفظ كافة السجلات.
 
-معلومات الحساب البنكي للتجديد:
-- اسم الحساب: ${settings.bankAccount?.accountHolder || 'المنصة الذكية'}
-- البنك: ${settings.bankAccount?.bankName || 'التجاري وفا بنك'}
-- رقم الحساب (RIB): ${settings.bankAccount?.rib || '007 780 0001234567890123 45'}
+معلومات الحسابات المعتمدة للتجديد:
+${bankSections.join('\n\n')}
 
 بعد التحويل، يرجى رفع إشعار الدفع من داخل لوحة تحكم الجمعية أو مراسلتنا هنا مباشرة.
 مع تحيات الإدارة العامة للمنصة.`;
@@ -1013,7 +1038,8 @@ export const PlatformSubscriptionRenewalsAdmin: React.FC<PlatformSubscriptionRen
                     onChange={(e) => setRenewalPaymentMethod(e.target.value)}
                     className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-emerald-500 font-medium"
                   >
-                    <option value="bank_transfer">تحويل بنكي (RIB)</option>
+                    <option value="bank_transfer">تحويل بنكي — التجاري وفا بنك (RIB)</option>
+                    <option value="bank_transfer_cih">تحويل بنكي — سياش بنك (CIH Bank)</option>
                     <option value="cash_plus">كاش بليس (Cash Plus)</option>
                     <option value="credit_card">بطاقة بنكية (CMI / Visa)</option>
                     <option value="direct_cash">أداء نقدي مباشر / إداري</option>

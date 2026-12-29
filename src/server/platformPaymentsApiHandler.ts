@@ -262,20 +262,39 @@ const defaultServerPaymentSettings = {
   exchangeRate: 10,
   bankAccount: {
     enabled: true,
-    accountHolder: 'SYOMAX منصة العمل الجمعوي - الإدارة المركزية (SMART ASSOC SARL)',
+    accountHolder: 'youssef rebbahi',
     bankName: 'التجاري وفا بنك (Attijariwafa Bank)',
-    rib: '007 780 0001234567890123 45',
-    iban: 'MA64007780000123456789012345',
+    rib: '007590000708570030085640',
+    iban: 'MA64007590000708570030085640',
     additionalInstructions:
-      'يرجى كتابة اسم الجمعية في خانة موضوع التحويل البنكي، ثم إرفاق صورة أو ملف PDF لإشعار التحويل.',
+      'يرجى كتابة اسم الجمعية أو «دعم المنصة» في خانة موضوع التحويل البنكي، ثم إرفاق صورة أو ملف PDF لإشعار التحويل.',
+    countriesMode: 'all',
+    allowedCountries: [] as string[],
+  },
+  cihBankAccount: {
+    enabled: true,
+    accountHolder: 'youssef rebbahi',
+    bankName: 'سياش بنك (CIH Bank)',
+    rib: '230590387709621103240016',
+    iban: 'MA6423059038770621103240016',
+    additionalInstructions:
+      'يرجى كتابة اسم الجمعية أو «دعم المنصة» في خانة موضوع التحويل البنكي، ثم إرفاق صورة أو ملف PDF لإشعار التحويل.',
+    countriesMode: 'all',
+    allowedCountries: [] as string[],
   },
   cashPlus: {
     enabled: true,
-    beneficiaryName: 'SYOMAX منصة العمل الجمعوي (Service Activation & Renewal)',
-    phone: '+212 661-234567',
-    accountOrRef: 'CP-8849201',
+    beneficiaryName: 'youssef rebbahi',
+    phone: '0718861646',
+    accountOrRef: 'E76X7N6A',
     instructions:
       'يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع أعلاه، ثم رفع صورة واضحة لوصل الإيداع من معرض الهاتف أو مدير الملفات وإرفاقه هنا.',
+    countriesMode: 'specific',
+    allowedCountries: ['المغرب'],
+    qrCodeEnabled: false,
+    qrCodeUrl: '',
+    qrCodeFileName: '',
+    qrCodeInstructions: 'امسح رمز الاستجابة السريعة (QR Code) عبر تطبيق كاش بليس لإتمام التحويل فوراً وبكل سهولة.',
   },
   creditCard: {
     enabled: true,
@@ -288,6 +307,7 @@ const defaultServerPaymentSettings = {
     mode: 'live',
     instructions: 'إتمام عملية الدفع الآمن عبر حساب PayPal أو البطاقات الدولية المعتمدة من أي دولة حول العالم.',
   },
+  _unifiedBankMigrationV3: true,
   lastUpdated: COLD_EPOCH_ISO,
   updatedBy: 'الإدارة العامة للمنصة',
 };
@@ -298,13 +318,25 @@ function pickStrField(inVal: any, baseVal: any, defVal: string): string {
   return defVal;
 }
 
+function isLegacyUnmigratedPaymentDoc(obj: any): boolean {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj._unifiedBankMigrationV3 === true) return false;
+  if (!obj.cihBankAccount) return true;
+  return /007\s*780|2305\s*9038|CP-8849201|835780030017096516760223|\+212\s*661-234567|SMART ASSOC SARL|SYOMAX منصة العمل الجمعوي/i.test(
+    JSON.stringify({ bank: obj.bankAccount, cash: obj.cashPlus })
+  );
+}
+
 function mergePaymentSettingsSafe(base: any, incoming: any): any {
   const defBank = defaultServerPaymentSettings.bankAccount;
+  const defCih = defaultServerPaymentSettings.cihBankAccount;
   const defCash = defaultServerPaymentSettings.cashPlus;
   const defCard = defaultServerPaymentSettings.creditCard;
   const defPaypal = defaultServerPaymentSettings.paypal;
   const baseBank = base?.bankAccount || {};
   const inBank = incoming?.bankAccount || {};
+  const baseCih = base?.cihBankAccount || {};
+  const inCih = incoming?.cihBankAccount || {};
   const baseCash = base?.cashPlus || {};
   const inCash = incoming?.cashPlus || {};
   const baseCard = base?.creditCard || {};
@@ -312,39 +344,108 @@ function mergePaymentSettingsSafe(base: any, incoming: any): any {
   const basePaypal = base?.paypal || {};
   const inPaypal = incoming?.paypal || {};
 
+  const upgradeIncomingFromLegacy = isLegacyUnmigratedPaymentDoc(incoming);
+
+  const mergedBank = upgradeIncomingFromLegacy
+    ? {
+        ...defBank,
+        enabled: inBank.enabled ?? baseBank.enabled ?? defBank.enabled,
+        additionalInstructions: pickStrField(inBank.additionalInstructions, baseBank.additionalInstructions, defBank.additionalInstructions),
+        countriesMode: 'all',
+        allowedCountries: [],
+      }
+    : {
+        ...defBank,
+        ...baseBank,
+        ...inBank,
+        enabled: inBank.enabled ?? baseBank.enabled ?? defBank.enabled,
+        accountHolder: pickStrField(inBank.accountHolder, baseBank.accountHolder, defBank.accountHolder),
+        bankName: pickStrField(inBank.bankName, baseBank.bankName, defBank.bankName),
+        rib: pickStrField(inBank.rib, baseBank.rib, defBank.rib),
+        iban: pickStrField(inBank.iban, baseBank.iban, defBank.iban),
+        additionalInstructions: pickStrField(
+          inBank.additionalInstructions,
+          baseBank.additionalInstructions,
+          defBank.additionalInstructions
+        ),
+        countriesMode: inBank.countriesMode || baseBank.countriesMode || 'all',
+        allowedCountries: Array.isArray(inBank.allowedCountries)
+          ? inBank.allowedCountries
+          : (Array.isArray(baseBank.allowedCountries) ? baseBank.allowedCountries : []),
+      };
+
+  const mergedCih = upgradeIncomingFromLegacy
+    ? {
+        ...defCih,
+        enabled: true,
+        countriesMode: 'all',
+        allowedCountries: [],
+      }
+    : {
+        ...defCih,
+        ...baseCih,
+        ...inCih,
+        enabled: inCih.enabled ?? baseCih.enabled ?? defCih.enabled,
+        accountHolder: pickStrField(inCih.accountHolder, baseCih.accountHolder, defCih.accountHolder),
+        bankName: pickStrField(inCih.bankName, baseCih.bankName, defCih.bankName),
+        rib: pickStrField(inCih.rib, baseCih.rib, defCih.rib),
+        iban: pickStrField(inCih.iban, baseCih.iban, defCih.iban),
+        additionalInstructions: pickStrField(
+          inCih.additionalInstructions,
+          baseCih.additionalInstructions,
+          defCih.additionalInstructions
+        ),
+        countriesMode: inCih.countriesMode || baseCih.countriesMode || 'all',
+        allowedCountries: Array.isArray(inCih.allowedCountries)
+          ? inCih.allowedCountries
+          : (Array.isArray(baseCih.allowedCountries) ? baseCih.allowedCountries : []),
+      };
+
+  const mergedCash = upgradeIncomingFromLegacy
+    ? {
+        ...defCash,
+        enabled: inCash.enabled ?? baseCash.enabled ?? defCash.enabled,
+        instructions: pickStrField(inCash.instructions, baseCash.instructions, defCash.instructions),
+        qrCodeEnabled: inCash.qrCodeEnabled ?? baseCash.qrCodeEnabled ?? false,
+        qrCodeUrl: inCash.qrCodeUrl ?? baseCash.qrCodeUrl ?? '',
+        qrCodeFileName: inCash.qrCodeFileName ?? baseCash.qrCodeFileName ?? '',
+        qrCodeInstructions: inCash.qrCodeInstructions ?? baseCash.qrCodeInstructions ?? defCash.qrCodeInstructions,
+        countriesMode: 'specific',
+        allowedCountries: ['المغرب'],
+      }
+    : {
+        ...defCash,
+        ...baseCash,
+        ...inCash,
+        enabled: inCash.enabled ?? baseCash.enabled ?? defCash.enabled,
+        beneficiaryName: pickStrField(inCash.beneficiaryName, baseCash.beneficiaryName, defCash.beneficiaryName),
+        phone: pickStrField(inCash.phone, baseCash.phone, defCash.phone),
+        accountOrRef: pickStrField(inCash.accountOrRef, baseCash.accountOrRef, defCash.accountOrRef),
+        instructions: pickStrField(inCash.instructions, baseCash.instructions, defCash.instructions),
+        countriesMode: inCash.countriesMode || baseCash.countriesMode || 'specific',
+        allowedCountries: Array.isArray(inCash.allowedCountries) && inCash.allowedCountries.length > 0
+          ? inCash.allowedCountries
+          : (Array.isArray(baseCash.allowedCountries) && baseCash.allowedCountries.length > 0
+              ? baseCash.allowedCountries
+              : ['المغرب']),
+        qrCodeEnabled: inCash.qrCodeEnabled ?? baseCash.qrCodeEnabled ?? false,
+        qrCodeUrl: inCash.qrCodeUrl ?? baseCash.qrCodeUrl ?? '',
+        qrCodeFileName: inCash.qrCodeFileName ?? baseCash.qrCodeFileName ?? '',
+        qrCodeInstructions: inCash.qrCodeInstructions ?? baseCash.qrCodeInstructions ?? defCash.qrCodeInstructions,
+      };
+
   return {
     ...defaultServerPaymentSettings,
     ...(base || {}),
     ...(incoming || {}),
+    _unifiedBankMigrationV3: true,
     activationNoticeText:
       (incoming?.activationNoticeText && String(incoming.activationNoticeText).trim()) ||
       (base?.activationNoticeText && String(base.activationNoticeText).trim()) ||
       defaultServerPaymentSettings.activationNoticeText,
-    bankAccount: {
-      ...defBank,
-      ...baseBank,
-      ...inBank,
-      enabled: inBank.enabled ?? baseBank.enabled ?? defBank.enabled,
-      accountHolder: pickStrField(inBank.accountHolder, baseBank.accountHolder, defBank.accountHolder),
-      bankName: pickStrField(inBank.bankName, baseBank.bankName, defBank.bankName),
-      rib: pickStrField(inBank.rib, baseBank.rib, defBank.rib),
-      iban: pickStrField(inBank.iban, baseBank.iban, defBank.iban),
-      additionalInstructions: pickStrField(
-        inBank.additionalInstructions,
-        baseBank.additionalInstructions,
-        defBank.additionalInstructions
-      ),
-    },
-    cashPlus: {
-      ...defCash,
-      ...baseCash,
-      ...inCash,
-      enabled: inCash.enabled ?? baseCash.enabled ?? defCash.enabled,
-      beneficiaryName: pickStrField(inCash.beneficiaryName, baseCash.beneficiaryName, defCash.beneficiaryName),
-      phone: pickStrField(inCash.phone, baseCash.phone, defCash.phone),
-      accountOrRef: pickStrField(inCash.accountOrRef, baseCash.accountOrRef, defCash.accountOrRef),
-      instructions: pickStrField(inCash.instructions, baseCash.instructions, defCash.instructions),
-    },
+    bankAccount: mergedBank,
+    cihBankAccount: mergedCih,
+    cashPlus: mergedCash,
     creditCard: {
       ...defCard,
       ...baseCard,

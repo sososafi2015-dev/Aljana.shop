@@ -163,7 +163,6 @@ export const defaultTenants: AssociationTenant[] = [
     stats: {
       membersCount: 14,
       activitiesCount: 8,
-      totalBalance: 46250,
       campaignsCount: 3,
     },
   },
@@ -191,7 +190,6 @@ export const defaultTenants: AssociationTenant[] = [
     stats: {
       membersCount: 8,
       activitiesCount: 4,
-      totalBalance: 24300,
       campaignsCount: 2,
     },
   },
@@ -219,7 +217,6 @@ export const defaultTenants: AssociationTenant[] = [
     stats: {
       membersCount: 12,
       activitiesCount: 6,
-      totalBalance: 32000,
       campaignsCount: 3,
     },
   },
@@ -246,7 +243,6 @@ export const defaultTenants: AssociationTenant[] = [
     stats: {
       membersCount: 15,
       activitiesCount: 5,
-      totalBalance: 51200,
       campaignsCount: 2,
     },
   },
@@ -273,7 +269,6 @@ export const defaultTenants: AssociationTenant[] = [
     stats: {
       membersCount: 24,
       activitiesCount: 7,
-      totalBalance: 98500,
       campaignsCount: 2,
     },
   },
@@ -300,7 +295,6 @@ export const defaultTenants: AssociationTenant[] = [
     stats: {
       membersCount: 18,
       activitiesCount: 6,
-      totalBalance: 65000,
       campaignsCount: 2,
     },
   },
@@ -329,7 +323,6 @@ export const defaultTenants: AssociationTenant[] = [
     stats: {
       membersCount: 1,
       activitiesCount: 8,
-      totalBalance: 0,
       campaignsCount: 3,
     },
   },
@@ -358,7 +351,6 @@ export const defaultTenants: AssociationTenant[] = [
     stats: {
       membersCount: 1,
       activitiesCount: 8,
-      totalBalance: 0,
       campaignsCount: 3,
     },
   },
@@ -387,7 +379,6 @@ export const defaultTenants: AssociationTenant[] = [
     stats: {
       membersCount: 1,
       activitiesCount: 8,
-      totalBalance: 0,
       campaignsCount: 3,
     },
   },
@@ -2617,6 +2608,7 @@ export async function authenticatePlatformAccount(
               fullName: data.member.fullName,
               role: 'member',
               tenantId: data.tenant.id,
+              firebaseEmail: data.member.firebaseAuthEmail,
             })
             .catch(() => {});
           return {
@@ -2658,6 +2650,10 @@ export async function authenticatePlatformAccount(
               fullName: safeSession.fullName,
               role: 'admin',
               tenantId: data.tenant.id,
+              firebaseEmail:
+                data.subAdmin?.firebaseAuthEmail ||
+                safeSession.subAdmin?.firebaseAuthEmail ||
+                (safeSession.type !== 'sub_admin' ? data.tenant?.firebaseAuthEmail : undefined),
             })
             .catch(() => {});
           return {

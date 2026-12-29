@@ -50,6 +50,23 @@ export const SupportDonationsTable: React.FC<SupportDonationsTableProps> = ({
     setTimeout(() => setCopiedField(null), 2000);
   };
 
+  const getMethodLabel = (method?: string) => {
+    switch (method) {
+      case 'bank_transfer':
+        return tr('التجاري وفا بنك (Attijariwafa Bank)', lang);
+      case 'bank_transfer_cih':
+        return tr('سياش بنك (CIH Bank)', lang);
+      case 'cash_plus':
+        return tr('كاش بليس (Cash Plus)', lang);
+      case 'credit_card':
+        return tr('بطاقة بنكية', lang);
+      case 'paypal':
+        return 'PayPal';
+      default:
+        return method || 'PayPal';
+    }
+  };
+
   // Filter donations
   const filtered = donations.filter((d) => {
     const matchesSearch =
@@ -254,7 +271,7 @@ export const SupportDonationsTable: React.FC<SupportDonationsTableProps> = ({
                       {/* 4. طريقة الدفع */}
                       <td className="py-3 px-4">
                         <span className="px-2.5 py-1 rounded-xl bg-slate-100 font-bold text-[11px] text-slate-800 inline-block border border-slate-200">
-                          {record.paymentMethod || 'PayPal'}
+                          {getMethodLabel(record.paymentMethod)}
                         </span>
                       </td>
 
@@ -409,7 +426,7 @@ export const SupportDonationsTable: React.FC<SupportDonationsTableProps> = ({
                 </div>
                 <div>
                   <span className="text-slate-500 block">{tr('طريقة الدفع:', lang)}</span>
-                  <span className="font-bold text-slate-800">{selectedRecord.paymentMethod}</span>
+                  <span className="font-bold text-slate-800">{getMethodLabel(selectedRecord.paymentMethod)}</span>
                 </div>
               </div>
 

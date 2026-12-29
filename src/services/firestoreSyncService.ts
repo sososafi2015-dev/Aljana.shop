@@ -338,6 +338,7 @@ class FirestoreSyncService {
     fullName?: string;
     role: 'admin' | 'tenant_admin' | 'member';
     tenantId?: string;
+    firebaseEmail?: string;
   }): Promise<User | null> {
     if (typeof window === 'undefined') return null;
     try {
@@ -350,11 +351,43 @@ class FirestoreSyncService {
       }
       const rawUser = (params.username || '').trim().toLowerCase();
       const rawPass = (params.password || '').trim();
-      if (!rawUser || !rawPass) return null;
+      const serverEmail = (params.firebaseEmail || '').trim().toLowerCase();
+      if ((!rawUser && !serverEmail) || !rawPass) return null;
+
+      let firebasePass = rawPass;
+      if (firebasePass.length < 6) {
+        if (params.tenantId && window.crypto?.subtle) {
+          const buf = await window.crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(String(params.tenantId))
+          );
+          const hex = Array.from(new Uint8Array(buf))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('')
+            .slice(0, 6);
+          firebasePass = `sx_${hex}_${rawPass}`;
+        }
+        if (firebasePass.length < 6) return null;
+      }
+
+      if (serverEmail) {
+        try {
+          const cred = await signInWithEmailAndPassword(auth, serverEmail, firebasePass);
+          const user = cred.user;
+          await this.ensureUserProfile(user, {
+            displayName: params.fullName,
+            tenantId: params.tenantId,
+            username: rawUser || serverEmail,
+          });
+          return user;
+        } catch (err) {
+          console.warn('[Firebase Auth] Scoped account sign-in notice:', err);
+          return null;
+        }
+      }
+
       const safeHandle = rawUser.replace(/[^a-z0-9._-]/g, (ch) => `u${ch.charCodeAt(0).toString(16)}`);
       const syntheticEmail = rawUser.includes('@') ? rawUser : `${safeHandle}@users.aljana.org`;
-      const firebasePass = rawPass;
-      if (firebasePass.length < 6) return null;
 
       let user: User | null = null;
       try {

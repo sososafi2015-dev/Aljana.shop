@@ -218,7 +218,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       id: string;
       label: string;
       subtitle: string;
-      type: 'bank_transfer' | 'cash_plus' | 'credit_card' | 'paypal' | 'custom';
+      type: 'bank_transfer' | 'bank_transfer_cih' | 'cash_plus' | 'credit_card' | 'paypal' | 'custom';
       requiresReceipt: boolean;
       customObj?: any;
     }[] = [];
@@ -226,9 +226,19 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     if (supportSettings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(supportSettings.bankAccount, activeCountry)) {
       methods.push({
         id: 'bank_transfer',
-        label: 'تحويل بنكي (الحساب البنكي)',
-        subtitle: supportSettings.bankAccount.bankName || 'إيداع أو تحويل بنكي مباشر',
+        label: supportSettings.bankAccount.bankName || 'التجاري وفا بنك (Attijariwafa Bank)',
+        subtitle: 'تحويل بنكي مباشر عبر التجاري وفا بنك',
         type: 'bank_transfer',
+        requiresReceipt: true,
+      });
+    }
+
+    if (supportSettings.cihBankAccount?.enabled && isPaymentMethodAllowedInCountry(supportSettings.cihBankAccount, activeCountry)) {
+      methods.push({
+        id: 'bank_transfer_cih',
+        label: supportSettings.cihBankAccount.bankName || 'سياش بنك (CIH Bank)',
+        subtitle: 'تحويل بنكي مباشر عبر سياش بنك (CIH Bank)',
+        type: 'bank_transfer_cih',
         requiresReceipt: true,
       });
     }
@@ -485,6 +495,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
 
     const requiresReceiptUpload =
       activeMethodObj.type === 'bank_transfer' ||
+      activeMethodObj.type === 'bank_transfer_cih' ||
       activeMethodObj.type === 'cash_plus' ||
       activeMethodObj.requiresReceipt;
 
@@ -1122,7 +1133,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                             isSelected ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'
                           }`}
                         >
-                          {m.type === 'bank_transfer' ? (
+                          {m.type === 'bank_transfer' || m.type === 'bank_transfer_cih' ? (
                             <Building2 className="w-5 h-5" />
                           ) : m.type === 'cash_plus' ? (
                             <Wallet className="w-5 h-5" />
@@ -1161,17 +1172,37 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
               {activeMethodObj.type === 'bank_transfer' && (
                 <div className="space-y-3">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div className="bg-white p-3.5 rounded-xl border border-slate-200">
-                      <span className="text-xs text-slate-500 block">اسم البنك</span>
-                      <strong className="text-sm font-black text-slate-900">
-                        {supportSettings.bankAccount.bankName || 'البنك المعتمد للمنصة'}
-                      </strong>
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-xs text-slate-500 block">اسم البنك</span>
+                        <strong className="text-sm font-black text-slate-900">
+                          {supportSettings.bankAccount.bankName || 'التجاري وفا بنك (Attijariwafa Bank)'}
+                        </strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(supportSettings.bankAccount.bankName, 'bank_name')}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedField === 'bank_name' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedField === 'bank_name' ? 'تم النسخ' : 'نسخ'}</span>
+                      </button>
                     </div>
-                    <div className="bg-white p-3.5 rounded-xl border border-slate-200">
-                      <span className="text-xs text-slate-500 block">اسم صاحب الحساب (المستفيد)</span>
-                      <strong className="text-sm font-black text-slate-900">
-                        {supportSettings.bankAccount.accountHolder || 'الإدارة العامة للمنصة'}
-                      </strong>
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-xs text-slate-500 block">اسم صاحب الحساب (المستفيد)</span>
+                        <strong className="text-sm font-black text-slate-900">
+                          {supportSettings.bankAccount.accountHolder || 'youssef rebbahi'}
+                        </strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(supportSettings.bankAccount.accountHolder, 'bank_holder')}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedField === 'bank_holder' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedField === 'bank_holder' ? 'تم النسخ' : 'نسخ'}</span>
+                      </button>
                     </div>
                   </div>
 
@@ -1221,17 +1252,110 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                 </div>
               )}
 
+              {/* CIH Bank Transfer Details */}
+              {activeMethodObj.type === 'bank_transfer_cih' && supportSettings.cihBankAccount && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-xs text-slate-500 block">اسم البنك</span>
+                        <strong className="text-sm font-black text-slate-900">
+                          {supportSettings.cihBankAccount.bankName || 'سياش بنك (CIH Bank)'}
+                        </strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(supportSettings.cihBankAccount!.bankName, 'cih_bank_name')}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedField === 'cih_bank_name' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedField === 'cih_bank_name' ? 'تم النسخ' : 'نسخ'}</span>
+                      </button>
+                    </div>
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-xs text-slate-500 block">اسم صاحب الحساب (المستفيد)</span>
+                        <strong className="text-sm font-black text-slate-900">
+                          {supportSettings.cihBankAccount.accountHolder || 'youssef rebbahi'}
+                        </strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(supportSettings.cihBankAccount!.accountHolder, 'cih_bank_holder')}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedField === 'cih_bank_holder' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedField === 'cih_bank_holder' ? 'تم النسخ' : 'نسخ'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {supportSettings.cihBankAccount.rib && (
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <span className="text-xs text-slate-500 block">رقم التعريف البنكي (RIB - 24 رقمًا)</span>
+                        <strong className="text-sm md:text-base font-mono font-black text-emerald-900 tracking-wider dir-ltr block break-all">
+                          {supportSettings.cihBankAccount.rib}
+                        </strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(supportSettings.cihBankAccount!.rib, 'cih_rib')}
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      >
+                        {copiedField === 'cih_rib' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                        <span>{copiedField === 'cih_rib' ? 'تم النسخ' : 'نسخ RIB'}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {supportSettings.cihBankAccount.iban && (
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <span className="text-xs text-slate-500 block">رقم IBAN الدولي</span>
+                        <strong className="text-sm font-mono font-black text-slate-800 dir-ltr block break-all">
+                          {supportSettings.cihBankAccount.iban}
+                        </strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(supportSettings.cihBankAccount!.iban, 'cih_iban')}
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      >
+                        {copiedField === 'cih_iban' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                        <span>{copiedField === 'cih_iban' ? 'تم النسخ' : 'نسخ IBAN'}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {supportSettings.cihBankAccount.additionalInstructions && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 font-semibold leading-relaxed">
+                      {supportSettings.cihBankAccount.additionalInstructions}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Cash Plus Details */}
               {activeMethodObj.type === 'cash_plus' && (
                 <div className="space-y-3">
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <div className="bg-white p-3.5 rounded-xl border border-slate-200">
-                      <span className="text-xs text-slate-500 block">اسم المستفيد (Cash Plus)</span>
-                      <strong className="text-sm font-black text-slate-900">
-                        {supportSettings.cashPlus.beneficiaryName || 'الإدارة العامة للمنصة'}
-                      </strong>
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-xs text-slate-500 block">اسم المستفيد (Cash Plus)</span>
+                        <strong className="text-sm font-black text-slate-900">
+                          {supportSettings.cashPlus.beneficiaryName || 'youssef rebbahi'}
+                        </strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(supportSettings.cashPlus.beneficiaryName, 'cp_beneficiary')}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold shrink-0 cursor-pointer"
+                      >
+                        {copiedField === 'cp_beneficiary' ? 'تم النسخ' : 'نسخ'}
+                      </button>
                     </div>
-                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between">
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
                       <div>
                         <span className="text-xs text-slate-500 block">رقم الهاتف المعتمد</span>
                         <strong className="text-sm font-mono font-black text-emerald-900 dir-ltr block">
@@ -1241,16 +1365,27 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                       <button
                         type="button"
                         onClick={() => handleCopyText(supportSettings.cashPlus.phone, 'cp_phone')}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold shrink-0 cursor-pointer"
                       >
                         {copiedField === 'cp_phone' ? 'تم النسخ' : 'نسخ'}
                       </button>
                     </div>
-                    <div className="bg-white p-3.5 rounded-xl border border-slate-200">
-                      <span className="text-xs text-slate-500 block">رقم الحساب أو المرجع</span>
-                      <strong className="text-sm font-mono font-black text-slate-900">
-                        {supportSettings.cashPlus.accountOrRef || '—'}
-                      </strong>
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs text-slate-500 block">رقم الحساب أو المرجع</span>
+                        <strong className="text-sm font-mono font-black text-slate-900 dir-ltr block">
+                          {supportSettings.cashPlus.accountOrRef || '—'}
+                        </strong>
+                      </div>
+                      {supportSettings.cashPlus.accountOrRef && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(supportSettings.cashPlus.accountOrRef, 'cp_ref')}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold shrink-0 cursor-pointer"
+                        >
+                          {copiedField === 'cp_ref' ? 'تم النسخ' : 'نسخ'}
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1571,6 +1706,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
 
           {/* Native File Picker for Payment Proof (Bank Transfer & Cash Plus only) */}
           {(activeMethodObj?.type === 'bank_transfer' ||
+            activeMethodObj?.type === 'bank_transfer_cih' ||
             activeMethodObj?.type === 'cash_plus' ||
             activeMethodObj?.requiresReceipt) && (
             <div className="bg-slate-50 p-5 rounded-2xl border-2 border-dashed border-slate-300 space-y-3">

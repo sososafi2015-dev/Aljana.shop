@@ -2603,6 +2603,7 @@ export async function deleteTenantAllCloudDataFromFirebaseServer(
     'contributions',
     'members',
     'board_members',
+    'tenant_board_access',
     'sub_admins',
     'owners',
     'tenant_payments',
@@ -2633,7 +2634,7 @@ export async function deleteTenantAllCloudDataFromFirebaseServer(
     }
   }
 
-  // 3. Also delete deterministic tenant-scoped settings & ui_elements docs
+  // 3. Also delete deterministic tenant-scoped settings, financial balance & ui_elements docs
   const deterministicDocs: Array<{ col: string; id: string }> = [
     { col: 'settings', id: cleanTenant },
     { col: 'settings', id: `${cleanTenant}_visibility` },
@@ -2646,6 +2647,7 @@ export async function deleteTenantAllCloudDataFromFirebaseServer(
     { col: 'settings', id: `${cleanTenant}_campaigns_bundle` },
     { col: 'settings', id: `${cleanTenant}_sections` },
     { col: 'ui_elements', id: cleanTenant },
+    { col: 'tenant_financial_balances', id: cleanTenant },
   ];
 
   if (resolvedAuth?.idToken) {
@@ -3491,7 +3493,8 @@ export async function syncTenantBoardAccessToFirebaseServer(
     if (bm.id) activeBoardMemberIds.add(String(bm.id));
   }
 
-  const tasks: Promise<boolean>[] = [];
+  const desiredActiveByUid = new Map<string, { memberId: string }>();
+  const inactiveKnownDocIds = new Set<string>();
   for (const m of Array.isArray(members) ? members : []) {
     if (!m || !m.id || !m.firebaseAuthUid) continue;
     const uid = String(m.firebaseAuthUid).trim();
@@ -3500,20 +3503,78 @@ export async function syncTenantBoardAccessToFirebaseServer(
     const isActiveBoard = m.status === 'active' && activeBoardMemberIds.has(String(m.id));
     const accessDocId = `${cleanTenant}_${uid}`;
     if (isActiveBoard) {
-      tasks.push(
-        saveDocToFirebaseServer('tenant_board_access', accessDocId, {
-          id: accessDocId,
-          tenantId: cleanTenant,
-          memberId: String(m.id),
-          uid,
-          active: true,
-        }).catch(() => false)
-      );
+      desiredActiveByUid.set(uid, { memberId: String(m.id) });
     } else {
-      tasks.push(
-        deleteDocFromFirebaseServer('tenant_board_access', accessDocId, cleanTenant).catch(() => false)
-      );
+      inactiveKnownDocIds.add(accessDocId);
     }
+  }
+
+  // Also query existing Firestore tenant_board_access docs for this tenant so any deleted
+  // or removed board member UIDs are immediately revoked and purged from Firestore.
+  if (PROJECT_ID && !isFirestoreReadQuotaCoolingDown()) {
+    try {
+      const resolvedAuth = await resolveEffectiveFirestoreAuth({
+        collectionName: 'tenant_board_access',
+        tenantId: cleanTenant,
+      });
+      if (resolvedAuth?.idToken) {
+        const res = await fetch(`${FIRESTORE_DOC_BASE}:runQuery`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${resolvedAuth.idToken}`,
+          },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: 'tenant_board_access' }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: 'tenantId' },
+                  op: 'EQUAL',
+                  value: { stringValue: cleanTenant },
+                },
+              },
+              limit: 200,
+            },
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (res.ok) {
+          const rows = await res.json();
+          if (Array.isArray(rows)) {
+            for (const row of rows) {
+              if (!row?.document?.name) continue;
+              const docId = String(row.document.name).split('/').pop() || '';
+              const parsed = fromFirestoreDocument(row.document);
+              const docUid = String(parsed?.uid || '').trim();
+              if (docId && (!docUid || !desiredActiveByUid.has(docUid))) {
+                inactiveKnownDocIds.add(docId);
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const tasks: Promise<boolean>[] = [];
+  for (const [uid, info] of desiredActiveByUid.entries()) {
+    const accessDocId = `${cleanTenant}_${uid}`;
+    tasks.push(
+      saveDocToFirebaseServer('tenant_board_access', accessDocId, {
+        id: accessDocId,
+        tenantId: cleanTenant,
+        memberId: info.memberId,
+        uid,
+        active: true,
+      }).catch(() => false)
+    );
+  }
+  for (const staleDocId of inactiveKnownDocIds) {
+    tasks.push(
+      deleteDocFromFirebaseServer('tenant_board_access', staleDocId, cleanTenant).catch(() => false)
+    );
   }
   if (tasks.length === 0) return true;
   const results = await Promise.all(tasks);

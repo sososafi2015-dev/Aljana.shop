@@ -32,23 +32,31 @@
   "minCustomAmountUsd": 5,
   "bankAccount": {
     "enabled": true,
-    "accountHolder": "SYOMAX منصة العمل الجمعوي",
-    "bankName": "سياش بنك (Cih Bank)",
-    "rib": "2305 9038 7709 6211 0324 0016",
-    "iban": "MA64 2305 9038 7709 6211 0324 0016",
+    "accountHolder": "youssef rebbahi",
+    "bankName": "التجاري وفا بنك (Attijariwafa Bank)",
+    "rib": "007590000708570030085640",
+    "iban": "MA64007590000708570030085640",
     "additionalInstructions": "يرجى كتابة «دعم المنصة» أو «رسوم الإعلان» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.",
     "countriesMode": "all",
-    "allowedCountries": [
-      "المغرب"
-    ]
+    "allowedCountries": []
+  },
+  "cihBankAccount": {
+    "enabled": true,
+    "accountHolder": "youssef rebbahi",
+    "bankName": "سياش بنك (CIH Bank)",
+    "rib": "230590387709621103240016",
+    "iban": "MA6423059038770621103240016",
+    "additionalInstructions": "يرجى كتابة «دعم المنصة» أو «رسوم الإعلان» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.",
+    "countriesMode": "all",
+    "allowedCountries": []
   },
   "cashPlus": {
     "enabled": true,
-    "beneficiaryName": "SYOMAX منصة العمل الجمعوي",
-    "phone": "+212 661-234567",
-    "accountOrRef": "835780030017096516760223",
-    "instructions": "يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع، أو مسح رمز QR Code للدفع الفوري.",
-    "countriesMode": "all",
+    "beneficiaryName": "youssef rebbahi",
+    "phone": "0718861646",
+    "accountOrRef": "E76X7N6A",
+    "instructions": "يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع، ثم إرفاق صورة واضحة لوصل الإيداع من المعرض.",
+    "countriesMode": "specific",
     "allowedCountries": [
       "المغرب"
     ],
@@ -77,14 +85,15 @@
     "allowedCountries": []
   },
   "customMethods": [],
-  "lastUpdated": "2026-12-25T19:13:37.626Z",
+  "lastUpdated": "2026-12-29T12:00:00.000Z",
   "updatedBy": "الإدارة العامة للمنصة",
   "createdAt": "2026-12-14T11:07:21.515Z",
   "id": "main",
   "title": "دعم المنصة",
   "enabled": true,
   "updatedByUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
-  "version": 20,
-  "updatedAt": "2026-12-25T20:13:53.911Z",
-  "_updatedAt": "2026-12-25T20:13:50.532Z"
+  "version": 21,
+  "updatedAt": "2026-12-29T12:00:00.000Z",
+  "_updatedAt": "2026-12-29T12:00:00.000Z",
+  "_unifiedBankMigrationV3": true
 }

@@ -118,7 +118,9 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
   const getMethodLabel = (method: string) => {
     switch (method) {
       case 'bank_transfer':
-        return tr('تحويل بنكي (RIB)', lang);
+        return tr('تحويل بنكي — التجاري وفا بنك (RIB)', lang);
+      case 'bank_transfer_cih':
+        return tr('تحويل بنكي — سياش بنك (CIH Bank)', lang);
       case 'cash_plus':
         return tr('كاش بليس (Cash Plus)', lang);
       case 'credit_card':

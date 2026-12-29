@@ -139,7 +139,8 @@ export const PAYMENT_STATUS_CONFIG: Record<
 };
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
-  bank_transfer: 'تحويل بنكي / شيك',
+  bank_transfer: 'تحويل بنكي — التجاري وفا بنك',
+  bank_transfer_cih: 'تحويل بنكي — سياش بنك (CIH Bank)',
   cash_plus: 'وكالة كاش بلوس / حوالة',
   credit_card: 'بطاقة بنكية إلكترونية',
   paypal: 'حساب PayPal',

@@ -75,7 +75,8 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
   const isBalanceVisible =
     propCanViewBalance !== undefined
       ? Boolean(propCanViewBalance)
-      : isCurrentBalanceVisibleForUser({
+      : ((!loggedInMember && role === 'admin') || Boolean(isBoardMember)) &&
+        isCurrentBalanceVisibleForUser({
           isAdmin: !loggedInMember && role === 'admin',
           isMember: !!loggedInMember,
           isBoardMember: Boolean(isBoardMember),
@@ -258,7 +259,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
           </div>
         </motion.div>
 
-        {/* Card 3: Current Remaining Balance (Visible ONLY to logged-in members and admins) */}
+        {/* Card 3: Current Remaining Balance (Visible ONLY to verified association board members and admins) */}
         {isBalanceVisible && (
           <motion.div
             whileHover={{ y: -2 }}

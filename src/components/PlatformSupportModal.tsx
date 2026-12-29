@@ -117,6 +117,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
   const [proofFileSize, setProofFileSize] = useState<string | undefined>();
   const [proofRawFile, setProofRawFile] = useState<File | null>(null);
   const bankSupportInputRef = React.useRef<HTMLInputElement | null>(null);
+  const cihBankSupportInputRef = React.useRef<HTMLInputElement | null>(null);
   const cashPlusSupportInputRef = React.useRef<HTMLInputElement | null>(null);
   const customSupportInputRef = React.useRef<HTMLInputElement | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -142,11 +143,20 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       directUrl?: string;
     }[] = [];
 
-    // 1. Bank Account
+    // 1. Bank Account (Attijariwafa Bank - Worldwide)
     if (settings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.bankAccount, country)) {
       list.push({
         id: 'bank_transfer',
-        name: tr('تحويل بنكي', lang),
+        name: settings.bankAccount.bankName || tr('التجاري وفا بنك (Attijariwafa Bank)', lang),
+        iconType: 'bank',
+      });
+    }
+
+    // 1b. CIH Bank Account (Worldwide)
+    if (settings.cihBankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.cihBankAccount, country)) {
+      list.push({
+        id: 'bank_transfer_cih',
+        name: settings.cihBankAccount.bankName || tr('سياش بنك (CIH Bank)', lang),
         iconType: 'bank',
       });
     }
@@ -411,7 +421,10 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     }
 
     // Proof validation for transfer methods
-    if ((selectedMethod === 'bank_transfer' || selectedMethod === 'cash_plus') && !proofDocumentUrl) {
+    if (
+      (selectedMethod === 'bank_transfer' || selectedMethod === 'bank_transfer_cih' || selectedMethod === 'cash_plus') &&
+      !proofDocumentUrl
+    ) {
       setErrorMessage(tr('يرجى إرفاق وصل التحويل أو إشعار الإيداع لتأكيد مساهمتك في دعم المنصة.', lang));
       return;
     }
@@ -593,11 +606,12 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                 <div className="flex justify-between items-center py-1 border-b border-slate-200">
                   <span className="text-slate-500">{tr('طريقة الدفع:', lang)}</span>
                   <span className="font-bold text-slate-800">
-                    {completedDonation.paymentMethod === 'bank_transfer' && tr('تحويل بنكي', lang)}
+                    {completedDonation.paymentMethod === 'bank_transfer' && (settings.bankAccount?.bankName || tr('التجاري وفا بنك (Attijariwafa Bank)', lang))}
+                    {completedDonation.paymentMethod === 'bank_transfer_cih' && (settings.cihBankAccount?.bankName || tr('سياش بنك (CIH Bank)', lang))}
                     {completedDonation.paymentMethod === 'cash_plus' && tr('كاش بليس', lang)}
                     {completedDonation.paymentMethod === 'credit_card' && tr('بطاقة بنكية', lang)}
                     {completedDonation.paymentMethod === 'paypal' && 'PayPal'}
-                    {!['bank_transfer', 'cash_plus', 'credit_card', 'paypal'].includes(completedDonation.paymentMethod) && completedDonation.paymentMethod}
+                    {!['bank_transfer', 'bank_transfer_cih', 'cash_plus', 'credit_card', 'paypal'].includes(completedDonation.paymentMethod) && completedDonation.paymentMethod}
                   </span>
                 </div>
                 <div className="flex justify-between items-center py-1 border-b border-slate-200">
@@ -869,7 +883,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                             {m.iconType === 'credit_card' && <CreditCard className={`w-5 h-5 ${isSelected ? 'text-orange-600' : 'text-slate-500'}`} />}
                             {m.iconType === 'paypal' && <DollarSign className={`w-5 h-5 ${isSelected ? 'text-orange-600' : 'text-slate-500'}`} />}
                             {m.iconType === 'wallet' && <Wallet className={`w-5 h-5 ${isSelected ? 'text-orange-600' : 'text-slate-500'}`} />}
-                            <span className="text-xs font-bold text-slate-800 truncate max-w-[110px]" title={m.name}>
+                            <span className="text-[11px] font-bold text-slate-800 line-clamp-2 leading-tight text-center" title={m.name}>
                               {m.name}
                             </span>
                           </button>
@@ -894,13 +908,28 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   <div className="space-y-2">
                     <div className="flex items-center justify-between p-2.5 bg-white rounded-xl border border-slate-200">
                       <div>
+                        <span className="text-slate-500 block text-[10px]">{tr('اسم البنك:', lang)}</span>
+                        <span className="font-bold text-slate-900">{settings.bankAccount.bankName}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(settings.bankAccount.bankName, 'bankName')}
+                        className="text-slate-500 hover:text-orange-600 p-1 cursor-pointer"
+                        title={tr('نسخ اسم البنك', lang)}
+                      >
+                        {copiedField === 'bankName' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between p-2.5 bg-white rounded-xl border border-slate-200">
+                      <div>
                         <span className="text-slate-500 block text-[10px]">{tr('صاحب الحساب:', lang)}</span>
                         <span className="font-bold text-slate-900">{settings.bankAccount.accountHolder}</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleCopy(settings.bankAccount.accountHolder, 'holder')}
-                        className="text-slate-500 hover:text-orange-600 p-1"
+                        className="text-slate-500 hover:text-orange-600 p-1 cursor-pointer"
                         title={tr('نسخ', lang)}
                       >
                         {copiedField === 'holder' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
@@ -1046,6 +1075,201 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                           onClick={(e) => {
                             e.stopPropagation();
                             openNativeReceiptPicker(bankSupportInputRef.current, processSelectedFile);
+                          }}
+                          className="px-6 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer"
+                        >
+                          <Upload className="w-4 h-4" />
+                          <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
+                        </button>
+                        <span className="text-[11px] text-slate-500 mt-2 block font-medium">
+                          {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP)', lang)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* METHOD 1B: CIH Bank Transfer details */}
+              {selectedMethod === 'bank_transfer_cih' && settings.cihBankAccount && (
+                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-4 animate-fade-in text-xs">
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                    <div className="flex items-center gap-2">
+                      <Building2 className="w-4 h-4 text-orange-600" />
+                      <span className="font-bold text-slate-800">{tr('معلومات الحساب البنكي — سياش بنك (CIH Bank)', lang)}</span>
+                    </div>
+                    <span className="text-[11px] text-slate-500">{settings.cihBankAccount.bankName}</span>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between p-2.5 bg-white rounded-xl border border-slate-200">
+                      <div>
+                        <span className="text-slate-500 block text-[10px]">{tr('اسم البنك:', lang)}</span>
+                        <span className="font-bold text-slate-900">{settings.cihBankAccount.bankName}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(settings.cihBankAccount!.bankName, 'cihBankName')}
+                        className="text-slate-500 hover:text-orange-600 p-1 cursor-pointer"
+                        title={tr('نسخ اسم البنك', lang)}
+                      >
+                        {copiedField === 'cihBankName' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between p-2.5 bg-white rounded-xl border border-slate-200">
+                      <div>
+                        <span className="text-slate-500 block text-[10px]">{tr('صاحب الحساب:', lang)}</span>
+                        <span className="font-bold text-slate-900">{settings.cihBankAccount.accountHolder}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(settings.cihBankAccount!.accountHolder, 'cihHolder')}
+                        className="text-slate-500 hover:text-orange-600 p-1 cursor-pointer"
+                        title={tr('نسخ', lang)}
+                      >
+                        {copiedField === 'cihHolder' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between p-2.5 bg-white rounded-xl border border-slate-200">
+                      <div>
+                        <span className="text-slate-500 block text-[10px]">{tr('رقم الحساب (RIB):', lang)}</span>
+                        <span className="font-mono font-bold text-slate-900 tracking-wider" dir="ltr">
+                          {settings.cihBankAccount.rib}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(settings.cihBankAccount!.rib, 'cihRib')}
+                        className="text-slate-500 hover:text-orange-600 p-1 cursor-pointer"
+                        title={tr('نسخ RIB', lang)}
+                      >
+                        {copiedField === 'cihRib' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                      </button>
+                    </div>
+
+                    {settings.cihBankAccount.iban && (
+                      <div className="flex items-center justify-between p-2.5 bg-white rounded-xl border border-slate-200">
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">{tr('رقم الحساب الدولي (IBAN):', lang)}</span>
+                          <span className="font-mono font-bold text-slate-900 tracking-wider" dir="ltr">
+                            {settings.cihBankAccount.iban}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(settings.cihBankAccount!.iban, 'cihIban')}
+                          className="text-slate-500 hover:text-orange-600 p-1 cursor-pointer"
+                          title={tr('نسخ IBAN', lang)}
+                        >
+                          {copiedField === 'cihIban' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {settings.cihBankAccount.additionalInstructions && (
+                    <p className="text-[11px] text-slate-500 leading-relaxed bg-white/60 p-2.5 rounded-xl border border-slate-200">
+                      {settings.cihBankAccount.additionalInstructions}
+                    </p>
+                  )}
+
+                  {/* Upload Receipt (CIH Bank - Gallery / Device Files Only - Camera Disabled) */}
+                  <div className="pt-2 border-t border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between flex-wrap gap-1">
+                      <label className="block font-bold text-slate-800 text-xs">
+                        {tr('إرفاق وصل أو إشعار التحويل البنكي (CIH Bank)', lang)} <span className="text-rose-600">*</span>:
+                      </label>
+                      <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 flex items-center gap-1">
+                        <ImageIcon className="w-3 h-3 text-orange-600" />
+                        <span>{tr('معرض الصور والملفات فقط (بدون كاميرا)', lang)}</span>
+                      </span>
+                    </div>
+
+                    <input
+                      ref={cihBankSupportInputRef}
+                      type="file"
+                      accept={getDeviceReceiptAcceptAttribute()}
+                      onClick={(e) => {
+                        e.currentTarget.removeAttribute('capture');
+                        e.currentTarget.value = '';
+                      }}
+                      onChange={handleFileUpload}
+                      className="hidden"
+                      tabIndex={-1}
+                      aria-hidden="true"
+                    />
+
+                    {proofDocumentUrl ? (
+                      <div className="p-3.5 bg-white rounded-2xl border-2 border-emerald-300 shadow-sm space-y-3 animate-fade-in">
+                        <div className="flex items-center gap-3 overflow-hidden">
+                          {proofDocumentUrl.startsWith('data:application/pdf') || proofDocumentUrl.toLowerCase().includes('.pdf') || proofFileName?.toLowerCase().endsWith('.pdf') ? (
+                            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl bg-rose-50 border border-rose-200 flex flex-col items-center justify-center text-rose-600 shrink-0">
+                              <FileText className="w-8 h-8" />
+                              <span className="text-[10px] font-bold mt-0.5">PDF</span>
+                            </div>
+                          ) : (
+                            <img
+                              src={proofDocumentUrl}
+                              alt={tr('معاينة', lang)}
+                              className="w-16 h-16 sm:w-20 sm:h-20 object-cover rounded-xl border border-slate-200 shadow-xs shrink-0"
+                            />
+                          )}
+                          <div className="text-start overflow-hidden flex-1">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md mb-1 border border-emerald-200">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>{tr('جاهز للإرسال ✓', lang)}</span>
+                            </span>
+                            <p className="text-xs font-bold text-slate-800 truncate" title={proofFileName}>
+                              {proofFileName}
+                            </p>
+                            {proofFileSize && (
+                              <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                                {proofFileSize}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => openNativeReceiptPicker(cihBankSupportInputRef.current, processSelectedFile)}
+                            className="flex-1 py-2 px-3 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 font-bold text-xs text-center cursor-pointer transition-colors border border-orange-200 flex items-center justify-center gap-1.5 shadow-2xs"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>{tr('تغيير الصورة', lang)}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProofDocumentUrl(undefined);
+                              setProofFileName(undefined);
+                              setProofFileSize(undefined);
+                              setProofRawFile(null);
+                            }}
+                            className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs transition-colors border border-rose-200 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{tr('حذف الصورة', lang)}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        onClick={() => openNativeReceiptPicker(cihBankSupportInputRef.current, processSelectedFile)}
+                        className="border-2 border-dashed border-slate-300 hover:border-orange-500 rounded-2xl p-5 text-center transition-all bg-slate-50/50 hover:bg-orange-50/20 cursor-pointer"
+                      >
+                        <div className="w-12 h-12 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center mx-auto mb-2.5 shadow-xs">
+                          <ImageIcon className="w-6 h-6" />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openNativeReceiptPicker(cihBankSupportInputRef.current, processSelectedFile);
                           }}
                           className="px-6 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer"
                         >
