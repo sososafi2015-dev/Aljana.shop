@@ -242,6 +242,36 @@ import {
 } from './utils/languageEngine';
 import { resolveRouteInfoFromUrl, type PublicPageKey } from './seo/seoRegistry';
 import { useSeoManager } from './seo/useSeoManager';
+import { PaymentVerifiedConfirmationBanner } from './components/PaymentVerifiedConfirmationBanner';
+import {
+  getAllPlatformSupportDonations,
+  saveAllPlatformSupportDonations,
+} from './platformSupportStorage';
+import {
+  createOrUpdateAdCampaignRequest,
+  fetchAdCampaignRequestsFromServer,
+} from './adCampaignStorage';
+import {
+  fetchSetupServiceRequestsFromServer,
+  upsertConfirmedSetupServiceRequestLocal,
+} from './setupServiceStorage';
+import {
+  acquireOrderProcessingLock,
+  clearCreateAdDraft,
+  clearPrePaymentStateSnapshot,
+  getCompletedOrderRecordClient,
+  getPaymentPurposeArabicLabel,
+  loadPrePaymentStateSnapshot,
+  markOrderCompletedClient,
+  releaseOrderProcessingLock,
+  sanitizeInternalReturnPath,
+  saveCurrentAppNavContext,
+  stripPaymentReturnParamsFromUrl,
+  SYOMAX_PAYMENT_VERIFIED_RETURN_EVENT,
+  SYOMAX_RESTORE_ADMIN_TAB_EVENT,
+  type CompletedPaymentRecord,
+  type PrePaymentStateSnapshot,
+} from './utils/paymentReturnState';
 
 export default function App() {
   // Subscribe to central association sections config for live reactive updates across the app
@@ -3150,6 +3180,322 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
+  // Global pre-payment navigation state preservation & redirect-return verification
+  const [globalVerifiedReturnState, setGlobalVerifiedReturnState] = useState<{
+    payment: CompletedPaymentRecord;
+    snapshot: PrePaymentStateSnapshot | null;
+  } | null>(null);
+  const processedPaymentReturnRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    saveCurrentAppNavContext({
+      activeTenantId,
+      activePublicPage,
+      isDonationsPageOpenInPortal,
+      returnToDonations,
+      activeTab,
+      isMasterAdminOpen,
+    });
+  }, [
+    activeTenantId,
+    activePublicPage,
+    isDonationsPageOpenInPortal,
+    returnToDonations,
+    activeTab,
+    isMasterAdminOpen,
+  ]);
+
+  const restoreOriginViewFromSnapshot = (
+    snapshot: PrePaymentStateSnapshot | null,
+    overrideReturnPath?: string,
+    scrollAfter = true
+  ) => {
+    if (!snapshot && !overrideReturnPath) return;
+
+    const targetTenantId = snapshot?.activeTenantId || null;
+    if (targetTenantId && targetTenantId === 'portal') {
+      setActiveTenantId('portal');
+      setActiveTenantIdState('portal');
+      if (snapshot?.activePublicPage) {
+        setActivePublicPage(snapshot.activePublicPage as PublicPageKey);
+      }
+      setIsDonationsPageOpenInPortal(Boolean(snapshot?.isDonationsPageOpenInPortal));
+      if (snapshot?.isMasterAdminOpen && getMasterAdminSession()) {
+        setIsMasterAdminOpen(true);
+      }
+    } else if (targetTenantId && targetTenantId !== 'portal') {
+      if (activeTenantId !== targetTenantId) {
+        const openAdmin = snapshot?.activeTab === 'admin';
+        switchTenant(targetTenantId, Boolean(snapshot?.returnToDonations), undefined, false);
+        if (openAdmin) {
+          const validAdmin = isValidAdminSessionForTenant(
+            getStoredCurrentAdminSession(targetTenantId),
+            'admin',
+            targetTenantId,
+            getStoredSubAdmins(targetTenantId)
+          );
+          if (validAdmin) {
+            setRole('admin');
+            setActiveTab('admin');
+          }
+        } else if (snapshot?.activeTab) {
+          setActiveTab(snapshot.activeTab);
+        }
+      } else if (snapshot?.activeTab) {
+        if (snapshot.activeTab === 'admin') {
+          const validAdmin = isValidAdminSessionForTenant(
+            currentAdminSession,
+            'admin',
+            targetTenantId,
+            subAdmins
+          );
+          if (validAdmin) setActiveTab('admin');
+        } else {
+          setActiveTab(snapshot.activeTab);
+        }
+      }
+
+      if (snapshot?.activeAdminTab) {
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent(SYOMAX_RESTORE_ADMIN_TAB_EVENT, {
+              detail: {
+                adminTab: snapshot.activeAdminTab,
+                tenantId: targetTenantId,
+              },
+            })
+          );
+        }, 60);
+      }
+    }
+
+    const safeOrigin = sanitizeInternalReturnPath(snapshot?.originPath || overrideReturnPath || '/');
+    if (typeof window !== 'undefined') {
+      try {
+        const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        if (safeOrigin && currentFull !== safeOrigin && !safeOrigin.includes('syomax_paypal_')) {
+          window.history.replaceState(window.history.state, '', safeOrigin);
+        }
+      } catch {}
+    }
+
+    if (scrollAfter && typeof window !== 'undefined') {
+      const targetY = snapshot?.scrollY ?? 0;
+      window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          window.scrollTo({ top: targetY, behavior: 'auto' });
+        }, 80);
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (processedPaymentReturnRef.current || typeof window === 'undefined') return;
+
+    let params: URLSearchParams;
+    try {
+      params = new URLSearchParams(window.location.search);
+    } catch {
+      return;
+    }
+
+    const isPayPalReturn = params.get('syomax_paypal_return') === '1';
+    const isPayPalCancel = params.get('syomax_paypal_cancel') === '1';
+    if (!isPayPalReturn && !isPayPalCancel) return;
+
+    processedPaymentReturnRef.current = true;
+    const tokenOrderId = String(params.get('token') || '').trim();
+    const serverOrderToken = String(params.get('srv_tok') || '').trim();
+    stripPaymentReturnParamsFromUrl();
+
+    const snapshot = loadPrePaymentStateSnapshot();
+
+    if (isPayPalCancel) {
+      restoreOriginViewFromSnapshot(snapshot, undefined, true);
+      clearPrePaymentStateSnapshot();
+      addToast(
+        'info',
+        'تم إلغاء عملية الدفع قبل تأكيدها. تمت إعادتك إلى نفس صفحتك السابقة مع الحفاظ على جميع بياناتك دون خصم أي مبلغ.'
+      );
+      return;
+    }
+
+    if (!tokenOrderId) {
+      restoreOriginViewFromSnapshot(snapshot, undefined, true);
+      addToast('error', 'تعذر العثور على رقم طلب الدفع عند العودة من البوابة.');
+      return;
+    }
+
+    const applyVerifiedReturnPayload = (completed: CompletedPaymentRecord) => {
+      if (completed.purpose === 'platform_support' && completed.record) {
+        try {
+          const existing = getAllPlatformSupportDonations();
+          saveAllPlatformSupportDonations([
+            completed.record,
+            ...existing.filter((d) => d.id !== completed.record.id),
+          ]);
+        } catch {}
+      }
+      if (completed.tenant?.id) {
+        try {
+          const allTenants = getAllTenants();
+          const idx = allTenants.findIndex((t) => t.id === completed.tenant.id);
+          if (idx !== -1) {
+            allTenants[idx] = { ...allTenants[idx], ...completed.tenant };
+            saveAllTenants(allTenants);
+          }
+        } catch {}
+      }
+      if (completed.adRequest?.id) {
+        try {
+          createOrUpdateAdCampaignRequest(completed.adRequest);
+          if (completed.adRequest.tenantId) {
+            clearCreateAdDraft(completed.adRequest.tenantId);
+          }
+        } catch {}
+      }
+      if (completed.setupRequest?.id) {
+        try {
+          upsertConfirmedSetupServiceRequestLocal(completed.setupRequest);
+        } catch {}
+      }
+
+      syncTenantsFromBackend(true)
+        .then(() => setTenantsVersion((v) => v + 1))
+        .catch(() => {});
+      syncPaymentsFromBackend(true).catch(() => {});
+      fetchAdCampaignRequestsFromServer().catch(() => {});
+      fetchSetupServiceRequestsFromServer().catch(() => {});
+
+      window.dispatchEvent(
+        new CustomEvent(SYOMAX_PAYMENT_VERIFIED_RETURN_EVENT, { detail: completed })
+      );
+
+      setGlobalVerifiedReturnState({
+        payment: completed,
+        snapshot,
+      });
+    };
+
+    const cached = getCompletedOrderRecordClient(tokenOrderId, serverOrderToken);
+    if (cached && cached.verifiedByPayPal) {
+      applyVerifiedReturnPayload(cached);
+      return;
+    }
+
+    if (!acquireOrderProcessingLock(tokenOrderId)) {
+      return;
+    }
+
+    (async () => {
+      try {
+        const targetTenantForAuth = snapshot?.tenantId || snapshot?.activeTenantId || undefined;
+        const cleanTenantAuth =
+          targetTenantForAuth && targetTenantForAuth !== 'portal'
+            ? targetTenantForAuth
+            : undefined;
+        const authToken = getEffectiveAuthTokenForTenant(cleanTenantAuth);
+        const fbHeaders = await getFirebaseIdTokenHeader().catch(
+          () => ({} as Record<string, string>)
+        );
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          ...fbHeaders,
+          ...(cleanTenantAuth ? { 'x-tenant-id': cleanTenantAuth } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        };
+
+        const res = await fetch('/api/paypal/verify-return', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers,
+          body: JSON.stringify({
+            orderId: tokenOrderId,
+            serverOrderToken: serverOrderToken || snapshot?.serverOrderToken,
+            tenantId: cleanTenantAuth,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success && data.verifiedByPayPal) {
+          const completed: CompletedPaymentRecord = {
+            orderId: String(data.orderId || tokenOrderId),
+            transactionId: String(data.transactionId || data.orderId || tokenOrderId),
+            serverOrderToken: serverOrderToken || snapshot?.serverOrderToken,
+            purpose: String(data.purpose || snapshot?.purpose || 'platform_support'),
+            paymentMethod: String(
+              snapshot?.paymentMethod ||
+                (String(data.record?.paymentMethod || '').includes('بطاقة')
+                  ? 'card'
+                  : 'paypal')
+            ),
+            amount: Number(data.record?.amount ?? data.record?.paidAmount ?? 0) || undefined,
+            currency: String(data.record?.currency || data.record?.paidCurrency || 'MAD'),
+            verifiedByPayPal: true,
+            message:
+              data.message ||
+              'تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده من الخادم.',
+            returnPath: sanitizeInternalReturnPath(data.returnPath || snapshot?.originPath || '/'),
+            completedAt: Date.now(),
+            record: data.record,
+            tenant: data.tenant,
+            adRequest: data.adRequest,
+            setupRequest: data.setupRequest,
+          };
+          markOrderCompletedClient(completed);
+          applyVerifiedReturnPayload(completed);
+        } else {
+          restoreOriginViewFromSnapshot(snapshot, undefined, true);
+          addToast(
+            'error',
+            data?.message ||
+              'تعذر التحقق من إتمام عملية الدفع من البوابة. لم يتم احتساب أي عملية مدفوعة.'
+          );
+        }
+      } catch {
+        restoreOriginViewFromSnapshot(snapshot, undefined, true);
+        addToast(
+          'error',
+          'تعذر الاتصال بالخادم للتحقق من حالة الدفع. يرجى المحاولة مجدداً.'
+        );
+      } finally {
+        releaseOrderProcessingLock(tokenOrderId);
+      }
+    })();
+  }, []);
+
+  const handleCompleteGlobalVerifiedReturn = () => {
+    if (!globalVerifiedReturnState) return;
+    const { payment, snapshot } = globalVerifiedReturnState;
+    setGlobalVerifiedReturnState(null);
+    restoreOriginViewFromSnapshot(snapshot, payment.returnPath, true);
+    clearPrePaymentStateSnapshot();
+    setTenantsVersion((v) => v + 1);
+  };
+
+  const globalVerifiedPaymentOverlay = globalVerifiedReturnState ? (
+    <PaymentVerifiedConfirmationBanner
+      fullScreenOverlay={true}
+      title={tr('تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده')}
+      message={globalVerifiedReturnState.payment.message}
+      paymentMethodType={globalVerifiedReturnState.payment.paymentMethod}
+      paymentMethodLabel={
+        globalVerifiedReturnState.payment.paymentMethod === 'card' ||
+        globalVerifiedReturnState.payment.paymentMethod === 'credit_card'
+          ? tr('البطاقة البنكية (مؤكدة عبر الخادم)')
+          : 'PayPal'
+      }
+      amount={globalVerifiedReturnState.payment.amount}
+      currency={globalVerifiedReturnState.payment.currency}
+      transactionId={globalVerifiedReturnState.payment.transactionId}
+      orderId={globalVerifiedReturnState.payment.orderId}
+      purposeLabel={getPaymentPurposeArabicLabel(globalVerifiedReturnState.payment.purpose)}
+      redirectLabel={tr('العودة الآن إلى صفحتك السابقة')}
+      countdownSeconds={3}
+      autoRedirect={true}
+      onCompleteRedirect={handleCompleteGlobalVerifiedReturn}
+    />
+  ) : null;
+
   const handleOpenMediaModal = (media: {
     title: string;
     url: string;
@@ -5679,6 +6025,7 @@ export default function App() {
               />
             </Suspense>
           </SafeBoundary>
+          {globalVerifiedPaymentOverlay}
           <Toast toasts={toasts} onDismiss={dismissToast} />
         </div>
       );
@@ -5826,6 +6173,7 @@ export default function App() {
             />
           </Suspense>
         </SafeBoundary>
+        {globalVerifiedPaymentOverlay}
         <Toast toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
@@ -5955,6 +6303,7 @@ export default function App() {
           lang={lang}
           hasMobileBottomNav={false}
         />
+        {globalVerifiedPaymentOverlay}
         <Toast toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
@@ -6000,6 +6349,7 @@ export default function App() {
           lang={lang}
           hasMobileBottomNav={false}
         />
+        {globalVerifiedPaymentOverlay}
         <Toast toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
@@ -7243,6 +7593,7 @@ export default function App() {
         </Suspense>
       </SafeBoundary>
 
+      {globalVerifiedPaymentOverlay}
       {/* Toast Notifications */}
       <Toast toasts={toasts} onDismiss={dismissToast} />
     </div>

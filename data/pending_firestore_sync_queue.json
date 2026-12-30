@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-29T19:20:33.662Z",
+  "updatedAt": "2026-12-30T13:51:47.144Z",
   "entries": [
     {
       "key": "settings/deleted_tenants_registry",
@@ -71,8 +71,8 @@
         "id": "deleted_tenants_registry"
       },
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.154Z",
-      "attempts": 34
+      "queuedAt": "2026-12-30T13:51:47.113Z",
+      "attempts": 36
     },
     {
       "key": "campaigns/tenant_nour_camp-e2e-del-test-1798547255933",
@@ -81,8 +81,8 @@
       "docId": "tenant_nour_camp-e2e-del-test-1798547255933",
       "tenantId": "tenant_nour",
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.155Z",
-      "attempts": 8
+      "queuedAt": "2026-12-30T13:51:47.116Z",
+      "attempts": 10
     },
     {
       "key": "campaigns/tenant_nour_camp-2",
@@ -112,8 +112,8 @@
         "targetAmount": 80000
       },
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.157Z",
-      "attempts": 7
+      "queuedAt": "2026-12-30T13:51:47.118Z",
+      "attempts": 9
     },
     {
       "key": "campaigns/tenant_nour_camp-3",
@@ -143,8 +143,8 @@
         "progressPercentage": 1.6
       },
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.158Z",
-      "attempts": 7
+      "queuedAt": "2026-12-30T13:51:47.121Z",
+      "attempts": 9
     },
     {
       "key": "settings/tenant_nour_campaigns_bundle",
@@ -229,8 +229,8 @@
         "id": "tenant_nour_campaigns_bundle"
       },
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.159Z",
-      "attempts": 9
+      "queuedAt": "2026-12-30T13:51:47.123Z",
+      "attempts": 11
     },
     {
       "key": "campaigns/portal_camp-e2e-del-test-1798547255933",
@@ -239,8 +239,8 @@
       "docId": "portal_camp-e2e-del-test-1798547255933",
       "tenantId": "tenant_nour",
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.160Z",
-      "attempts": 6
+      "queuedAt": "2026-12-30T13:51:47.125Z",
+      "attempts": 8
     },
     {
       "key": "activities/tenant_nour_act-e2e-del-test-1798547257720",
@@ -249,8 +249,8 @@
       "docId": "tenant_nour_act-e2e-del-test-1798547257720",
       "tenantId": "tenant_nour",
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.161Z",
-      "attempts": 8
+      "queuedAt": "2026-12-30T13:51:47.127Z",
+      "attempts": 10
     },
     {
       "key": "settings/tenant_nour_activities_meta",
@@ -270,8 +270,8 @@
         "id": "tenant_nour_activities_meta"
       },
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.163Z",
-      "attempts": 9
+      "queuedAt": "2026-12-30T13:51:47.129Z",
+      "attempts": 11
     },
     {
       "key": "activities/portal_act-e2e-del-test-1798547257720",
@@ -280,8 +280,8 @@
       "docId": "portal_act-e2e-del-test-1798547257720",
       "tenantId": "tenant_nour",
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.165Z",
-      "attempts": 6
+      "queuedAt": "2026-12-30T13:51:47.131Z",
+      "attempts": 8
     },
     {
       "key": "campaigns/tenant_nour_camp-e2e-del-test-1798547463554",
@@ -290,8 +290,8 @@
       "docId": "tenant_nour_camp-e2e-del-test-1798547463554",
       "tenantId": "tenant_nour",
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.167Z",
-      "attempts": 6
+      "queuedAt": "2026-12-30T13:51:47.133Z",
+      "attempts": 8
     },
     {
       "key": "campaigns/tenant_nour_camp-1",
@@ -322,8 +322,8 @@
         "ownerUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2"
       },
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.169Z",
-      "attempts": 5
+      "queuedAt": "2026-12-30T13:51:47.136Z",
+      "attempts": 7
     },
     {
       "key": "campaigns/portal_camp-e2e-del-test-1798547463554",
@@ -332,8 +332,8 @@
       "docId": "portal_camp-e2e-del-test-1798547463554",
       "tenantId": "tenant_nour",
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.170Z",
-      "attempts": 5
+      "queuedAt": "2026-12-30T13:51:47.137Z",
+      "attempts": 7
     },
     {
       "key": "activities/tenant_nour_act-e2e-del-test-1798547463623",
@@ -342,8 +342,8 @@
       "docId": "tenant_nour_act-e2e-del-test-1798547463623",
       "tenantId": "tenant_nour",
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.171Z",
-      "attempts": 6
+      "queuedAt": "2026-12-30T13:51:47.139Z",
+      "attempts": 8
     },
     {
       "key": "activities/tenant_nour_act_tenant_verify_act_1795264013926_2",
@@ -399,8 +399,8 @@
         "updatedAt": "2026-12-17T18:25:11.015Z"
       },
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.173Z",
-      "attempts": 5
+      "queuedAt": "2026-12-30T13:51:47.142Z",
+      "attempts": 7
     },
     {
       "key": "activities/tenant_nour_act_tenant_verify_act_1795264013926_3",
@@ -431,8 +431,8 @@
         "updatedAt": "2026-12-17T18:25:11.015Z"
       },
       "lastError": "missing_firebase_auth_token",
-      "queuedAt": "2026-12-29T19:19:20.174Z",
-      "attempts": 5
+      "queuedAt": "2026-12-30T13:51:47.144Z",
+      "attempts": 7
     },
     {
       "key": "activities/tenant_nour_act_tenant_1795258190139_2bwc_12",

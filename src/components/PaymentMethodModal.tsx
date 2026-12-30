@@ -68,6 +68,14 @@ import {
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { getLocalizedAssociationName } from '../utils/languageEngine';
+import { PaymentVerifiedConfirmationBanner } from './PaymentVerifiedConfirmationBanner';
+import {
+  clearCreateAdDraft,
+  clearPrePaymentStateSnapshot,
+  getCurrentSafeInternalPath,
+  getPaymentPurposeArabicLabel,
+  savePrePaymentStateSnapshot,
+} from '../utils/paymentReturnState';
 
 interface PaymentMethodModalProps {
   isOpen: boolean;
@@ -157,13 +165,20 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
   const [step, setStep] = useState<'select' | 'details' | 'success'>(initialMethod ? 'details' : 'select');
 
   // Reset state cleanly when modal opens or initialMethod changes
+  const prePaymentScrollYRef = useRef<number>(0);
+  const pendingActivationCallbackRef = useRef<boolean>(false);
+
   useEffect(() => {
     if (isOpen) {
+      prePaymentScrollYRef.current =
+        typeof window !== 'undefined' ? Math.max(0, Math.round(window.scrollY || 0)) : 0;
+      pendingActivationCallbackRef.current = false;
       setErrorMessage('');
       setTxnRef('');
       setNotes('');
       setIsPayPalConfirmedSuccess(false);
       setConfirmedPeriodInfo(null);
+      setVerifiedGatewayMeta(null);
       setSelectedMethod(initialMethod || null);
       setStep(initialMethod ? 'details' : 'select');
     }
@@ -187,6 +202,14 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
   const [errorMessage, setErrorMessage] = useState('');
   const [isPayPalConfirmedSuccess, setIsPayPalConfirmedSuccess] = useState(false);
   const [confirmedPeriodInfo, setConfirmedPeriodInfo] = useState<{ periodStart?: string; periodEnd?: string; ref?: string } | null>(null);
+  const [verifiedGatewayMeta, setVerifiedGatewayMeta] = useState<{
+    orderId: string;
+    transactionId: string;
+    methodType: 'card' | 'paypal';
+    amount: number;
+    currency: string;
+    message?: string;
+  } | null>(null);
 
   // Native Gallery / File Input References (no camera invocation)
   const bankFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -458,9 +481,42 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     syncPaymentsFromBackend(true).catch(() => {});
     setErrorMessage('');
     setConfirmedPeriodInfo({ periodStart, periodEnd, ref: orderRef });
+    setVerifiedGatewayMeta({
+      orderId: String(fullResult?.orderId || details.paypalOrderId || orderRef),
+      transactionId: String(fullResult?.transactionId || details.transactionId || orderRef),
+      methodType: resolvedMethod === 'credit_card' ? 'card' : 'paypal',
+      amount: Number(effectiveAmount) || 0,
+      currency: effectiveCurrency,
+      message: fullResult?.message,
+    });
     setIsPayPalConfirmedSuccess(true);
     setStep('success');
-    onPaymentSubmitted();
+
+    if (isAdCampaign) {
+      clearCreateAdDraft(tenant.id);
+    }
+
+    // For activation, wait for the 3s verified confirmation banner redirect before switching away from PlatformActivationScreen
+    if (mode === 'activation') {
+      pendingActivationCallbackRef.current = true;
+    } else {
+      onPaymentSubmitted();
+    }
+  };
+
+  const handleVerifiedAutoRedirect = () => {
+    const restoreScrollY = prePaymentScrollYRef.current;
+    clearPrePaymentStateSnapshot();
+    if (pendingActivationCallbackRef.current) {
+      pendingActivationCallbackRef.current = false;
+      onPaymentSubmitted();
+    }
+    onClose();
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: restoreScrollY, behavior: 'auto' });
+      });
+    }
   };
 
   const handleSubmitPayment = async () => {
@@ -1734,6 +1790,16 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           href={settings.creditCard.paymentUrl}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={() =>
+                            savePrePaymentStateSnapshot({
+                              purpose: isAdCampaign ? 'ad_campaign' : isRenewal ? 'renewal' : 'activation',
+                              paymentMethod: 'credit_card',
+                              tenantId: tenant.id,
+                              originPath: getCurrentSafeInternalPath(),
+                              scrollY: prePaymentScrollYRef.current,
+                              draftData: isAdCampaign ? adCampaignData : undefined,
+                            })
+                          }
                           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors shrink-0 shadow-sm"
                         >
                           <ExternalLink className="w-4 h-4" />
@@ -1799,6 +1865,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         adCampaignTitle={isAdCampaign ? adCampaignData?.campaignTitle : undefined}
                         periodStart={isAdCampaign ? adCampaignData?.startDate : undefined}
                         periodEnd={isAdCampaign ? adCampaignData?.endDate : undefined}
+                        draftData={isAdCampaign ? adCampaignData : undefined}
                         onSuccess={(details, fullResult) => handleOnlineGatewaySuccess(details, fullResult, 'credit_card')}
                         onError={(err) => {
                           setErrorMessage(err || tr('حدث خطأ أثناء معالجة الدفع بالبطاقة البنكية.', lang));
@@ -1897,6 +1964,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       adCampaignTitle={isAdCampaign ? adCampaignData?.campaignTitle : undefined}
                       periodStart={isAdCampaign ? adCampaignData?.startDate : undefined}
                       periodEnd={isAdCampaign ? adCampaignData?.endDate : undefined}
+                      draftData={isAdCampaign ? adCampaignData : undefined}
                       onSuccess={(details, fullResult) => handleOnlineGatewaySuccess(details, fullResult, 'paypal')}
                       onError={(err) => {
                         setErrorMessage(err || tr('حدث خطأ أثناء معالجة الدفع عبر PayPal.', lang));
@@ -2159,69 +2227,49 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
           {/* STEP 3: SUCCESS & CONFIRMATION */}
           {step === 'success' && (
-            <div className="text-center py-6 space-y-4 animate-fade-in">
+            <div className="py-2 space-y-4 animate-fade-in">
               {isPayPalConfirmedSuccess ? (
-                <>
-                  <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 border-2 border-emerald-300 flex items-center justify-center mx-auto shadow-sm">
-                    <CheckCircle2 className="w-9 h-9" />
-                  </div>
-
-                  <div className="space-y-2 max-w-md mx-auto">
-                    <h3 className="text-xl font-black text-slate-900">
-                      {isAdCampaign
-                        ? tr('تم تأكيد دفع رسوم الإعلان بنجاح!', lang)
-                        : isRenewal
-                        ? tr('تم تجديد اشتراك الجمعية بنجاح!', lang)
-                        : tr('تم تأكيد الدفع وتفعيل المنصة بنجاح!', lang)}
-                    </h3>
-                    <p className="text-sm text-slate-600 leading-relaxed font-medium">
-                      {isAdCampaign
-                        ? tr('تم التحقق من نجاح المعاملة رسمياً من خادم الدفع وتسجيل طلب الحملة الإعلانية كمدفوع وبانتظار الاعتماد النهائي من الإدارة العامة.', lang)
-                        : tr('تم التحقق من نجاح المعاملة رسمياً من خوادم PayPal، وتحديث حالة الاشتراك إلى «نشط ومفعّل» بشكل دائم.', lang)}
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-emerald-50/90 border-2 border-emerald-300 max-w-md mx-auto space-y-2.5 text-start">
-                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-emerald-950">
-                      <span>{isAdCampaign ? tr('حالة الطلب الإعلاني:', lang) : tr('حالة المنظمة والاشتراك:', lang)}</span>
-                      <span className="px-3 py-1 rounded-full bg-emerald-200 text-emerald-900 font-black border border-emerald-400">
-                        {isAdCampaign ? tr('تم تأكيد الدفع — قيد المراجعة ✓', lang) : tr('اشتراك مفعّل ونشط ✓', lang)}
-                      </span>
-                    </div>
-                    {confirmedPeriodInfo?.periodEnd && (
-                      <div className="pt-2 border-t border-emerald-200 flex items-center justify-between text-xs text-emerald-900">
-                        <span>{isAdCampaign ? tr('فترة الحملة الإعلانية:', lang) : tr('صلاحية الاشتراك الجديد:', lang)}</span>
-                        <span className="font-bold font-mono">
-                          {isAdCampaign && confirmedPeriodInfo.periodStart
+                <PaymentVerifiedConfirmationBanner
+                  title={tr('تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده', lang)}
+                  message={
+                    verifiedGatewayMeta?.message ||
+                    (isAdCampaign
+                      ? tr('تم التحقق من نجاح المعاملة رسمياً من خادم الدفع وتسجيل طلب الحملة الإعلانية كمدفوع وبانتظار الاعتماد النهائي.', lang)
+                      : tr('تم التحقق من نجاح المعاملة رسمياً من بوابة الدفع والخادم، وتحديث حالة الاشتراك إلى «نشط ومفعّل» بشكل دائم.', lang))
+                  }
+                  paymentMethodType={verifiedGatewayMeta?.methodType || (selectedMethod === 'credit_card' ? 'card' : 'paypal')}
+                  paymentMethodLabel={
+                    verifiedGatewayMeta?.methodType === 'card' || selectedMethod === 'credit_card'
+                      ? tr('البطاقة البنكية (مؤكدة عبر الخادم)', lang)
+                      : 'PayPal'
+                  }
+                  amount={verifiedGatewayMeta?.amount ?? effectiveAmount}
+                  currency={verifiedGatewayMeta?.currency || effectiveCurrency}
+                  transactionId={verifiedGatewayMeta?.transactionId || confirmedPeriodInfo?.ref}
+                  orderId={verifiedGatewayMeta?.orderId || confirmedPeriodInfo?.ref}
+                  purposeLabel={getPaymentPurposeArabicLabel(
+                    isAdCampaign ? 'ad_campaign' : isRenewal ? 'renewal' : 'activation'
+                  )}
+                  extraNote={
+                    confirmedPeriodInfo?.periodEnd
+                      ? `${isAdCampaign ? tr('فترة الحملة الإعلانية:', lang) : tr('صلاحية الاشتراك الجديد:', lang)} ${
+                          isAdCampaign && confirmedPeriodInfo.periodStart
                             ? `${confirmedPeriodInfo.periodStart.split('T')[0]} → ${confirmedPeriodInfo.periodEnd.split('T')[0]}`
-                            : `${tr('إلى غاية', lang)} ${confirmedPeriodInfo.periodEnd.split('T')[0]}`}
-                        </span>
-                      </div>
-                    )}
-                    <div className="pt-2 border-t border-emerald-200 flex items-center justify-between text-xs text-emerald-900">
-                      <span>{tr('المبلغ المؤكد:', lang)}</span>
-                      <span className="font-bold font-mono">{formattedFee}</span>
-                    </div>
-                    {confirmedPeriodInfo?.ref && (
-                      <div className="pt-2 border-t border-emerald-200 flex items-center justify-between text-xs text-emerald-800">
-                        <span>{tr('معرّف العملية الموثق:', lang)}</span>
-                        <span className="font-mono text-[11px] font-bold" dir="ltr">
-                          {confirmedPeriodInfo.ref}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="pt-4">
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="px-8 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition-colors cursor-pointer"
-                    >
-                      {isAdCampaign ? tr('العودة إلى لوحة الإعلان', lang) : tr('متابعة والدخول إلى المنصة', lang)}
-                    </button>
-                  </div>
-                </>
+                            : `${tr('إلى غاية', lang)} ${confirmedPeriodInfo.periodEnd.split('T')[0]}`
+                        }`
+                      : undefined
+                  }
+                  redirectLabel={
+                    isAdCampaign
+                      ? tr('العودة الآن إلى لوحة الإعلان', lang)
+                      : isRenewal
+                      ? tr('العودة الآن إلى صفحة الاشتراك', lang)
+                      : tr('العودة والدخول إلى منصة الجمعية', lang)
+                  }
+                  countdownSeconds={3}
+                  autoRedirect={true}
+                  onCompleteRedirect={handleVerifiedAutoRedirect}
+                />
               ) : (
                 <>
                   <div className="w-16 h-16 rounded-full bg-amber-50 text-amber-600 border-2 border-amber-200 flex items-center justify-center mx-auto animate-bounce">

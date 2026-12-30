@@ -61,6 +61,12 @@ import { useCurrency } from '../context/CurrencyContext';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { SmartAmount } from './SmartAmount';
+import { PaymentVerifiedConfirmationBanner } from './PaymentVerifiedConfirmationBanner';
+import {
+  clearPrePaymentStateSnapshot,
+  getCurrentSafeInternalPath,
+  savePrePaymentStateSnapshot,
+} from '../utils/paymentReturnState';
 
 export const PLATFORM_SUPPORT_PRESET_AMOUNTS_MAD: number[] = [
   100, 200, 300, 400, 500, 600, 1000, 1500, 2000, 3000, 4000, 5000
@@ -132,6 +138,15 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [completedDonation, setCompletedDonation] = useState<SupportDonationRecord | null>(null);
+  const [verifiedOnlineGateway, setVerifiedOnlineGateway] = useState<{
+    orderId: string;
+    transactionId: string;
+    paymentMethodType: 'card' | 'paypal';
+    amount: number;
+    currency: string;
+    message?: string;
+  } | null>(null);
+  const prePaymentScrollYRef = React.useRef<number>(0);
 
   // Compute available payment methods for the active country
   const availableMethods = React.useMemo(() => {
@@ -250,12 +265,15 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
   useEffect(() => {
     if (isOpen) {
       let active = true;
+      prePaymentScrollYRef.current =
+        typeof window !== 'undefined' ? Math.max(0, Math.round(window.scrollY || 0)) : 0;
       const freshSettings = getPlatformSupportSettings();
       setSettings(freshSettings);
       setExchangeRate(getPlatformPaymentSettings().exchangeRate || 10);
       setCountry(visitorCountryNameAr || 'المغرب');
       setErrorMessage(null);
       setCompletedDonation(null);
+      setVerifiedOnlineGateway(null);
 
       // Check if selected amount exists in presets
       const validPresets = currency === 'MAD' ? freshSettings.presetAmountsMad : freshSettings.presetAmountsUsd;
@@ -321,6 +339,21 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     if (!rawUrl) return;
     const trimmed = rawUrl.trim();
     if (!trimmed) return;
+    savePrePaymentStateSnapshot({
+      purpose: 'platform_support',
+      paymentMethod: selectedMethod || 'credit_card',
+      originPath: getCurrentSafeInternalPath(),
+      scrollY: prePaymentScrollYRef.current,
+      draftData: {
+        supporterName,
+        supporterPhone,
+        supporterMessage,
+        selectedAmount,
+        customAmount,
+        currency,
+        country,
+      },
+    });
     const targetUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
     try {
       window.open(targetUrl, '_blank', 'noopener,noreferrer');
@@ -391,12 +424,27 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     e.target.value = '';
   };
 
-  // PayPal checkout callback
-  const handlePayPalSuccess = (donation: SupportDonationRecord) => {
+  // PayPal / Card checkout callback
+  const handlePayPalSuccess = (donation: SupportDonationRecord, fullResult?: any) => {
     const existing = getAllPlatformSupportDonations();
     const updated = [donation, ...existing.filter((d) => d.id !== donation.id)];
     saveAllPlatformSupportDonations(updated);
 
+    const isCardTx =
+      selectedMethod === 'credit_card' ||
+      String(donation.paymentMethod || '').includes('بطاقة') ||
+      donation.paymentMethod === 'credit_card';
+
+    setVerifiedOnlineGateway({
+      orderId: String(fullResult?.orderId || donation.paypalOrderId || donation.id),
+      transactionId: String(
+        fullResult?.transactionId || donation.transactionId || donation.paypalOrderId || donation.id
+      ),
+      paymentMethodType: isCardTx ? 'card' : 'paypal',
+      amount: Number(donation.amount) || activeAmount,
+      currency: donation.currency || currency,
+      message: fullResult?.message,
+    });
     setCompletedDonation(donation);
     try {
       confetti({
@@ -407,6 +455,17 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       });
     } catch {
       // ignore
+    }
+  };
+
+  const handleVerifiedAutoReturn = () => {
+    const restoreScrollY = prePaymentScrollYRef.current;
+    clearPrePaymentStateSnapshot();
+    onClose();
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: restoreScrollY, behavior: 'auto' });
+      });
     }
   };
 
@@ -569,6 +628,32 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
           
           {/* SUCCESS SCREEN */}
           {completedDonation ? (
+            verifiedOnlineGateway ? (
+              <div className="py-2 animate-fade-in">
+                <PaymentVerifiedConfirmationBanner
+                  title={tr('تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده', lang)}
+                  message={
+                    verifiedOnlineGateway.message ||
+                    tr('شكراً جزيلاً لك على دعمك لـ SYOMAX منصة العمل الجمعوي. تم التحقق رسمياً من دفعتك وتوثيقها في حساب المنصة.', lang)
+                  }
+                  paymentMethodType={verifiedOnlineGateway.paymentMethodType}
+                  paymentMethodLabel={
+                    verifiedOnlineGateway.paymentMethodType === 'card'
+                      ? tr('البطاقة البنكية (مؤكدة عبر الخادم)', lang)
+                      : 'PayPal'
+                  }
+                  amount={verifiedOnlineGateway.amount}
+                  currency={verifiedOnlineGateway.currency}
+                  transactionId={verifiedOnlineGateway.transactionId}
+                  orderId={verifiedOnlineGateway.orderId}
+                  purposeLabel={tr('دعم تطوير المنصة', lang)}
+                  redirectLabel={tr('العودة الآن إلى صفحتك السابقة', lang)}
+                  countdownSeconds={3}
+                  autoRedirect={true}
+                  onCompleteRedirect={handleVerifiedAutoReturn}
+                />
+              </div>
+            ) : (
             <div className="py-6 text-center space-y-6 animate-fade-in">
               <div className="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-tr from-orange-500 to-amber-500 text-white flex items-center justify-center shadow-xl shadow-orange-500/30">
                 <Heart className="w-10 h-10 fill-white text-white animate-bounce" />
@@ -644,6 +729,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                 </button>
               </div>
             </div>
+            )
           ) : (
             /* PAYMENT FORM */
             <form onSubmit={handleSubmitPayment} className="space-y-6">
@@ -1614,6 +1700,15 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         supporterName={supporterName}
                         supporterPhone={supporterPhone}
                         supporterMessage={supporterMessage}
+                        draftData={{
+                          supporterName,
+                          supporterPhone,
+                          supporterMessage,
+                          selectedAmount,
+                          customAmount,
+                          currency,
+                          country,
+                        }}
                         onSuccess={handlePayPalSuccess}
                         onError={(err) => setErrorMessage(err)}
                         onCancel={() =>
@@ -1686,6 +1781,15 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                     supporterName={supporterName}
                     supporterPhone={supporterPhone}
                     supporterMessage={supporterMessage}
+                    draftData={{
+                      supporterName,
+                      supporterPhone,
+                      supporterMessage,
+                      selectedAmount,
+                      customAmount,
+                      currency,
+                      country,
+                    }}
                     onSuccess={handlePayPalSuccess}
                     onError={(err) => setErrorMessage(err)}
                     onCancel={() =>

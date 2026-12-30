@@ -54,6 +54,12 @@ import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { formatLocalizedDate, getLocalizedAssociationName } from '../utils/languageEngine';
 import { useAdPromotionConfig } from '../adPromotionConfigStorage';
+import {
+  clearCreateAdDraft,
+  loadCreateAdDraft,
+  saveCreateAdDraft,
+  SYOMAX_PAYMENT_VERIFIED_RETURN_EVENT,
+} from '../utils/paymentReturnState';
 
 interface CreateAdSectionProps {
   tenant: AssociationTenant;
@@ -85,18 +91,35 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
   const currencySymbol = adFeeInfo.currency === 'MAD' ? tr('درهم مغربي', lang) : (adFeeInfo.currencyNameAr ? `${localizedCurrencyName} (${adFeeInfo.currency})` : adFeeInfo.currency);
   const currencyCode = adFeeInfo.currency;
 
-  // Form states
-  const [campaignTitle, setCampaignTitle] = useState(`${tr('إعلان مشاريع', lang)} ${assocName}`);
-  const [monthsCount, setMonthsCount] = useState<number>(1);
-  
+  // Form states (automatically preserved across payment redirects)
+  const initialDraft = React.useMemo(() => loadCreateAdDraft(tenant.id), [tenant.id]);
+  const [campaignTitle, setCampaignTitle] = useState(
+    () => initialDraft?.campaignTitle || `${tr('إعلان مشاريع', lang)} ${assocName}`
+  );
+  const [monthsCount, setMonthsCount] = useState<number>(() =>
+    typeof initialDraft?.monthsCount === 'number' && initialDraft.monthsCount >= 1
+      ? initialDraft.monthsCount
+      : 1
+  );
+
   // Date calculation
   const todayStr = new Date().toISOString().split('T')[0];
-  const [startDate, setStartDate] = useState<string>(todayStr);
+  const [startDate, setStartDate] = useState<string>(() => initialDraft?.startDate || todayStr);
   const [endDate, setEndDate] = useState<string>(() => {
+    if (initialDraft?.endDate) return String(initialDraft.endDate);
     const d = new Date();
     d.setMonth(d.getMonth() + 1);
     return d.toISOString().split('T')[0];
   });
+
+  useEffect(() => {
+    saveCreateAdDraft(tenant.id, {
+      campaignTitle,
+      monthsCount,
+      startDate,
+      endDate,
+    });
+  }, [tenant.id, campaignTitle, monthsCount, startDate, endDate]);
 
   // Validation state
   const [dateError, setDateError] = useState<string | null>(null);
@@ -185,15 +208,24 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
     const handleRequestsUpdate = () => {
       setRefreshKey((k) => k + 1);
     };
+    const handleVerifiedReturn = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (detail?.purpose === 'ad_campaign') {
+        clearCreateAdDraft(tenant.id);
+        setRefreshKey((k) => k + 1);
+      }
+    };
     window.addEventListener(AD_CAMPAIGN_REQUESTS_EVENT, handleRequestsUpdate);
     window.addEventListener(AD_CAMPAIGNS_EVENT, handleRequestsUpdate);
     window.addEventListener('storage', handleRequestsUpdate);
+    window.addEventListener(SYOMAX_PAYMENT_VERIFIED_RETURN_EVENT, handleVerifiedReturn);
     return () => {
       window.removeEventListener(AD_CAMPAIGN_REQUESTS_EVENT, handleRequestsUpdate);
       window.removeEventListener(AD_CAMPAIGNS_EVENT, handleRequestsUpdate);
       window.removeEventListener('storage', handleRequestsUpdate);
+      window.removeEventListener(SYOMAX_PAYMENT_VERIFIED_RETURN_EVENT, handleVerifiedReturn);
     };
-  }, []);
+  }, [tenant.id]);
 
   // Sync dates when monthsCount changes via quick selector
   const handleQuickMonthsSelect = (months: number) => {

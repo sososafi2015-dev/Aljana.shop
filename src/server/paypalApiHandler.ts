@@ -44,6 +44,7 @@ import {
   requireTenantAdmin,
   enforceRateLimit,
 } from './securityMiddleware';
+import { singleflight, withTenantWriteLock } from './concurrencyEngine';
 
 loadServerEnvOnce();
 
@@ -141,9 +142,150 @@ export interface PayPalOrderLedgerEntry {
   createdAt: string;
   completedAt?: string;
   transactionId?: string;
+  returnPath?: string;
+  recordId?: string;
 }
 
 const NATIVE_PAYPAL_CURRENCIES = new Set(['USD', 'EUR', 'GBP', 'CAD']);
+
+function sanitizeInternalReturnPath(rawPath: unknown): string {
+  if (typeof rawPath !== 'string') return '/';
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.length > 512) return '/';
+  if (/[\r\n\0\\]/.test(trimmed)) return '/';
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/';
+  try {
+    const parsed = new URL(trimmed, 'https://syomax.local');
+    if (parsed.origin !== 'https://syomax.local') return '/';
+    const cleanParams = new URLSearchParams(parsed.search);
+    ['token', 'PayerID', 'payerId', 'syomax_paypal_return', 'syomax_paypal_cancel', 'srv_tok'].forEach((k) =>
+      cleanParams.delete(k)
+    );
+    const qs = cleanParams.toString();
+    const cleanHash = parsed.hash && !parsed.hash.toLowerCase().includes('javascript:') ? parsed.hash : '';
+    const rebuilt = `${parsed.pathname}${qs ? `?${qs}` : ''}${cleanHash}`;
+    return rebuilt.startsWith('/') && !rebuilt.startsWith('//') ? rebuilt.slice(0, 512) : '/';
+  } catch {
+    return '/';
+  }
+}
+
+function resolveSafeOriginFromReq(req: IncomingMessage): string {
+  const configured = String(process.env.APP_URL || process.env.VITE_APP_URL || '').trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured.startsWith('http') ? configured : `https://${configured}`);
+      if (parsed.protocol === 'https:' || parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+        return parsed.origin;
+      }
+    } catch {}
+  }
+  const originHdr = String(req.headers.origin || '').trim();
+  if (originHdr) {
+    try {
+      const parsed = new URL(originHdr);
+      if (parsed.protocol === 'https:' || parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+        return parsed.origin;
+      }
+    } catch {}
+  }
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (rawHost && /^[a-zA-Z0-9._:-]+$/.test(rawHost) && !rawHost.includes('..')) {
+    const isLocal = rawHost.startsWith('localhost') || rawHost.startsWith('127.0.0.1');
+    const protoHdr = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const proto = isLocal && protoHdr !== 'https' ? 'http' : 'https';
+    return `${proto}://${rawHost}`;
+  }
+  return '';
+}
+
+function timingSafeTokenMatch(a?: string, b?: string): boolean {
+  const cleanA = String(a || '').trim();
+  const cleanB = String(b || '').trim();
+  if (!cleanA || !cleanB) return false;
+  const bufA = Buffer.from(cleanA, 'utf8');
+  const bufB = Buffer.from(cleanB, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function findExistingConfirmedPayPalRecord(params: {
+  orderId: string;
+  transactionId?: string;
+  purpose: string;
+  tenantId?: string;
+  ledgerEntry?: PayPalOrderLedgerEntry;
+}) {
+  const { orderId, transactionId, purpose, tenantId, ledgerEntry } = params;
+  const payments = readPaymentsFromDisk();
+  const donations = readSupportDonationsFromDisk();
+  const setupReqs = readServerSetupServiceRequests();
+  const tenants = readTenantsFromDisk();
+
+  let matchedRecord: any = null;
+  let matchedTenant: any = undefined;
+  let matchedSetupRequest: any = undefined;
+
+  if (purpose === 'platform_support') {
+    matchedRecord =
+      donations.find(
+        (d: any) =>
+          (d?.paypalOrderId === orderId || (transactionId && d?.transactionId === transactionId)) &&
+          d?.status === 'confirmed'
+      ) || null;
+  } else if (purpose === 'setup_service') {
+    matchedSetupRequest =
+      setupReqs.find(
+        (r: any) =>
+          (r?.paypalOrderId === orderId ||
+            r?.transactionReference === orderId ||
+            (transactionId && r?.transactionId === transactionId)) &&
+          r?.paymentStatus === 'verified'
+      ) || undefined;
+    matchedRecord = matchedSetupRequest || null;
+  } else {
+    matchedRecord =
+      payments.find(
+        (p: any) =>
+          (p?.paypalOrderId === orderId || (transactionId && p?.transactionId === transactionId)) &&
+          p?.status === 'confirmed'
+      ) || null;
+    if ((purpose === 'activation' || purpose === 'renewal') && tenantId) {
+      matchedTenant = tenants.find((t: any) => t?.id === tenantId);
+    }
+  }
+
+  if (!matchedRecord && ledgerEntry) {
+    matchedRecord = {
+      id: ledgerEntry.recordId || `pp_${orderId}`,
+      type: purpose,
+      tenantId: ledgerEntry.tenantId,
+      tenantName: ledgerEntry.tenantName,
+      donorName: ledgerEntry.donorName || 'مساهم كريم',
+      donorPhone: ledgerEntry.donorPhone || '',
+      donorNote: ledgerEntry.donorNote || '',
+      amount: Number(ledgerEntry.originalAmount) || Number(ledgerEntry.expectedAmount) || 0,
+      currency: ledgerEntry.originalCurrency || ledgerEntry.expectedCurrency || 'USD',
+      paidAmount: Number(ledgerEntry.expectedAmount) || 0,
+      paidCurrency: ledgerEntry.expectedCurrency || 'USD',
+      paymentMethod: ledgerEntry.fundingSource === 'card' ? 'بطاقة بنكية (PayPal)' : 'PayPal',
+      paypalOrderId: orderId,
+      transactionId: ledgerEntry.transactionId || transactionId || orderId,
+      transactionReference: orderId,
+      status: 'confirmed',
+      paymentVerified: true,
+      mode: ledgerEntry.mode,
+      createdAt: ledgerEntry.completedAt || ledgerEntry.createdAt,
+      reviewedAt: ledgerEntry.completedAt || ledgerEntry.createdAt,
+    };
+  }
+
+  return {
+    record: matchedRecord,
+    tenant: matchedTenant,
+    setupRequest: matchedSetupRequest,
+  };
+}
 
 function isCustomBusinessEmail(email?: string): boolean {
   const clean = String(email || '').trim().toLowerCase();
@@ -3157,8 +3299,10 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         adCampaignTitle = '',
         periodStart = '',
         periodEnd = '',
+        returnPath = '/',
       } = body;
 
+      const safeReturnPath = sanitizeInternalReturnPath(returnPath);
       const cleanPurpose = String(purpose || 'platform_support').trim();
       const allowedPurposes = new Set(['platform_support', 'activation', 'renewal', 'ad_campaign', 'setup_service']);
       if (!allowedPurposes.has(cleanPurpose)) {
@@ -3295,6 +3439,15 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
 
       let payeeExplicitlySpecified = isCustomBusinessEmail(config.businessEmail);
 
+      const safeOrigin = resolveSafeOriginFromReq(req);
+      const returnSep = safeReturnPath.includes('?') ? '&' : '?';
+      const safeReturnUrl = safeOrigin
+        ? `${safeOrigin}${safeReturnPath}${returnSep}syomax_paypal_return=1&srv_tok=${encodeURIComponent(serverOrderToken)}`
+        : '';
+      const safeCancelUrl = safeOrigin
+        ? `${safeOrigin}${safeReturnPath}${returnSep}syomax_paypal_cancel=1&srv_tok=${encodeURIComponent(serverOrderToken)}`
+        : '';
+
       const buildOrderPayload = (includePayee: boolean) => ({
         intent: 'CAPTURE',
         purchase_units: [
@@ -3334,6 +3487,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           brand_name: 'SYOMAX منصة العمل الجمعوي',
           shipping_preference: 'NO_SHIPPING',
           user_action: 'PAY_NOW',
+          ...(safeReturnUrl ? { return_url: safeReturnUrl, cancel_url: safeCancelUrl } : {}),
         },
       });
 
@@ -3438,6 +3592,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         periodEnd: periodEnd ? String(periodEnd).trim() : undefined,
         country: cleanCountry || undefined,
         exchangeRateUsed: paySettings.exchangeRate,
+        returnPath: safeReturnPath,
         createdAt: new Date().toISOString(),
       });
       writeOrdersLedger(ledger);
@@ -3462,10 +3617,21 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       );
     }
 
-    // 6. POST /api/paypal/capture-order
-    // Strict PayPal REST API server-side verification + idempotency/replay prevention.
-    if (method === 'POST' && url === '/api/paypal/capture-order') {
-      if (!enforceRateLimit(req, res, 'paypal_capture', 25, 15 * 60 * 1000)) return true;
+    // 6. POST /api/paypal/capture-order & 6b. POST /api/paypal/verify-return
+    // Strict PayPal REST API server-side verification + singleflight/FIFO lock + idempotency/replay prevention.
+    if (method === 'POST' && (url === '/api/paypal/capture-order' || url === '/api/paypal/verify-return')) {
+      const isVerifyReturnEndpoint = url === '/api/paypal/verify-return';
+      if (
+        !enforceRateLimit(
+          req,
+          res,
+          isVerifyReturnEndpoint ? 'paypal_verify_return' : 'paypal_capture',
+          30,
+          15 * 60 * 1000
+        )
+      ) {
+        return true;
+      }
 
       const body = await readBody(req);
       const {
@@ -3475,7 +3641,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         donorPhone = '',
         donorNote = '',
         paymentMethod = 'PayPal',
-        purpose: reqPurpose = 'platform_support',
+        purpose: rawReqPurpose,
         tenantId: reqTenantId,
         tenantName,
         tenantSlug,
@@ -3487,6 +3653,10 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         monthsCount,
         adCampaignTitle,
       } = body;
+      const reqPurpose =
+        typeof rawReqPurpose === 'string' && rawReqPurpose.trim()
+          ? rawReqPurpose.trim()
+          : undefined;
 
       const cleanOrderId = String(orderId || '').trim();
       if (!cleanOrderId) {
@@ -3501,14 +3671,14 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         );
       }
 
-      const ledger = readOrdersLedger();
-      const ledgerIdx = ledger.findIndex(
+      const preCheckLedger = readOrdersLedger();
+      const preCheckIdx = preCheckLedger.findIndex(
         (entry) =>
           entry.orderId === cleanOrderId ||
-          (serverOrderToken && entry.serverOrderToken === serverOrderToken)
+          (!isVerifyReturnEndpoint && serverOrderToken && entry.serverOrderToken === serverOrderToken)
       );
 
-      if (ledgerIdx === -1) {
+      if (preCheckIdx === -1) {
         return sendJson(
           res,
           400,
@@ -3520,11 +3690,11 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         );
       }
 
-      const ledgerEntry = ledger[ledgerIdx];
-      const purpose = ledgerEntry.purpose || String(reqPurpose || 'platform_support');
-      const tenantId = ledgerEntry.tenantId || (reqTenantId ? String(reqTenantId).trim() : undefined);
+      const preCheckEntry = preCheckLedger[preCheckIdx];
+      const prePurpose = preCheckEntry.purpose || reqPurpose || 'platform_support';
+      const preTenantId = preCheckEntry.tenantId || (reqTenantId ? String(reqTenantId).trim() : undefined);
 
-      if (ledgerEntry.purpose && reqPurpose && String(reqPurpose).trim() !== ledgerEntry.purpose) {
+      if (preCheckEntry.purpose && reqPurpose && reqPurpose !== preCheckEntry.purpose) {
         return sendJson(
           res,
           403,
@@ -3537,10 +3707,10 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       }
 
       if (
-        ledgerEntry.tenantId &&
+        preCheckEntry.tenantId &&
         reqTenantId &&
         String(reqTenantId).trim() &&
-        ledgerEntry.tenantId !== String(reqTenantId).trim()
+        preCheckEntry.tenantId !== String(reqTenantId).trim()
       ) {
         return sendJson(
           res,
@@ -3553,48 +3723,144 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         );
       }
 
-      if (purpose !== 'platform_support') {
-        if (!tenantId) {
+      if (isVerifyReturnEndpoint && !timingSafeTokenMatch(serverOrderToken, preCheckEntry.serverOrderToken)) {
+        return sendJson(
+          res,
+          403,
+          {
+            success: false,
+            message: 'تعذر التحقق من رمز جلسة الدفع الآمن (serverOrderToken).',
+          },
+          req
+        );
+      }
+
+      if (prePurpose !== 'platform_support') {
+        if (!preTenantId) {
           return sendJson(res, 400, { success: false, message: 'معرف الجمعية مفقود في طلب الدفع.' }, req);
         }
-        if (!requireTenantAdmin(req, res, tenantId)) return true;
+        if (!requireTenantAdmin(req, res, preTenantId)) return true;
       }
 
-      // Replay / Idempotency check BEFORE calling PayPal or extending subscriptions
-      if (ledgerEntry.status === 'COMPLETED' || isOrderConfirmedByPayPal(cleanOrderId)) {
-        return sendJson(
-          res,
-          409,
-          {
-            success: false,
-            message: 'تم تأكيد ومعالجة طلب الدفع هذا مسبقاً. لا يمكن إعادة استخدام نفس المعاملة.',
-          },
-          req
-        );
-      }
+      const executionResult = await singleflight(`paypal_order_exec:${cleanOrderId}`, () =>
+        withTenantWriteLock(`paypal_order_lock:${cleanOrderId}`, async (): Promise<{ statusCode: number; payload: any }> => {
+          const ledger = readOrdersLedger();
+          const ledgerIdx = ledger.findIndex(
+            (entry) =>
+              entry.orderId === cleanOrderId ||
+              (serverOrderToken && entry.serverOrderToken === serverOrderToken)
+          );
 
-      const existingPaymentsBefore = readPayments();
-      const existingDonationsBefore = readSupportDonationsFromDisk();
-      const existingSetupReqsBefore = readServerSetupServiceRequests();
-      if (
-        existingPaymentsBefore.some((p) => p?.paypalOrderId === cleanOrderId && p?.status === 'confirmed') ||
-        existingDonationsBefore.some((d) => d?.paypalOrderId === cleanOrderId && d?.status === 'confirmed') ||
-        existingSetupReqsBefore.some(
-          (r: any) =>
-            (r?.transactionReference === cleanOrderId || r?.paypalOrderId === cleanOrderId) &&
-            r?.paymentStatus === 'verified'
-        )
-      ) {
-        return sendJson(
-          res,
-          409,
-          {
-            success: false,
-            message: 'رقم طلب PayPal مسجل ومؤكد مسبقاً في السجل المالي.',
-          },
-          req
-        );
-      }
+          if (ledgerIdx === -1) {
+            return {
+              statusCode: 400,
+              payload: {
+                success: false,
+                message: 'رقم الطلب غير مسجل في سجل الطلبات الآمن بالخادم.',
+              },
+            };
+          }
+
+          const ledgerEntry = ledger[ledgerIdx];
+          const purpose = ledgerEntry.purpose || String(reqPurpose || 'platform_support');
+          const tenantId = ledgerEntry.tenantId || (reqTenantId ? String(reqTenantId).trim() : undefined);
+
+          // Idempotent return-URL verification: if already COMPLETED, return verified record WITHOUT double-charging or duplicating
+          if (ledgerEntry.status === 'COMPLETED' || isOrderConfirmedByPayPal(cleanOrderId)) {
+            if (isVerifyReturnEndpoint) {
+              const existing = findExistingConfirmedPayPalRecord({
+                orderId: cleanOrderId,
+                transactionId: ledgerEntry.transactionId,
+                purpose,
+                tenantId,
+                ledgerEntry,
+              });
+              const isAct = purpose === 'activation';
+              const isRen = purpose === 'renewal';
+              const isAd = purpose === 'ad_campaign';
+              const isSetup = purpose === 'setup_service';
+              return {
+                statusCode: 200,
+                payload: {
+                  success: true,
+                  verifiedByPayPal: true,
+                  alreadyProcessed: true,
+                  message: isRen
+                    ? 'تم تأكيد وتوثيق تجديد اشتراك الجمعية بنجاح مسبقاً عبر PayPal.'
+                    : isAct
+                    ? 'تم تأكيد وتوثيق تفعيل اشتراك الجمعية بنجاح مسبقاً عبر PayPal.'
+                    : isAd
+                    ? 'تم تأكيد وتوثيق رسوم الإعلان بنجاح مسبقاً عبر PayPal.'
+                    : isSetup
+                    ? 'تم تأكيد وتوثيق رسوم خدمة إعداد المنصة بنجاح مسبقاً عبر PayPal.'
+                    : 'تم تأكيد وتوثيق عملية الدفع بنجاح مسبقاً عبر PayPal.',
+                  orderId: cleanOrderId,
+                  transactionId: ledgerEntry.transactionId || existing.record?.transactionId || cleanOrderId,
+                  returnPath: ledgerEntry.returnPath || '/',
+                  purpose,
+                  record: existing.record,
+                  ...(existing.tenant ? { tenant: existing.tenant } : {}),
+                  ...(existing.setupRequest ? { setupRequest: existing.setupRequest } : {}),
+                },
+              };
+            }
+
+            return {
+              statusCode: 409,
+              payload: {
+                success: false,
+                alreadyProcessed: true,
+                message: 'تم تأكيد ومعالجة طلب الدفع هذا مسبقاً. لا يمكن إعادة استخدام نفس المعاملة.',
+              },
+            };
+          }
+
+          const existingPaymentsBefore = readPayments();
+          const existingDonationsBefore = readSupportDonationsFromDisk();
+          const existingSetupReqsBefore = readServerSetupServiceRequests();
+          if (
+            existingPaymentsBefore.some((p) => p?.paypalOrderId === cleanOrderId && p?.status === 'confirmed') ||
+            existingDonationsBefore.some((d) => d?.paypalOrderId === cleanOrderId && d?.status === 'confirmed') ||
+            existingSetupReqsBefore.some(
+              (r: any) =>
+                (r?.transactionReference === cleanOrderId || r?.paypalOrderId === cleanOrderId) &&
+                r?.paymentStatus === 'verified'
+            )
+          ) {
+            if (isVerifyReturnEndpoint) {
+              const existing = findExistingConfirmedPayPalRecord({
+                orderId: cleanOrderId,
+                transactionId: ledgerEntry.transactionId,
+                purpose,
+                tenantId,
+                ledgerEntry,
+              });
+              return {
+                statusCode: 200,
+                payload: {
+                  success: true,
+                  verifiedByPayPal: true,
+                  alreadyProcessed: true,
+                  message: 'تم تأكيد وتوثيق عملية الدفع بنجاح مسبقاً في السجل المالي.',
+                  orderId: cleanOrderId,
+                  transactionId: existing.record?.transactionId || ledgerEntry.transactionId || cleanOrderId,
+                  returnPath: ledgerEntry.returnPath || '/',
+                  purpose,
+                  record: existing.record,
+                  ...(existing.tenant ? { tenant: existing.tenant } : {}),
+                  ...(existing.setupRequest ? { setupRequest: existing.setupRequest } : {}),
+                },
+              };
+            }
+            return {
+              statusCode: 409,
+              payload: {
+                success: false,
+                alreadyProcessed: true,
+                message: 'رقم طلب PayPal مسجل ومؤكد مسبقاً في السجل المالي.',
+              },
+            };
+          }
 
       let config = readPayPalConfig();
       const orderMode: 'sandbox' | 'live' =
@@ -3610,16 +3876,14 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       }
 
       if (!orderProfile?.clientId || !orderProfile?.clientSecret) {
-        return sendJson(
-          res,
-          400,
-          {
+        return {
+          statusCode: 400,
+          payload: {
             success: false,
             errorCode: 'PAYPAL_SECRET_MISSING',
             message: 'تعذر إتمام التحقق من عملية الدفع عبر PayPal حالياً. يرجى المحاولة لاحقاً أو التواصل مع الدعم.',
           },
-          req
-        );
+        };
       }
 
       let accessToken: string;
@@ -3630,16 +3894,14 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           mode: orderMode,
         });
       } catch (oauthErr: any) {
-        return sendJson(
-          res,
-          400,
-          {
+        return {
+          statusCode: 400,
+          payload: {
             success: false,
             errorCode: 'PAYPAL_AUTH_FAILED',
             message: oauthErr?.message || 'فشل مصادقة بوابة PayPal OAuth 2.0 أثناء تأكيد الدفع.',
           },
-          req
-        );
+        };
       }
 
       const baseUrl =
@@ -3661,16 +3923,14 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           15000
         );
       } catch (netErr: any) {
-        return sendJson(
-          res,
-          502,
-          {
+        return {
+          statusCode: 502,
+          payload: {
             success: false,
             errorCode: 'PAYPAL_NETWORK_ERROR',
             message: netErr?.message || 'تعذر الاتصال بخوادم PayPal للتحقق من حالة الدفع.',
           },
-          req
-        );
+        };
       }
 
       let captureData: any = await captureRes.json().catch(() => ({}));
@@ -3711,18 +3971,16 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
             ? 'تم رفض وسيلة الدفع من البنك أو مزود البطاقة. يمكنك اختيار بطاقة أخرى أو الدفع عبر حساب PayPal.'
             : 'لم يتم تأكيد عملية الدفع من PayPal (الحالة ليست COMPLETED). لم يتم احتساب العملية ناجحة.'
         );
-        return sendJson(
-          res,
-          400,
-          {
+        return {
+          statusCode: 400,
+          payload: {
             success: false,
             ...(isRecoverableDecline
               ? { errorCode: 'INSTRUMENT_DECLINED', recoverable: true }
               : {}),
             message: detailedFailMsg,
           },
-          req
-        );
+        };
       }
 
       const payeeEmail = String(purchaseUnit?.payee?.email_address || '').trim().toLowerCase();
@@ -3735,15 +3993,13 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       if (shouldVerifyExplicitPayee && payeeEmail && payeeEmail !== expectedMerchantEmail) {
         ledger[ledgerIdx].status = 'TAMPER_REJECTED';
         writeOrdersLedger(ledger);
-        return sendJson(
-          res,
-          400,
-          {
+        return {
+          statusCode: 400,
+          payload: {
             success: false,
             message: 'تنبيه أمان: حساب التاجر المستلم في PayPal لا يطابق حساب المنصة المعتمد.',
           },
-          req
-        );
+        };
       }
 
       const capturedAmount = parseFloat(
@@ -3755,15 +4011,13 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       const transactionId = String(captureDetails?.id || '').trim();
 
       if (!transactionId) {
-        return sendJson(
-          res,
-          400,
-          {
+        return {
+          statusCode: 400,
+          payload: {
             success: false,
             message: 'معرّف المعاملة المؤكدة مفقود من استجابة PayPal.',
           },
-          req
-        );
+        };
       }
 
       // Prevent replay of an already-used PayPal capture transactionId across different order records
@@ -3773,15 +4027,14 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         existingDonationsBefore.some((d) => d?.transactionId === transactionId && d?.status === 'confirmed') ||
         existingSetupReqsBefore.some((r: any) => r?.transactionId === transactionId && r?.paymentStatus === 'verified')
       ) {
-        return sendJson(
-          res,
-          409,
-          {
+        return {
+          statusCode: 409,
+          payload: {
             success: false,
+            alreadyProcessed: true,
             message: 'معرّف معاملة PayPal هذه تم تأكيده واستخدامه مسبقاً.',
           },
-          req
-        );
+        };
       }
 
       const targetExpectedAmount = ledgerEntry.expectedAmount;
@@ -3790,29 +4043,25 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       if (!Number.isFinite(targetExpectedAmount) || targetExpectedAmount <= 0 || Math.abs(capturedAmount - targetExpectedAmount) > 0.01) {
         ledger[ledgerIdx].status = 'TAMPER_REJECTED';
         writeOrdersLedger(ledger);
-        return sendJson(
-          res,
-          400,
-          {
+        return {
+          statusCode: 400,
+          payload: {
             success: false,
             message: 'تنبيه أمان: تم رصد عدم تطابق بين المبلغ المؤكد من PayPal والمبلغ المطلوب على الخادم.',
           },
-          req
-        );
+        };
       }
 
       if (targetExpectedCurrency && capturedCurrency !== targetExpectedCurrency) {
         ledger[ledgerIdx].status = 'TAMPER_REJECTED';
         writeOrdersLedger(ledger);
-        return sendJson(
-          res,
-          400,
-          {
+        return {
+          statusCode: 400,
+          payload: {
             success: false,
             message: 'تنبيه أمان: تم رصد عدم تطابق في العملة المؤكدة من PayPal.',
           },
-          req
-        );
+        };
       }
 
       const originalAmount = ledgerEntry.originalAmount;
@@ -4166,6 +4415,10 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         });
       }
 
+      // Record recordId in ledger entry so idempotent verify-return can look up the exact record
+      ledger[ledgerIdx].recordId = record.id;
+      writeOrdersLedger(ledger);
+
       const cloudResults = await Promise.allSettled(cloudSyncTasks.map((t) => t.promise));
       let cloudSynced = cloudSyncTasks.length > 0;
       cloudResults.forEach((resItem, idx) => {
@@ -4178,10 +4431,9 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         }
       });
 
-      return sendJson(
-        res,
-        200,
-        {
+      return {
+        statusCode: 200,
+        payload: {
           success: true,
           verifiedByPayPal: true,
           cloudSynced,
@@ -4196,6 +4448,8 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
             : 'تم تأكيد عملية دعم المنصة بنجاح من PayPal، شكراً لمساهمتك ودعمك للمنصة.',
           orderId: cleanOrderId,
           transactionId,
+          returnPath: ledgerEntry.returnPath || '/',
+          purpose,
           periodStart: isActivationOrRenewal ? periodStart : undefined,
           periodEnd: isActivationOrRenewal ? periodEnd : undefined,
           record,
@@ -4203,8 +4457,11 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           ...(updatedAdRequest ? { adRequest: updatedAdRequest } : {}),
           ...(updatedSetupRequest ? { setupRequest: updatedSetupRequest } : {}),
         },
-        req
+      };
+        })
       );
+
+      return sendJson(res, executionResult.statusCode, executionResult.payload, req);
     }
 
     // 7. GET /api/paypal/donations (Platform Admin ONLY)

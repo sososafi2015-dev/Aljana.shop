@@ -6,6 +6,16 @@ import { tr } from '../i18n/tr';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 import { ensureTenantRegisteredAndAuthed } from '../tenantStorage';
 import { getFirebaseIdTokenHeader } from '../firebase';
+import {
+  acquireOrderProcessingLock,
+  getCompletedOrderRecordClient,
+  getCurrentSafeInternalPath,
+  isOrderCompletedClient,
+  markOrderCompletedClient,
+  releaseOrderProcessingLock,
+  savePrePaymentStateSnapshot,
+  updatePrePaymentSnapshotOrder,
+} from '../utils/paymentReturnState';
 
 export interface PayPalCheckoutButtonProps {
   amount: number;
@@ -31,6 +41,9 @@ export interface PayPalCheckoutButtonProps {
   country?: string;
   exchangeRate?: number;
   type?: 'paypal' | 'card' | 'both';
+  returnPath?: string;
+  draftData?: Record<string, any>;
+  disableAutoSnapshot?: boolean;
   onSuccess: (donation: SupportDonationRecord, fullResult?: any) => void;
   onError: (errorMessage: string) => void;
   onCancel?: () => void;
@@ -212,6 +225,9 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
   country,
   exchangeRate: propExchangeRate,
   type = 'both',
+  returnPath,
+  draftData,
+  disableAutoSnapshot = false,
   onSuccess,
   onError,
   onCancel,
@@ -222,6 +238,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
   const effectiveNote = (supporterMessage || donorNote || '').trim();
   const containerRef = useRef<HTMLDivElement>(null);
   const lastGatewayErrorRef = useRef<string | null>(null);
+  const completedOrderIdsRef = useRef<Set<string>>(new Set());
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [config, setConfig] = useState<{
     clientId: string;
@@ -235,6 +252,13 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
   const [sdkReady, setSdkReady] = useState(false);
   const [sdkError, setSdkError] = useState<string | null>(null);
   const [isCapturing, setIsCapturing] = useState(false);
+  const [completedVerifiedInfo, setCompletedVerifiedInfo] = useState<{
+    orderId: string;
+    transactionId: string;
+    paymentMethodLabel: string;
+    amount: number;
+    currency: string;
+  } | null>(null);
 
   const activeOrderSessionRef = useRef<{
     serverOrderToken?: string;
@@ -264,6 +288,9 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
     periodEnd,
     country,
     type,
+    returnPath,
+    draftData,
+    disableAutoSnapshot,
     onSuccess,
     onError,
     onCancel,
@@ -288,6 +315,9 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
     periodEnd,
     country,
     type,
+    returnPath,
+    draftData,
+    disableAutoSnapshot,
     onSuccess,
     onError,
     onCancel,
@@ -448,8 +478,21 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
       const commonCallbacks = {
         createOrder: async () => {
           const p = latestPropsRef.current;
+          if (completedOrderIdsRef.current.size > 0) {
+            throw new Error('تم تأكيد عملية الدفع مسبقاً لهذه الجلسة ولا يمكن تكرارها.');
+          }
           lastGatewayErrorRef.current = null;
           activeOrderSessionRef.current = null;
+          const resolvedReturnPath = p.returnPath || getCurrentSafeInternalPath();
+          if (!p.disableAutoSnapshot) {
+            savePrePaymentStateSnapshot({
+              purpose: p.purpose || 'platform_support',
+              paymentMethod: p.type === 'card' ? 'card' : 'paypal',
+              tenantId: p.tenantId,
+              originPath: resolvedReturnPath,
+              draftData: p.draftData,
+            });
+          }
           try {
             if (p.tenantId && p.purpose !== 'platform_support') {
               await ensureTenantRegisteredAndAuthed(p.tenantId);
@@ -486,6 +529,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
                 periodStart: p.periodStart,
                 periodEnd: p.periodEnd,
                 country: p.country,
+                returnPath: resolvedReturnPath,
               }),
             });
 
@@ -507,6 +551,14 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
               orderSource: orderRes.orderSource,
             };
 
+            if (!p.disableAutoSnapshot) {
+              updatePrePaymentSnapshotOrder({
+                orderId: orderRes.orderId,
+                serverOrderToken: orderRes.serverOrderToken,
+                draftData: p.draftData,
+              });
+            }
+
             return orderRes.orderId;
           } catch (err: any) {
             activeOrderSessionRef.current = null;
@@ -524,11 +576,38 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
         },
         onApprove: async (data: any, actions?: any) => {
           const p = latestPropsRef.current;
+          const orderId = String(data?.orderID || '').trim();
+          const sessionInfo = activeOrderSessionRef.current;
+
+          // Strict client-side idempotency guard: never capture the same order twice
+          if (
+            completedOrderIdsRef.current.has(orderId) ||
+            isOrderCompletedClient(orderId, sessionInfo?.serverOrderToken)
+          ) {
+            const existingCompleted = getCompletedOrderRecordClient(orderId, sessionInfo?.serverOrderToken);
+            if (isMounted && existingCompleted) {
+              setCompletedVerifiedInfo({
+                orderId: existingCompleted.orderId,
+                transactionId: existingCompleted.transactionId,
+                paymentMethodLabel:
+                  existingCompleted.paymentMethod === 'card'
+                    ? 'بطاقة بنكية'
+                    : 'PayPal',
+                amount: existingCompleted.amount || Number(p.amount) || 0,
+                currency: existingCompleted.currency || String(p.currency || 'MAD'),
+              });
+            }
+            return;
+          }
+
+          if (!acquireOrderProcessingLock(orderId)) {
+            // Concurrent duplicate trigger for the same orderId in flight
+            return;
+          }
+
           lastGatewayErrorRef.current = null;
           setIsCapturing(true);
           try {
-            const sessionInfo = activeOrderSessionRef.current;
-
             if (p.tenantId && p.purpose !== 'platform_support') {
               await ensureTenantRegisteredAndAuthed(p.tenantId);
             }
@@ -541,12 +620,15 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
               ...(captureToken ? { 'Authorization': `Bearer ${captureToken}` } : {}),
             };
 
+            const resolvedFunding =
+              data.fundingSource === 'card' || p.type === 'card' ? 'card' : 'paypal';
+
             const res = await fetch('/api/paypal/capture-order', {
               method: 'POST',
               credentials: 'same-origin',
               headers: captureHeaders,
               body: JSON.stringify({
-                orderId: data.orderID,
+                orderId,
                 serverOrderToken: sessionInfo?.serverOrderToken,
                 expectedAmount: sessionInfo?.paypalAmount || targetAmount,
                 expectedCurrency: sessionInfo?.paypalCurrency || targetCurrency,
@@ -555,8 +637,7 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
                 donorName: p.effectiveName,
                 donorPhone: p.effectivePhone,
                 donorNote: p.effectiveNote,
-                paymentMethod:
-                  data.fundingSource === 'card' || p.type === 'card' ? 'card' : 'paypal',
+                paymentMethod: resolvedFunding,
                 purpose: p.purpose,
                 tenantId: p.tenantId,
                 tenantName: p.tenantName,
@@ -594,7 +675,45 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
             // STRICT REQUIREMENT: Never treat as successful unless backend confirmed COMPLETED with PayPal
             if (res.ok && result.success && result.verifiedByPayPal && result.record) {
               lastGatewayErrorRef.current = null;
+              completedOrderIdsRef.current.add(orderId);
+              const confirmedTxId = String(
+                result.transactionId || result.record?.transactionId || orderId
+              );
+              const confirmedReturnPath = result.returnPath || p.returnPath || getCurrentSafeInternalPath();
+
+              markOrderCompletedClient({
+                orderId,
+                transactionId: confirmedTxId,
+                serverOrderToken: sessionInfo?.serverOrderToken,
+                purpose: p.purpose || 'platform_support',
+                paymentMethod: resolvedFunding,
+                amount: Number(result.record?.amount ?? p.amount) || 0,
+                currency: String(result.record?.currency || p.currency || 'MAD'),
+                verifiedByPayPal: true,
+                message:
+                  result.message ||
+                  'تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده من الخادم.',
+                returnPath: confirmedReturnPath,
+                completedAt: Date.now(),
+                record: result.record,
+                tenant: result.tenant,
+                adRequest: result.adRequest,
+                setupRequest: result.setupRequest,
+              });
+
               activeOrderSessionRef.current = null;
+              if (isMounted) {
+                setCompletedVerifiedInfo({
+                  orderId,
+                  transactionId: confirmedTxId,
+                  paymentMethodLabel:
+                    resolvedFunding === 'card'
+                      ? tr('البطاقة البنكية', lang)
+                      : 'PayPal',
+                  amount: Number(result.record?.amount ?? p.amount) || 0,
+                  currency: String(result.record?.currency || p.currency || 'MAD'),
+                });
+              }
               p.onSuccess(result.record, result);
             } else {
               const msg =
@@ -613,6 +732,8 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
               : 'تعذر الاتصال بالخادم للتحقق من تأكيد الدفع من PayPal. لم يتم احتساب العملية ناجحة.';
             lastGatewayErrorRef.current = msg;
             latestPropsRef.current.onError(msg);
+          } finally {
+            releaseOrderProcessingLock(orderId);
           }
         },
         onCancel: () => {
@@ -862,13 +983,38 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
         </div>
       )}
 
-      {/* PayPal & Supported Bank Cards Button Container */}
-      <div
-        ref={containerRef}
-        className={`w-full min-w-0 min-h-[46px] transition-opacity ${
-          isCapturing ? 'opacity-30 pointer-events-none' : 'opacity-100'
-        }`}
-      />
+      {/* PayPal & Supported Bank Cards Button Container (permanently locked once paid to avoid duplicate charges) */}
+      {completedVerifiedInfo ? (
+        <div
+          className="p-4 bg-emerald-50 border-2 border-emerald-300 rounded-2xl text-emerald-950 space-y-2"
+          data-testid="paypal-checkout-verified-locked"
+        >
+          <div className="flex items-center gap-2 font-black text-xs text-emerald-800">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              {tr('تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده ({method})', lang, {
+                method: completedVerifiedInfo.paymentMethodLabel,
+              })}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-emerald-800 pt-1 border-t border-emerald-200/80">
+            <span>
+              {tr('رقم المعاملة المؤكد:', lang)}{' '}
+              <span className="font-mono" dir="ltr">
+                {completedVerifiedInfo.transactionId}
+              </span>
+            </span>
+            <span>{tr('تم إقفال زر الدفع لمنع التكرار', lang)}</span>
+          </div>
+        </div>
+      ) : (
+        <div
+          ref={containerRef}
+          className={`w-full min-w-0 min-h-[46px] transition-opacity ${
+            isCapturing ? 'opacity-30 pointer-events-none' : 'opacity-100'
+          }`}
+        />
+      )}
 
       <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-400 pt-1">
         <Lock className="w-3 h-3 text-slate-400 shrink-0" />

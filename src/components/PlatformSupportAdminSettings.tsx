@@ -2929,6 +2929,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                         supporterName="اختبار الإدارة العامة (Sandbox)"
                         supporterMessage="اختبار تكامل PayPal والبطاقات البنكية المدعومة"
                         type="both"
+                        disableAutoSnapshot={true}
                         onSuccess={(donation) => {
                           loadDonations();
                           loadPayPalConfig();

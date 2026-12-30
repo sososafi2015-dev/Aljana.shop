@@ -59,6 +59,7 @@ import {
 } from '../utils/languageEngine';
 import type { PublicInfoPageKey } from './PublicInfoPages';
 import { getPageSeoMetadata, normalizeSeoLang, type PublicPageKey } from '../seo/seoRegistry';
+import { loadPortalUiState, savePortalUiState } from '../utils/paymentReturnState';
 
 const DonationProjectsPage = lazyWithRetry(() =>
   import('./DonationProjectsPage').then((m) => ({ default: m.DonationProjectsPage }))
@@ -155,11 +156,19 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
   const tenants = getPublicPortalTenants();
   const { visitorCurrency } = useCurrency();
   const { lang, dir } = useLanguage();
-  const [searchQuery, setSearchQuery] = useState('');
-  const [cityFilter, setCityFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState(() => loadPortalUiState()?.searchQuery || '');
+  const [cityFilter, setCityFilter] = useState(() => loadPortalUiState()?.cityFilter || 'all');
   const [portalSettings, setPortalSettings] = useState<PlatformPortalSettings>(getPortalSettings);
   const [isDonationsPageOpen, setIsDonationsPageOpen] = useState<boolean>(initialDonationsOpen);
   const [isSupportModalOpen, setIsSupportModalOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    savePortalUiState({
+      isDonationsPageOpen,
+      searchQuery,
+      cityFilter,
+    });
+  }, [isDonationsPageOpen, searchQuery, cityFilter]);
   const SHOW_MAIN_PORTAL_WATCH_VIDEOS_SECTION = false;
   const [isWatchVideosOpen, setIsWatchVideosOpen] = useState<boolean>(false);
   const { identity: platformIdentity } = usePlatformIdentity();

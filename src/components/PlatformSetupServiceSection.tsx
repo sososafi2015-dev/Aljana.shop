@@ -66,6 +66,13 @@ import {
   validateReceiptFile,
   formatFileSize,
 } from '../utils/receiptPicker';
+import { PaymentVerifiedConfirmationBanner } from './PaymentVerifiedConfirmationBanner';
+import {
+  clearPrePaymentStateSnapshot,
+  getCurrentSafeInternalPath,
+  loadPrePaymentStateSnapshot,
+  savePrePaymentStateSnapshot,
+} from '../utils/paymentReturnState';
 
 interface PlatformSetupServiceSectionProps {
   tenant?: AssociationTenant | null;
@@ -113,15 +120,74 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
   const [receiptRawFile, setReceiptRawFile] = useState<File | null>(null);
   const [isUploadingReceipt, setIsUploadingReceipt] = useState<boolean>(false);
   const [transactionRef, setTransactionRef] = useState<string>('');
-  const [applicantName, setApplicantName] = useState<string>(
-    tenant?.ownerName || adminSession?.fullName || ''
-  );
-  const [applicantPhone, setApplicantPhone] = useState<string>(
-    tenant?.ownerPhone || adminSession?.phone || ''
-  );
-  const [requestNotes, setRequestNotes] = useState<string>('');
+  const [applicantName, setApplicantName] = useState<string>(() => {
+    try {
+      const snap = loadPrePaymentStateSnapshot();
+      if (snap?.purpose === 'setup_service' && snap.draftData?.applicantName) {
+        return String(snap.draftData.applicantName);
+      }
+      const saved = resolvedTenantId
+        ? sessionStorage.getItem(`syomax_setup_service_draft_${resolvedTenantId}`)
+        : null;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.applicantName) return String(parsed.applicantName);
+      }
+    } catch {}
+    return tenant?.ownerName || adminSession?.fullName || '';
+  });
+  const [applicantPhone, setApplicantPhone] = useState<string>(() => {
+    try {
+      const snap = loadPrePaymentStateSnapshot();
+      if (snap?.purpose === 'setup_service' && snap.draftData?.applicantPhone) {
+        return String(snap.draftData.applicantPhone);
+      }
+      const saved = resolvedTenantId
+        ? sessionStorage.getItem(`syomax_setup_service_draft_${resolvedTenantId}`)
+        : null;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.applicantPhone) return String(parsed.applicantPhone);
+      }
+    } catch {}
+    return tenant?.ownerPhone || adminSession?.phone || '';
+  });
+  const [requestNotes, setRequestNotes] = useState<string>(() => {
+    try {
+      const snap = loadPrePaymentStateSnapshot();
+      if (snap?.purpose === 'setup_service' && snap.draftData?.requestNotes) {
+        return String(snap.draftData.requestNotes);
+      }
+      const saved = resolvedTenantId
+        ? sessionStorage.getItem(`syomax_setup_service_draft_${resolvedTenantId}`)
+        : null;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.requestNotes) return String(parsed.requestNotes);
+      }
+    } catch {}
+    return '';
+  });
   const [isSubmittingRequest, setIsSubmittingRequest] = useState<boolean>(false);
   const [paymentMessage, setPaymentMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [verifiedOnlinePayment, setVerifiedOnlinePayment] = useState<{
+    orderId: string;
+    transactionId: string;
+    methodType: 'card' | 'paypal';
+    amount: number;
+    currency: string;
+    message?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!resolvedTenantId) return;
+    try {
+      sessionStorage.setItem(
+        `syomax_setup_service_draft_${resolvedTenantId}`,
+        JSON.stringify({ applicantName, applicantPhone, requestNotes })
+      );
+    } catch {}
+  }, [resolvedTenantId, applicantName, applicantPhone, requestNotes]);
 
   // Requests State
   const [requests, setRequests] = useState<PlatformSetupServiceRequest[]>(() =>
@@ -1435,6 +1501,15 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                         href={supportSettings.creditCard.paymentUrl}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() =>
+                          savePrePaymentStateSnapshot({
+                            purpose: 'setup_service',
+                            paymentMethod: 'credit_card',
+                            tenantId: resolvedTenantId,
+                            originPath: getCurrentSafeInternalPath(),
+                            draftData: { applicantName, applicantPhone, requestNotes },
+                          })
+                        }
                         className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black flex items-center gap-2 shrink-0"
                       >
                         <span>فتح رابط الدفع بالبطاقة</span>
@@ -1449,6 +1524,29 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                         <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
                           يرجى الدخول من لوحة تحكم الجمعية لإتمام الدفع بالبطاقة البنكية وربط الطلب تلقائياً بجمعيتكم.
                         </div>
+                      ) : verifiedOnlinePayment ? (
+                        <PaymentVerifiedConfirmationBanner
+                          title="تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده"
+                          message={
+                            verifiedOnlinePayment.message ||
+                            'تم التحقق رسمياً من الدفع بالبطاقة البنكية عبر الخادم، وتم تفعيل طلب إعداد المنصة والبدء في المعالجة.'
+                          }
+                          paymentMethodType={verifiedOnlinePayment.methodType}
+                          paymentMethodLabel="البطاقة البنكية (مؤكدة عبر الخادم)"
+                          amount={verifiedOnlinePayment.amount}
+                          currency={verifiedOnlinePayment.currency}
+                          transactionId={verifiedOnlinePayment.transactionId}
+                          orderId={verifiedOnlinePayment.orderId}
+                          purposeLabel="خدمة إعداد وتجهيز المنصة"
+                          redirectLabel="العودة الآن إلى صفحة خدمة الإعداد"
+                          countdownSeconds={3}
+                          autoRedirect={true}
+                          onCompleteRedirect={() => {
+                            clearPrePaymentStateSnapshot();
+                            setVerifiedOnlinePayment(null);
+                            setShowPaymentPanel(false);
+                          }}
+                        />
                       ) : (
                         <PayPalCheckoutButton
                           type="card"
@@ -1467,12 +1565,24 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                           supporterName={applicantName.trim() || tenant?.ownerName || tenant?.name || 'جمعية مسجلة'}
                           supporterPhone={applicantPhone.trim() || tenant?.ownerPhone || ''}
                           supporterMessage={`تسديد خدمة إعداد منصة الجمعية: ${tenant?.name || ''}`}
+                          draftData={{ applicantName, applicantPhone, requestNotes }}
                           onSuccess={async (donation, fullResult) => {
-                            const confirmedRef = donation.paypalOrderId || donation.transactionId || donation.id;
+                            const confirmedRef = String(
+                              fullResult?.transactionId || donation.transactionId || donation.paypalOrderId || donation.id
+                            );
+                            const orderRef = String(fullResult?.orderId || donation.paypalOrderId || confirmedRef);
                             setTransactionRef(confirmedRef);
                             if (fullResult?.setupRequest) {
                               upsertConfirmedSetupServiceRequestLocal(fullResult.setupRequest);
                             }
+                            setVerifiedOnlinePayment({
+                              orderId: orderRef,
+                              transactionId: confirmedRef,
+                              methodType: 'card',
+                              amount: Number(donation.amount) || config.serviceFeeMad,
+                              currency: donation.currency || config.currency || 'MAD',
+                              message: fullResult?.message,
+                            });
                             setPaymentMessage({
                               type: 'success',
                               text: `تم تأكيد عملية الدفع بالبطاقة البنكية بنجاح وتوثيقها في النظام (رقم العملية: ${confirmedRef}). تم تأكيد طلب إعداد المنصة والبدء في المعالجة!`,
@@ -1489,7 +1599,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                           onError={(err) => setPaymentMessage({ type: 'error', text: err })}
                         />
                       )}
-                      {paymentMessage && isInstantOnlineGateway && (
+                      {paymentMessage && isInstantOnlineGateway && !verifiedOnlinePayment && (
                         <div
                           className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
                             paymentMessage.type === 'success'
@@ -1526,6 +1636,15 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                         href={supportSettings.paypal.paymentUrl}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() =>
+                          savePrePaymentStateSnapshot({
+                            purpose: 'setup_service',
+                            paymentMethod: 'paypal',
+                            tenantId: resolvedTenantId,
+                            originPath: getCurrentSafeInternalPath(),
+                            draftData: { applicantName, applicantPhone, requestNotes },
+                          })
+                        }
                         className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center gap-2 shrink-0"
                       >
                         <span>الدفع عبر PayPal</span>
@@ -1539,6 +1658,29 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                       <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
                         يرجى الدخول من لوحة تحكم الجمعية لإتمام الدفع عبر PayPal وربط الطلب تلقائياً بجمعيتكم.
                       </div>
+                    ) : verifiedOnlinePayment ? (
+                      <PaymentVerifiedConfirmationBanner
+                        title="تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده"
+                        message={
+                          verifiedOnlinePayment.message ||
+                          'تم التحقق رسمياً من الدفع عبر PayPal وخادم المنصة، وتم تأكيد طلب إعداد المنصة والبدء في المعالجة.'
+                        }
+                        paymentMethodType={verifiedOnlinePayment.methodType}
+                        paymentMethodLabel="PayPal (مؤكد عبر الخادم)"
+                        amount={verifiedOnlinePayment.amount}
+                        currency={verifiedOnlinePayment.currency}
+                        transactionId={verifiedOnlinePayment.transactionId}
+                        orderId={verifiedOnlinePayment.orderId}
+                        purposeLabel="خدمة إعداد وتجهيز المنصة"
+                        redirectLabel="العودة الآن إلى صفحة خدمة الإعداد"
+                        countdownSeconds={3}
+                        autoRedirect={true}
+                        onCompleteRedirect={() => {
+                          clearPrePaymentStateSnapshot();
+                          setVerifiedOnlinePayment(null);
+                          setShowPaymentPanel(false);
+                        }}
+                      />
                     ) : (
                       <PayPalCheckoutButton
                         type="both"
@@ -1557,12 +1699,24 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                         supporterName={applicantName.trim() || tenant?.ownerName || tenant?.name || 'جمعية مسجلة'}
                         supporterPhone={applicantPhone.trim() || tenant?.ownerPhone || ''}
                         supporterMessage={`تسديد خدمة إعداد منصة الجمعية: ${tenant?.name || ''}`}
+                        draftData={{ applicantName, applicantPhone, requestNotes }}
                         onSuccess={async (donation, fullResult) => {
-                          const confirmedRef = donation.paypalOrderId || donation.transactionId || donation.id;
+                          const confirmedRef = String(
+                            fullResult?.transactionId || donation.transactionId || donation.paypalOrderId || donation.id
+                          );
+                          const orderRef = String(fullResult?.orderId || donation.paypalOrderId || confirmedRef);
                           setTransactionRef(confirmedRef);
                           if (fullResult?.setupRequest) {
                             upsertConfirmedSetupServiceRequestLocal(fullResult.setupRequest);
                           }
+                          setVerifiedOnlinePayment({
+                            orderId: orderRef,
+                            transactionId: confirmedRef,
+                            methodType: 'paypal',
+                            amount: Number(donation.amount) || config.serviceFeeMad,
+                            currency: donation.currency || config.currency || 'MAD',
+                            message: fullResult?.message,
+                          });
                           setPaymentMessage({
                             type: 'success',
                             text: `تم تأكيد عملية الدفع عبر PayPal بنجاح وتوثيقها في النظام (رقم العملية: ${confirmedRef}). تم تأكيد طلب إعداد المنصة والبدء في المعالجة!`,
@@ -1579,7 +1733,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                         onError={(err) => setPaymentMessage({ type: 'error', text: err })}
                       />
                     )}
-                    {paymentMessage && isInstantOnlineGateway && (
+                    {paymentMessage && isInstantOnlineGateway && !verifiedOnlinePayment && (
                       <div
                         className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
                           paymentMessage.type === 'success'

@@ -117,6 +117,11 @@ import {
   getLocalizedText,
   LANGUAGE_LIST,
 } from '../utils/languageEngine';
+import {
+  loadTenantAdminTabState,
+  saveTenantAdminTabState,
+  SYOMAX_RESTORE_ADMIN_TAB_EVENT,
+} from '../utils/paymentReturnState';
 
 interface AdminPanelProps {
   settings: AssociationSettings;
@@ -370,7 +375,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     'audit', 'backup', 'subAdmins'
   ];
 
-  // Determine initial active tab (supports direct URL query/hash so direct links to disabled sections hit the Access Denied guard)
+  // Determine initial active tab (supports direct URL query/hash AND saved pre-payment admin tab)
   const [activeAdminTab, setActiveAdminTab] = useState<AdminTabType>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -382,6 +387,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const hashSection = window.location.hash.replace(/^#\/?(admin\/)?/, '').trim() as AdminTabType;
         if (hashSection && allSectionOrder.includes(hashSection)) {
           return hashSection;
+        }
+        const savedTab = loadTenantAdminTabState(activeTenantId) as AdminTabType | null;
+        if (savedTab && allSectionOrder.includes(savedTab)) {
+          return savedTab;
         }
       } catch {}
     }
@@ -398,7 +407,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return 'overview';
   });
 
-  // Listen to direct URL navigation (popstate / hashchange) to enforce guard on direct links
+  useEffect(() => {
+    if (activeTenantId && activeAdminTab) {
+      saveTenantAdminTabState(activeTenantId, activeAdminTab);
+    }
+  }, [activeTenantId, activeAdminTab]);
+
+  // Listen to direct URL navigation (popstate / hashchange) and post-payment tab restoration events
   useEffect(() => {
     const handleUrlChange = () => {
       try {
@@ -414,13 +429,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       } catch {}
     };
+    const handleRestoreAdminTab = (e: Event) => {
+      const detail = (e as CustomEvent<{ adminTab?: string; tenantId?: string }>).detail;
+      if (!detail?.adminTab) return;
+      if (detail.tenantId && activeTenantId && detail.tenantId !== activeTenantId) return;
+      const targetTab = detail.adminTab as AdminTabType;
+      if (allSectionOrder.includes(targetTab)) {
+        setActiveAdminTab(targetTab);
+      }
+    };
     window.addEventListener('popstate', handleUrlChange);
     window.addEventListener('hashchange', handleUrlChange);
+    window.addEventListener(SYOMAX_RESTORE_ADMIN_TAB_EVENT, handleRestoreAdminTab);
     return () => {
       window.removeEventListener('popstate', handleUrlChange);
       window.removeEventListener('hashchange', handleUrlChange);
+      window.removeEventListener(SYOMAX_RESTORE_ADMIN_TAB_EVENT, handleRestoreAdminTab);
     };
-  }, []);
+  }, [activeTenantId]);
 
   // Auto-fallback if currently active tab is not permitted for the logged-in Secondary Admin or gets disabled centrally
   useEffect(() => {
