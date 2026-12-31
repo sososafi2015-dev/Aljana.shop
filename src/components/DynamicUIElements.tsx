@@ -383,9 +383,19 @@ export const DynamicUIElementsSection: React.FC<DynamicUIElementsProps> = ({
                 </div>
                 <div className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-100">
                   <CreditCard className="w-4 h-4 text-purple-600 flex-shrink-0" />
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">{tr('الحساب البنكي (RIB):', lang)}</span>
-                    <span className="font-bold text-slate-800 font-mono text-[11px] truncate block max-w-[170px]">{resolveEffectiveBankSettings(settings).ribBank}</span>
+                  <div className="min-w-0 space-y-1">
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">{tr('الحساب البنكي (RIB):', lang)}</span>
+                      <span className="font-bold text-slate-800 font-mono text-[11px] break-all block" dir="ltr">
+                        {resolveEffectiveBankSettings(settings).ribBank}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">{tr('رقم الحساب البنكي الدولي (IBAN):', lang)}</span>
+                      <span className={`text-[11px] break-all block ${resolveEffectiveBankSettings(settings).ibanBank ? 'font-bold text-slate-800 font-mono' : 'text-slate-400 font-medium'}`} dir={resolveEffectiveBankSettings(settings).ibanBank ? 'ltr' : undefined}>
+                        {resolveEffectiveBankSettings(settings).ibanBank || tr('غير مسجل حالياً', lang)}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>

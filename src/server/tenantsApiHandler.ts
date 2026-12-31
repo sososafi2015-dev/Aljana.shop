@@ -3527,6 +3527,8 @@ export async function handleTenantsApi(req: IncomingMessage, res: ServerResponse
           ...(body.email !== undefined ? { email: body.email } : {}),
           ...(body.rib !== undefined && String(body.rib).trim() ? { ribBank: String(body.rib).trim() } : {}),
           ...(body.ribBank !== undefined && String(body.ribBank).trim() ? { ribBank: String(body.ribBank).trim() } : {}),
+          ...(body.iban !== undefined ? { ibanBank: String(body.iban ?? '').trim() } : {}),
+          ...(body.ibanBank !== undefined ? { ibanBank: String(body.ibanBank ?? '').trim() } : {}),
           ...(body.bankName !== undefined && String(body.bankName).trim() ? { bankName: String(body.bankName).trim() } : {}),
           ...(body.licenseNumber !== undefined ? { licenseNumber: body.licenseNumber } : {}),
           ...(body.enablePublicDonations !== undefined ? { enablePublicDonations: Boolean(body.enablePublicDonations) } : {}),

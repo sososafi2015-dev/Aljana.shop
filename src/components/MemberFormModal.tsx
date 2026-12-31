@@ -121,6 +121,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
   const defaultCode = `ACH-${String(existingMembersCount + 1).padStart(3, '0')}`;
 
   const [copiedRib, setCopiedRib] = useState(false);
+  const [copiedIban, setCopiedIban] = useState(false);
 
   // Auto compute 1-year renewal date
   const nextYearDate = new Date();
@@ -689,6 +690,7 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
     const resolvedBank = resolveEffectiveBankSettings(currentAssociationSettings);
     const effectiveAssociationName = associationName || getLocalizedAssociationName(currentAssociationSettings, lang) || tr('الجمعية', lang);
     const effectiveRib = resolvedBank.ribBank;
+    const effectiveIban = resolvedBank.ibanBank;
     const effectiveBankName = resolvedBank.bankName;
     const effectiveLocation = currentAssociationSettings.city || currentAssociationSettings.address || '';
 
@@ -697,6 +699,13 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
       navigator.clipboard.writeText(effectiveRib.replace(/\s+/g, ''));
       setCopiedRib(true);
       setTimeout(() => setCopiedRib(false), 2500);
+    };
+
+    const handleCopyIban = () => {
+      if (!effectiveIban) return;
+      navigator.clipboard.writeText(effectiveIban.replace(/\s+/g, ''));
+      setCopiedIban(true);
+      setTimeout(() => setCopiedIban(false), 2500);
     };
 
     return (
@@ -856,20 +865,47 @@ export const MemberFormModal: React.FC<MemberFormModalProps> = ({
                 <Building2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>{tr('الحساب البنكي الرسمي للجمعية', lang)} ({effectiveBankName}):</span>
               </span>
-              {effectiveRib && (
-                <button
-                  type="button"
-                  onClick={handleCopyRib}
-                  className="flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 text-xs font-bold px-2.5 py-1 bg-white border border-emerald-300 rounded-lg shadow-xs hover:bg-emerald-50 transition-colors cursor-pointer"
-                >
-                  {copiedRib ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedRib ? tr('تم النسخ!', lang) : tr('نسخ رقم الحساب (RIB)', lang)}</span>
-                </button>
-              )}
             </div>
 
-            <div className="font-mono font-bold text-slate-900 text-sm sm:text-base bg-white p-2.5 sm:p-3 rounded-lg border border-emerald-300 tracking-wider text-center select-all shadow-xs" dir="ltr">
-              {effectiveRib || tr('رقم الحساب البنكي (RIB) غير مسجل حاليًا في إعدادات الجمعية', lang)}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[11px] font-bold text-slate-700">{tr('رقم الحساب البنكي (RIB):', lang)}</span>
+                {effectiveRib && (
+                  <button
+                    type="button"
+                    onClick={handleCopyRib}
+                    className="flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 text-xs font-bold px-2.5 py-1 bg-white border border-emerald-300 rounded-lg shadow-xs hover:bg-emerald-50 transition-colors cursor-pointer"
+                  >
+                    {copiedRib ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedRib ? tr('تم النسخ!', lang) : tr('نسخ رقم الحساب (RIB)', lang)}</span>
+                  </button>
+                )}
+              </div>
+              <div className="font-mono font-bold text-slate-900 text-sm sm:text-base bg-white p-2.5 sm:p-3 rounded-lg border border-emerald-300 tracking-wider text-center select-all shadow-xs" dir="ltr">
+                {effectiveRib || tr('رقم الحساب البنكي (RIB) غير مسجل حاليًا في إعدادات الجمعية', lang)}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[11px] font-bold text-slate-700">{tr('رقم الحساب البنكي الدولي (IBAN):', lang)}</span>
+                {effectiveIban && (
+                  <button
+                    type="button"
+                    onClick={handleCopyIban}
+                    className="flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 text-xs font-bold px-2.5 py-1 bg-white border border-emerald-300 rounded-lg shadow-xs hover:bg-emerald-50 transition-colors cursor-pointer"
+                  >
+                    {copiedIban ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedIban ? tr('تم النسخ!', lang) : tr('نسخ رقم الحساب الدولي (IBAN)', lang)}</span>
+                  </button>
+                )}
+              </div>
+              <div
+                className={`bg-white p-2.5 sm:p-3 rounded-lg border border-emerald-300 text-center select-all shadow-xs ${effectiveIban ? 'font-mono font-bold text-slate-900 text-sm sm:text-base tracking-wider' : 'text-slate-400 text-xs font-medium'}`}
+                dir={effectiveIban ? 'ltr' : undefined}
+              >
+                {effectiveIban || tr('غير مسجل حالياً', lang)}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] pt-1 border-t border-emerald-200/80 text-slate-700">

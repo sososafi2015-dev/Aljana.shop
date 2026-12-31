@@ -757,7 +757,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   </span>
                 </p>
                 <p className="font-mono text-slate-500">
-                  RIB: {resolveEffectiveBankSettings(settings).ribBank} ({resolveEffectiveBankSettings(settings).bankName})
+                  RIB: {resolveEffectiveBankSettings(settings).ribBank}
+                  {resolveEffectiveBankSettings(settings).ibanBank
+                    ? ` | IBAN: ${resolveEffectiveBankSettings(settings).ibanBank}`
+                    : ''}{' '}
+                  ({resolveEffectiveBankSettings(settings).bankName})
                 </p>
               </div>
             )}

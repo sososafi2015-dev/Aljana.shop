@@ -79,6 +79,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const t = translations[activeLang] as any;
   const [showBankModal, setShowBankModal] = useState(false);
   const [copiedRib, setCopiedRib] = useState(false);
+  const [copiedIban, setCopiedIban] = useState(false);
 
   const isAuthorizedAdmin = !loggedInMember && (role === 'admin' || isMasterPlatformAdmin) && Boolean(currentAdminSession);
   const effectiveIsAdmin = isAuthorizedAdmin;
@@ -162,6 +163,13 @@ export const Navbar: React.FC<NavbarProps> = ({
     setTimeout(() => setCopiedRib(false), 2000);
   };
 
+  const handleCopyIban = () => {
+    if (!effectiveBank.ibanBank) return;
+    navigator.clipboard.writeText(effectiveBank.ibanBank.replace(/\s+/g, ''));
+    setCopiedIban(true);
+    setTimeout(() => setCopiedIban(false), 2000);
+  };
+
   const effectiveWhatsApp = (settings.whatsapp && settings.whatsapp.trim()) || (settings.phone && settings.phone.trim()) || '0661000001';
   const whatsAppChatUrl = buildWhatsAppChatUrl(
     effectiveWhatsApp,
@@ -191,6 +199,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               </span>
               <span className="font-mono text-slate-400 hidden md:inline">
                 RIB: {effectiveBank.ribBank}
+                {effectiveBank.ibanBank ? ` | IBAN: ${effectiveBank.ibanBank}` : ''}
               </span>
             </div>
 
@@ -484,7 +493,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
                 <span className="text-xs text-slate-500 block mb-1">{tr('رقم الحساب البنكي الموحد (RIB):')}</span>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono font-bold text-slate-800 text-sm break-all">
+                  <span className="font-mono font-bold text-slate-800 text-sm break-all" dir="ltr">
                     {effectiveBank.ribBank}
                   </span>
                   <button
@@ -494,6 +503,27 @@ export const Navbar: React.FC<NavbarProps> = ({
                   >
                     {copiedRib ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
                   </button>
+                </div>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+                <span className="text-xs text-slate-500 block mb-1">{tr('رقم الحساب البنكي الدولي (IBAN):')}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`text-sm break-all ${effectiveBank.ibanBank ? 'font-mono font-bold text-slate-800' : 'text-slate-400 text-xs font-medium'}`}
+                    dir={effectiveBank.ibanBank ? 'ltr' : undefined}
+                  >
+                    {effectiveBank.ibanBank || tr('غير مسجل حالياً')}
+                  </span>
+                  {effectiveBank.ibanBank && (
+                    <button
+                      onClick={handleCopyIban}
+                      className="p-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors flex-shrink-0"
+                      title={tr('نسخ IBAN')}
+                    >
+                      {copiedIban ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                    </button>
+                  )}
                 </div>
               </div>
 

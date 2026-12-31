@@ -104,7 +104,7 @@ class FirestoreSyncService {
   private static readonly SETTING_KEYS = new Set([
     'id', 'tenantId', 'ownerUid', 'associationName', 'name', 'nameFr', 'nameEn',
     'tagline', 'description', 'logoUrl', 'coverUrl', 'bannerImageUrl',
-    'primaryColor', 'themeColors', 'ribBank', 'bankName', 'phone', 'whatsapp',
+    'primaryColor', 'themeColors', 'ribBank', 'iban', 'ibanBank', 'bankName', 'phone', 'whatsapp',
     'email', 'address', 'city', 'country', 'currency', 'defaultLanguage',
     'facebookUrl', 'instagramUrl', 'youtubeUrl', 'websiteUrl',
     'associationDomains', 'enablePublicDonations', 'legalDocument', 'monthlyFee', 'registrationFee',
@@ -563,6 +563,12 @@ class FirestoreSyncService {
     try {
       const cleanTenant = (tenantId || 'tenant_nour').replace(/[^a-zA-Z0-9_\-]/g, '') || 'tenant_nour';
       const cleanRibBank = (settings?.ribBank && String(settings.ribBank).trim()) || '011 780 0000 123456789012 45';
+      const cleanIbanBank =
+        typeof (settings as any)?.ibanBank === 'string'
+          ? (settings as any).ibanBank.trim()
+          : typeof (settings as any)?.iban === 'string'
+            ? (settings as any).iban.trim()
+            : '';
       const cleanBankName = (settings?.bankName && String(settings.bankName).trim()) || 'التجاري وفا بنك / Attijariwafa Bank';
       const nowIso = new Date().toISOString();
 
@@ -570,6 +576,7 @@ class FirestoreSyncService {
         {
           ...(settings as any),
           ribBank: cleanRibBank,
+          ibanBank: cleanIbanBank,
           bankName: cleanBankName,
           associationDomains: normalizeAssociationDomains(settings?.associationDomains),
         },
@@ -614,6 +621,12 @@ class FirestoreSyncService {
         return {
           ...data,
           ribBank: (data?.ribBank && String(data.ribBank).trim()) || '011 780 0000 123456789012 45',
+          ibanBank:
+            typeof (data as any)?.ibanBank === 'string'
+              ? (data as any).ibanBank.trim()
+              : typeof (data as any)?.iban === 'string'
+                ? (data as any).iban.trim()
+                : '',
           bankName: (data?.bankName && String(data.bankName).trim()) || 'التجاري وفا بنك / Attijariwafa Bank',
           associationDomains: normalizeAssociationDomains(data?.associationDomains),
         };

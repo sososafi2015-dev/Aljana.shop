@@ -42,6 +42,7 @@ export const initialSettings: AssociationSettings = {
   logoUrl: 'https://images.unsplash.com/photo-1582213782179-e0d53f98f2ca?auto=format&fit=crop&w=300&q=80',
   bannerImageUrl: 'https://images.unsplash.com/photo-1593113598332-cd288d649433?auto=format&fit=crop&w=1600&q=80',
   ribBank: '011 780 0000 123456789012 45',
+  ibanBank: '',
   bankName: 'التجاري وفا بنك / Attijariwafa Bank',
   phone: '0661000001',
   whatsapp: '0661000001',

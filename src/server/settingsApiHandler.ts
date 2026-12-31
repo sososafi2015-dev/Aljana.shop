@@ -264,6 +264,11 @@ function buildDefaultTenantSettings(tenantId: string, tenantRecord?: any): Assoc
       (tenantRecord?.ribBank && String(tenantRecord.ribBank).trim()) ||
       (tenantRecord?.rib && String(tenantRecord.rib).trim()) ||
       initialSettings.ribBank,
+    ibanBank:
+      (tenantRecord?.ibanBank && String(tenantRecord.ibanBank).trim()) ||
+      (tenantRecord?.iban && String(tenantRecord.iban).trim()) ||
+      initialSettings.ibanBank ||
+      '',
     bankName:
       (tenantRecord?.bankName && String(tenantRecord.bankName).trim()) ||
       initialSettings.bankName,
@@ -288,6 +293,17 @@ function ensureBankDefaults(
     (tenantRecord?.ribBank && String(tenantRecord.ribBank).trim()) ||
     (tenantRecord?.rib && String(tenantRecord.rib).trim()) ||
     initialSettings.ribBank;
+  const ibanBank =
+    settings?.ibanBank !== undefined
+      ? String(settings.ibanBank ?? '').trim()
+      : (settings as any)?.iban !== undefined
+        ? String((settings as any).iban ?? '').trim()
+        : (fallbackSource?.ibanBank !== undefined
+            ? String(fallbackSource.ibanBank ?? '').trim()
+            : (tenantRecord?.ibanBank && String(tenantRecord.ibanBank).trim()) ||
+              (tenantRecord?.iban && String(tenantRecord.iban).trim()) ||
+              initialSettings.ibanBank ||
+              '');
   const bankName =
     (settings?.bankName && String(settings.bankName).trim()) ||
     (fallbackSource?.bankName && String(fallbackSource.bankName).trim()) ||
@@ -341,6 +357,7 @@ function ensureBankDefaults(
     isAutoLanguage,
     isAutoCurrency,
     ribBank,
+    ibanBank,
     bankName,
     ...(settings?.enablePublicDonations !== undefined
       ? { enablePublicDonations: Boolean(settings.enablePublicDonations) }
@@ -483,6 +500,7 @@ export function saveSettingsDatabase(
             ...(s.whatsapp ? { whatsapp: s.whatsapp } : {}),
             ...(s.phone ? { phone: s.phone } : {}),
             ...(s.ribBank ? { rib: s.ribBank, ribBank: s.ribBank } : {}),
+            ...(s.ibanBank !== undefined ? { iban: s.ibanBank, ibanBank: s.ibanBank } : {}),
             ...(s.bankName ? { bankName: s.bankName } : {}),
             ...(s.enablePublicDonations !== undefined ? { enablePublicDonations: s.enablePublicDonations } : {}),
             ...(cleanAdminUsername ? { ownerUsername: cleanAdminUsername } : {}),
@@ -1137,11 +1155,18 @@ export async function handleSettingsApi(
           : typeof (incomingSettings as any).rib === 'string' && (incomingSettings as any).rib.trim()
           ? (incomingSettings as any).rib.trim()
           : undefined;
+      const incomingBankIban =
+        typeof (incomingSettings as any).ibanBank === 'string'
+          ? (incomingSettings as any).ibanBank.trim()
+          : typeof (incomingSettings as any).iban === 'string'
+            ? (incomingSettings as any).iban.trim()
+            : undefined;
       const sanitizedIncoming = ensureBankDefaults(
         sanitizeSettingsMedia({
           ...targetDb.settings,
           ...incomingSettings,
           ...(incomingBankRib ? { ribBank: incomingBankRib, rib: incomingBankRib } : {}),
+          ...(incomingBankIban !== undefined ? { ibanBank: incomingBankIban } : {}),
           adminPin: '',
           ...(finalAdminUsername ? { adminUsername: finalAdminUsername } : {}),
         }),
@@ -1174,6 +1199,7 @@ export async function handleSettingsApi(
         ...(s.whatsapp ? { whatsapp: s.whatsapp } : {}),
         ...(s.phone ? { phone: s.phone } : {}),
         ...(s.ribBank ? { rib: s.ribBank, ribBank: s.ribBank } : {}),
+        ...(s.ibanBank !== undefined ? { iban: s.ibanBank, ibanBank: s.ibanBank } : {}),
         ...(s.bankName ? { bankName: s.bankName } : {}),
         ...(s.enablePublicDonations !== undefined ? { enablePublicDonations: s.enablePublicDonations } : {}),
         associationDomains: normalizeAssociationDomains(s.associationDomains),

@@ -982,4 +982,16 @@ export const PHRASES_ADMIN: Record<string, PhraseEntry> = {
     fr: 'Les mots de passe correspondent',
     en: 'Passwords match',
   },
+  'الحساب البنكي الدولي (IBAN)': {
+    fr: 'Compte bancaire international (IBAN)',
+    en: 'International Bank Account (IBAN)',
+  },
+  'أدخل رقم الحساب البنكي الدولي IBAN (مثال: MA64...)': {
+    fr: 'Saisissez le numéro de compte international IBAN (ex. MA64...)',
+    en: 'Enter International Bank Account IBAN (e.g. MA64...)',
+  },
+  'تم نسخ رقم الحساب البنكي الدولي (IBAN) للحافظة بنجاح.': {
+    fr: 'Numéro IBAN copié dans le presse-papiers.',
+    en: 'International bank account (IBAN) copied to clipboard.',
+  },
 };

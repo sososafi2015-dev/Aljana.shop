@@ -1973,6 +1973,7 @@ export const getStoredSettings = (tenantId?: string): AssociationSettings => {
     isAutoLanguage: resolvedIsAutoLanguage,
     isAutoCurrency: resolvedIsAutoCurrency,
     ribBank: resolvedBank.ribBank,
+    ibanBank: resolvedBank.ibanBank,
     bankName: resolvedBank.bankName,
     tagline: (loaded?.tagline && loaded.tagline !== initialSettings.tagline)
       ? loaded.tagline
@@ -2014,22 +2015,31 @@ export const getStoredSettings = (tenantId?: string): AssociationSettings => {
 };
 
 export const DEFAULT_ASSOCIATION_RIB = initialSettings.ribBank || '011 780 0000 123456789012 45';
+export const DEFAULT_ASSOCIATION_IBAN = initialSettings.ibanBank || '';
 export const DEFAULT_ASSOCIATION_BANK_NAME = initialSettings.bankName || 'التجاري وفا بنك / Attijariwafa Bank';
 
 export function resolveEffectiveBankSettings(
   settings?: Partial<AssociationSettings> | null,
-  tenantMeta?: { rib?: string; ribBank?: string; bankName?: string } | null
-): { ribBank: string; bankName: string } {
+  tenantMeta?: { rib?: string; ribBank?: string; iban?: string; ibanBank?: string; bankName?: string } | null
+): { ribBank: string; ibanBank: string; bankName: string } {
   const ribBank =
     (settings?.ribBank && String(settings.ribBank).trim()) ||
     (tenantMeta?.ribBank && String(tenantMeta.ribBank).trim()) ||
     (tenantMeta?.rib && String(tenantMeta.rib).trim()) ||
     DEFAULT_ASSOCIATION_RIB;
+  const ibanBank =
+    settings?.ibanBank !== undefined
+      ? String(settings.ibanBank ?? '').trim()
+      : (settings as any)?.iban !== undefined
+        ? String((settings as any).iban ?? '').trim()
+        : (tenantMeta?.ibanBank && String(tenantMeta.ibanBank).trim()) ||
+          (tenantMeta?.iban && String(tenantMeta.iban).trim()) ||
+          DEFAULT_ASSOCIATION_IBAN;
   const bankName =
     (settings?.bankName && String(settings.bankName).trim()) ||
     (tenantMeta?.bankName && String(tenantMeta.bankName).trim()) ||
     DEFAULT_ASSOCIATION_BANK_NAME;
-  return { ribBank, bankName };
+  return { ribBank, ibanBank, bankName };
 }
 
 export const saveSettings = (settings: AssociationSettings, updateTimestamp: boolean = true, tenantId?: string) => {
@@ -2047,6 +2057,7 @@ export const saveSettings = (settings: AssociationSettings, updateTimestamp: boo
     currencyCode: resolvedCurr.code,
     defaultLanguage: resolvedLang,
     ribBank: resolvedBank.ribBank,
+    ibanBank: resolvedBank.ibanBank,
     bankName: resolvedBank.bankName,
     associationDomains: normalizeAssociationDomains(settings?.associationDomains),
   };
@@ -2106,6 +2117,8 @@ export const saveSettings = (settings: AssociationSettings, updateTimestamp: boo
               ownerPhone: normalizedSettings.phone !== undefined ? normalizedSettings.phone : allTenants[idx].ownerPhone,
               rib: normalizedSettings.ribBank,
               ribBank: normalizedSettings.ribBank,
+              iban: normalizedSettings.ibanBank || '',
+              ibanBank: normalizedSettings.ibanBank || '',
               bankName: normalizedSettings.bankName,
               logoUrl: normalizedSettings.logoUrl || allTenants[idx].logoUrl,
               bannerImageUrl: normalizedSettings.bannerImageUrl || allTenants[idx].bannerImageUrl,

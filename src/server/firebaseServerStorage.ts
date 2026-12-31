@@ -2018,7 +2018,7 @@ export async function saveDocToFirebaseServer(
       'address', 'city', 'country', 'phone', 'whatsapp', 'email', 'website',
       'facebook', 'instagram', 'youtube', 'twitter', 'linkedin',
       'primaryColor', 'secondaryColor',
-      'rib', 'ribBank', 'bankName', 'currency', 'defaultLanguage', 'isAutoLanguage',
+      'rib', 'ribBank', 'iban', 'ibanBank', 'bankName', 'currency', 'defaultLanguage', 'isAutoLanguage',
       'isAutoCurrency', 'enablePublicDonations', 'associationDomains',
       'ownerName', 'ownerPhone', 'ownerUsername',
       'firebaseAuthEmail', 'firebaseAuthUid', 'firebaseAuthVersion',

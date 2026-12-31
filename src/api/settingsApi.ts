@@ -67,6 +67,12 @@ export async function apiFetchSettingsWithMeta(tenantId?: string): Promise<Setti
               (firestoreSettings.ribBank && String(firestoreSettings.ribBank).trim()) ||
               (data.settings.ribBank && String(data.settings.ribBank).trim()) ||
               '011 780 0000 123456789012 45';
+            merged.ibanBank =
+              (firestoreSettings as any).ibanBank !== undefined
+                ? String((firestoreSettings as any).ibanBank ?? '').trim()
+                : (data.settings as any).ibanBank !== undefined
+                  ? String((data.settings as any).ibanBank ?? '').trim()
+                  : '';
             merged.bankName =
               (firestoreSettings.bankName && String(firestoreSettings.bankName).trim()) ||
               (data.settings.bankName && String(data.settings.bankName).trim()) ||
@@ -92,6 +98,12 @@ export async function apiFetchSettingsWithMeta(tenantId?: string): Promise<Setti
               (data.settings.ribBank && String(data.settings.ribBank).trim()) ||
               (firestoreSettings?.ribBank && String(firestoreSettings.ribBank).trim()) ||
               '011 780 0000 123456789012 45',
+            ibanBank:
+              (data.settings as any).ibanBank !== undefined
+                ? String((data.settings as any).ibanBank ?? '').trim()
+                : (firestoreSettings as any)?.ibanBank !== undefined
+                  ? String((firestoreSettings as any).ibanBank ?? '').trim()
+                  : '',
             bankName:
               (data.settings.bankName && String(data.settings.bankName).trim()) ||
               (firestoreSettings?.bankName && String(firestoreSettings.bankName).trim()) ||
@@ -117,6 +129,10 @@ export async function apiFetchSettingsWithMeta(tenantId?: string): Promise<Setti
           settings: {
             ...firestoreSettings,
             ribBank: (firestoreSettings.ribBank && String(firestoreSettings.ribBank).trim()) || '011 780 0000 123456789012 45',
+            ibanBank:
+              (firestoreSettings as any).ibanBank !== undefined
+                ? String((firestoreSettings as any).ibanBank ?? '').trim()
+                : '',
             bankName: (firestoreSettings.bankName && String(firestoreSettings.bankName).trim()) || 'التجاري وفا بنك / Attijariwafa Bank',
             associationDomains: normalizeAssociationDomains(firestoreSettings.associationDomains),
           },

@@ -208,6 +208,7 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
   const proofFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [copiedRib, setCopiedRib] = useState<boolean>(false);
+  const [copiedIban, setCopiedIban] = useState<boolean>(false);
   const [showVideo, setShowVideo] = useState<boolean>(false);
   const [successReceipt, setSuccessReceipt] = useState<{
     id: string;
@@ -353,6 +354,15 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
       setCopiedRib(true);
       addToast('info', tr('تم نسخ رقم الحساب البنكي (RIB) للحافظة بنجاح.', lang));
       setTimeout(() => setCopiedRib(false), 2500);
+    }
+  };
+
+  const handleCopyIban = () => {
+    if (effectiveBank.ibanBank) {
+      navigator.clipboard.writeText(effectiveBank.ibanBank.replace(/\s+/g, ''));
+      setCopiedIban(true);
+      addToast('info', tr('تم نسخ رقم الحساب البنكي الدولي (IBAN) للحافظة بنجاح.', lang));
+      setTimeout(() => setCopiedIban(false), 2500);
     }
   };
 
@@ -1122,24 +1132,54 @@ export const CampaignDonationModal: React.FC<CampaignDonationModalProps> = ({
                   {/* Bank Details Display */}
                   {paymentMethod === 'bank_transfer' && (
                     <div className="space-y-3 mt-2">
-                      {effectiveBank.ribBank && (
-                        <div className="p-3 bg-slate-50 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                              <Building className="w-3.5 h-3.5 text-emerald-600" />
-                              {tr('الحساب البنكي الرسمي للجمعية', lang)} ({effectiveBank.bankName}):
-                            </span>
-                            <button
-                              type="button"
-                              onClick={handleCopyRib}
-                              className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer font-semibold"
-                            >
-                              {copiedRib ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                              {copiedRib ? tr('تم النسخ!', lang) : tr('نسخ رقم الحساب', lang)}
-                            </button>
+                      {(effectiveBank.ribBank || effectiveBank.ibanBank) && (
+                        <div className="p-3 bg-slate-50 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 text-xs space-y-2.5">
+                          <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300">
+                            <Building className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>{tr('الحساب البنكي الرسمي للجمعية', lang)} ({effectiveBank.bankName}):</span>
                           </div>
-                          <div className="font-mono font-bold text-slate-900 dark:text-white text-sm bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-700 tracking-wider text-center select-all" dir="ltr">
-                            {effectiveBank.ribBank}
+
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                                {tr('رقم الحساب البنكي (RIB):', lang)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleCopyRib}
+                                className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer font-semibold"
+                              >
+                                {copiedRib ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                {copiedRib ? tr('تم النسخ!', lang) : tr('نسخ رقم الحساب', lang)}
+                              </button>
+                            </div>
+                            <div className="font-mono font-bold text-slate-900 dark:text-white text-sm bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-700 tracking-wider text-center select-all" dir="ltr">
+                              {effectiveBank.ribBank}
+                            </div>
+                          </div>
+
+                          <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                                {tr('رقم الحساب البنكي الدولي (IBAN):', lang)}
+                              </span>
+                              {effectiveBank.ibanBank && (
+                                <button
+                                  type="button"
+                                  onClick={handleCopyIban}
+                                  className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer font-semibold"
+                                >
+                                  {copiedIban ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                  {copiedIban ? tr('تم النسخ!', lang) : tr('نسخ رقم الحساب الدولي (IBAN)', lang)}
+                                </button>
+                              )}
+                            </div>
+                            <div
+                              className={`bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-center select-all ${effectiveBank.ibanBank ? 'font-mono font-bold text-slate-900 dark:text-white text-sm tracking-wider' : 'text-slate-400 dark:text-slate-500 text-xs font-medium'}`}
+                              dir={effectiveBank.ibanBank ? 'ltr' : undefined}
+                            >
+                              {effectiveBank.ibanBank || tr('غير مسجل حالياً', lang)}
+                            </div>
                           </div>
                         </div>
                       )}

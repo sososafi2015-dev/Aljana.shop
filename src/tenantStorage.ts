@@ -1499,6 +1499,7 @@ export function createAssociationPlatform(input: CreateAssociationInput): { tena
     adminPin: '',
     adminUsername: cleanUsername,
     ribBank: (input as any).ribBank?.trim() || (input as any).rib?.trim() || initialSettings.ribBank,
+    ibanBank: (input as any).ibanBank?.trim() || (input as any).iban?.trim() || initialSettings.ibanBank || '',
     bankName: (input as any).bankName?.trim() || initialSettings.bankName,
     email: `contact@${newTenant.slug}.org`,
     themeColors: { ...defaultStoreThemeColors },
@@ -2202,6 +2203,7 @@ export async function updateTenantDetailsPermanent(
 
     // 4. Synchronize settings for this tenant in localStorage
     let preservedRibBank = initialSettings.ribBank;
+    let preservedIbanBank = initialSettings.ibanBank || '';
     let preservedBankName = initialSettings.bankName;
     try {
       const currentSettings = loadTenantData<AssociationSettings>('settings', initialSettings, tenantId);
@@ -2210,6 +2212,14 @@ export async function updateTenantDetailsPermanent(
         ((serverTenant as any).ribBank && String((serverTenant as any).ribBank).trim()) ||
         (currentSettings.ribBank && currentSettings.ribBank.trim()) ||
         initialSettings.ribBank;
+      preservedIbanBank =
+        (serverTenant as any).ibanBank !== undefined
+          ? String((serverTenant as any).ibanBank ?? '').trim()
+          : serverTenant.iban !== undefined
+            ? String(serverTenant.iban ?? '').trim()
+            : currentSettings.ibanBank !== undefined
+              ? String(currentSettings.ibanBank ?? '').trim()
+              : (initialSettings.ibanBank || '');
       preservedBankName =
         (serverTenant.bankName && serverTenant.bankName.trim()) ||
         (currentSettings.bankName && currentSettings.bankName.trim()) ||
@@ -2245,6 +2255,7 @@ export async function updateTenantDetailsPermanent(
         logoUrl: serverTenant.logoUrl || currentSettings.logoUrl,
         bannerImageUrl: serverTenant.bannerImageUrl || currentSettings.bannerImageUrl,
         ribBank: preservedRibBank,
+        ibanBank: preservedIbanBank,
         bankName: preservedBankName,
         licenseNumber: serverTenant.licenseNumber || currentSettings.licenseNumber,
       };
@@ -2303,6 +2314,7 @@ export async function updateTenantDetailsPermanent(
             logoUrl: serverTenant.logoUrl || '',
             bannerImageUrl: serverTenant.bannerImageUrl || '',
             ribBank: preservedRibBank,
+            ibanBank: preservedIbanBank,
             bankName: preservedBankName,
             licenseNumber: serverTenant.licenseNumber || '',
             tenantId,

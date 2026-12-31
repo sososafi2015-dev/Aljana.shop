@@ -2120,6 +2120,30 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Total final :',
     en: 'Final Total:',
   },
+  'الحساب البنكي الدولي (IBAN)': {
+    fr: 'Compte bancaire international (IBAN)',
+    en: 'International Bank Account (IBAN)',
+  },
+  'رقم الحساب البنكي الدولي (IBAN):': {
+    fr: 'Compte bancaire international (IBAN) :',
+    en: 'International Bank Account (IBAN):',
+  },
+  'نسخ رقم الحساب الدولي (IBAN)': {
+    fr: 'Copier l’IBAN',
+    en: 'Copy IBAN',
+  },
+  'تم نسخ IBAN!': {
+    fr: 'IBAN copié !',
+    en: 'IBAN Copied!',
+  },
+  'تم نسخ رقم الحساب الدولي (IBAN)!': {
+    fr: 'Numéro IBAN copié !',
+    en: 'IBAN number copied!',
+  },
+  'غير مسجل حالياً': {
+    fr: 'Non enregistré actuellement',
+    en: 'Not currently registered',
+  },
 };
 
 

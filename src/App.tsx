@@ -1241,6 +1241,7 @@ export default function App() {
               ...remoteResult.settings,
               name: safeName,
               ribBank: resolvedBank.ribBank,
+              ibanBank: resolvedBank.ibanBank,
               bankName: resolvedBank.bankName,
               heroBadgeText: remoteResult.settings.heroBadgeText !== undefined
                 ? remoteResult.settings.heroBadgeText
@@ -1973,6 +1974,7 @@ export default function App() {
         const safeSettings: AssociationSettings = {
           ...remote.settings,
           ribBank: resolvedBank.ribBank,
+          ibanBank: resolvedBank.ibanBank,
           bankName: resolvedBank.bankName,
           associationDomains: normalizeAssociationDomains(
             remote.settings.associationDomains ?? newSettings.associationDomains
@@ -2756,6 +2758,7 @@ export default function App() {
               ...prev,
               ...remoteSettings.settings,
               ribBank: resolvedBank.ribBank,
+              ibanBank: resolvedBank.ibanBank,
               bankName: resolvedBank.bankName,
               associationDomains: normalizeAssociationDomains(
                 remoteSettings.settings.associationDomains ?? prev.associationDomains
@@ -2886,6 +2889,7 @@ export default function App() {
             ...prev,
             ...liveSettings,
             ribBank: resolvedBank.ribBank,
+            ibanBank: resolvedBank.ibanBank,
             bankName: resolvedBank.bankName,
             associationDomains: normalizeAssociationDomains(
               liveSettings.associationDomains ?? prev.associationDomains
@@ -5294,6 +5298,7 @@ export default function App() {
     const preparedSettings: AssociationSettings = {
       ...newSettings,
       ribBank: resolvedIncomingBank.ribBank,
+      ibanBank: resolvedIncomingBank.ibanBank,
       bankName: resolvedIncomingBank.bankName,
       associationDomains: normalizeAssociationDomains(newSettings.associationDomains),
     };
@@ -5311,6 +5316,7 @@ export default function App() {
     const authoritativeSettings: AssociationSettings = {
       ...res.settings,
       ribBank: resolvedAuthBank.ribBank,
+      ibanBank: resolvedAuthBank.ibanBank,
       bankName: resolvedAuthBank.bankName,
       associationDomains: normalizeAssociationDomains(res.settings.associationDomains ?? preparedSettings.associationDomains),
       updatedAt: (res.settings as any).updatedAt || nowIso,
@@ -5345,6 +5351,8 @@ export default function App() {
         ownerPhone: authoritativeSettings.phone,
         whatsapp: authoritativeSettings.whatsapp,
         rib: authoritativeSettings.ribBank,
+        iban: authoritativeSettings.ibanBank || '',
+        ibanBank: authoritativeSettings.ibanBank || '',
         bankName: authoritativeSettings.bankName,
         enablePublicDonations: authoritativeSettings.enablePublicDonations,
         associationDomains: authoritativeSettings.associationDomains,
@@ -7266,11 +7274,19 @@ export default function App() {
                 {isUIElementVisible('bank_rib_card') && (() => {
                   const effectiveFooterBank = resolveEffectiveBankSettings(settings);
                   return (
-                    <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/60 space-y-1.5">
-                      <span className="text-slate-400 block text-[11px]">{tr('رقم الحساب البنكي (RIB):')}</span>
-                      <span className="font-mono text-emerald-400 font-bold block text-xs break-all">
-                        {effectiveFooterBank.ribBank}
-                      </span>
+                    <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/60 space-y-2">
+                      <div>
+                        <span className="text-slate-400 block text-[11px]">{tr('رقم الحساب البنكي (RIB):')}</span>
+                        <span className="font-mono text-emerald-400 font-bold block text-xs break-all" dir="ltr">
+                          {effectiveFooterBank.ribBank}
+                        </span>
+                      </div>
+                      <div className="pt-1.5 border-t border-slate-700/60">
+                        <span className="text-slate-400 block text-[11px]">{tr('رقم الحساب البنكي الدولي (IBAN):')}</span>
+                        <span className={`font-mono font-bold block text-xs break-all ${effectiveFooterBank.ibanBank ? 'text-emerald-300' : 'text-slate-400 font-sans font-normal'}`} dir={effectiveFooterBank.ibanBank ? 'ltr' : undefined}>
+                          {effectiveFooterBank.ibanBank || tr('غير مسجل حالياً')}
+                        </span>
+                      </div>
                       <span className="text-[10px] text-slate-500 block">{effectiveFooterBank.bankName}</span>
                     </div>
                   );

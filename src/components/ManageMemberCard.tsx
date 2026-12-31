@@ -1100,7 +1100,11 @@ export const ManageMemberCard: React.FC<ManageMemberCardProps> = ({
                     <span>الهاتف / واتساب: {associationSettings.phone}</span>
                   </p>
                   <p className="font-mono text-slate-500">
-                    RIB: {resolveEffectiveBankSettings(associationSettings).ribBank} ({resolveEffectiveBankSettings(associationSettings).bankName})
+                    RIB: {resolveEffectiveBankSettings(associationSettings).ribBank}
+                    {resolveEffectiveBankSettings(associationSettings).ibanBank
+                      ? ` | IBAN: ${resolveEffectiveBankSettings(associationSettings).ibanBank}`
+                      : ''}{' '}
+                    ({resolveEffectiveBankSettings(associationSettings).bankName})
                   </p>
                 </div>
               )}

@@ -580,6 +580,7 @@ export interface AssociationSettings {
   logoUrl?: string;
   bannerImageUrl?: string;
   ribBank: string;
+  ibanBank?: string;
   bankName: string;
   phone: string;
   whatsapp: string;
@@ -761,6 +762,8 @@ export interface AssociationTenant {
   whatsapp?: string; // رقم الواتساب للتواصل
   phone?: string; // هاتف التواصل
   rib?: string; // الحساب البنكي RIB
+  iban?: string; // الحساب البنكي الدولي IBAN
+  ibanBank?: string; // الحساب البنكي الدولي IBAN
   bankName?: string; // اسم البنك
   licenseNumber?: string; // رقم الترخيص أو الوصل
   associationDomains?: string[]; // مجالات الجمعية (افتراضياً: ['جميع المجالات'])

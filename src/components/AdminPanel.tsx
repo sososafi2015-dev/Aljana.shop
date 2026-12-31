@@ -621,6 +621,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     ...settings,
     adminUsername: resolveAccountUsername(settings),
     ribBank: initialResolvedBank.ribBank,
+    ibanBank: initialResolvedBank.ibanBank,
     bankName: initialResolvedBank.bankName,
     associationDomains: normalizeAssociationDomains(settings.associationDomains),
   });
@@ -655,6 +656,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       adminPin: '',
       adminUsername: resolveAccountUsername(settings),
       ribBank: resolvedBank.ribBank,
+      ibanBank: resolvedBank.ibanBank,
       bankName: resolvedBank.bankName,
       associationDomains: normalizeAssociationDomains(settings.associationDomains),
     });
@@ -810,6 +812,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       currencyCode: selectedCurrDef.code,
       adminUsername: trimmedUsername,
       ribBank: resolvedBank.ribBank,
+      ibanBank: resolvedBank.ibanBank,
       bankName: resolvedBank.bankName,
       associationDomains: normalizeAssociationDomains(formData.associationDomains),
       // Preserve critical branding settings so they are never erased
@@ -853,6 +856,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       currencyCode: selectedCurrDef.code,
       isAutoCurrency: formData.isAutoCurrency ?? false,
       ribBank: resolvedBank.ribBank,
+      ibanBank: resolvedBank.ibanBank,
       bankName: resolvedBank.bankName,
       associationDomains: normalizeAssociationDomains(formData.associationDomains),
     };
@@ -890,6 +894,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ...nextFormData,
       adminPin: '',
       ribBank: resolvedBank.ribBank,
+      ibanBank: resolvedBank.ibanBank,
       bankName: resolvedBank.bankName,
       associationDomains: normalizeAssociationDomains(formData.associationDomains),
     };
@@ -2298,7 +2303,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">{t.ribBank}</label>
                 <input
@@ -2310,14 +2315,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">{t.bankName}</label>
-                <input
-                  type="text"
-                  value={formData.bankName}
-                  onChange={(e) => setFormData({ ...formData, bankName: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs sm:text-sm focus:border-emerald-600 focus:bg-white outline-hidden"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {tr('الحساب البنكي الدولي (IBAN)', lang)}
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={formData.ibanBank || ''}
+                    onChange={(e) => setFormData({ ...formData, ibanBank: e.target.value })}
+                    placeholder={tr('أدخل رقم الحساب البنكي الدولي IBAN (مثال: MA64...)', lang)}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs sm:text-sm font-mono focus:border-emerald-600 focus:bg-white outline-hidden"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">{t.bankName}</label>
+                  <input
+                    type="text"
+                    value={formData.bankName}
+                    onChange={(e) => setFormData({ ...formData, bankName: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs sm:text-sm focus:border-emerald-600 focus:bg-white outline-hidden"
+                  />
+                </div>
               </div>
             </div>
 
