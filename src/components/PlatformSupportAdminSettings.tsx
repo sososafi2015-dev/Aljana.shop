@@ -47,6 +47,7 @@ import {
   defaultPlatformSupportSettings
 } from '../platformSupportStorage';
 import { SupportDonationsTable } from './SupportDonationsTable';
+import { PlatformCommissionsLedgerPanel } from './PlatformCommissionsLedgerPanel';
 import { PaymentMethodCountrySelector } from './PaymentMethodCountrySelector';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import { ensurePermanentImageUrl } from '../api/imageApi';
@@ -109,8 +110,8 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
   const [requiresFirebaseAuthPrompt, setRequiresFirebaseAuthPrompt] = useState(false);
 
-  // Sub-tabs: إعدادات الدفع | عمليات الدعم
-  const [activeSubTab, setActiveSubTab] = useState<'settings' | 'operations'>('settings');
+  // Sub-tabs: إعدادات الدفع | عمليات الدعم | سجل عمولات 3.6%
+  const [activeSubTab, setActiveSubTab] = useState<'settings' | 'operations' | 'commissions'>('settings');
 
   // PayPal REST API Server Configuration State (Client Secret is never exposed in plaintext in frontend)
   const [paypalConfig, setPaypalConfig] = useState<{
@@ -1319,12 +1320,12 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
         </div>
       )}
 
-      {/* Sub-Navigation Tabs: إعدادات الدفع | عمليات الدعم */}
-      <div className="flex items-center gap-2 p-1.5 bg-slate-100 rounded-2xl border border-slate-200 text-xs sm:text-sm font-bold">
+      {/* Sub-Navigation Tabs: إعدادات الدفع | عمليات الدعم | سجل عمولات 3.6% */}
+      <div className="flex flex-wrap items-center gap-2 p-1.5 bg-slate-100 rounded-2xl border border-slate-200 text-xs sm:text-sm font-bold">
         <button
           type="button"
           onClick={() => setActiveSubTab('settings')}
-          className={`flex-1 py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
+          className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
             activeSubTab === 'settings'
               ? 'bg-white text-orange-700 shadow-sm border border-slate-200'
               : 'text-slate-600 hover:text-slate-900'
@@ -1340,7 +1341,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
             setActiveSubTab('operations');
             loadDonations();
           }}
-          className={`flex-1 py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
+          className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
             activeSubTab === 'operations'
               ? 'bg-white text-orange-700 shadow-sm border border-slate-200'
               : 'text-slate-600 hover:text-slate-900'
@@ -1354,9 +1355,25 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
             </span>
           )}
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('commissions')}
+          data-testid="tab-platform-commissions-ledger"
+          className={`flex-1 min-w-[180px] py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            activeSubTab === 'commissions'
+              ? 'bg-white text-indigo-700 shadow-sm border border-indigo-200'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Coins className="w-4 h-4" />
+          <span>سجل عمولات 3.6% (PayPal والبطاقات)</span>
+        </button>
       </div>
 
-      {activeSubTab === 'operations' ? (
+      {activeSubTab === 'commissions' ? (
+        <PlatformCommissionsLedgerPanel onShowToast={onShowToast} />
+      ) : activeSubTab === 'operations' ? (
         <SupportDonationsTable
           donations={donations}
           isLoading={loadingDonations}
@@ -2197,8 +2214,15 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                 <CreditCard className="w-5 h-5" />
               </div>
               <div>
-                <span className="font-bold text-sm text-slate-900 block">البطاقة البنكية الإلكترونية (CMI / Visa / Mastercard)</span>
-                <span className="text-[11px] text-slate-500">الدفع الفوري المؤمن عبر بطاقات الدفع البنكية</span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-sm text-slate-900 block">البطاقة البنكية الإلكترونية (CMI / Visa / Mastercard)</span>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    عمولة مضافة +3.6% (يتحملها العميل)
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  الدفع الفوري المؤمن عبر بطاقات الدفع البنكية — تُضاف عمولة خدمة +3.6% تلقائياً فوق المبلغ الأصلي عند الدفع (دون اقتطاع من الأصل، وتُعفى التحويلات البنكية وكاش بليس)
+                </span>
               </div>
             </div>
 
@@ -2314,9 +2338,12 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
                   <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-200">
                     REST API + Checkout
                   </span>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    عمولة مضافة +3.6% (يتحملها العميل)
+                  </span>
                 </div>
                 <span className="text-[11px] text-slate-500">
-                  تكامل آمن عبر الخادم (Backend) للدفع عبر PayPal والبطاقات البنكية المدعومة دون كشف Client Secret
+                  تكامل آمن عبر الخادم (Backend) للدفع عبر PayPal والبطاقات البنكية المدعومة — تُضاف عمولة +3.6% تلقائياً فوق المبلغ الأصلي وتُستبعد العمليات الفاشلة والمستردة
                 </span>
               </div>
             </div>

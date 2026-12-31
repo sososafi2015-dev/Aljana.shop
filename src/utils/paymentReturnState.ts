@@ -31,8 +31,18 @@ export interface CompletedPaymentRecord {
   serverOrderToken?: string;
   purpose: string;
   paymentMethod: string;
+  originalAmount?: number;
+  grossAmount?: number;
   amount?: number;
   currency?: string;
+  commissionRate?: number;
+  commissionAmount?: number;
+  netAmount?: number;
+  paidOriginalAmount?: number;
+  paidGrossAmount?: number;
+  paidCommissionAmount?: number;
+  paidNetAmount?: number;
+  paidCurrency?: string;
   verifiedByPayPal: boolean;
   message: string;
   returnPath: string;

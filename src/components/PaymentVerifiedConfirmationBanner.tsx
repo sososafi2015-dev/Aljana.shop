@@ -15,8 +15,17 @@ export interface PaymentVerifiedConfirmationBannerProps {
   message?: string;
   paymentMethodLabel?: string;
   paymentMethodType?: 'card' | 'paypal' | string;
+  originalAmount?: number | string;
   amount?: number | string;
   currency?: string;
+  commissionRate?: number;
+  commissionAmount?: number;
+  netAmount?: number;
+  paidOriginalAmount?: number;
+  paidGrossAmount?: number;
+  paidCommissionAmount?: number;
+  paidNetAmount?: number;
+  paidCurrency?: string;
   transactionId?: string;
   orderId?: string;
   purposeLabel?: string;
@@ -36,8 +45,17 @@ export const PaymentVerifiedConfirmationBanner: React.FC<
   message,
   paymentMethodLabel,
   paymentMethodType,
+  originalAmount,
   amount,
   currency,
+  commissionRate,
+  commissionAmount,
+  netAmount,
+  paidOriginalAmount,
+  paidGrossAmount,
+  paidCommissionAmount,
+  paidNetAmount,
+  paidCurrency,
   transactionId,
   orderId,
   purposeLabel,
@@ -141,13 +159,69 @@ export const PaymentVerifiedConfirmationBanner: React.FC<
             </div>
           )}
 
-          {amount !== undefined && amount !== null && Number(amount) > 0 && (
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500 font-bold">{tr('المبلغ المؤكد:')}</span>
-              <span className="font-black text-emerald-700 text-sm" dir="ltr">
-                {amount} {currency || 'MAD'}
-              </span>
-            </div>
+          {typeof commissionRate === 'number' &&
+          commissionRate > 0 &&
+          typeof commissionAmount === 'number' ? (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-600 font-bold">{tr('المبلغ الأصلي:')}</span>
+                <span className="font-black text-slate-900" dir="ltr">
+                  {Number(
+                    originalAmount ??
+                      netAmount ??
+                      Math.max(0, Number(amount || 0) - commissionAmount)
+                  ).toFixed(2)}{' '}
+                  {currency || 'MAD'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-amber-800 font-bold">
+                  {tr('عمولة الخدمة:')}
+                </span>
+                <span className="font-black text-amber-700" dir="ltr">
+                  + {commissionAmount.toFixed(2)} {currency || 'MAD'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-emerald-200/70">
+                <span className="text-emerald-900 font-black">
+                  {tr('المبلغ الإجمالي النهائي المدفوع:')}
+                </span>
+                <span className="font-black text-emerald-800 text-sm" dir="ltr">
+                  {Number(
+                    amount ??
+                      Number(originalAmount ?? netAmount ?? 0) + commissionAmount
+                  ).toFixed(2)}{' '}
+                  {currency || 'MAD'}
+                </span>
+              </div>
+              {paidCurrency &&
+                paidCurrency !== (currency || 'MAD') &&
+                typeof paidGrossAmount === 'number' && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 font-bold">
+                    <span>{tr('المعادل عبر البوابة')}:</span>
+                    <span dir="ltr">
+                      {Number(
+                        paidOriginalAmount ??
+                          paidNetAmount ??
+                          Math.max(0, paidGrossAmount - (paidCommissionAmount || 0))
+                      ).toFixed(2)}{' '}
+                      {paidCurrency} + {(paidCommissionAmount || 0).toFixed(2)} ={' '}
+                      {paidGrossAmount.toFixed(2)} {paidCurrency}
+                    </span>
+                  </div>
+                )}
+            </>
+          ) : (
+            amount !== undefined &&
+            amount !== null &&
+            Number(amount) > 0 && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 font-bold">{tr('المبلغ الإجمالي المؤكد:')}</span>
+                <span className="font-black text-emerald-700 text-sm" dir="ltr">
+                  {amount} {currency || 'MAD'}
+                </span>
+              </div>
+            )
           )}
 
           <div className="flex items-center justify-between gap-2">

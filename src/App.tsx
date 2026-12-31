@@ -3417,6 +3417,20 @@ export default function App() {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success && data.verifiedByPayPal) {
+          const recObj = data.record || data.adRequest || data.setupRequest || {};
+          const commObj = data.commission || {};
+          const origAmt =
+            Number(commObj.originalAmount ?? recObj.originalAmount ?? recObj.amount ?? 0) ||
+            undefined;
+          const grossAmt =
+            Number(
+              commObj.grossAmount ??
+                recObj.grossAmount ??
+                recObj.amount ??
+                data.record?.paidAmount ??
+                origAmt ??
+                0
+            ) || undefined;
           const completed: CompletedPaymentRecord = {
             orderId: String(data.orderId || tokenOrderId),
             transactionId: String(data.transactionId || data.orderId || tokenOrderId),
@@ -3428,8 +3442,27 @@ export default function App() {
                   ? 'card'
                   : 'paypal')
             ),
-            amount: Number(data.record?.amount ?? data.record?.paidAmount ?? 0) || undefined,
-            currency: String(data.record?.currency || data.record?.paidCurrency || 'MAD'),
+            originalAmount: origAmt,
+            grossAmount: grossAmt,
+            amount: grossAmt,
+            currency: String(
+              commObj.currency || recObj.currency || data.record?.paidCurrency || 'MAD'
+            ),
+            commissionRate: Number(commObj.commissionRate ?? recObj.commissionRate ?? 0),
+            commissionAmount: Number(commObj.commissionAmount ?? recObj.commissionAmount ?? 0),
+            netAmount: Number(commObj.netAmount ?? recObj.netAmount ?? origAmt ?? 0),
+            paidOriginalAmount:
+              Number(commObj.paidOriginalAmount ?? recObj.paidOriginalAmount ?? 0) || undefined,
+            paidGrossAmount:
+              Number(commObj.paidGrossAmount ?? recObj.paidGrossAmount ?? recObj.paidAmount ?? 0) ||
+              undefined,
+            paidCommissionAmount:
+              Number(commObj.paidCommissionAmount ?? recObj.paidCommissionAmount ?? 0) ||
+              undefined,
+            paidNetAmount:
+              Number(commObj.paidNetAmount ?? recObj.paidNetAmount ?? 0) || undefined,
+            paidCurrency:
+              String(commObj.paidCurrency || recObj.paidCurrency || '') || undefined,
             verifiedByPayPal: true,
             message:
               data.message ||
@@ -3484,8 +3517,23 @@ export default function App() {
           ? tr('البطاقة البنكية (مؤكدة عبر الخادم)')
           : 'PayPal'
       }
-      amount={globalVerifiedReturnState.payment.amount}
+      originalAmount={
+        globalVerifiedReturnState.payment.originalAmount ??
+        globalVerifiedReturnState.payment.netAmount
+      }
+      amount={
+        globalVerifiedReturnState.payment.grossAmount ??
+        globalVerifiedReturnState.payment.amount
+      }
       currency={globalVerifiedReturnState.payment.currency}
+      commissionRate={globalVerifiedReturnState.payment.commissionRate}
+      commissionAmount={globalVerifiedReturnState.payment.commissionAmount}
+      netAmount={globalVerifiedReturnState.payment.netAmount}
+      paidOriginalAmount={globalVerifiedReturnState.payment.paidOriginalAmount}
+      paidGrossAmount={globalVerifiedReturnState.payment.paidGrossAmount}
+      paidCommissionAmount={globalVerifiedReturnState.payment.paidCommissionAmount}
+      paidNetAmount={globalVerifiedReturnState.payment.paidNetAmount}
+      paidCurrency={globalVerifiedReturnState.payment.paidCurrency}
       transactionId={globalVerifiedReturnState.payment.transactionId}
       orderId={globalVerifiedReturnState.payment.orderId}
       purposeLabel={getPaymentPurposeArabicLabel(globalVerifiedReturnState.payment.purpose)}

@@ -24,6 +24,8 @@ import {
   enforceRateLimit,
   validateSafeUploadedBuffer,
 } from './securityMiddleware';
+import { calculatePaymentCommission } from '../utils/paymentCommissionEngine';
+import { upsertVerifiedGatewayCommissionRecord, voidCommissionRecord } from './commissionLedger';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const SETTINGS_FILE = path.join(DATA_DIR, 'platform_support_settings.json');
@@ -517,6 +519,20 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
       const donations = readSupportDonationsFromDisk();
       const now = new Date().toISOString();
       const isVerifiedByPayPal = Boolean(body.paypalOrderId && isOrderConfirmedByPayPal(body.paypalOrderId));
+      const donationStatus = isVerifiedByPayPal ? 'confirmed' : 'pending';
+      const resolvedMethod = body.paymentMethod || 'other';
+      const resolvedPaidAmt = body.paidAmount ? Number(body.paidAmount) : undefined;
+      const resolvedPaidOrig = body.paidOriginalAmount ? Number(body.paidOriginalAmount) : undefined;
+      const resolvedPaidCurr = body.paidCurrency || body.currency || 'MAD';
+      const comm = calculatePaymentCommission({
+        originalAmount: numAmount,
+        currency: body.currency || 'MAD',
+        paymentMethod: resolvedMethod,
+        status: donationStatus,
+        paidOriginalAmount: resolvedPaidOrig,
+        paidGrossAmount: resolvedPaidAmt,
+        paidCurrency: resolvedPaidCurr,
+      });
 
       const newDonation: SupportDonationRecord = {
         id: `sup_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
@@ -525,13 +541,14 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         donorPhone: (body.donorPhone && String(body.donorPhone).trim()) || (body.supporterPhone && String(body.supporterPhone).trim()) || undefined,
         donorNote: body.donorNote || body.notes || undefined,
         amount: numAmount,
+        originalAmount: comm.originalAmount,
         currency: body.currency || 'MAD',
-        paidAmount: body.paidAmount ? Number(body.paidAmount) : numAmount,
-        paidCurrency: body.paidCurrency || body.currency || 'MAD',
-        paymentMethod: body.paymentMethod || 'other',
+        paidAmount: comm.paidGrossAmount ?? resolvedPaidAmt ?? comm.grossAmount,
+        paidCurrency: resolvedPaidCurr,
+        paymentMethod: resolvedMethod,
         paypalOrderId: body.paypalOrderId,
         transactionId: body.transactionId,
-        status: isVerifiedByPayPal ? 'confirmed' : 'pending',
+        status: donationStatus,
         mode: body.mode || readPayPalConfig().mode || 'live',
         createdAt: now,
         submittedAt: now,
@@ -542,7 +559,42 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         cardLast4: body.cardLast4,
         transactionReference: body.transactionReference || `SUP-${Date.now().toString().slice(-6)}`,
         country: body.country || (body.currency === 'MAD' ? 'المغرب' : 'دولي'),
+        grossAmount: comm.grossAmount,
+        commissionRate: comm.commissionRate,
+        commissionAmount: comm.commissionAmount,
+        netAmount: comm.netAmount,
+        ...(comm.paidGrossAmount !== undefined
+          ? {
+              paidOriginalAmount: comm.paidOriginalAmount,
+              paidGrossAmount: comm.paidGrossAmount,
+              paidCommissionAmount: comm.paidCommissionAmount,
+              paidNetAmount: comm.paidNetAmount,
+            }
+          : {}),
+        commissionStatus: comm.commissionStatus,
       };
+
+      if (comm.isCountable) {
+        const commRec = await upsertVerifiedGatewayCommissionRecord({
+          sourceRecordId: newDonation.id,
+          purpose: 'platform_support',
+          payerName: newDonation.donorName,
+          paymentMethod: newDonation.paymentMethod,
+          paypalOrderId: newDonation.paypalOrderId,
+          transactionId: newDonation.transactionId,
+          mode: newDonation.mode,
+          originalAmount: comm.originalAmount,
+          grossAmount: comm.grossAmount,
+          currency: comm.currency,
+          paidOriginalAmount: comm.paidOriginalAmount,
+          paidGrossAmount: comm.paidGrossAmount,
+          paidCurrency: comm.paidCurrency,
+          status: 'confirmed',
+        });
+        if (commRec) {
+          newDonation.commissionRecordId = commRec.id;
+        }
+      }
 
       donations.unshift(newDonation);
       writeSupportDonationsToDisk(donations);
@@ -572,12 +624,59 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         return sendJson(res, 404, { success: false, error: 'سجل عملية الدعم غير موجود.' }, req);
       }
 
+      const targetDonation = donations[idx];
+      const confirmedComm = calculatePaymentCommission({
+        originalAmount: Number(targetDonation.originalAmount ?? targetDonation.amount) || 0,
+        currency: targetDonation.currency || 'MAD',
+        paymentMethod: targetDonation.paymentMethod,
+        status: 'confirmed',
+        paidOriginalAmount: targetDonation.paidOriginalAmount ?? targetDonation.paidNetAmount,
+        paidGrossAmount: targetDonation.paidGrossAmount ?? targetDonation.paidAmount,
+        paidCurrency: targetDonation.paidCurrency,
+      });
+
       donations[idx] = {
-        ...donations[idx],
+        ...targetDonation,
         status: 'confirmed',
         reviewedAt: now,
         reviewedBy: adminName,
+        originalAmount: confirmedComm.originalAmount,
+        grossAmount: confirmedComm.grossAmount,
+        commissionRate: confirmedComm.commissionRate,
+        commissionAmount: confirmedComm.commissionAmount,
+        netAmount: confirmedComm.netAmount,
+        ...(confirmedComm.paidGrossAmount !== undefined
+          ? {
+              paidOriginalAmount: confirmedComm.paidOriginalAmount,
+              paidGrossAmount: confirmedComm.paidGrossAmount,
+              paidCommissionAmount: confirmedComm.paidCommissionAmount,
+              paidNetAmount: confirmedComm.paidNetAmount,
+            }
+          : {}),
+        commissionStatus: confirmedComm.commissionStatus,
       };
+
+      if (confirmedComm.isCountable) {
+        const commRec = await upsertVerifiedGatewayCommissionRecord({
+          sourceRecordId: donations[idx].id,
+          purpose: 'platform_support',
+          payerName: donations[idx].donorName,
+          paymentMethod: donations[idx].paymentMethod,
+          paypalOrderId: donations[idx].paypalOrderId,
+          transactionId: donations[idx].transactionId,
+          mode: donations[idx].mode,
+          originalAmount: confirmedComm.originalAmount,
+          grossAmount: confirmedComm.grossAmount,
+          currency: confirmedComm.currency,
+          paidOriginalAmount: confirmedComm.paidOriginalAmount,
+          paidGrossAmount: confirmedComm.paidGrossAmount,
+          paidCurrency: confirmedComm.paidCurrency,
+          status: 'confirmed',
+        });
+        if (commRec) {
+          donations[idx].commissionRecordId = commRec.id;
+        }
+      }
 
       writeSupportDonationsToDisk(donations);
       const cloudPersisted = await persistSupportDonationToCloud(donations[idx]);
@@ -608,13 +707,37 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         return sendJson(res, 404, { success: false, error: 'سجل عملية الدعم غير موجود.' }, req);
       }
 
+      const targetDonation = donations[idx];
+      const rejectedComm = calculatePaymentCommission({
+        originalAmount: Number(targetDonation.originalAmount ?? targetDonation.amount) || 0,
+        currency: targetDonation.currency || 'MAD',
+        paymentMethod: targetDonation.paymentMethod,
+        status: 'cancelled',
+      });
+
       donations[idx] = {
-        ...donations[idx],
+        ...targetDonation,
         status: 'cancelled',
         rejectionReason: reason,
         reviewedAt: now,
         reviewedBy: adminName,
+        originalAmount: rejectedComm.originalAmount,
+        grossAmount: rejectedComm.grossAmount,
+        commissionRate: 0,
+        commissionAmount: 0,
+        netAmount: 0,
+        commissionStatus: rejectedComm.isEligibleMethod ? 'excluded_failed' : 'excluded_method',
       };
+
+      await voidCommissionRecord({
+        commissionId: targetDonation.commissionRecordId,
+        orderId: targetDonation.paypalOrderId,
+        captureId: targetDonation.transactionId,
+        sourceRecordId: targetDonation.id,
+        targetStatus: 'cancelled',
+        reason,
+        actorName: adminName,
+      }).catch(() => null);
 
       writeSupportDonationsToDisk(donations);
       const cloudPersisted = await persistSupportDonationToCloud(donations[idx]);

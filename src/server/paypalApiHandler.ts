@@ -18,7 +18,11 @@ import { readJsonFileSync, writeJsonFileAtomicSync } from './storageEngine';
 import { readSupportDonationsFromDisk, writeSupportDonationsToDisk } from './platformSupportApiHandler';
 import { readTenantsFromDisk, writeTenantsToDisk } from './tenantsApiHandler';
 import { readPaymentsFromDisk, writePaymentsToDisk } from './platformPaymentsApiHandler';
-import { upsertConfirmedAdCampaignRequestFromPayPal } from './adCampaignsApiHandler';
+import {
+  readAdCampaignRequestsFromDisk,
+  upsertConfirmedAdCampaignRequestFromPayPal,
+  writeAdCampaignRequestsToDisk,
+} from './adCampaignsApiHandler';
 import {
   readServerSetupServiceConfig,
   readServerSetupServiceRequests,
@@ -45,6 +49,18 @@ import {
   enforceRateLimit,
 } from './securityMiddleware';
 import { singleflight, withTenantWriteLock } from './concurrencyEngine';
+import {
+  SERVICE_COMMISSION_RATE_PERCENT,
+  calculatePaymentCommission,
+  previewOnlineGatewayCommission,
+} from '../utils/paymentCommissionEngine';
+import {
+  computeCommissionSummaryStats,
+  readCommissionsFromDisk,
+  reconcileCommissionsWithCloud,
+  upsertVerifiedGatewayCommissionRecord,
+  voidCommissionRecord,
+} from './commissionLedger';
 
 loadServerEnvOnce();
 
@@ -144,6 +160,299 @@ export interface PayPalOrderLedgerEntry {
   transactionId?: string;
   returnPath?: string;
   recordId?: string;
+  commissionRate?: number;
+  expectedOriginalAmount?: number;
+  expectedCommissionAmount?: number;
+  expectedNetAmount?: number;
+  originalGrossAmount?: number;
+  originalCommissionAmount?: number;
+  originalNetAmount?: number;
+}
+
+async function propagateVoidedTransactionAcrossAllStores(params: {
+  commissionId?: string;
+  orderId?: string;
+  captureId?: string;
+  sourceRecordId?: string;
+  targetStatus: 'refunded' | 'failed' | 'cancelled';
+  reason?: string;
+  actorName?: string;
+  saOverrideAuth?: FirestoreOverrideAuth;
+}) {
+  const {
+    commissionId,
+    orderId,
+    captureId,
+    sourceRecordId,
+    targetStatus,
+    reason,
+    actorName = 'النظام المالي الآلي',
+  } = params;
+  const saAuth =
+    params.saOverrideAuth || (await getSuperAdminFirebaseOverrideAuth().catch(() => undefined));
+  const nowIso = new Date().toISOString();
+  const nextCommissionStatus =
+    targetStatus === 'refunded' ? 'excluded_refunded' : 'excluded_failed';
+  const cleanOrderId = String(orderId || '').trim();
+  const cleanCaptureId = String(captureId || '').trim();
+  const cleanSourceId = String(sourceRecordId || '').trim();
+
+  const matchesRecord = (rec: any): boolean => {
+    if (!rec) return false;
+    if (cleanSourceId && (rec.id === cleanSourceId || rec.paymentId === cleanSourceId)) return true;
+    if (cleanOrderId && (rec.paypalOrderId === cleanOrderId || rec.transactionReference === cleanOrderId)) return true;
+    if (cleanCaptureId && rec.transactionId === cleanCaptureId) return true;
+    return false;
+  };
+
+  // 1. Void commission ledger record
+  const voidedCommission = await voidCommissionRecord({
+    commissionId,
+    orderId: cleanOrderId,
+    captureId: cleanCaptureId,
+    sourceRecordId: cleanSourceId,
+    targetStatus,
+    reason,
+    actorName,
+    saOverrideAuth: saAuth,
+  });
+
+  // 2. Update orders ledger status
+  if (cleanOrderId || cleanCaptureId) {
+    const ledger = readOrdersLedger();
+    const lIdx = ledger.findIndex(
+      (e) => (cleanOrderId && e.orderId === cleanOrderId) || (cleanCaptureId && e.transactionId === cleanCaptureId)
+    );
+    if (lIdx !== -1) {
+      ledger[lIdx].status = 'FAILED';
+      writeOrdersLedger(ledger);
+    }
+  }
+
+  // 3. Propagate across tenant_payments
+  try {
+    const payments = readPaymentsFromDisk();
+    let changed = false;
+    for (let i = 0; i < payments.length; i++) {
+      if (!matchesRecord(payments[i])) continue;
+      payments[i] = {
+        ...payments[i],
+        status: targetStatus,
+        paymentVerified: false,
+        commissionRate: targetStatus === 'refunded' ? SERVICE_COMMISSION_RATE_PERCENT : 0,
+        commissionAmount: 0,
+        netAmount: 0,
+        ...(payments[i].paidGrossAmount !== undefined
+          ? { paidCommissionAmount: 0, paidNetAmount: 0 }
+          : {}),
+        commissionStatus: nextCommissionStatus,
+        ...(targetStatus === 'refunded' ? { refundedAt: nowIso, refundReason: reason } : { rejectionReason: reason }),
+        reviewedAt: nowIso,
+        reviewedBy: actorName,
+        _updatedAt: nowIso,
+      };
+      changed = true;
+      await saveDocToFirebaseServer('tenant_payments', payments[i].id, payments[i], saAuth).catch(() => false);
+    }
+    if (changed) writePaymentsToDisk(payments, false);
+  } catch {}
+
+  // 4. Propagate across platform_support_donations
+  try {
+    const donations = readSupportDonationsFromDisk();
+    let changed = false;
+    for (let i = 0; i < donations.length; i++) {
+      if (!matchesRecord(donations[i])) continue;
+      donations[i] = {
+        ...donations[i],
+        status: targetStatus,
+        commissionRate: targetStatus === 'refunded' ? SERVICE_COMMISSION_RATE_PERCENT : 0,
+        commissionAmount: 0,
+        netAmount: 0,
+        ...(donations[i].paidGrossAmount !== undefined
+          ? { paidCommissionAmount: 0, paidNetAmount: 0 }
+          : {}),
+        commissionStatus: nextCommissionStatus,
+        ...(targetStatus === 'refunded' ? { refundedAt: nowIso, refundReason: reason } : { rejectionReason: reason }),
+        reviewedAt: nowIso,
+        reviewedBy: actorName,
+      };
+      changed = true;
+      await saveDocToFirebaseServer(
+        'platform_support_donations',
+        donations[i].id,
+        { ...donations[i], _updatedAt: nowIso },
+        saAuth
+      ).catch(() => false);
+    }
+    if (changed) writeSupportDonationsToDisk(donations);
+  } catch {}
+
+  // 5. Propagate across setup_service_requests
+  try {
+    const setupReqs = readServerSetupServiceRequests();
+    let changed = false;
+    for (let i = 0; i < setupReqs.length; i++) {
+      if (!matchesRecord(setupReqs[i])) continue;
+      setupReqs[i] = {
+        ...setupReqs[i],
+        paymentStatus: targetStatus === 'refunded' ? 'refunded' : targetStatus === 'cancelled' ? 'cancelled' : 'rejected',
+        serviceStatus: 'rejected',
+        commissionRate: targetStatus === 'refunded' ? SERVICE_COMMISSION_RATE_PERCENT : 0,
+        commissionAmount: 0,
+        netAmount: 0,
+        ...(setupReqs[i].paidGrossAmount !== undefined
+          ? { paidCommissionAmount: 0, paidNetAmount: 0 }
+          : {}),
+        commissionStatus: nextCommissionStatus,
+        ...(targetStatus === 'refunded' ? { refundedAt: nowIso, refundReason: reason } : { rejectionReason: reason }),
+        reviewedAt: nowIso,
+        reviewedBy: actorName,
+        updatedAt: nowIso,
+      };
+      changed = true;
+      await saveDocToFirebaseServer('setup_service_requests', setupReqs[i].id, setupReqs[i], saAuth).catch(() => false);
+    }
+    if (changed) writeServerSetupServiceRequests(setupReqs);
+  } catch {}
+
+  // 6. Propagate across ad_campaign_requests
+  try {
+    const adReqs = readAdCampaignRequestsFromDisk();
+    let changed = false;
+    for (let i = 0; i < adReqs.length; i++) {
+      if (!matchesRecord(adReqs[i])) continue;
+      adReqs[i] = {
+        ...adReqs[i],
+        status: targetStatus === 'cancelled' ? 'cancelled' : 'rejected',
+        paymentStatus: targetStatus === 'refunded' ? 'refunded' : 'failed',
+        commissionRate: targetStatus === 'refunded' ? SERVICE_COMMISSION_RATE_PERCENT : 0,
+        commissionAmount: 0,
+        netAmount: 0,
+        ...(adReqs[i].paidGrossAmount !== undefined
+          ? { paidCommissionAmount: 0, paidNetAmount: 0 }
+          : {}),
+        commissionStatus: nextCommissionStatus,
+        ...(targetStatus === 'refunded' ? { refundedAt: nowIso, refundReason: reason } : { rejectionReason: reason }),
+        reviewedAt: nowIso,
+        reviewedBy: actorName,
+        updatedAt: nowIso,
+      };
+      changed = true;
+      await saveDocToFirebaseServer('ad_campaign_requests', adReqs[i].id, adReqs[i], saAuth).catch(() => false);
+    }
+    if (changed) writeAdCampaignRequestsToDisk(adReqs, true);
+  } catch {}
+
+  return voidedCommission;
+}
+
+async function backfillConfirmedGatewayCommissionsFromSources(): Promise<void> {
+  const existing = readCommissionsFromDisk();
+  const seenKeys = new Set<string>();
+  for (const r of existing) {
+    if (r.sourceRecordId) seenKeys.add(r.sourceRecordId);
+    if (r.paypalOrderId) seenKeys.add(r.paypalOrderId);
+  }
+
+  for (const d of readSupportDonationsFromDisk()) {
+    if (!d || seenKeys.has(d.id) || (d.paypalOrderId && seenKeys.has(d.paypalOrderId))) continue;
+    if (d.status !== 'confirmed') continue;
+    await upsertVerifiedGatewayCommissionRecord({
+      sourceRecordId: d.id,
+      purpose: 'platform_support',
+      payerName: d.donorName,
+      paymentMethod: d.paymentMethod,
+      paypalOrderId: d.paypalOrderId,
+      transactionId: d.transactionId,
+      mode: d.mode,
+      originalAmount: Number(d.originalAmount ?? d.amount) || 0,
+      grossAmount: Number(d.grossAmount || d.amount) || 0,
+      currency: d.currency || 'MAD',
+      paidOriginalAmount: d.paidOriginalAmount ?? d.paidNetAmount,
+      paidGrossAmount: d.paidGrossAmount ?? d.paidAmount,
+      paidCurrency: d.paidCurrency,
+      status: d.status,
+      createdAt: d.createdAt,
+      skipCloudSync: true,
+    });
+  }
+
+  for (const p of readPaymentsFromDisk()) {
+    if (!p || seenKeys.has(p.id) || (p.paypalOrderId && seenKeys.has(p.paypalOrderId))) continue;
+    if (p.status !== 'confirmed' && p.status !== 'verified') continue;
+    await upsertVerifiedGatewayCommissionRecord({
+      sourceRecordId: p.id,
+      purpose: (p.type === 'renewal' ? 'renewal' : p.type === 'ad_campaign' ? 'ad_campaign' : 'activation') as any,
+      tenantId: p.tenantId,
+      tenantName: p.tenantName,
+      payerName: p.ownerName,
+      paymentMethod: String(p.paymentMethod || ''),
+      paypalOrderId: p.paypalOrderId,
+      transactionId: p.transactionId,
+      mode: p.mode,
+      originalAmount: Number(p.originalAmount ?? p.amount) || 0,
+      grossAmount: Number(p.grossAmount || p.amount) || 0,
+      currency: p.currency || 'MAD',
+      paidOriginalAmount: p.paidOriginalAmount ?? p.paidNetAmount,
+      paidGrossAmount: p.paidGrossAmount ?? p.paidAmount,
+      paidCurrency: p.paidCurrency,
+      status: p.status,
+      createdAt: p.createdAt,
+      skipCloudSync: true,
+    });
+  }
+
+  for (const s of readServerSetupServiceRequests()) {
+    if (!s || seenKeys.has(s.id) || (s.paypalOrderId && seenKeys.has(s.paypalOrderId))) continue;
+    if (s.paymentStatus !== 'verified') continue;
+    await upsertVerifiedGatewayCommissionRecord({
+      sourceRecordId: s.id,
+      purpose: 'setup_service',
+      tenantId: s.tenantId,
+      tenantName: s.tenantName,
+      payerName: s.ownerName,
+      paymentMethod: String(s.paymentMethodLabel || s.paymentMethod || ''),
+      paypalOrderId: s.paypalOrderId || s.transactionReference,
+      transactionId: s.transactionId,
+      originalAmount: Number(s.originalAmount ?? s.amount) || 0,
+      grossAmount: Number(s.grossAmount || s.amount) || 0,
+      currency: s.currency || 'MAD',
+      paidOriginalAmount: s.paidOriginalAmount ?? s.paidNetAmount,
+      paidGrossAmount: s.paidGrossAmount ?? s.paidAmount,
+      paidCurrency: s.paidCurrency,
+      status: 'confirmed',
+      paymentStatus: 'verified',
+      createdAt: s.createdAt,
+      skipCloudSync: true,
+    });
+  }
+
+  for (const a of readAdCampaignRequestsFromDisk()) {
+    const srcId = a?.paymentId || a?.id;
+    if (!a || !srcId || seenKeys.has(srcId) || seenKeys.has(a.id) || (a.paypalOrderId && seenKeys.has(a.paypalOrderId))) continue;
+    if (a.paymentStatus !== 'confirmed') continue;
+    await upsertVerifiedGatewayCommissionRecord({
+      sourceRecordId: srcId,
+      purpose: 'ad_campaign',
+      tenantId: a.tenantId,
+      tenantName: a.tenantName,
+      payerName: a.ownerName,
+      paymentMethod: String(a.paymentMethod || ''),
+      paypalOrderId: a.paypalOrderId || a.paymentReference,
+      transactionId: a.transactionId,
+      originalAmount: Number(a.originalAmount ?? a.paymentAmount ?? a.amount) || 0,
+      grossAmount: Number(a.grossAmount || a.paymentAmount || a.amount) || 0,
+      currency: a.paymentCurrency || a.currency || 'MAD',
+      paidOriginalAmount: a.paidOriginalAmount ?? a.paidNetAmount,
+      paidGrossAmount: a.paidGrossAmount,
+      paidCurrency: a.paidCurrency,
+      status: 'confirmed',
+      paymentStatus: 'confirmed',
+      createdAt: a.createdAt,
+      skipCloudSync: true,
+    });
+  }
 }
 
 const NATIVE_PAYPAL_CURRENCIES = new Set(['USD', 'EUR', 'GBP', 'CAD']);
@@ -265,8 +574,17 @@ function findExistingConfirmedPayPalRecord(params: {
       donorPhone: ledgerEntry.donorPhone || '',
       donorNote: ledgerEntry.donorNote || '',
       amount: Number(ledgerEntry.originalAmount) || Number(ledgerEntry.expectedAmount) || 0,
+      originalAmount: Number(ledgerEntry.originalAmount) || Number(ledgerEntry.expectedOriginalAmount) || 0,
+      grossAmount: Number(ledgerEntry.originalGrossAmount) || Number(ledgerEntry.originalAmount) || 0,
       currency: ledgerEntry.originalCurrency || ledgerEntry.expectedCurrency || 'USD',
+      commissionRate: ledgerEntry.commissionRate,
+      commissionAmount: ledgerEntry.originalCommissionAmount,
+      netAmount: ledgerEntry.originalNetAmount ?? ledgerEntry.originalAmount,
       paidAmount: Number(ledgerEntry.expectedAmount) || 0,
+      paidOriginalAmount: ledgerEntry.expectedOriginalAmount ?? ledgerEntry.expectedNetAmount,
+      paidGrossAmount: Number(ledgerEntry.expectedAmount) || 0,
+      paidCommissionAmount: ledgerEntry.expectedCommissionAmount,
+      paidNetAmount: ledgerEntry.expectedNetAmount ?? ledgerEntry.expectedOriginalAmount,
       paidCurrency: ledgerEntry.expectedCurrency || 'USD',
       paymentMethod: ledgerEntry.fundingSource === 'card' ? 'بطاقة بنكية (PayPal)' : 'PayPal',
       paypalOrderId: orderId,
@@ -3327,21 +3645,19 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       let authoritativeAmount = parseFloat(amount);
       let authoritativeCurrency = reqCurrUpper || 'USD';
       let finalCurrency = authoritativeCurrency;
-      let finalAmount = authoritativeAmount;
-      let conversionNote = '';
+      let basePaidAmount = authoritativeAmount;
 
       if (cleanPurpose === 'activation' || cleanPurpose === 'renewal') {
         if (reqCurrUpper === 'USD' || (cleanCountry && !isCountryMoroccoServer(cleanCountry) && reqCurrUpper !== 'MAD')) {
           authoritativeAmount = paySettings.activationFeeUsd;
           authoritativeCurrency = 'USD';
           finalCurrency = 'USD';
-          finalAmount = Math.max(1, parseFloat(authoritativeAmount.toFixed(2)));
+          basePaidAmount = Math.max(1, parseFloat(authoritativeAmount.toFixed(2)));
         } else {
           authoritativeAmount = paySettings.activationFeeMad;
           authoritativeCurrency = 'MAD';
           finalCurrency = 'USD';
-          finalAmount = Math.max(1, parseFloat((authoritativeAmount / (paySettings.exchangeRate || 10)).toFixed(2)));
-          conversionNote = `المبلغ الأصلي: ${authoritativeAmount} درهم مغربي (يعادل ${finalAmount.toFixed(2)} USD)`;
+          basePaidAmount = Math.max(1, parseFloat((authoritativeAmount / (paySettings.exchangeRate || 10)).toFixed(2)));
         }
       } else if (cleanPurpose === 'setup_service') {
         const setupCfg = readServerSetupServiceConfig();
@@ -3350,23 +3666,19 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           authoritativeAmount = Math.max(1, parseFloat((feeMad / (paySettings.exchangeRate || 10)).toFixed(2)));
           authoritativeCurrency = 'USD';
           finalCurrency = 'USD';
-          finalAmount = authoritativeAmount;
+          basePaidAmount = authoritativeAmount;
         } else {
           authoritativeAmount = feeMad;
           authoritativeCurrency = 'MAD';
           finalCurrency = 'USD';
-          finalAmount = Math.max(1, parseFloat((authoritativeAmount / (paySettings.exchangeRate || 10)).toFixed(2)));
-          conversionNote = `المبلغ الأصلي: ${authoritativeAmount} درهم مغربي (يعادل ${finalAmount.toFixed(2)} USD)`;
+          basePaidAmount = Math.max(1, parseFloat((authoritativeAmount / (paySettings.exchangeRate || 10)).toFixed(2)));
         }
       } else if (cleanPurpose === 'ad_campaign') {
         const adFee = resolveAuthoritativeAdFeeServer(cleanCountry, reqCurrUpper, paySettings, cleanMonths);
         authoritativeAmount = adFee.originalAmount;
         authoritativeCurrency = adFee.originalCurrency;
         finalCurrency = adFee.paypalCurrency;
-        finalAmount = Math.max(1, adFee.paypalAmount);
-        if (finalCurrency !== authoritativeCurrency) {
-          conversionNote = `المبلغ الأصلي: ${authoritativeAmount} ${authoritativeCurrency} (يعادل ${finalAmount.toFixed(2)} ${finalCurrency})`;
-        }
+        basePaidAmount = Math.max(1, adFee.paypalAmount);
       } else {
         // platform_support donation
         if (!Number.isFinite(authoritativeAmount) || authoritativeAmount <= 0 || authoritativeAmount > 500000) {
@@ -3383,13 +3695,30 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         authoritativeCurrency = reqCurrUpper || 'USD';
         if (NATIVE_PAYPAL_CURRENCIES.has(authoritativeCurrency)) {
           finalCurrency = authoritativeCurrency;
-          finalAmount = Math.max(1, parseFloat(authoritativeAmount.toFixed(2)));
+          basePaidAmount = Math.max(1, parseFloat(authoritativeAmount.toFixed(2)));
         } else {
           finalCurrency = 'USD';
-          finalAmount = Math.max(1, parseFloat((authoritativeAmount / (paySettings.exchangeRate || 10)).toFixed(2)));
-          conversionNote = `المبلغ الأصلي: ${authoritativeAmount} ${authoritativeCurrency === 'MAD' ? 'درهم مغربي' : authoritativeCurrency} (يعادل ${finalAmount.toFixed(2)} USD)`;
+          basePaidAmount = Math.max(1, parseFloat((authoritativeAmount / (paySettings.exchangeRate || 10)).toFixed(2)));
         }
       }
+
+      // Compute buyer-paid +3.6% additive surcharge (Final = Original + Original * 3.6%)
+      const commissionPreview = previewOnlineGatewayCommission({
+        originalAmount: authoritativeAmount,
+        currency: authoritativeCurrency,
+        paymentMethod: fundingSource === 'card' ? 'card' : 'paypal',
+        paidOriginalAmount: basePaidAmount,
+        paidCurrency: finalCurrency,
+      });
+
+      const finalAmount = Math.max(
+        1,
+        Number(commissionPreview.paidGrossAmount ?? commissionPreview.grossAmount) || basePaidAmount
+      );
+      const conversionNote =
+        finalCurrency !== authoritativeCurrency
+          ? `المبلغ الأصلي: ${authoritativeAmount} ${authoritativeCurrency === 'MAD' ? 'درهم مغربي' : authoritativeCurrency} + عمولة الخدمة: ${commissionPreview.commissionAmount.toFixed(2)} ${authoritativeCurrency} = الإجمالي النهائي: ${commissionPreview.grossAmount.toFixed(2)} ${authoritativeCurrency} (يعادل ${finalAmount.toFixed(2)} ${finalCurrency})`
+          : `المبلغ الأصلي: ${authoritativeAmount} ${authoritativeCurrency} + عمولة الخدمة: ${commissionPreview.commissionAmount.toFixed(2)} ${authoritativeCurrency} = الإجمالي النهائي للدفع: ${finalAmount.toFixed(2)} ${finalCurrency}`;
 
       let config = readPayPalConfig();
       if (!config.clientId || !config.clientSecret) {
@@ -3593,6 +3922,13 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         country: cleanCountry || undefined,
         exchangeRateUsed: paySettings.exchangeRate,
         returnPath: safeReturnPath,
+        commissionRate: commissionPreview.commissionRate,
+        expectedOriginalAmount: basePaidAmount,
+        expectedCommissionAmount: commissionPreview.paidCommissionAmount,
+        expectedNetAmount: commissionPreview.paidNetAmount,
+        originalGrossAmount: commissionPreview.grossAmount,
+        originalCommissionAmount: commissionPreview.commissionAmount,
+        originalNetAmount: commissionPreview.netAmount,
         createdAt: new Date().toISOString(),
       });
       writeOrdersLedger(ledger);
@@ -3607,8 +3943,15 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           serverOrderToken,
           paypalAmount: finalAmount,
           paypalCurrency: finalCurrency,
+          paidOriginalAmount: basePaidAmount,
           originalAmount: authoritativeAmount,
           originalCurrency: authoritativeCurrency,
+          grossAmount: commissionPreview.grossAmount,
+          commissionRate: commissionPreview.commissionRate,
+          commissionAmount: commissionPreview.commissionAmount,
+          netAmount: commissionPreview.netAmount,
+          paidCommissionAmount: commissionPreview.paidCommissionAmount,
+          paidNetAmount: commissionPreview.paidNetAmount,
           businessEmail: config.businessEmail,
           conversionNote,
           mode: config.mode,
@@ -3779,6 +4122,19 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               const isRen = purpose === 'renewal';
               const isAd = purpose === 'ad_campaign';
               const isSetup = purpose === 'setup_service';
+              const recComm = {
+                rate: existing.record?.commissionRate ?? ledgerEntry.commissionRate ?? SERVICE_COMMISSION_RATE_PERCENT,
+                originalAmount: existing.record?.originalAmount ?? ledgerEntry.originalAmount,
+                grossAmount: existing.record?.grossAmount ?? ledgerEntry.originalGrossAmount ?? existing.record?.amount ?? ledgerEntry.originalAmount,
+                commissionAmount: existing.record?.commissionAmount ?? ledgerEntry.originalCommissionAmount ?? 0,
+                netAmount: existing.record?.netAmount ?? ledgerEntry.originalNetAmount ?? ledgerEntry.originalAmount,
+                currency: existing.record?.currency ?? ledgerEntry.originalCurrency ?? 'MAD',
+                paidOriginalAmount: existing.record?.paidOriginalAmount ?? ledgerEntry.expectedOriginalAmount ?? ledgerEntry.expectedNetAmount,
+                paidGrossAmount: existing.record?.paidGrossAmount ?? ledgerEntry.expectedAmount,
+                paidCommissionAmount: existing.record?.paidCommissionAmount ?? ledgerEntry.expectedCommissionAmount,
+                paidNetAmount: existing.record?.paidNetAmount ?? ledgerEntry.expectedNetAmount,
+                paidCurrency: existing.record?.paidCurrency ?? ledgerEntry.expectedCurrency ?? 'USD',
+              };
               return {
                 statusCode: 200,
                 payload: {
@@ -3798,6 +4154,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
                   transactionId: ledgerEntry.transactionId || existing.record?.transactionId || cleanOrderId,
                   returnPath: ledgerEntry.returnPath || '/',
                   purpose,
+                  commission: recComm,
                   record: existing.record,
                   ...(existing.tenant ? { tenant: existing.tenant } : {}),
                   ...(existing.setupRequest ? { setupRequest: existing.setupRequest } : {}),
@@ -3835,6 +4192,19 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
                 tenantId,
                 ledgerEntry,
               });
+              const recComm = {
+                rate: existing.record?.commissionRate ?? ledgerEntry.commissionRate ?? SERVICE_COMMISSION_RATE_PERCENT,
+                originalAmount: existing.record?.originalAmount ?? ledgerEntry.originalAmount,
+                grossAmount: existing.record?.grossAmount ?? ledgerEntry.originalGrossAmount ?? existing.record?.amount ?? ledgerEntry.originalAmount,
+                commissionAmount: existing.record?.commissionAmount ?? ledgerEntry.originalCommissionAmount ?? 0,
+                netAmount: existing.record?.netAmount ?? ledgerEntry.originalNetAmount ?? ledgerEntry.originalAmount,
+                currency: existing.record?.currency ?? ledgerEntry.originalCurrency ?? 'MAD',
+                paidOriginalAmount: existing.record?.paidOriginalAmount ?? ledgerEntry.expectedOriginalAmount ?? ledgerEntry.expectedNetAmount,
+                paidGrossAmount: existing.record?.paidGrossAmount ?? ledgerEntry.expectedAmount,
+                paidCommissionAmount: existing.record?.paidCommissionAmount ?? ledgerEntry.expectedCommissionAmount,
+                paidNetAmount: existing.record?.paidNetAmount ?? ledgerEntry.expectedNetAmount,
+                paidCurrency: existing.record?.paidCurrency ?? ledgerEntry.expectedCurrency ?? 'USD',
+              };
               return {
                 statusCode: 200,
                 payload: {
@@ -3846,6 +4216,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
                   transactionId: existing.record?.transactionId || ledgerEntry.transactionId || cleanOrderId,
                   returnPath: ledgerEntry.returnPath || '/',
                   purpose,
+                  commission: recComm,
                   record: existing.record,
                   ...(existing.tenant ? { tenant: existing.tenant } : {}),
                   ...(existing.setupRequest ? { setupRequest: existing.setupRequest } : {}),
@@ -4199,14 +4570,70 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         ? (ledgerEntry.adCampaignTitle || body.adCampaignTitle || adCampaignTitle || undefined)
         : undefined;
 
-      const record: any = {
-        id: isActivationOrRenewal
-          ? `pay_pp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+      const resolvedBaseOrig = Number(originalAmount) || Number(ledgerEntry.expectedOriginalAmount) || Number(capturedAmount) || 0;
+      const resolvedBaseCurrency = originalCurrency || capturedCurrency || 'MAD';
+      const resolvedPaidGross = Number(capturedAmount) || 0;
+      const resolvedPaidCurrency = capturedCurrency || 'USD';
+      const resolvedPaidOrig =
+        ledgerEntry.expectedOriginalAmount && ledgerEntry.expectedCurrency?.toUpperCase() === resolvedPaidCurrency
+          ? Number(ledgerEntry.expectedOriginalAmount)
+          : ledgerEntry.expectedNetAmount && ledgerEntry.expectedCurrency?.toUpperCase() === resolvedPaidCurrency
+          ? Number(ledgerEntry.expectedNetAmount)
+          : undefined;
+      const resolvedGatewayMethod = paymentMethod === 'card' ? 'card' : 'paypal';
+
+      const authoritativeCommission = calculatePaymentCommission({
+        originalAmount: resolvedBaseOrig,
+        currency: resolvedBaseCurrency,
+        paymentMethod: resolvedGatewayMethod,
+        status: 'confirmed',
+        paymentStatus: 'confirmed',
+        paidOriginalAmount: resolvedPaidOrig,
+        paidGrossAmount: resolvedPaidGross,
+        paidCurrency: resolvedPaidCurrency,
+      });
+
+      const recordId = isActivationOrRenewal
+        ? `pay_pp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+        : isAdCampaign
+        ? `adpay_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+        : isSetupService
+        ? `setup_pp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+        : `support_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+      const savedCommissionRecord = await upsertVerifiedGatewayCommissionRecord({
+        sourceRecordId: recordId,
+        purpose: (isRenewal
+          ? 'renewal'
+          : isActivation
+          ? 'activation'
           : isAdCampaign
-          ? `adpay_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+          ? 'ad_campaign'
           : isSetupService
-          ? `setup_pp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
-          : `support_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          ? 'setup_service'
+          : 'platform_support') as any,
+        tenantId: tenantId || undefined,
+        tenantName: tenantName || ledgerEntry.tenantName || undefined,
+        payerName: donorName || ownerName || 'مساهم كريم',
+        paymentMethod: resolvedGatewayMethod,
+        paymentMethodLabel: paymentMethod === 'card' ? 'بطاقة بنكية (PayPal)' : 'PayPal',
+        paypalOrderId: cleanOrderId,
+        transactionId,
+        mode: orderMode,
+        originalAmount: authoritativeCommission.originalAmount,
+        grossAmount: authoritativeCommission.grossAmount,
+        currency: authoritativeCommission.currency,
+        paidOriginalAmount: authoritativeCommission.paidOriginalAmount,
+        paidGrossAmount: authoritativeCommission.paidGrossAmount,
+        paidCurrency: authoritativeCommission.paidCurrency,
+        status: 'confirmed',
+        paymentStatus: 'confirmed',
+        createdAt: now,
+        saOverrideAuth,
+      });
+
+      const record: any = {
+        id: recordId,
         type: isActivationOrRenewal
           ? (isRenewal ? 'renewal' : 'activation')
           : isAdCampaign
@@ -4227,10 +4654,21 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         donorName: donorName || ownerName || 'مساهم كريم',
         donorPhone: donorPhone || ownerPhone || '',
         donorNote: donorNote || '',
-        amount: Number(originalAmount) || Number(capturedAmount) || 0,
-        currency: originalCurrency || capturedCurrency || 'MAD',
-        paidAmount: Number(capturedAmount) || 0,
-        paidCurrency: capturedCurrency || 'USD',
+        amount: authoritativeCommission.originalAmount,
+        originalAmount: authoritativeCommission.originalAmount,
+        currency: resolvedBaseCurrency,
+        grossAmount: authoritativeCommission.grossAmount,
+        commissionRate: authoritativeCommission.commissionRate,
+        commissionAmount: authoritativeCommission.commissionAmount,
+        netAmount: authoritativeCommission.netAmount,
+        paidAmount: resolvedPaidGross,
+        paidOriginalAmount: authoritativeCommission.paidOriginalAmount,
+        paidCurrency: resolvedPaidCurrency,
+        paidGrossAmount: authoritativeCommission.paidGrossAmount,
+        paidCommissionAmount: authoritativeCommission.paidCommissionAmount,
+        paidNetAmount: authoritativeCommission.paidNetAmount,
+        commissionStatus: authoritativeCommission.commissionStatus,
+        ...(savedCommissionRecord?.id ? { commissionRecordId: savedCommissionRecord.id } : {}),
         paymentMethod: paymentMethod === 'card' ? 'بطاقة بنكية (PayPal)' : 'PayPal',
         paypalOrderId: cleanOrderId,
         transactionId,
@@ -4244,7 +4682,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         reviewedAt: now,
         reviewedBy: `PayPal Verified (${orderMode.toUpperCase()})`,
         transactionReference: cleanOrderId,
-        adminNotes: `PayPal Transaction ID: ${transactionId} (Captured COMPLETED, Mode: ${orderMode.toUpperCase()})`,
+        adminNotes: `PayPal Transaction ID: ${transactionId} | المبلغ الأصلي: ${authoritativeCommission.originalAmount} + عمولة (+${authoritativeCommission.commissionRate}%): ${authoritativeCommission.commissionAmount} = الإجمالي المدفوع: ${authoritativeCommission.grossAmount} ${authoritativeCommission.currency}`,
         details: {
           payerId: captureData?.payer?.payer_id,
           payerEmail: captureData?.payer?.email_address,
@@ -4284,6 +4722,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
             startDate: record.periodStart,
             endDate: record.periodEnd,
             amount: totalAmt,
+            originalAmount: authoritativeCommission.originalAmount,
             currency: record.currency || 'MAD',
             monthlyRate,
             paymentId: record.id,
@@ -4293,6 +4732,17 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
             paymentCurrency: record.currency || 'MAD',
             transactionId,
             reviewedBy: `PayPal API Verified (${orderMode.toUpperCase()})`,
+            grossAmount: authoritativeCommission.grossAmount,
+            commissionRate: authoritativeCommission.commissionRate,
+            commissionAmount: authoritativeCommission.commissionAmount,
+            netAmount: authoritativeCommission.netAmount,
+            paidOriginalAmount: authoritativeCommission.paidOriginalAmount,
+            paidGrossAmount: authoritativeCommission.paidGrossAmount,
+            paidCommissionAmount: authoritativeCommission.paidCommissionAmount,
+            paidNetAmount: authoritativeCommission.paidNetAmount,
+            paidCurrency: authoritativeCommission.paidCurrency,
+            commissionStatus: authoritativeCommission.commissionStatus,
+            commissionRecordId: savedCommissionRecord?.id,
           });
           if (updatedAdRequest?.id) {
             record.adCampaignRequestId = updatedAdRequest.id;
@@ -4337,9 +4787,22 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               transactionReference: cleanOrderId,
               paypalOrderId: cleanOrderId,
               transactionId,
+              originalAmount: authoritativeCommission.originalAmount,
+              grossAmount: authoritativeCommission.grossAmount,
+              commissionRate: authoritativeCommission.commissionRate,
+              commissionAmount: authoritativeCommission.commissionAmount,
+              netAmount: authoritativeCommission.netAmount,
+              paidAmount: resolvedPaidGross,
+              paidOriginalAmount: authoritativeCommission.paidOriginalAmount,
+              paidCurrency: resolvedPaidCurrency,
+              paidGrossAmount: authoritativeCommission.paidGrossAmount,
+              paidCommissionAmount: authoritativeCommission.paidCommissionAmount,
+              paidNetAmount: authoritativeCommission.paidNetAmount,
+              commissionStatus: authoritativeCommission.commissionStatus,
+              ...(savedCommissionRecord?.id ? { commissionRecordId: savedCommissionRecord.id } : {}),
               reviewedAt: now,
               reviewedBy: `PayPal API Verified (${orderMode.toUpperCase()})`,
-              adminNotes: `PayPal Order ID: ${cleanOrderId}, Transaction: ${transactionId}`,
+              adminNotes: `PayPal Order ID: ${cleanOrderId}, Transaction: ${transactionId} | المبلغ الأصلي: ${authoritativeCommission.originalAmount} + عمولة 3.6%: ${authoritativeCommission.commissionAmount} = الإجمالي: ${authoritativeCommission.grossAmount} ${authoritativeCommission.currency}`,
               updatedAt: now,
             };
             reqs[existingReqIdx] = updatedSetupRequest;
@@ -4354,8 +4817,9 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               ownerId: matchedTenant?.ownerId || ownerId || undefined,
               ownerName: matchedTenant?.ownerName || donorName || ownerName || 'مشرف الجمعية',
               ownerPhone: matchedTenant?.ownerPhone || donorPhone || ownerPhone || '',
-              amount: Number(originalAmount) || Number(capturedAmount) || 100,
-              currency: originalCurrency || 'MAD',
+              amount: authoritativeCommission.originalAmount || 100,
+              originalAmount: authoritativeCommission.originalAmount || 100,
+              currency: resolvedBaseCurrency || 'MAD',
               paymentMethod: (paymentMethod === 'card' ? 'credit_card' : 'paypal') as any,
               paymentMethodLabel: paymentMethod === 'card' ? 'بطاقة بنكية عبر PayPal' : 'PayPal',
               paymentStatus: 'verified' as const,
@@ -4363,12 +4827,24 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               transactionReference: cleanOrderId,
               paypalOrderId: cleanOrderId,
               transactionId,
+              grossAmount: authoritativeCommission.grossAmount,
+              commissionRate: authoritativeCommission.commissionRate,
+              commissionAmount: authoritativeCommission.commissionAmount,
+              netAmount: authoritativeCommission.netAmount,
+              paidAmount: resolvedPaidGross,
+              paidOriginalAmount: authoritativeCommission.paidOriginalAmount,
+              paidCurrency: resolvedPaidCurrency,
+              paidGrossAmount: authoritativeCommission.paidGrossAmount,
+              paidCommissionAmount: authoritativeCommission.paidCommissionAmount,
+              paidNetAmount: authoritativeCommission.paidNetAmount,
+              commissionStatus: authoritativeCommission.commissionStatus,
+              ...(savedCommissionRecord?.id ? { commissionRecordId: savedCommissionRecord.id } : {}),
               submittedAt: now,
               createdAt: now,
               updatedAt: now,
               reviewedAt: now,
               reviewedBy: `PayPal API Verified (${orderMode.toUpperCase()})`,
-              adminNotes: `PayPal Order ID: ${cleanOrderId}, Transaction: ${transactionId}`,
+              adminNotes: `PayPal Order ID: ${cleanOrderId}, Transaction: ${transactionId} | المبلغ الأصلي: ${authoritativeCommission.originalAmount} + عمولة 3.6%: ${authoritativeCommission.commissionAmount} = الإجمالي: ${authoritativeCommission.grossAmount} ${authoritativeCommission.currency}`,
             };
             reqs.unshift(updatedSetupRequest);
           }
@@ -4392,10 +4868,21 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           donorName: record.donorName,
           donorPhone: record.donorPhone,
           donorNote: record.donorNote,
-          amount: Number(record.amount) || 0,
+          amount: authoritativeCommission.originalAmount,
+          originalAmount: authoritativeCommission.originalAmount,
           currency: record.currency || 'MAD',
           paidAmount: Number(record.paidAmount) || Number(record.amount) || 0,
+          paidOriginalAmount: authoritativeCommission.paidOriginalAmount,
           paidCurrency: record.paidCurrency || record.currency || 'MAD',
+          grossAmount: authoritativeCommission.grossAmount,
+          commissionRate: authoritativeCommission.commissionRate,
+          commissionAmount: authoritativeCommission.commissionAmount,
+          netAmount: authoritativeCommission.netAmount,
+          paidGrossAmount: authoritativeCommission.paidGrossAmount,
+          paidCommissionAmount: authoritativeCommission.paidCommissionAmount,
+          paidNetAmount: authoritativeCommission.paidNetAmount,
+          commissionStatus: authoritativeCommission.commissionStatus,
+          ...(savedCommissionRecord?.id ? { commissionRecordId: savedCommissionRecord.id } : {}),
           paymentMethod: record.paymentMethod,
           paypalOrderId: record.paypalOrderId,
           transactionId: record.transactionId,
@@ -4452,6 +4939,20 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           purpose,
           periodStart: isActivationOrRenewal ? periodStart : undefined,
           periodEnd: isActivationOrRenewal ? periodEnd : undefined,
+          commission: {
+            rate: authoritativeCommission.commissionRate,
+            originalAmount: authoritativeCommission.originalAmount,
+            grossAmount: authoritativeCommission.grossAmount,
+            commissionAmount: authoritativeCommission.commissionAmount,
+            netAmount: authoritativeCommission.netAmount,
+            currency: authoritativeCommission.currency,
+            paidOriginalAmount: authoritativeCommission.paidOriginalAmount,
+            paidGrossAmount: authoritativeCommission.paidGrossAmount,
+            paidCommissionAmount: authoritativeCommission.paidCommissionAmount,
+            paidNetAmount: authoritativeCommission.paidNetAmount,
+            paidCurrency: authoritativeCommission.paidCurrency,
+            commissionRecordId: savedCommissionRecord?.id,
+          },
           record,
           ...(updatedTenantRecord ? { tenant: updatedTenantRecord } : {}),
           ...(updatedAdRequest ? { adRequest: updatedAdRequest } : {}),
@@ -4476,6 +4977,82 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           success: true,
           donations: supportDonations,
           total: supportDonations.length,
+        },
+        req
+      );
+    }
+
+    // 7b. GET /api/paypal/commissions (Platform Admin ONLY — 3.6% Service Commission Ledger & Totals)
+    if (method === 'GET' && (url === '/api/paypal/commissions' || url.startsWith('/api/paypal/commissions?'))) {
+      if (!requirePlatformAdmin(req, res, ['payments_manage', 'donations_manage', 'reports_view', 'platform_support_manage'])) {
+        return true;
+      }
+      await reconcileCommissionsWithCloud(false).catch(() => []);
+      await backfillConfirmedGatewayCommissionsFromSources().catch(() => {});
+      const records = readCommissionsFromDisk();
+      const summary = computeCommissionSummaryStats(records);
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          records,
+          summary,
+          total: records.length,
+        },
+        req
+      );
+    }
+
+    // 7c. POST /api/paypal/commissions/refund-status (Platform Admin ONLY — Mark PayPal/Card Transaction Refunded/Cancelled & Void 3.6% Commission)
+    if (method === 'POST' && url === '/api/paypal/commissions/refund-status') {
+      const caller = requirePlatformAdmin(req, res, ['payments_manage', 'donations_manage']);
+      if (!caller) return true;
+
+      const body = await readBody(req).catch(() => ({}));
+      const targetStatusRaw = String(body?.targetStatus || 'refunded').trim().toLowerCase();
+      const targetStatus: 'refunded' | 'failed' | 'cancelled' =
+        targetStatusRaw === 'cancelled'
+          ? 'cancelled'
+          : targetStatusRaw === 'failed'
+          ? 'failed'
+          : 'refunded';
+
+      const commissionId = typeof body?.commissionId === 'string' ? body.commissionId.trim() : undefined;
+      const orderId = typeof body?.orderId === 'string' ? body.orderId.trim() : undefined;
+      const captureId = typeof body?.captureId === 'string' ? body.captureId.trim() : undefined;
+      const sourceRecordId = typeof body?.sourceRecordId === 'string' ? body.sourceRecordId.trim() : undefined;
+      const reason = typeof body?.reason === 'string' && body.reason.trim() ? body.reason.trim() : undefined;
+
+      if (!commissionId && !orderId && !captureId && !sourceRecordId) {
+        return sendJson(res, 400, { success: false, message: 'معرف العملية أو معرّف العمولة مطلوب.' }, req);
+      }
+
+      const voided = await propagateVoidedTransactionAcrossAllStores({
+        commissionId,
+        orderId,
+        captureId,
+        sourceRecordId,
+        targetStatus,
+        reason,
+        actorName: caller.displayName || 'الإدارة العامة للمنصة',
+      });
+
+      const records = readCommissionsFromDisk();
+      const summary = computeCommissionSummaryStats(records);
+
+      return sendJson(
+        res,
+        200,
+        {
+          success: true,
+          message:
+            targetStatus === 'refunded'
+              ? 'تم توثيق استرداد المبلغ واستبعاد العمولة (3.6%) نهائياً من إجمالي العمولات.'
+              : 'تم توثيق إلغاء/فشل العملية واستبعاد العمولة (3.6%) نهائياً.',
+          commission: voided,
+          records,
+          summary,
         },
         req
       );
@@ -5089,17 +5666,26 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       } else if (
         (eventType === 'PAYMENT.CAPTURE.DENIED' ||
           eventType === 'PAYMENT.CAPTURE.REFUNDED' ||
-          eventType === 'PAYMENT.CAPTURE.REVERSED') &&
-        relatedOrderId
+          eventType === 'PAYMENT.CAPTURE.REVERSED' ||
+          eventType === 'CHECKOUT.ORDER.VOIDED') &&
+        (relatedOrderId || captureId)
       ) {
-        const ledger = readOrdersLedger();
-        const idx = ledger.findIndex((e) => e.orderId === relatedOrderId);
-        if (idx !== -1 && eventType === 'PAYMENT.CAPTURE.DENIED' && ledger[idx].status === 'CREATED') {
-          ledger[idx].status = 'FAILED';
-          writeOrdersLedger(ledger);
-        }
-        recordStatus = 'VERIFIED_RECORDED';
-        summary = `تم تسجيل إشعار ${eventType} للطلب ${relatedOrderId}.`;
+        const targetStatus: 'refunded' | 'failed' =
+          eventType === 'PAYMENT.CAPTURE.REFUNDED' || eventType === 'PAYMENT.CAPTURE.REVERSED'
+            ? 'refunded'
+            : 'failed';
+        await propagateVoidedTransactionAcrossAllStores({
+          orderId: relatedOrderId,
+          captureId,
+          targetStatus,
+          reason: `PayPal Webhook Event: ${eventType}`,
+          actorName: 'PayPal Webhook',
+        }).catch(() => null);
+        recordStatus = 'VERIFIED_PROCESSED';
+        summary =
+          targetStatus === 'refunded'
+            ? `تم تسجيل إشعار الاسترداد ${eventType} واستبعاد عمولة 3.6% للطلب ${relatedOrderId || captureId}.`
+            : `تم تسجيل إشعار ${eventType} واستبعاد عمولة 3.6% للطلب ${relatedOrderId || captureId}.`;
       }
 
       webhookEvents.unshift({

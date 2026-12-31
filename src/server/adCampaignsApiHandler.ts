@@ -23,6 +23,8 @@ import {
   stripSecretsDeep,
 } from './securityMiddleware';
 import { readTenantsFromDisk } from './tenantsApiHandler';
+import { calculatePaymentCommission } from '../utils/paymentCommissionEngine';
+import { upsertVerifiedGatewayCommissionRecord, voidCommissionRecord } from './commissionLedger';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'ad_campaigns_database.json');
@@ -320,6 +322,17 @@ function readRequestsFromDisk(): AdCampaignRequest[] {
     console.error('[adCampaignsApiHandler] Error reading ad_campaign_requests_database.json:', err);
   }
   return defaultRequests;
+}
+
+export function readAdCampaignRequestsFromDisk(): AdCampaignRequest[] {
+  if (!inMemoryRequests) {
+    inMemoryRequests = readRequestsFromDisk();
+  }
+  return inMemoryRequests;
+}
+
+export function writeAdCampaignRequestsToDisk(requests: AdCampaignRequest[], syncFirestore = true): void {
+  writeRequestsToDisk(requests, syncFirestore);
 }
 
 function writeRequestsToDisk(requests: AdCampaignRequest[], syncFirestore = true): void {
@@ -701,20 +714,36 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
       }
 
       const nowIso = new Date().toISOString();
+      const resolvedPayAmount = Number(paymentAmount) > 0 ? Number(paymentAmount) : targetReq.amount;
+      const resolvedPayMethod = paymentMethod || targetReq.paymentMethod;
+      const resolvedCurrency = paymentCurrency || targetReq.paymentCurrency || targetReq.currency || 'MAD';
+      const pendingComm = calculatePaymentCommission({
+        originalAmount: resolvedPayAmount,
+        currency: resolvedCurrency,
+        paymentMethod: resolvedPayMethod,
+        status: 'paid_pending_review',
+        paymentStatus: 'pending_verification',
+      });
       inMemoryRequests[idx] = {
         ...targetReq,
         status: 'paid_pending_review',
         paymentStatus: 'pending_verification',
         paymentId: paymentId || targetReq.paymentId,
-        paymentMethod: paymentMethod || targetReq.paymentMethod,
+        paymentMethod: resolvedPayMethod,
         paymentReference: paymentReference || targetReq.paymentReference,
-        paymentAmount: Number(paymentAmount) > 0 ? Number(paymentAmount) : targetReq.amount,
-        paymentCurrency: paymentCurrency || targetReq.paymentCurrency || 'MAD',
+        paymentAmount: resolvedPayAmount,
+        paymentCurrency: resolvedCurrency as any,
         paymentSubmittedAt: nowIso,
         proofDocumentUrl: safeProofUrl,
         proofFileName: proofFileName || targetReq.proofFileName,
         cardLast4: cardLast4 || targetReq.cardLast4,
         adminNotes: notes || targetReq.adminNotes,
+        originalAmount: pendingComm.originalAmount,
+        grossAmount: pendingComm.grossAmount,
+        commissionRate: pendingComm.commissionRate,
+        commissionAmount: pendingComm.commissionAmount,
+        netAmount: pendingComm.netAmount,
+        commissionStatus: pendingComm.commissionStatus,
         updatedAt: nowIso,
       };
 
@@ -796,7 +825,18 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
 
         writeCampaignsToDisk(inMemoryCampaigns);
 
-        inMemoryRequests[idx] = {
+        const confirmedComm = calculatePaymentCommission({
+          originalAmount: Number(currentReq.originalAmount ?? currentReq.paymentAmount ?? currentReq.amount) || 0,
+          currency: currentReq.paymentCurrency || currentReq.currency || 'MAD',
+          paymentMethod: currentReq.paymentMethod,
+          status: 'confirmed',
+          paymentStatus: 'confirmed',
+          paidOriginalAmount: (currentReq as any).paidOriginalAmount ?? (currentReq as any).paidNetAmount,
+          paidGrossAmount: (currentReq as any).paidGrossAmount,
+          paidCurrency: currentReq.paidCurrency,
+        });
+
+        const approvedReqDraft: AdCampaignRequest = {
           ...currentReq,
           status: 'approved',
           paymentStatus: 'confirmed',
@@ -807,9 +847,55 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           reviewedAt: nowIso,
           reviewedBy: adminActorName,
           adminNotes: adminNotes || currentReq.adminNotes,
+          originalAmount: confirmedComm.originalAmount,
+          grossAmount: confirmedComm.grossAmount,
+          commissionRate: confirmedComm.commissionRate,
+          commissionAmount: confirmedComm.commissionAmount,
+          netAmount: confirmedComm.netAmount,
+          commissionStatus: confirmedComm.commissionStatus,
+          ...(confirmedComm.paidGrossAmount !== undefined
+            ? {
+                paidOriginalAmount: confirmedComm.paidOriginalAmount,
+                paidGrossAmount: confirmedComm.paidGrossAmount,
+                paidCommissionAmount: confirmedComm.paidCommissionAmount,
+                paidNetAmount: confirmedComm.paidNetAmount,
+              }
+            : {}),
           updatedAt: nowIso,
         };
+
+        if (confirmedComm.isCountable) {
+          const commRec = await upsertVerifiedGatewayCommissionRecord({
+            sourceRecordId: approvedReqDraft.paymentId || approvedReqDraft.id,
+            purpose: 'ad_campaign',
+            tenantId: approvedReqDraft.tenantId,
+            tenantName: approvedReqDraft.tenantName,
+            payerName: approvedReqDraft.ownerName || approvedReqDraft.tenantName,
+            paymentMethod: String(approvedReqDraft.paymentMethod || 'paypal'),
+            paypalOrderId: approvedReqDraft.paypalOrderId,
+            transactionId: approvedReqDraft.transactionId,
+            originalAmount: confirmedComm.originalAmount,
+            grossAmount: confirmedComm.grossAmount,
+            currency: confirmedComm.currency,
+            paidOriginalAmount: confirmedComm.paidOriginalAmount,
+            paidGrossAmount: confirmedComm.paidGrossAmount,
+            paidCurrency: confirmedComm.paidCurrency,
+            status: 'confirmed',
+            paymentStatus: 'confirmed',
+          });
+          if (commRec) {
+            approvedReqDraft.commissionRecordId = commRec.id;
+          }
+        }
+        inMemoryRequests[idx] = approvedReqDraft;
       } else if (decision === 'reject') {
+        const failedComm = calculatePaymentCommission({
+          originalAmount: Number(currentReq.originalAmount ?? currentReq.paymentAmount ?? currentReq.amount) || 0,
+          currency: currentReq.paymentCurrency || currentReq.currency || 'MAD',
+          paymentMethod: currentReq.paymentMethod,
+          status: 'rejected',
+          paymentStatus: 'failed',
+        });
         inMemoryRequests[idx] = {
           ...currentReq,
           status: 'rejected',
@@ -818,8 +904,22 @@ export async function handleAdCampaignsApi(req: IncomingMessage, res: ServerResp
           reviewedAt: nowIso,
           reviewedBy: adminActorName,
           adminNotes: adminNotes || currentReq.adminNotes,
+          originalAmount: failedComm.originalAmount,
+          grossAmount: failedComm.grossAmount,
+          commissionRate: 0,
+          commissionAmount: 0,
+          netAmount: 0,
+          commissionStatus: failedComm.isEligibleMethod ? 'excluded_failed' : 'excluded_method',
           updatedAt: nowIso,
         };
+        await voidCommissionRecord({
+          commissionId: currentReq.commissionRecordId,
+          orderId: currentReq.paypalOrderId,
+          sourceRecordId: currentReq.paymentId || currentReq.id,
+          targetStatus: 'failed',
+          reason: rejectionReason || 'تم رفض طلب الحملة الإعلانية.',
+          actorName: adminActorName,
+        }).catch(() => null);
       } else if (decision === 'correction_requested') {
         inMemoryRequests[idx] = {
           ...currentReq,
@@ -1036,6 +1136,18 @@ export function upsertConfirmedAdCampaignRequestFromPayPal(input: {
   paymentCurrency: string;
   transactionId?: string;
   reviewedBy?: string;
+  grossAmount?: number;
+  originalAmount?: number;
+  commissionRate?: number;
+  commissionAmount?: number;
+  netAmount?: number;
+  paidOriginalAmount?: number;
+  paidGrossAmount?: number;
+  paidCommissionAmount?: number;
+  paidNetAmount?: number;
+  paidCurrency?: string;
+  commissionStatus?: AdCampaignRequest['commissionStatus'];
+  commissionRecordId?: string;
 }): AdCampaignRequest {
   if (!inMemoryRequests) {
     inMemoryRequests = readRequestsFromDisk();
@@ -1061,6 +1173,18 @@ export function upsertConfirmedAdCampaignRequestFromPayPal(input: {
       cleanEnd = new Date(Date.now() + months * 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
     }
   }
+
+  const comm = calculatePaymentCommission({
+    originalAmount: input.originalAmount ?? input.amount,
+    grossAmount: input.grossAmount,
+    currency: input.currency || 'MAD',
+    paymentMethod: input.paymentMethod,
+    status: 'confirmed',
+    paymentStatus: 'confirmed',
+    paidOriginalAmount: input.paidOriginalAmount ?? input.paidNetAmount,
+    paidGrossAmount: input.paidGrossAmount,
+    paidCurrency: input.paidCurrency,
+  });
 
   const cleanRequestId = input.requestId ? String(input.requestId).trim() : '';
   const existingIdx = cleanRequestId
@@ -1101,6 +1225,22 @@ export function upsertConfirmedAdCampaignRequestFromPayPal(input: {
       paymentSubmittedAt: nowIso,
       paymentAmount: input.paymentAmount,
       paymentCurrency: (input.paymentCurrency || 'USD') as any,
+      originalAmount: input.originalAmount ?? comm.originalAmount,
+      grossAmount: input.grossAmount ?? comm.grossAmount,
+      commissionRate: input.commissionRate ?? comm.commissionRate,
+      commissionAmount: input.commissionAmount ?? comm.commissionAmount,
+      netAmount: input.netAmount ?? comm.netAmount,
+      ...(comm.paidGrossAmount !== undefined
+        ? {
+            paidOriginalAmount: input.paidOriginalAmount ?? comm.paidOriginalAmount,
+            paidGrossAmount: input.paidGrossAmount ?? comm.paidGrossAmount,
+            paidCommissionAmount: input.paidCommissionAmount ?? comm.paidCommissionAmount,
+            paidNetAmount: input.paidNetAmount ?? comm.paidNetAmount,
+            paidCurrency: input.paidCurrency || comm.paidCurrency,
+          }
+        : {}),
+      commissionStatus: input.commissionStatus || comm.commissionStatus,
+      ...(input.commissionRecordId ? { commissionRecordId: input.commissionRecordId } : {}),
       adminNotes: input.transactionId
         ? `تم التحقق وتأكيد الدفع عبر PayPal (Transaction: ${input.transactionId})`
         : existing.adminNotes,
@@ -1141,6 +1281,22 @@ export function upsertConfirmedAdCampaignRequestFromPayPal(input: {
       paymentSubmittedAt: nowIso,
       paymentAmount: input.paymentAmount,
       paymentCurrency: (input.paymentCurrency || 'USD') as any,
+      originalAmount: input.originalAmount ?? comm.originalAmount,
+      grossAmount: input.grossAmount ?? comm.grossAmount,
+      commissionRate: input.commissionRate ?? comm.commissionRate,
+      commissionAmount: input.commissionAmount ?? comm.commissionAmount,
+      netAmount: input.netAmount ?? comm.netAmount,
+      ...(comm.paidGrossAmount !== undefined
+        ? {
+            paidOriginalAmount: input.paidOriginalAmount ?? comm.paidOriginalAmount,
+            paidGrossAmount: input.paidGrossAmount ?? comm.paidGrossAmount,
+            paidCommissionAmount: input.paidCommissionAmount ?? comm.paidCommissionAmount,
+            paidNetAmount: input.paidNetAmount ?? comm.paidNetAmount,
+            paidCurrency: input.paidCurrency || comm.paidCurrency,
+          }
+        : {}),
+      commissionStatus: input.commissionStatus || comm.commissionStatus,
+      ...(input.commissionRecordId ? { commissionRecordId: input.commissionRecordId } : {}),
       adminNotes: input.transactionId
         ? `تم التحقق وتأكيد الدفع عبر PayPal (Transaction: ${input.transactionId})`
         : undefined,

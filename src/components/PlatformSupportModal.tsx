@@ -40,6 +40,7 @@ import {
 import { getPlatformPaymentSettings, syncPlatformPaymentSettingsFromBackend } from '../paymentStorage';
 import { PaymentMethod, PlatformSupportSettings, SupportDonationRecord } from '../types';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
+import { CardBrandLogos } from './CardBrandLogos';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import {
   openNativeReceiptPicker,
@@ -62,6 +63,12 @@ import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { SmartAmount } from './SmartAmount';
 import { PaymentVerifiedConfirmationBanner } from './PaymentVerifiedConfirmationBanner';
+import { CommissionBreakdownCard } from './CommissionBreakdownCard';
+import {
+  computeGatewayMarkupAmounts,
+  previewOnlineGatewayCommission,
+  roundCommissionCurrency,
+} from '../utils/paymentCommissionEngine';
 import {
   clearPrePaymentStateSnapshot,
   getCurrentSafeInternalPath,
@@ -114,8 +121,9 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
   const [supporterPhone, setSupporterPhone] = useState('');
   const [supporterMessage, setSupporterMessage] = useState('');
 
-  // Payment method
-  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>('bank_transfer');
+  // Payment method (default to PayPal / Card when available)
+  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>('paypal');
+  const wasOpenRef = React.useRef<boolean>(false);
 
   // Bank / CashPlus proof
   const [proofDocumentUrl, setProofDocumentUrl] = useState<string | undefined>();
@@ -142,13 +150,22 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     orderId: string;
     transactionId: string;
     paymentMethodType: 'card' | 'paypal';
+    originalAmount?: number;
     amount: number;
     currency: string;
     message?: string;
+    commissionRate?: number;
+    commissionAmount?: number;
+    netAmount?: number;
+    paidOriginalAmount?: number;
+    paidGrossAmount?: number;
+    paidCommissionAmount?: number;
+    paidNetAmount?: number;
+    paidCurrency?: string;
   } | null>(null);
   const prePaymentScrollYRef = React.useRef<number>(0);
 
-  // Compute available payment methods for the active country
+  // Compute available payment methods for the active country (PayPal / Card first by default)
   const availableMethods = React.useMemo(() => {
     const list: {
       id: PaymentMethod;
@@ -158,34 +175,16 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       directUrl?: string;
     }[] = [];
 
-    // 1. Bank Account (Attijariwafa Bank - Worldwide)
-    if (settings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.bankAccount, country)) {
+    // 1. PayPal / Card (Default instant electronic checkout)
+    if (settings.paypal?.enabled && isPaymentMethodAllowedInCountry(settings.paypal, country)) {
       list.push({
-        id: 'bank_transfer',
-        name: settings.bankAccount.bankName || tr('التجاري وفا بنك (Attijariwafa Bank)', lang),
-        iconType: 'bank',
+        id: 'paypal',
+        name: tr('PayPal / بطاقة', lang),
+        iconType: 'paypal',
       });
     }
 
-    // 1b. CIH Bank Account (Worldwide)
-    if (settings.cihBankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.cihBankAccount, country)) {
-      list.push({
-        id: 'bank_transfer_cih',
-        name: settings.cihBankAccount.bankName || tr('سياش بنك (CIH Bank)', lang),
-        iconType: 'bank',
-      });
-    }
-
-    // 2. Cash Plus
-    if (settings.cashPlus?.enabled && isPaymentMethodAllowedInCountry(settings.cashPlus, country)) {
-      list.push({
-        id: 'cash_plus',
-        name: tr('كاش بليس', lang),
-        iconType: 'cash_plus',
-      });
-    }
-
-    // 3. Credit Card
+    // 2. Credit Card (Visa / Mastercard)
     if (settings.creditCard?.enabled && isPaymentMethodAllowedInCountry(settings.creditCard, country)) {
       list.push({
         id: 'credit_card',
@@ -196,16 +195,34 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       });
     }
 
-    // 4. PayPal
-    if (settings.paypal?.enabled && isPaymentMethodAllowedInCountry(settings.paypal, country)) {
+    // 3. Bank Account (Attijariwafa Bank - Worldwide)
+    if (settings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.bankAccount, country)) {
       list.push({
-        id: 'paypal',
-        name: tr('PayPal / بطاقة', lang),
-        iconType: 'paypal',
+        id: 'bank_transfer',
+        name: settings.bankAccount.bankName || tr('التجاري وفا بنك (Attijariwafa Bank)', lang),
+        iconType: 'bank',
       });
     }
 
-    // 5. Custom Methods
+    // 4. CIH Bank Account (Worldwide)
+    if (settings.cihBankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.cihBankAccount, country)) {
+      list.push({
+        id: 'bank_transfer_cih',
+        name: settings.cihBankAccount.bankName || tr('سياش بنك (CIH Bank)', lang),
+        iconType: 'bank',
+      });
+    }
+
+    // 5. Cash Plus
+    if (settings.cashPlus?.enabled && isPaymentMethodAllowedInCountry(settings.cashPlus, country)) {
+      list.push({
+        id: 'cash_plus',
+        name: tr('كاش بليس', lang),
+        iconType: 'cash_plus',
+      });
+    }
+
+    // 6. Custom Methods
     if (Array.isArray(settings.customMethods)) {
       for (const m of settings.customMethods) {
         if (m.enabled && isPaymentMethodAllowedInCountry(m, country)) {
@@ -275,6 +292,11 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       setCompletedDonation(null);
       setVerifiedOnlineGateway(null);
 
+      if (!wasOpenRef.current) {
+        wasOpenRef.current = true;
+        setSelectedMethod(availableMethods[0]?.id || 'paypal');
+      }
+
       // Check if selected amount exists in presets
       const validPresets = currency === 'MAD' ? freshSettings.presetAmountsMad : freshSettings.presetAmountsUsd;
       if (selectedAmount !== 'custom' && !validPresets.includes(selectedAmount as number)) {
@@ -303,6 +325,8 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       return () => {
         active = false;
       };
+    } else {
+      wasOpenRef.current = false;
     }
   }, [isOpen, currency, visitorCountryNameAr]);
 
@@ -328,6 +352,13 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
   };
 
   const activeAmount = getActiveAmount();
+  const onlineMarkupPreview = computeGatewayMarkupAmounts({
+    originalAmount: activeAmount,
+    originalCurrency: currency,
+    targetCurrency: currency === 'MAD' ? 'USD' : currency,
+    exchangeRate: exchangeRate || 10,
+    paymentMethod: selectedMethod === 'credit_card' ? 'credit_card' : 'paypal',
+  });
 
   const handleCopy = (text: string, fieldId: string) => {
     navigator.clipboard.writeText(text);
@@ -435,15 +466,42 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       String(donation.paymentMethod || '').includes('بطاقة') ||
       donation.paymentMethod === 'credit_card';
 
+    const commObj = fullResult?.commission || {};
+    const origVal =
+      Number(commObj.originalAmount ?? donation.originalAmount ?? donation.amount ?? activeAmount) || 0;
+    const currencyCode = donation.currency || currency;
+    const paidOrigApprox =
+      Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? 0) ||
+      (currencyCode === 'MAD' ? roundCommissionCurrency(origVal / (exchangeRate || 10)) : undefined);
+    const fallbackPreview = previewOnlineGatewayCommission({
+      originalAmount: origVal,
+      currency: currencyCode,
+      paymentMethod: isCardTx ? 'credit_card' : 'paypal',
+      paidOriginalAmount: paidOrigApprox,
+      paidGrossAmount: Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? donation.paidAmount ?? 0) || undefined,
+      paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || (currencyCode === 'MAD' ? 'USD' : currencyCode)),
+    });
+    const grossVal =
+      Number(commObj.grossAmount ?? donation.grossAmount ?? fallbackPreview.grossAmount) || origVal;
+
     setVerifiedOnlineGateway({
       orderId: String(fullResult?.orderId || donation.paypalOrderId || donation.id),
       transactionId: String(
         fullResult?.transactionId || donation.transactionId || donation.paypalOrderId || donation.id
       ),
       paymentMethodType: isCardTx ? 'card' : 'paypal',
-      amount: Number(donation.amount) || activeAmount,
-      currency: donation.currency || currency,
+      originalAmount: origVal,
+      amount: grossVal,
+      currency: currencyCode,
       message: fullResult?.message,
+      commissionRate: Number(commObj.commissionRate ?? donation.commissionRate ?? fallbackPreview.commissionRate),
+      commissionAmount: Number(commObj.commissionAmount ?? donation.commissionAmount ?? fallbackPreview.commissionAmount),
+      netAmount: Number(commObj.netAmount ?? donation.netAmount ?? fallbackPreview.netAmount),
+      paidOriginalAmount: Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount),
+      paidGrossAmount: Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? fallbackPreview.paidGrossAmount),
+      paidCommissionAmount: Number(commObj.paidCommissionAmount ?? donation.paidCommissionAmount ?? fallbackPreview.paidCommissionAmount),
+      paidNetAmount: Number(commObj.paidNetAmount ?? donation.paidNetAmount ?? fallbackPreview.paidNetAmount),
+      paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || fallbackPreview.paidCurrency),
     });
     setCompletedDonation(donation);
     try {
@@ -642,11 +700,20 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                       ? tr('البطاقة البنكية (مؤكدة عبر الخادم)', lang)
                       : 'PayPal'
                   }
+                  originalAmount={verifiedOnlineGateway.originalAmount}
                   amount={verifiedOnlineGateway.amount}
                   currency={verifiedOnlineGateway.currency}
                   transactionId={verifiedOnlineGateway.transactionId}
                   orderId={verifiedOnlineGateway.orderId}
                   purposeLabel={tr('دعم تطوير المنصة', lang)}
+                  commissionRate={verifiedOnlineGateway.commissionRate}
+                  commissionAmount={verifiedOnlineGateway.commissionAmount}
+                  netAmount={verifiedOnlineGateway.netAmount}
+                  paidOriginalAmount={verifiedOnlineGateway.paidOriginalAmount}
+                  paidGrossAmount={verifiedOnlineGateway.paidGrossAmount}
+                  paidCommissionAmount={verifiedOnlineGateway.paidCommissionAmount}
+                  paidNetAmount={verifiedOnlineGateway.paidNetAmount}
+                  paidCurrency={verifiedOnlineGateway.paidCurrency}
                   redirectLabel={tr('العودة الآن إلى صفحتك السابقة', lang)}
                   countdownSeconds={3}
                   autoRedirect={true}
@@ -972,6 +1039,9 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                             <span className="text-[11px] font-bold text-slate-800 line-clamp-2 leading-tight text-center" title={m.name}>
                               {m.name}
                             </span>
+                            {m.iconType === 'credit_card' && (
+                              <CardBrandLogos size="xs" className="mt-0.5 justify-center" />
+                            )}
                           </button>
                         );
                       })}
@@ -1626,12 +1696,15 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
               {/* METHOD 3: Credit Card via PayPal Supported Cards or External Gateway */}
               {selectedMethod === 'credit_card' && (
                 <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-4 animate-fade-in text-xs">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-200 flex-wrap gap-1">
-                    <div className="flex items-center gap-2">
-                      <CreditCard className="w-4 h-4 text-orange-600" />
-                      <span className="font-bold text-slate-800">
-                        {tr('الدفع الإلكتروني الآمن بالبطاقة البنكية المدعومة (Visa / Mastercard)', lang)}
-                      </span>
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-200 flex-wrap gap-2">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <CreditCard className="w-4 h-4 text-orange-600" />
+                        <span className="font-bold text-slate-800">
+                          {tr('الدفع الإلكتروني الآمن بالبطاقة البنكية المدعومة (Visa / Mastercard)', lang)}
+                        </span>
+                      </div>
+                      <CardBrandLogos size="sm" showAcceptedLabel />
                     </div>
                     <div className="flex items-center gap-1 text-[11px] text-emerald-700 font-bold">
                       <Lock className="w-3.5 h-3.5" />
@@ -1640,57 +1713,42 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   </div>
 
                   {settings.creditCard?.paymentUrl ? (
-                    <div className="p-3.5 bg-gradient-to-r from-orange-50 via-amber-50 to-orange-50 rounded-2xl border border-orange-200 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
-                          <CreditCard className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <span className="font-bold text-orange-950 block text-xs">
-                            {tr('تم فتح بوابة الدفع الآمنة بالبطاقة البنكية', lang)}
-                          </span>
-                          <span className="text-[10px] text-slate-600 block">
-                            {tr('أكمل عملية الدفع بأمان عبر البوابة المعتمدة ثم قم بتأكيد بياناتك أدناه للمراجعة.', lang)}
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => openPaymentDirectly(settings.creditCard.paymentUrl)}
-                        className="px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold text-[11px] transition-colors shrink-0 flex items-center gap-1 cursor-pointer shadow-xs"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>{tr('إعادة الفتح', lang)}</span>
-                      </button>
-                    </div>
-                  ) : (
                     <div className="space-y-3">
-                      <div className="p-3 bg-gradient-to-r from-orange-50 to-amber-50 rounded-2xl border border-orange-200 flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <div className="w-8 h-8 rounded-xl bg-orange-600 text-white flex items-center justify-center font-bold text-xs">
+                      <CommissionBreakdownCard
+                        originalAmount={activeAmount}
+                        currency={currency}
+                        paymentMethod="credit_card"
+                        paidOriginalAmount={currency === 'MAD' ? onlineMarkupPreview.paidOriginalAmount : undefined}
+                        paidGrossAmount={currency === 'MAD' ? onlineMarkupPreview.paidFinalAmount : undefined}
+                        paidCurrency={currency === 'MAD' ? 'USD' : undefined}
+                        compact
+                      />
+                      <div className="p-3.5 bg-gradient-to-r from-orange-50 via-amber-50 to-orange-50 rounded-2xl border border-orange-200 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
                             <CreditCard className="w-4 h-4" />
                           </div>
                           <div>
                             <span className="font-bold text-orange-950 block text-xs">
-                              {tr('الدفع بالبطاقات البنكية المدعومة عبر PayPal:', lang)}
+                              {tr('تم فتح بوابة الدفع الآمنة بالبطاقة البنكية', lang)}
                             </span>
-                            <span className="text-[10px] text-orange-800 block">
-                              {tr('لا تُعتبر العملية ناجحة إلا بعد تأكيد خصم البطاقة رسمياً من خادم PayPal', lang)}
+                            <span className="text-[10px] text-slate-600 block">
+                              {tr('أكمل عملية الدفع بأمان عبر البوابة المعتمدة ثم قم بتأكيد بياناتك أدناه للمراجعة.', lang)}
                             </span>
                           </div>
                         </div>
-                        <div className="text-end font-mono">
-                          <span className="text-base font-black text-orange-900 block">
-                            {activeAmount} {currency}
-                          </span>
-                          {currency === 'MAD' && (
-                            <span className="text-[10px] text-slate-500 font-bold block">
-                              ≈ {(activeAmount / (exchangeRate || 10)).toFixed(2)} USD
-                            </span>
-                          )}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openPaymentDirectly(settings.creditCard.paymentUrl)}
+                          className="px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold text-[11px] transition-colors shrink-0 flex items-center gap-1 cursor-pointer shadow-xs"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>{tr('إعادة الفتح', lang)}</span>
+                        </button>
                       </div>
-
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
                       <PayPalCheckoutButton
                         type="card"
                         amount={activeAmount}
@@ -1742,33 +1800,6 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
                       <span>{tr('تشفير وتحقق آمن بالخادم', lang)}</span>
                     </span>
-                  </div>
-
-                  {/* Amount summary pill */}
-                  <div className="p-3 bg-gradient-to-r from-sky-50 to-indigo-50 rounded-2xl border border-sky-200 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-xl bg-sky-600 text-white flex items-center justify-center font-bold text-xs">
-                        $
-                      </div>
-                      <div>
-                        <span className="font-bold text-sky-950 block text-xs">{tr('مبلغ الدعم:', lang)}</span>
-                        <span className="text-[10px] text-sky-700 block">
-                          {currency === 'MAD'
-                            ? tr('يتم التحويل التلقائي بسعر الصرف لـ PayPal', lang)
-                            : tr('دفع مباشر بالدولار الأمريكي', lang)}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="text-end font-mono">
-                      <span className="text-base font-black text-sky-900 block">
-                        {activeAmount} {currency}
-                      </span>
-                      {currency === 'MAD' && (
-                        <span className="text-[10px] text-slate-500 font-bold block">
-                          ≈ {(activeAmount / (exchangeRate || 10)).toFixed(2)} USD
-                        </span>
-                      )}
-                    </div>
                   </div>
 
                   {/* PayPal & Credit/Debit Card Checkout Component */}
@@ -2033,7 +2064,11 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                           <Heart className="w-4 h-4 fill-white/30 text-white" />
                           <span>
                             {tr('تأكيد دعم المنصة بمبلغ ({amount} {currency})', lang, {
-                              amount: activeAmount.toLocaleString(),
+                              amount: (
+                                selectedMethod === 'credit_card'
+                                  ? onlineMarkupPreview.finalAmount
+                                  : activeAmount
+                              ).toLocaleString(),
                               currency: currencyShort,
                             })}
                           </span>

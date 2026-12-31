@@ -191,6 +191,7 @@ const PLATFORM_ADMIN_ONLY_COLLECTIONS = new Set([
   'platform_settings',
   'platform_payment_settings',
   'platform_support_settings',
+  'platform_commissions',
   'platform_identity',
   'portal_settings',
   'platform_setup_service',

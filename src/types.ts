@@ -920,8 +920,9 @@ export interface PlatformPortalSettings {
 // ==================== PLATFORM ACTIVATION & PAYMENT TYPES ====================
 
 export type PaymentMethod = 'bank_transfer' | 'bank_transfer_cih' | 'cash_plus' | 'credit_card' | 'paypal' | 'other' | (string & {});
-export type PaymentStatus = 'pending' | 'verified' | 'confirmed' | 'rejected' | 'cancelled';
-export type PaymentType = 'activation' | 'renewal' | 'ad_campaign' | 'platform_support';
+export type PaymentStatus = 'pending' | 'verified' | 'confirmed' | 'rejected' | 'cancelled' | 'refunded' | 'failed';
+export type PaymentType = 'activation' | 'renewal' | 'ad_campaign' | 'platform_support' | 'setup_service';
+export type CommissionRecordStatus = 'active' | 'pending' | 'excluded_method' | 'excluded_failed' | 'excluded_refunded';
 
 export type SupportedCurrency =
   | 'MAD'
@@ -994,6 +995,21 @@ export interface TenantPaymentRecord {
   platformActivated?: boolean; // تم تفعيل المنصة إدارياً
   platformActivatedAt?: string;
   platformActivatedBy?: string;
+  originalAmount?: number;
+  grossAmount?: number;
+  commissionRate?: number;
+  commissionAmount?: number;
+  netAmount?: number;
+  paidAmount?: number;
+  paidCurrency?: string;
+  paidOriginalAmount?: number;
+  paidGrossAmount?: number;
+  paidCommissionAmount?: number;
+  paidNetAmount?: number;
+  commissionStatus?: CommissionRecordStatus;
+  commissionRecordId?: string;
+  refundedAt?: string;
+  refundReason?: string;
   statusHistory?: PaymentStatusHistoryItem[]; // سجل حالة كل عملية
 }
 
@@ -1157,7 +1173,7 @@ export interface SupportDonationRecord {
   paymentMethod: string;
   paypalOrderId?: string;
   transactionId?: string;
-  status: 'confirmed' | 'pending' | 'failed' | 'cancelled';
+  status: 'confirmed' | 'pending' | 'failed' | 'cancelled' | 'refunded';
   mode?: 'sandbox' | 'live';
   createdAt: string;
   submittedAt?: string;
@@ -1170,6 +1186,19 @@ export interface SupportDonationRecord {
   transactionReference?: string;
   country?: string;
   rejectionReason?: string;
+  originalAmount?: number;
+  grossAmount?: number;
+  commissionRate?: number;
+  commissionAmount?: number;
+  netAmount?: number;
+  paidOriginalAmount?: number;
+  paidGrossAmount?: number;
+  paidCommissionAmount?: number;
+  paidNetAmount?: number;
+  commissionStatus?: CommissionRecordStatus;
+  commissionRecordId?: string;
+  refundedAt?: string;
+  refundReason?: string;
 }
 
 // ==================== PLATFORM ADVERTISING CAMPAIGNS (الحملات الإعلانية وترتيب الظهور) ====================
@@ -1263,6 +1292,20 @@ export interface AdCampaignRequest {
   reviewedAt?: string;
   reviewedBy?: string;
   approvedCampaignId?: string; // معرف الحملة الإعلانية المفعلة في PlatformAdCampaign
+  originalAmount?: number;
+  grossAmount?: number;
+  commissionRate?: number;
+  commissionAmount?: number;
+  netAmount?: number;
+  paidOriginalAmount?: number;
+  paidGrossAmount?: number;
+  paidCommissionAmount?: number;
+  paidNetAmount?: number;
+  paidCurrency?: string;
+  commissionStatus?: CommissionRecordStatus;
+  commissionRecordId?: string;
+  refundedAt?: string;
+  refundReason?: string;
   
   // Timestamps
   createdAt?: string;
@@ -1347,7 +1390,7 @@ export interface PlatformSetupServiceConfig {
   version: number;
 }
 
-export type SetupServicePaymentStatus = 'pending_review' | 'verified' | 'rejected';
+export type SetupServicePaymentStatus = 'pending_review' | 'verified' | 'rejected' | 'refunded' | 'cancelled';
 export type SetupServiceExecutionStatus = 'pending_review' | 'in_progress' | 'completed' | 'rejected';
 
 export interface PlatformSetupServiceRequest {
@@ -1367,8 +1410,10 @@ export interface PlatformSetupServiceRequest {
   proofDocumentUrl?: string;
   proofFileName?: string;
   transactionReference?: string;
+  paypalOrderId?: string;
+  transactionId?: string;
   notes?: string;
-  paymentStatus: SetupServicePaymentStatus; // 'pending_review' (قيد المراجعة) | 'verified' (تم التحقق من الدفع) | 'rejected' (مرفوض)
+  paymentStatus: SetupServicePaymentStatus; // 'pending_review' (قيد المراجعة) | 'verified' (تم التحقق من الدفع) | 'rejected' (مرفوض) | 'refunded' | 'cancelled'
   serviceStatus: SetupServiceExecutionStatus; // 'pending_review' (قيد المراجعة) | 'in_progress' (قيد الإعداد والتنفيذ) | 'completed' (مكتمل - تم إعداد المنصة) | 'rejected' (مرفوض)
   submittedAt: string;
   createdAt: string;
@@ -1377,6 +1422,78 @@ export interface PlatformSetupServiceRequest {
   reviewedBy?: string;
   rejectionReason?: string;
   adminNotes?: string;
+  originalAmount?: number;
+  grossAmount?: number;
+  commissionRate?: number;
+  commissionAmount?: number;
+  netAmount?: number;
+  paidAmount?: number;
+  paidCurrency?: string;
+  paidOriginalAmount?: number;
+  paidGrossAmount?: number;
+  paidCommissionAmount?: number;
+  paidNetAmount?: number;
+  commissionStatus?: CommissionRecordStatus;
+  commissionRecordId?: string;
+  refundedAt?: string;
+  refundReason?: string;
+}
+
+export interface PlatformCommissionRecord {
+  id: string;
+  sourceRecordId: string;
+  purpose: 'platform_support' | 'activation' | 'renewal' | 'ad_campaign' | 'setup_service';
+  tenantId?: string;
+  tenantName?: string;
+  payerName?: string;
+  paymentMethod: 'paypal' | 'card' | 'credit_card';
+  paymentMethodLabel: string;
+  paypalOrderId?: string;
+  transactionId?: string;
+  mode: 'sandbox' | 'live';
+  originalAmount?: number;
+  grossAmount: number;
+  currency: string;
+  commissionRate: number;
+  commissionAmount: number;
+  netAmount: number;
+  originalCommissionAmount: number;
+  originalNetAmount: number;
+  paidOriginalAmount?: number;
+  paidGrossAmount?: number;
+  paidCurrency?: string;
+  paidCommissionAmount?: number;
+  paidNetAmount?: number;
+  status: 'confirmed' | 'refunded' | 'failed' | 'cancelled';
+  commissionStatus: CommissionRecordStatus;
+  isCountable: boolean;
+  voidReason?: string;
+  voidedAt?: string;
+  voidedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlatformCommissionCurrencyTotals {
+  currency: string;
+  count: number;
+  grossTotal: number;
+  commissionTotal: number;
+  netTotal: number;
+}
+
+export interface PlatformCommissionSummaryStats {
+  commissionRatePercent: number;
+  activeCount: number;
+  excludedRefundedCount: number;
+  excludedFailedCount: number;
+  totalsByCurrency: PlatformCommissionCurrencyTotals[];
+  settledTotalsByCurrency: PlatformCommissionCurrencyTotals[];
+  byMethod: {
+    paypal: { count: number; commissionByCurrency: Record<string, number>; grossByCurrency: Record<string, number>; netByCurrency: Record<string, number> };
+    card: { count: number; commissionByCurrency: Record<string, number>; grossByCurrency: Record<string, number>; netByCurrency: Record<string, number> };
+  };
+  byPurpose: Record<string, { count: number; commissionByCurrency: Record<string, number>; grossByCurrency: Record<string, number>; netByCurrency: Record<string, number> }>;
 }
 
 // ==================== DOMAIN MANAGEMENT & DNS CONFIGURATION (ضومين) ====================

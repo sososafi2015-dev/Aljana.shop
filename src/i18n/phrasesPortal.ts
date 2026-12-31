@@ -1438,6 +1438,14 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Moyens de paiement disponibles pour :',
     en: 'Available Payment Methods for',
   },
+  'طرق الدفع المعتمدة والمتاحة:': {
+    fr: 'Moyens de paiement disponibles :',
+    en: 'Available Payment Methods:',
+  },
+  'البطاقات المقبولة:': {
+    fr: 'Cartes acceptées :',
+    en: 'Accepted Cards:',
+  },
   '(اختر وسيلة الدفع المناسبة لك)': { fr: '(Choisissez votre moyen de paiement)', en: '(Select your preferred method)' },
   'معلومات الحساب البنكي المعتمد': { fr: 'Coordonnées bancaires officielles', en: 'Official Bank Account Details' },
   'معلومات الحساب البنكي للإدارة': { fr: 'Coordonnées bancaires de la plateforme', en: 'Platform Bank Account Details' },
@@ -1918,6 +1926,201 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Glissez vers le haut ou le bas pour changer de vidéo',
     en: 'Swipe up or down to switch videos',
   },
+
+  // Buyer-paid +3.6% electronic payment commission & breakdown translations
+  'تفاصيل عمولة الدفع بالبطاقة البنكية (+3.6%)': {
+    fr: 'Détails des frais de paiement par carte bancaire (+3,6 %)',
+    en: 'Bank Card Payment Surcharge Details (+3.6%)',
+  },
+  'تفاصيل عمولة الدفع عبر PayPal (+3.6%)': {
+    fr: 'Détails des frais de paiement PayPal (+3,6 %)',
+    en: 'PayPal Payment Surcharge Details (+3.6%)',
+  },
+  'يتحملها العميل': {
+    fr: 'à la charge du client',
+    en: 'paid by buyer',
+  },
+  'المبلغ الأصلي:': {
+    fr: 'Montant d’origine :',
+    en: 'Original Amount:',
+  },
+  'عمولة الدفع الإلكتروني المضافة': {
+    fr: 'Frais de paiement en ligne ajoutés',
+    en: 'Added Electronic Payment Fee',
+  },
+  'عمولة الدفع الإلكتروني المضافة (+3.6%):': {
+    fr: 'Frais de paiement en ligne ajoutés (+3,6 %) :',
+    en: 'Added Electronic Payment Fee (+3.6%):',
+  },
+  'المبلغ الإجمالي النهائي للدفع:': {
+    fr: 'Montant total final à payer :',
+    en: 'Final Total Amount to Pay:',
+  },
+  'المبلغ الإجمالي المدفوع (شاملاً العمولة):': {
+    fr: 'Montant total payé (frais inclus) :',
+    en: 'Total Paid Amount (Fee Included):',
+  },
+  'المبلغ الإجمالي المؤكد:': {
+    fr: 'Montant total confirmé :',
+    en: 'Confirmed Total Amount:',
+  },
+  'المعادل عبر البوابة': {
+    fr: 'Équivalent passerelle',
+    en: 'Gateway Equivalent',
+  },
+  'الإجمالي للدفع (شاملاً +3.6%):': {
+    fr: 'Total à payer (+3,6 % inclus) :',
+    en: 'Total to Pay (+3.6% incl.):',
+  },
+  'الإجمالي المدفوع:': {
+    fr: 'Total payé :',
+    en: 'Total Paid:',
+  },
+  'عمولة الدفع الإلكتروني (+3.6%) والإجمالي': {
+    fr: 'Frais en ligne (+3,6 %) & Total',
+    en: 'Gateway Fee (+3.6%) & Total',
+  },
+  'عمولة الخدمة (3.6%) والصافي': {
+    fr: 'Frais (3,6 %) & Net',
+    en: 'Service Fee (3.6%) & Net',
+  },
+  'عمولة الخدمة (3.6%):': {
+    fr: 'Frais de service (3,6 %) :',
+    en: 'Service Fee (3.6%):',
+  },
+  'صافي المبلغ المستحق:': {
+    fr: 'Montant net dû :',
+    en: 'Net Receivable:',
+  },
+  'الصافي:': {
+    fr: 'Net :',
+    en: 'Net:',
+  },
+  'معفاة (0%)': {
+    fr: 'Exonéré (0 %)',
+    en: 'Exempt (0%)',
+  },
+  'مستبعدة (0)': {
+    fr: 'Exclu (0)',
+    en: 'Excluded (0)',
+  },
+  'معلّقة (تُحتسب عند التأكيد)': {
+    fr: 'En attente (calculée à confirmation)',
+    en: 'Pending (counted on confirmation)',
+  },
+  '0 (مستبعدة / غير مؤكدة)': {
+    fr: '0 (exclu / non confirmé)',
+    en: '0 (excluded / unconfirmed)',
+  },
+  'نوع العملية:': {
+    fr: 'Type d’opération :',
+    en: 'Transaction Type:',
+  },
+  'وسيلة الدفع:': {
+    fr: 'Moyen de paiement :',
+    en: 'Payment Method:',
+  },
+  'البطاقة البنكية (مؤكدة)': {
+    fr: 'Carte bancaire (confirmée)',
+    en: 'Bank Card (Verified)',
+  },
+  'حالة التحقق:': {
+    fr: 'Statut de vérification :',
+    en: 'Verification Status:',
+  },
+  'مدفوعة ومؤكدة (مقفل ضد التكرار)': {
+    fr: 'Payée & vérifiée (verrouillée anti-doublon)',
+    en: 'Paid & Verified (Duplicate-Locked)',
+  },
+  'رقم المرجع الموثّق:': {
+    fr: 'Référence vérifiée :',
+    en: 'Verified Reference ID:',
+  },
+  'تحقق دفع مؤكد وموثّق من الخادم': {
+    fr: 'Paiement vérifié et certifié par le serveur',
+    en: 'Server-Verified Payment Confirmation',
+  },
+  'تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده': {
+    fr: 'Paiement réussi et officiellement vérifié',
+    en: 'Payment Succeeded & Officially Verified',
+  },
+  'تم التحقق الرسمي من الدفع عبر الخادم وبوابة الدفع وتوثيق المعاملة بأمان دون إمكانية تكرارها.': {
+    fr: 'Le paiement a été officiellement vérifié via le serveur et enregistré en toute sécurité sans risque de doublon.',
+    en: 'Payment has been officially verified via our server and securely recorded without duplicate charge risk.',
+  },
+  'جارٍ العودة الآن إلى صفحتك السابقة مع حفظ بياناتك...': {
+    fr: 'Retour à votre page précédente avec sauvegarde de vos données...',
+    en: 'Returning to your previous page with your data preserved...',
+  },
+  'سيتم إعادة توجيهك تلقائياً إلى نفس صفحتك السابقة خلال': {
+    fr: 'Redirection automatique vers votre page précédente dans',
+    en: 'Redirecting you automatically to your previous page in',
+  },
+  'مع الحفاظ على جميع بياناتك...': {
+    fr: 'tout en conservant vos données...',
+    en: 'while preserving your state...',
+  },
+  'تم تأكيد الدفع بنجاح ويمكنك العودة الآن إلى صفحتك السابقة.': {
+    fr: 'Paiement confirmé ! Vous pouvez maintenant revenir à votre page précédente.',
+    en: 'Payment confirmed! You can now return to your previous page.',
+  },
+  'العودة الآن إلى الصفحة السابقة': {
+    fr: 'Revenir maintenant à la page précédente',
+    en: 'Return to Previous Page Now',
+  },
+  'ثانية': {
+    fr: 'seconde',
+    en: 'second',
+  },
+  'ثوانٍ': {
+    fr: 'secondes',
+    en: 'seconds',
+  },
+  'الدفع الإلكتروني الآمن بالبطاقة البنكية المدعومة (Visa / Mastercard)': {
+    fr: 'Paiement sécurisé par carte bancaire (Visa / Mastercard)',
+    en: 'Secure Online Bank Card Payment (Visa / Mastercard)',
+  },
+  'الدفع الإلكتروني الآمن عبر PayPal أو البطاقة البنكية': {
+    fr: 'Paiement sécurisé via PayPal ou carte bancaire',
+    en: 'Secure Online Payment via PayPal or Bank Card',
+  },
+  'الدفع الإلكتروني الآمن بالبطاقة البنكية (Visa / Mastercard)': {
+    fr: 'Paiement sécurisé par carte bancaire (Visa / Mastercard)',
+    en: 'Secure Bank Card Payment (Visa / Mastercard)',
+  },
+  'تفاصيل مبلغ الدفع بالبطاقة البنكية': {
+    fr: 'Détails du paiement par carte bancaire',
+    en: 'Bank Card Payment Details',
+  },
+  'تفاصيل مبلغ الدفع عبر PayPal': {
+    fr: 'Détails du paiement PayPal',
+    en: 'PayPal Payment Details',
+  },
+  'الدفع الإلكتروني الآمن': {
+    fr: 'Paiement en ligne sécurisé',
+    en: 'Secure Online Payment',
+  },
+  'عمولة الخدمة:': {
+    fr: 'Frais de service :',
+    en: 'Service Fee:',
+  },
+  'المبلغ الإجمالي النهائي المطلوب دفعه:': {
+    fr: 'Montant total final à payer :',
+    en: 'Final Total Amount Due:',
+  },
+  'المبلغ الإجمالي النهائي المدفوع:': {
+    fr: 'Montant total final payé :',
+    en: 'Final Total Paid:',
+  },
+  'المبلغ الإجمالي النهائي:': {
+    fr: 'Montant total final :',
+    en: 'Final Total:',
+  },
+  'الإجمالي النهائي:': {
+    fr: 'Total final :',
+    en: 'Final Total:',
+  },
 };
+
 
 

@@ -58,6 +58,7 @@ import {
 } from '../paymentStorage';
 import { isPaymentMethodAllowedInCountry } from '../data/countriesData';
 import { ensurePermanentImageUrl } from '../api/imageApi';
+import { CardBrandLogos } from './CardBrandLogos';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import {
   openNativeReceiptPicker,
@@ -67,6 +68,12 @@ import {
   formatFileSize,
 } from '../utils/receiptPicker';
 import { PaymentVerifiedConfirmationBanner } from './PaymentVerifiedConfirmationBanner';
+import { CommissionBreakdownCard } from './CommissionBreakdownCard';
+import {
+  computeGatewayMarkupAmounts,
+  previewOnlineGatewayCommission,
+  roundCommissionCurrency,
+} from '../utils/paymentCommissionEngine';
 import {
   clearPrePaymentStateSnapshot,
   getCurrentSafeInternalPath,
@@ -112,7 +119,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
 
   // Payment Flow State for Association
   const [showPaymentPanel, setShowPaymentPanel] = useState<boolean>(false);
-  const [selectedMethod, setSelectedMethod] = useState<string>('bank_transfer');
+  const [selectedMethod, setSelectedMethod] = useState<string>('paypal');
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string>('');
   const [receiptFileName, setReceiptFileName] = useState<string>('');
@@ -174,9 +181,18 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     orderId: string;
     transactionId: string;
     methodType: 'card' | 'paypal';
+    originalAmount?: number;
     amount: number;
     currency: string;
     message?: string;
+    commissionRate?: number;
+    commissionAmount?: number;
+    netAmount?: number;
+    paidOriginalAmount?: number;
+    paidGrossAmount?: number;
+    paidCommissionAmount?: number;
+    paidNetAmount?: number;
+    paidCurrency?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -278,7 +294,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     if (tenant?.ownerPhone && !applicantPhone) setApplicantPhone(tenant.ownerPhone);
   }, [tenant?.ownerName, tenant?.ownerPhone]);
 
-  // Build enabled payment methods list filtered cleanly by association country (same rules as Platform Support)
+  // Build enabled payment methods list filtered cleanly by association country (PayPal / Card first by default)
   const availablePaymentMethods = React.useMemo(() => {
     const methods: {
       id: string;
@@ -288,6 +304,26 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       requiresReceipt: boolean;
       customObj?: any;
     }[] = [];
+
+    if (supportSettings.paypal?.enabled && isPaymentMethodAllowedInCountry(supportSettings.paypal, activeCountry)) {
+      methods.push({
+        id: 'paypal',
+        label: 'بايبال والبطاقات (PayPal)',
+        subtitle: supportSettings.paypal.email || 'دفع إلكتروني فوري عبر PayPal أو البطاقة',
+        type: 'paypal',
+        requiresReceipt: false,
+      });
+    }
+
+    if (supportSettings.creditCard?.enabled && isPaymentMethodAllowedInCountry(supportSettings.creditCard, activeCountry)) {
+      methods.push({
+        id: 'credit_card',
+        label: 'البطاقة البنكية الإلكترونية',
+        subtitle: supportSettings.creditCard.gatewayName || 'Visa / Mastercard / CMI',
+        type: 'credit_card',
+        requiresReceipt: false,
+      });
+    }
 
     if (supportSettings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(supportSettings.bankAccount, activeCountry)) {
       methods.push({
@@ -319,26 +355,6 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       });
     }
 
-    if (supportSettings.creditCard?.enabled && isPaymentMethodAllowedInCountry(supportSettings.creditCard, activeCountry)) {
-      methods.push({
-        id: 'credit_card',
-        label: 'البطاقة البنكية الإلكترونية',
-        subtitle: supportSettings.creditCard.gatewayName || 'Visa / Mastercard / CMI',
-        type: 'credit_card',
-        requiresReceipt: false,
-      });
-    }
-
-    if (supportSettings.paypal?.enabled && isPaymentMethodAllowedInCountry(supportSettings.paypal, activeCountry)) {
-      methods.push({
-        id: 'paypal',
-        label: 'بايبال (PayPal)',
-        subtitle: supportSettings.paypal.email || 'دفع إلكتروني عبر PayPal',
-        type: 'paypal',
-        requiresReceipt: false,
-      });
-    }
-
     if (Array.isArray(supportSettings.customMethods)) {
       for (const cm of supportSettings.customMethods) {
         if (cm && cm.enabled && isPaymentMethodAllowedInCountry(cm, activeCountry)) {
@@ -365,6 +381,13 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
   }, [availablePaymentMethods, selectedMethod]);
 
   const activeMethodObj = availablePaymentMethods.find((m) => m.id === selectedMethod) || availablePaymentMethods[0];
+  const setupOnlineMarkup = computeGatewayMarkupAmounts({
+    originalAmount: config.serviceFeeMad,
+    originalCurrency: config.currency || 'MAD',
+    targetCurrency: 'USD',
+    exchangeRate: paymentSettings.exchangeRate || 10,
+    paymentMethod: activeMethodObj?.type === 'credit_card' ? 'credit_card' : 'paypal',
+  });
 
   const handleCopyText = (text: string, key: string) => {
     if (!text) return;
@@ -1006,6 +1029,8 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
               <button
                 type="button"
                 onClick={() => {
+                  setSelectedMethod(availablePaymentMethods[0]?.id || 'paypal');
+                  setPaymentMessage(null);
                   setShowPaymentPanel(true);
                   setTimeout(() => {
                     const el = document.getElementById('setup-service-payment-box');
@@ -1067,6 +1092,8 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
               <button
                 type="button"
                 onClick={() => {
+                  setSelectedMethod(availablePaymentMethods[0]?.id || 'paypal');
+                  setPaymentMessage(null);
                   setShowPaymentPanel(true);
                   setTimeout(() => {
                     const el = document.getElementById('setup-service-payment-box');
@@ -1214,6 +1241,9 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                       <div>
                         <div className="font-black text-sm text-slate-900">{m.label}</div>
                         <div className="text-xs text-slate-500 mt-0.5 line-clamp-1">{m.subtitle}</div>
+                        {m.type === 'credit_card' && (
+                          <CardBrandLogos size="xs" className="mt-1.5" />
+                        )}
                       </div>
                     </button>
                   );
@@ -1229,9 +1259,11 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                 <h4 className="text-sm font-black text-slate-900">
                   2. بيانات الدفع والتعليمات الخاصة بـ «{activeMethodObj.label}»
                 </h4>
-                <span className="text-xs font-black text-emerald-800 bg-emerald-100 px-3 py-1 rounded-md">
-                  المبلغ الواجب أداؤه: {config.serviceFeeMad} درهم مغربي
-                </span>
+                {activeMethodObj.type !== 'credit_card' && activeMethodObj.type !== 'paypal' && (
+                  <span className="text-xs font-black text-emerald-800 bg-emerald-100 px-3 py-1 rounded-md">
+                    {`المبلغ الواجب أداؤه: ${config.serviceFeeMad} درهم مغربي`}
+                  </span>
+                )}
               </div>
 
               {/* Bank Transfer Details */}
@@ -1495,6 +1527,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                       <p className="text-xs text-slate-600 mt-1">
                         {supportSettings.creditCard.instructions}
                       </p>
+                      <CardBrandLogos size="sm" showAcceptedLabel className="mt-2" />
                     </div>
                     {supportSettings.creditCard.paymentUrl && (
                       <a
@@ -1518,6 +1551,26 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                     )}
                   </div>
 
+                  {supportSettings.creditCard.paymentUrl && (
+                    <CommissionBreakdownCard
+                      originalAmount={config.serviceFeeMad}
+                      currency={config.currency || 'MAD'}
+                      paymentMethod="credit_card"
+                      paidOriginalAmount={
+                        (config.currency || 'MAD') === 'MAD'
+                          ? setupOnlineMarkup.paidOriginalAmount
+                          : undefined
+                      }
+                      paidGrossAmount={
+                        (config.currency || 'MAD') === 'MAD'
+                          ? setupOnlineMarkup.paidFinalAmount
+                          : undefined
+                      }
+                      paidCurrency={(config.currency || 'MAD') === 'MAD' ? 'USD' : undefined}
+                      compact
+                    />
+                  )}
+
                   {!supportSettings.creditCard.paymentUrl && (
                     <div className="bg-white p-4 rounded-xl border border-slate-200 overflow-hidden space-y-3">
                       {!resolvedTenantId ? (
@@ -1533,11 +1586,20 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                           }
                           paymentMethodType={verifiedOnlinePayment.methodType}
                           paymentMethodLabel="البطاقة البنكية (مؤكدة عبر الخادم)"
+                          originalAmount={verifiedOnlinePayment.originalAmount}
                           amount={verifiedOnlinePayment.amount}
                           currency={verifiedOnlinePayment.currency}
                           transactionId={verifiedOnlinePayment.transactionId}
                           orderId={verifiedOnlinePayment.orderId}
                           purposeLabel="خدمة إعداد وتجهيز المنصة"
+                          commissionRate={verifiedOnlinePayment.commissionRate}
+                          commissionAmount={verifiedOnlinePayment.commissionAmount}
+                          netAmount={verifiedOnlinePayment.netAmount}
+                          paidOriginalAmount={verifiedOnlinePayment.paidOriginalAmount}
+                          paidGrossAmount={verifiedOnlinePayment.paidGrossAmount}
+                          paidCommissionAmount={verifiedOnlinePayment.paidCommissionAmount}
+                          paidNetAmount={verifiedOnlinePayment.paidNetAmount}
+                          paidCurrency={verifiedOnlinePayment.paidCurrency}
                           redirectLabel="العودة الآن إلى صفحة خدمة الإعداد"
                           countdownSeconds={3}
                           autoRedirect={true}
@@ -1575,13 +1637,41 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                             if (fullResult?.setupRequest) {
                               upsertConfirmedSetupServiceRequestLocal(fullResult.setupRequest);
                             }
+                            const commObj = fullResult?.commission || fullResult?.setupRequest || {};
+                            const origAmt =
+                              Number(commObj.originalAmount ?? donation.originalAmount ?? donation.amount ?? config.serviceFeeMad) ||
+                              config.serviceFeeMad;
+                            const currCode = donation.currency || config.currency || 'MAD';
+                            const paidOrigApprox =
+                              Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? 0) ||
+                              (currCode === 'MAD'
+                                ? roundCommissionCurrency(origAmt / (paymentSettings.exchangeRate || 10))
+                                : undefined);
+                            const fallbackPreview = previewOnlineGatewayCommission({
+                              originalAmount: origAmt,
+                              currency: currCode,
+                              paymentMethod: 'credit_card',
+                              paidOriginalAmount: paidOrigApprox,
+                              paidGrossAmount: Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? donation.paidAmount ?? 0) || undefined,
+                              paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || (currCode === 'MAD' ? 'USD' : currCode)),
+                            });
+                            const grossAmt = Number(commObj.grossAmount ?? donation.grossAmount ?? fallbackPreview.grossAmount) || origAmt;
                             setVerifiedOnlinePayment({
                               orderId: orderRef,
                               transactionId: confirmedRef,
                               methodType: 'card',
-                              amount: Number(donation.amount) || config.serviceFeeMad,
-                              currency: donation.currency || config.currency || 'MAD',
+                              originalAmount: origAmt,
+                              amount: grossAmt,
+                              currency: currCode,
                               message: fullResult?.message,
+                              commissionRate: Number(commObj.commissionRate ?? donation.commissionRate ?? fallbackPreview.commissionRate),
+                              commissionAmount: Number(commObj.commissionAmount ?? donation.commissionAmount ?? fallbackPreview.commissionAmount),
+                              netAmount: Number(commObj.netAmount ?? donation.netAmount ?? fallbackPreview.netAmount),
+                              paidOriginalAmount: Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount),
+                              paidGrossAmount: Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? fallbackPreview.paidGrossAmount),
+                              paidCommissionAmount: Number(commObj.paidCommissionAmount ?? donation.paidCommissionAmount ?? fallbackPreview.paidCommissionAmount),
+                              paidNetAmount: Number(commObj.paidNetAmount ?? donation.paidNetAmount ?? fallbackPreview.paidNetAmount),
+                              paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || fallbackPreview.paidCurrency),
                             });
                             setPaymentMessage({
                               type: 'success',
@@ -1667,11 +1757,20 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                         }
                         paymentMethodType={verifiedOnlinePayment.methodType}
                         paymentMethodLabel="PayPal (مؤكد عبر الخادم)"
+                        originalAmount={verifiedOnlinePayment.originalAmount}
                         amount={verifiedOnlinePayment.amount}
                         currency={verifiedOnlinePayment.currency}
                         transactionId={verifiedOnlinePayment.transactionId}
                         orderId={verifiedOnlinePayment.orderId}
                         purposeLabel="خدمة إعداد وتجهيز المنصة"
+                        commissionRate={verifiedOnlinePayment.commissionRate}
+                        commissionAmount={verifiedOnlinePayment.commissionAmount}
+                        netAmount={verifiedOnlinePayment.netAmount}
+                        paidOriginalAmount={verifiedOnlinePayment.paidOriginalAmount}
+                        paidGrossAmount={verifiedOnlinePayment.paidGrossAmount}
+                        paidCommissionAmount={verifiedOnlinePayment.paidCommissionAmount}
+                        paidNetAmount={verifiedOnlinePayment.paidNetAmount}
+                        paidCurrency={verifiedOnlinePayment.paidCurrency}
                         redirectLabel="العودة الآن إلى صفحة خدمة الإعداد"
                         countdownSeconds={3}
                         autoRedirect={true}
@@ -1709,13 +1808,41 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                           if (fullResult?.setupRequest) {
                             upsertConfirmedSetupServiceRequestLocal(fullResult.setupRequest);
                           }
+                          const commObj = fullResult?.commission || fullResult?.setupRequest || {};
+                          const origAmt =
+                            Number(commObj.originalAmount ?? donation.originalAmount ?? donation.amount ?? config.serviceFeeMad) ||
+                            config.serviceFeeMad;
+                          const currCode = donation.currency || config.currency || 'MAD';
+                          const paidOrigApprox =
+                            Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? 0) ||
+                            (currCode === 'MAD'
+                              ? roundCommissionCurrency(origAmt / (paymentSettings.exchangeRate || 10))
+                              : undefined);
+                          const fallbackPreview = previewOnlineGatewayCommission({
+                            originalAmount: origAmt,
+                            currency: currCode,
+                            paymentMethod: 'paypal',
+                            paidOriginalAmount: paidOrigApprox,
+                            paidGrossAmount: Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? donation.paidAmount ?? 0) || undefined,
+                            paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || (currCode === 'MAD' ? 'USD' : currCode)),
+                          });
+                          const grossAmt = Number(commObj.grossAmount ?? donation.grossAmount ?? fallbackPreview.grossAmount) || origAmt;
                           setVerifiedOnlinePayment({
                             orderId: orderRef,
                             transactionId: confirmedRef,
                             methodType: 'paypal',
-                            amount: Number(donation.amount) || config.serviceFeeMad,
-                            currency: donation.currency || config.currency || 'MAD',
+                            originalAmount: origAmt,
+                            amount: grossAmt,
+                            currency: currCode,
                             message: fullResult?.message,
+                            commissionRate: Number(commObj.commissionRate ?? donation.commissionRate ?? fallbackPreview.commissionRate),
+                            commissionAmount: Number(commObj.commissionAmount ?? donation.commissionAmount ?? fallbackPreview.commissionAmount),
+                            netAmount: Number(commObj.netAmount ?? donation.netAmount ?? fallbackPreview.netAmount),
+                            paidOriginalAmount: Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount),
+                            paidGrossAmount: Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? fallbackPreview.paidGrossAmount),
+                            paidCommissionAmount: Number(commObj.paidCommissionAmount ?? donation.paidCommissionAmount ?? fallbackPreview.paidCommissionAmount),
+                            paidNetAmount: Number(commObj.paidNetAmount ?? donation.paidNetAmount ?? fallbackPreview.paidNetAmount),
+                            paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || fallbackPreview.paidCurrency),
                           });
                           setPaymentMessage({
                             type: 'success',
@@ -2185,11 +2312,16 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                             {req.tenantId}
                           </span>
                           <span className="text-xs font-black bg-emerald-100 text-emerald-900 px-2.5 py-0.5 rounded">
-                            {req.amount} درهم
+                            {req.amount} {req.currency === 'USD' ? 'USD' : 'درهم'}
                           </span>
                           <span className="text-xs font-bold bg-white border border-slate-200 text-slate-700 px-2.5 py-0.5 rounded">
                             {req.paymentMethodLabel}
                           </span>
+                          {Number(req.commissionRate) > 0 && req.commissionStatus !== 'excluded_refunded' && req.commissionStatus !== 'excluded_failed' && req.paymentStatus !== 'rejected' && req.paymentStatus !== 'refunded' && req.paymentStatus !== 'cancelled' && (
+                            <span className="text-[11px] font-bold bg-indigo-50 border border-indigo-200 text-indigo-800 px-2.5 py-0.5 rounded font-mono">
+                              المبلغ الأصلي: {Number(req.originalAmount ?? req.amount ?? 0).toFixed(2)} | عمولة الخدمة: +{Number(req.commissionAmount || 0).toFixed(2)} | الإجمالي النهائي: {Number(req.grossAmount ?? (Number(req.originalAmount ?? req.amount ?? 0) + Number(req.commissionAmount || 0))).toFixed(2)}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">

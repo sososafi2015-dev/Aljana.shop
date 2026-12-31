@@ -1642,6 +1642,34 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
                             <div className="font-mono font-bold text-indigo-900 text-sm">
                               {req.amount} {req.currency}
                             </div>
+                            {req.payment &&
+                              Number(req.payment.commissionRate) > 0 &&
+                              req.payment.commissionStatus !== 'excluded_refunded' &&
+                              req.payment.commissionStatus !== 'excluded_failed' &&
+                              req.paymentStatus !== 'rejected' &&
+                              req.paymentStatus !== 'refunded' &&
+                              req.paymentStatus !== 'cancelled' &&
+                              (() => {
+                                const orig = Number(req.payment.originalAmount ?? req.amount ?? 0);
+                                const comm = Number(req.payment.commissionAmount || 0);
+                                const gross = Number(req.payment.grossAmount ?? orig);
+                                const net = Number(req.payment.netAmount ?? orig);
+                                const isAdditive =
+                                  req.payment.originalAmount !== undefined ||
+                                  gross > orig + 0.001 ||
+                                  Math.abs(net - orig) < 0.01;
+                                return isAdditive ? (
+                                  <div className="text-[10px] font-mono mt-0.5 text-emerald-700 font-bold">
+                                    عمولة +{Number(req.payment.commissionRate)}%: +{comm.toFixed(2)} | الإجمالي المدفوع:{' '}
+                                    {gross.toFixed(2)} {req.currency}
+                                  </div>
+                                ) : (
+                                  <div className="text-[10px] font-mono mt-0.5 text-emerald-700 font-bold">
+                                    عمولة {Number(req.payment.commissionRate)}%: -{comm.toFixed(2)} | الصافي:{' '}
+                                    {net.toFixed(2)}
+                                  </div>
+                                );
+                              })()}
                             <div className="text-[10px] text-slate-400 font-mono">
                               {req.transactionReference
                                 ? `المرجع: ${req.transactionReference}`
@@ -2231,9 +2259,12 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
             {/* Credit Card */}
             <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <CreditCard className="w-4 h-4 text-emerald-600" />
                   <h3 className="font-bold text-slate-800 text-sm">البطاقة البنكية</h3>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    عمولة مضافة +3.6% (يتحملها العميل)
+                  </span>
                 </div>
                 <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
                   <input
@@ -2286,9 +2317,12 @@ export const PlatformPaymentsAdmin: React.FC<PlatformPaymentsAdminProps> = ({
             {/* PayPal */}
             <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <DollarSign className="w-4 h-4 text-sky-600" />
                   <h3 className="font-bold text-slate-800 text-sm">بوابة PayPal والبطاقات البنكية</h3>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    عمولة مضافة +3.6% (يتحملها العميل)
+                  </span>
                 </div>
                 <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
                   <input

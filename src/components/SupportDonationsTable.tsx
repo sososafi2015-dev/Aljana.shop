@@ -21,6 +21,11 @@ import { SupportDonationRecord } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { formatLocalizedDate } from '../utils/languageEngine';
+import {
+  formatCommissionMoney,
+  isCommissionCountableStatus,
+  isCommissionEligiblePaymentMethod,
+} from '../utils/paymentCommissionEngine';
 
 interface SupportDonationsTableProps {
   donations: SupportDonationRecord[];
@@ -208,6 +213,7 @@ export const SupportDonationsTable: React.FC<SupportDonationsTableProps> = ({
                 <th className="py-3 px-4">{tr('رقم الهاتف / واتساب', lang)}</th>
                 <th className="py-3 px-4">{tr('مبلغ الدعم', lang)}</th>
                 <th className="py-3 px-4">{tr('طريقة الدفع', lang)}</th>
+                <th className="py-3 px-4">{tr('عمولة الدفع الإلكتروني (+3.6%) والإجمالي', lang)}</th>
                 <th className="py-3 px-4">PayPal Order ID</th>
                 <th className="py-3 px-4">Transaction ID</th>
                 <th className="py-3 px-4">{tr('تاريخ العملية', lang)}</th>
@@ -219,7 +225,7 @@ export const SupportDonationsTable: React.FC<SupportDonationsTableProps> = ({
             <tbody className="divide-y divide-slate-200">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-8 text-center text-slate-500">
+                  <td colSpan={11} className="py-8 text-center text-slate-500">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <Heart className="w-8 h-8 text-slate-300" />
                       <span className="font-bold">{tr('لا توجد عمليات دعم مسجلة تطابق معايير البحث', lang)}</span>
@@ -273,6 +279,85 @@ export const SupportDonationsTable: React.FC<SupportDonationsTableProps> = ({
                         <span className="px-2.5 py-1 rounded-xl bg-slate-100 font-bold text-[11px] text-slate-800 inline-block border border-slate-200">
                           {getMethodLabel(record.paymentMethod)}
                         </span>
+                      </td>
+
+                      {/* 4b. عمولة الدفع الإلكتروني +3.6% والإجمالي المدفوع */}
+                      <td className="py-3 px-4 text-[11px] whitespace-nowrap">
+                        {(() => {
+                          const eligible = isCommissionEligiblePaymentMethod(record.paymentMethod);
+                          const isExcludedStatus =
+                            record.commissionStatus === 'excluded_refunded' ||
+                            record.commissionStatus === 'excluded_failed' ||
+                            record.status === 'failed' ||
+                            (record.status as string) === 'cancelled' ||
+                            (record.status as string) === 'rejected' ||
+                            (record.status as string) === 'refunded';
+
+                          if (!eligible) {
+                            return (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-semibold border border-slate-200">
+                                {tr('معفاة (0%)', lang)}
+                              </span>
+                            );
+                          }
+                          if (isExcludedStatus) {
+                            return (
+                              <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 font-semibold border border-rose-200">
+                                {tr('مستبعدة (0)', lang)}
+                              </span>
+                            );
+                          }
+                          if (!isCommissionCountableStatus(record.status)) {
+                            return (
+                              <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-semibold border border-amber-200">
+                                {tr('معلّقة (تُحتسب عند التأكيد)', lang)}
+                              </span>
+                            );
+                          }
+                          const rate = Number(record.commissionRate) > 0 ? Number(record.commissionRate) : 3.6;
+                          const orig = Number(record.originalAmount ?? record.amount) || 0;
+                          const comm =
+                            record.commissionAmount !== undefined
+                              ? Number(record.commissionAmount)
+                              : Math.round(orig * (rate / 100) * 100) / 100;
+                          const isAdditive =
+                            record.originalAmount !== undefined ||
+                            Number(record.grossAmount || 0) > orig + 0.001 ||
+                            Math.abs(Number(record.netAmount ?? orig) - orig) < 0.01;
+                          const gross =
+                            record.grossAmount !== undefined
+                              ? Number(record.grossAmount)
+                              : isAdditive
+                                ? Math.round((orig + comm) * 100) / 100
+                                : orig;
+                          const net =
+                            record.netAmount !== undefined
+                              ? Number(record.netAmount)
+                              : isAdditive
+                                ? orig
+                                : Math.round((gross - comm) * 100) / 100;
+
+                          return isAdditive ? (
+                            <div className="space-y-0.5 font-mono">
+                              <div className="text-amber-700 font-bold" dir="ltr">
+                                +{formatCommissionMoney(comm, record.currency || 'MAD')} (+{rate}%)
+                              </div>
+                              <div className="text-emerald-700 font-black">
+                                {tr('الإجمالي المدفوع:', lang)}{' '}
+                                <span dir="ltr">{formatCommissionMoney(gross, record.currency || 'MAD')}</span>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-0.5 font-mono">
+                              <div className="text-rose-700 font-bold" dir="ltr">
+                                -{formatCommissionMoney(comm, record.currency || 'MAD')} ({rate}%)
+                              </div>
+                              <div className="text-emerald-700 font-black">
+                                {tr('الصافي:', lang)} {formatCommissionMoney(net, record.currency || 'MAD')}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* 5. PayPal Order ID */}
@@ -428,6 +513,63 @@ export const SupportDonationsTable: React.FC<SupportDonationsTableProps> = ({
                   <span className="text-slate-500 block">{tr('طريقة الدفع:', lang)}</span>
                   <span className="font-bold text-slate-800">{getMethodLabel(selectedRecord.paymentMethod)}</span>
                 </div>
+                {isCommissionEligiblePaymentMethod(selectedRecord.paymentMethod) && (() => {
+                  const isCountable =
+                    isCommissionCountableStatus(selectedRecord.status) &&
+                    selectedRecord.commissionStatus !== 'excluded_refunded' &&
+                    selectedRecord.commissionStatus !== 'excluded_failed';
+                  const rate = Number(selectedRecord.commissionRate) > 0 ? Number(selectedRecord.commissionRate) : 3.6;
+                  const orig = Number(selectedRecord.originalAmount ?? selectedRecord.amount ?? 0);
+                  const comm =
+                    selectedRecord.commissionAmount !== undefined
+                      ? Number(selectedRecord.commissionAmount)
+                      : Math.round(orig * (rate / 100) * 100) / 100;
+                  const isAdditive =
+                    selectedRecord.originalAmount !== undefined ||
+                    Number(selectedRecord.grossAmount || 0) > orig + 0.001 ||
+                    Math.abs(Number(selectedRecord.netAmount ?? orig) - orig) < 0.01;
+                  const gross =
+                    selectedRecord.grossAmount !== undefined
+                      ? Number(selectedRecord.grossAmount)
+                      : isAdditive
+                        ? Math.round((orig + comm) * 100) / 100
+                        : orig;
+                  const net =
+                    selectedRecord.netAmount !== undefined
+                      ? Number(selectedRecord.netAmount)
+                      : isAdditive
+                        ? orig
+                        : Math.round((gross - comm) * 100) / 100;
+
+                  return (
+                    <div className="col-span-2 pt-2 border-t border-slate-200 grid grid-cols-2 gap-3">
+                      <div>
+                        <span className="text-slate-500 block">
+                          {isAdditive
+                            ? tr('عمولة الدفع الإلكتروني المضافة (+3.6%):', lang)
+                            : tr('عمولة الخدمة (3.6%):', lang)}
+                        </span>
+                        <span className="font-mono font-bold text-amber-700" dir="ltr">
+                          {isCountable
+                            ? `${isAdditive ? '+' : '-'}${formatCommissionMoney(comm, selectedRecord.currency || 'MAD')}`
+                            : tr('0 (مستبعدة / غير مؤكدة)', lang)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">
+                          {isAdditive
+                            ? tr('المبلغ الإجمالي المدفوع (شاملاً العمولة):', lang)
+                            : tr('صافي المبلغ المستحق:', lang)}
+                        </span>
+                        <span className="font-mono font-black text-emerald-700" dir="ltr">
+                          {isCountable
+                            ? formatCommissionMoney(isAdditive ? gross : net, selectedRecord.currency || 'MAD')
+                            : '-'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="space-y-2 p-4 bg-white rounded-2xl border border-slate-200">

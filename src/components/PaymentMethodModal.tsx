@@ -43,6 +43,7 @@ import {
   syncPlatformSupportSettingsFromBackend,
 } from '../platformSupportStorage';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
+import { CardBrandLogos } from './CardBrandLogos';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import {
@@ -69,6 +70,12 @@ import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { getLocalizedAssociationName } from '../utils/languageEngine';
 import { PaymentVerifiedConfirmationBanner } from './PaymentVerifiedConfirmationBanner';
+import { CommissionBreakdownCard } from './CommissionBreakdownCard';
+import {
+  computeGatewayMarkupAmounts,
+  previewOnlineGatewayCommission,
+  roundCommissionCurrency,
+} from '../utils/paymentCommissionEngine';
 import {
   clearCreateAdDraft,
   clearPrePaymentStateSnapshot,
@@ -161,28 +168,70 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     ? `${effectiveAmount.toLocaleString()} ${effectiveCurrency}` 
     : defaultFeeInfo.formatted;
 
-  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(initialMethod);
-  const [step, setStep] = useState<'select' | 'details' | 'success'>(initialMethod ? 'details' : 'select');
+  const allowBank = Boolean(settings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.bankAccount, tenant.country));
+  const allowCihBank = Boolean(settings.cihBankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.cihBankAccount, tenant.country));
+  const allowCashPlus = Boolean(settings.cashPlus?.enabled && isPaymentMethodAllowedInCountry(settings.cashPlus, tenant.country));
+  const allowCreditCard = Boolean(settings.creditCard?.enabled && isPaymentMethodAllowedInCountry(settings.creditCard, tenant.country));
+  const allowPaypal = Boolean(settings.paypal?.enabled && isPaymentMethodAllowedInCountry(settings.paypal, tenant.country));
+  const enabledCustomMethods = (settings.customMethods || []).filter(
+    (m) => m.enabled && isPaymentMethodAllowedInCountry(m, tenant.country)
+  );
+  const hasAnyMethodEnabled =
+    allowBank || allowCihBank || allowCashPlus || allowCreditCard || allowPaypal || enabledCustomMethods.length > 0;
+
+  const defaultPreferredMethod: PaymentMethod | null = allowPaypal
+    ? 'paypal'
+    : allowCreditCard
+    ? 'credit_card'
+    : allowBank
+    ? 'bank_transfer'
+    : allowCihBank
+    ? 'bank_transfer_cih'
+    : allowCashPlus
+    ? 'cash_plus'
+    : enabledCustomMethods[0]?.id || null;
+
+  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(
+    initialMethod || defaultPreferredMethod
+  );
+  const [step, setStep] = useState<'select' | 'details' | 'success'>(
+    initialMethod || defaultPreferredMethod ? 'details' : 'select'
+  );
+
+  const onlineCardPaypalMarkup = computeGatewayMarkupAmounts({
+    originalAmount: effectiveAmount,
+    originalCurrency: effectiveCurrency,
+    targetCurrency: effectiveCurrency === 'MAD' ? 'USD' : effectiveCurrency,
+    exchangeRate: paymentSettings.exchangeRate || 10,
+    paymentMethod: selectedMethod === 'credit_card' ? 'credit_card' : 'paypal',
+  });
 
   // Reset state cleanly when modal opens or initialMethod changes
   const prePaymentScrollYRef = useRef<number>(0);
   const pendingActivationCallbackRef = useRef<boolean>(false);
+  const wasOpenRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
-      prePaymentScrollYRef.current =
-        typeof window !== 'undefined' ? Math.max(0, Math.round(window.scrollY || 0)) : 0;
-      pendingActivationCallbackRef.current = false;
-      setErrorMessage('');
-      setTxnRef('');
-      setNotes('');
-      setIsPayPalConfirmedSuccess(false);
-      setConfirmedPeriodInfo(null);
-      setVerifiedGatewayMeta(null);
-      setSelectedMethod(initialMethod || null);
-      setStep(initialMethod ? 'details' : 'select');
+      if (!wasOpenRef.current || initialMethod) {
+        wasOpenRef.current = true;
+        prePaymentScrollYRef.current =
+          typeof window !== 'undefined' ? Math.max(0, Math.round(window.scrollY || 0)) : 0;
+        pendingActivationCallbackRef.current = false;
+        setErrorMessage('');
+        setTxnRef('');
+        setNotes('');
+        setIsPayPalConfirmedSuccess(false);
+        setConfirmedPeriodInfo(null);
+        setVerifiedGatewayMeta(null);
+        const resolvedMethod = initialMethod || defaultPreferredMethod;
+        setSelectedMethod(resolvedMethod);
+        setStep(resolvedMethod ? 'details' : 'select');
+      }
+    } else {
+      wasOpenRef.current = false;
     }
-  }, [isOpen, initialMethod]);
+  }, [isOpen, initialMethod, defaultPreferredMethod]);
 
   // Form states
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -206,9 +255,18 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     orderId: string;
     transactionId: string;
     methodType: 'card' | 'paypal';
+    originalAmount?: number;
     amount: number;
     currency: string;
     message?: string;
+    commissionRate?: number;
+    commissionAmount?: number;
+    netAmount?: number;
+    paidOriginalAmount?: number;
+    paidGrossAmount?: number;
+    paidCommissionAmount?: number;
+    paidNetAmount?: number;
+    paidCurrency?: string;
   } | null>(null);
 
   // Native Gallery / File Input References (no camera invocation)
@@ -424,6 +482,52 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       }
     }
 
+    const commObj = fullResult?.commission || {};
+    const serverRec = fullResult?.record || fullResult?.adRequest || details;
+    const resolvedOriginalAmount = Number(
+      commObj.originalAmount ?? serverRec?.originalAmount ?? effectiveAmount
+    );
+    const paidOrigApprox =
+      Number(commObj.paidOriginalAmount ?? serverRec?.paidOriginalAmount ?? 0) ||
+      (effectiveCurrency === 'MAD'
+        ? roundCommissionCurrency(resolvedOriginalAmount / (paymentSettings.exchangeRate || 10))
+        : undefined);
+    const fallbackPreview = previewOnlineGatewayCommission({
+      originalAmount: resolvedOriginalAmount,
+      currency: effectiveCurrency,
+      paymentMethod: resolvedMethod,
+      paidOriginalAmount: paidOrigApprox,
+      paidGrossAmount: Number(commObj.paidGrossAmount ?? serverRec?.paidGrossAmount ?? serverRec?.paidAmount ?? 0) || undefined,
+      paidCurrency: String(commObj.paidCurrency || serverRec?.paidCurrency || (effectiveCurrency === 'MAD' ? 'USD' : effectiveCurrency)),
+    });
+    const resolvedGrossAmount = Number(
+      commObj.grossAmount ?? serverRec?.grossAmount ?? fallbackPreview.grossAmount
+    );
+    const resolvedCommissionRate = Number(
+      commObj.commissionRate ?? serverRec?.commissionRate ?? fallbackPreview.commissionRate
+    );
+    const resolvedCommissionAmount = Number(
+      commObj.commissionAmount ?? serverRec?.commissionAmount ?? fallbackPreview.commissionAmount
+    );
+    const resolvedNetAmount = Number(
+      commObj.netAmount ?? serverRec?.netAmount ?? resolvedOriginalAmount
+    );
+    const resolvedPaidOriginalAmount = Number(
+      commObj.paidOriginalAmount ?? serverRec?.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount
+    );
+    const resolvedPaidGrossAmount = Number(
+      commObj.paidGrossAmount ?? serverRec?.paidGrossAmount ?? fallbackPreview.paidGrossAmount
+    );
+    const resolvedPaidCommissionAmount = Number(
+      commObj.paidCommissionAmount ?? serverRec?.paidCommissionAmount ?? fallbackPreview.paidCommissionAmount
+    );
+    const resolvedPaidNetAmount = Number(
+      commObj.paidNetAmount ?? serverRec?.paidNetAmount ?? fallbackPreview.paidNetAmount
+    );
+    const resolvedPaidCurrency = String(
+      commObj.paidCurrency || serverRec?.paidCurrency || fallbackPreview.paidCurrency
+    );
+
     const allPayments = getAllTenantPayments();
     const confirmedPayment: TenantPaymentRecord = {
       id: details.id || `pay_pp_${Date.now()}`,
@@ -433,8 +537,19 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       ownerId: tenant.ownerId,
       ownerName: tenant.ownerName,
       ownerPhone: tenant.ownerPhone,
-      amount: effectiveAmount,
+      amount: resolvedOriginalAmount,
+      originalAmount: resolvedOriginalAmount,
       currency: effectiveCurrency,
+      grossAmount: resolvedGrossAmount,
+      commissionRate: resolvedCommissionRate,
+      commissionAmount: resolvedCommissionAmount,
+      netAmount: resolvedNetAmount,
+      paidOriginalAmount: resolvedPaidOriginalAmount,
+      paidGrossAmount: resolvedPaidGrossAmount,
+      paidCommissionAmount: resolvedPaidCommissionAmount,
+      paidNetAmount: resolvedPaidNetAmount,
+      paidCurrency: resolvedPaidCurrency,
+      commissionStatus: 'active',
       country: tenant.country,
       paymentMethod: resolvedMethod,
       status: 'confirmed',
@@ -465,7 +580,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
             : 'تم تفعيل المنصة وتأكيد الدفع آلياً',
           timestamp: nowIso,
           actor: gatewayLabel,
-          note: `تم تأكيد الدفع (${effectiveAmount} ${effectiveCurrency}) بنجاح من بوابة PayPal.`,
+          note: `تم تأكيد الدفع بنجاح من بوابة PayPal (المبلغ الأصلي: ${resolvedOriginalAmount} ${effectiveCurrency} + عمولة الخدمة: ${resolvedCommissionAmount} ${effectiveCurrency} = الإجمالي المدفوع: ${resolvedGrossAmount} ${effectiveCurrency}).`,
         },
       ],
     };
@@ -485,9 +600,18 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       orderId: String(fullResult?.orderId || details.paypalOrderId || orderRef),
       transactionId: String(fullResult?.transactionId || details.transactionId || orderRef),
       methodType: resolvedMethod === 'credit_card' ? 'card' : 'paypal',
-      amount: Number(effectiveAmount) || 0,
+      originalAmount: resolvedOriginalAmount,
+      amount: resolvedGrossAmount,
       currency: effectiveCurrency,
       message: fullResult?.message,
+      commissionRate: resolvedCommissionRate,
+      commissionAmount: resolvedCommissionAmount,
+      netAmount: resolvedNetAmount,
+      paidOriginalAmount: resolvedPaidOriginalAmount,
+      paidGrossAmount: resolvedPaidGrossAmount,
+      paidCommissionAmount: resolvedPaidCommissionAmount,
+      paidNetAmount: resolvedPaidNetAmount,
+      paidCurrency: resolvedPaidCurrency,
     });
     setIsPayPalConfirmedSuccess(true);
     setStep('success');
@@ -681,17 +805,6 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     }
   };
 
-  const allowBank = Boolean(settings.bankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.bankAccount, tenant.country));
-  const allowCihBank = Boolean(settings.cihBankAccount?.enabled && isPaymentMethodAllowedInCountry(settings.cihBankAccount, tenant.country));
-  const allowCashPlus = Boolean(settings.cashPlus?.enabled && isPaymentMethodAllowedInCountry(settings.cashPlus, tenant.country));
-  const allowCreditCard = Boolean(settings.creditCard?.enabled && isPaymentMethodAllowedInCountry(settings.creditCard, tenant.country));
-  const allowPaypal = Boolean(settings.paypal?.enabled && isPaymentMethodAllowedInCountry(settings.paypal, tenant.country));
-  const enabledCustomMethods = (settings.customMethods || []).filter(
-    (m) => m.enabled && isPaymentMethodAllowedInCountry(m, tenant.country)
-  );
-  const hasAnyMethodEnabled =
-    allowBank || allowCihBank || allowCashPlus || allowCreditCard || allowPaypal || enabledCustomMethods.length > 0;
-
   useEffect(() => {
     if (!isOpen || !selectedMethod) return;
     const isAllowed =
@@ -702,10 +815,14 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       (selectedMethod === 'paypal' && allowPaypal) ||
       enabledCustomMethods.some((cm) => cm.id === selectedMethod || `custom_${cm.id}` === selectedMethod);
     if (!isAllowed && step === 'details') {
-      setSelectedMethod(null);
-      setStep('select');
+      if (defaultPreferredMethod) {
+        setSelectedMethod(defaultPreferredMethod);
+      } else {
+        setSelectedMethod(null);
+        setStep('select');
+      }
     }
-  }, [isOpen, selectedMethod, step, allowBank, allowCihBank, allowCashPlus, allowCreditCard, allowPaypal, enabledCustomMethods]);
+  }, [isOpen, selectedMethod, step, allowBank, allowCihBank, allowCashPlus, allowCreditCard, allowPaypal, enabledCustomMethods, defaultPreferredMethod]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-sm overflow-y-auto animate-fade-in" dir={dir}>
@@ -787,8 +904,65 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  
-                  {/* 1. Bank Transfer - Attijariwafa Bank */}
+
+                  {/* 1. PayPal / International Cards (Default Online Checkout) */}
+                  {allowPaypal && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMethod('paypal')}
+                      className="group relative p-5 rounded-2xl border-2 text-start transition-all duration-200 border-sky-200 hover:border-sky-500 hover:shadow-md bg-white hover:bg-sky-50/20 flex flex-col justify-between cursor-pointer"
+                    >
+                      <div>
+                        <div className="w-12 h-12 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+                          <DollarSign className="w-6 h-6" />
+                        </div>
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <h3 className="font-bold text-slate-800 text-base">{tr('PayPal & بطاقات دولية', lang)}</h3>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold">
+                            {settings.paypal.mode === 'live' ? tr('بوابة حية', lang) : tr('تكامل ذكي', lang)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 leading-relaxed">
+                          {tr('دفع إلكتروني آمن وفوري عبر حساب PayPal أو البطاقات الدولية المعتمدة.', lang)}
+                        </p>
+                      </div>
+                      <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-sky-600 font-bold">
+                        <span>{tr('المتابعة والدفع عبر PayPal', lang)}</span>
+                        <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
+                      </div>
+                    </button>
+                  )}
+
+                  {/* 2. Credit / Debit Card */}
+                  {allowCreditCard && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMethod('credit_card')}
+                      className="group relative p-5 rounded-2xl border-2 text-start transition-all duration-200 border-emerald-200 hover:border-emerald-500 hover:shadow-md bg-white hover:bg-emerald-50/20 flex flex-col justify-between cursor-pointer"
+                    >
+                      <div>
+                        <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+                          <CreditCard className="w-6 h-6" />
+                        </div>
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <h3 className="font-bold text-slate-800 text-base">{tr('بطاقة بنكية', lang)}</h3>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                            {tr('فوري', lang)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 leading-relaxed">
+                          {tr('دفع آمن بالبطاقة البنكية المغربية والدولية (Visa / Mastercard / CMI).', lang)}
+                        </p>
+                        <CardBrandLogos size="md" className="mt-2.5" />
+                      </div>
+                      <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-emerald-600 font-bold">
+                        <span>{tr('المتابعة للدفع بالبطاقة البنكية', lang)}</span>
+                        <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
+                      </div>
+                    </button>
+                  )}
+
+                  {/* 3. Bank Transfer - Attijariwafa Bank */}
                   {allowBank && (
                     <button
                       type="button"
@@ -813,7 +987,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     </button>
                   )}
 
-                  {/* 1b. Bank Transfer - CIH Bank */}
+                  {/* 4. Bank Transfer - CIH Bank */}
                   {allowCihBank && (
                     <button
                       type="button"
@@ -838,7 +1012,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     </button>
                   )}
 
-                  {/* 2. Cash Plus */}
+                  {/* 5. Cash Plus */}
                   {allowCashPlus && (
                     <button
                       type="button"
@@ -861,63 +1035,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     </button>
                   )}
 
-                  {/* 3. Credit / Debit Card */}
-                  {allowCreditCard && (
-                    <button
-                      type="button"
-                      onClick={() => handleSelectMethod('credit_card')}
-                      className="group relative p-5 rounded-2xl border-2 text-start transition-all duration-200 border-slate-200 hover:border-emerald-500 hover:shadow-md bg-white hover:bg-emerald-50/20 flex flex-col justify-between cursor-pointer"
-                    >
-                      <div>
-                        <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
-                          <CreditCard className="w-6 h-6" />
-                        </div>
-                        <div className="flex items-center gap-1.5 mb-1">
-                          <h3 className="font-bold text-slate-800 text-base">{tr('بطاقة بنكية', lang)}</h3>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
-                            {tr('فوري', lang)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500 leading-relaxed">
-                          {tr('دفع آمن بالبطاقة البنكية المغربية والدولية (Visa / Mastercard / CMI).', lang)}
-                        </p>
-                      </div>
-                      <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-emerald-600 font-bold">
-                        <span>{tr('المتابعة للدفع بالبطاقة البنكية', lang)}</span>
-                        <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
-                      </div>
-                    </button>
-                  )}
-
-                  {/* 4. PayPal (Real Integration) */}
-                  {allowPaypal && (
-                    <button
-                      type="button"
-                      onClick={() => handleSelectMethod('paypal')}
-                      className="group relative p-5 rounded-2xl border-2 text-start transition-all duration-200 border-slate-200 hover:border-sky-500 hover:shadow-md bg-white hover:bg-sky-50/20 flex flex-col justify-between cursor-pointer"
-                    >
-                      <div>
-                        <div className="w-12 h-12 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
-                          <DollarSign className="w-6 h-6" />
-                        </div>
-                        <div className="flex items-center gap-1.5 mb-1">
-                          <h3 className="font-bold text-slate-800 text-base">{tr('PayPal & بطاقات دولية', lang)}</h3>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold">
-                            {settings.paypal.mode === 'live' ? tr('بوابة حية', lang) : tr('تكامل ذكي', lang)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500 leading-relaxed">
-                          {tr('دفع إلكتروني آمن وفوري عبر حساب PayPal أو البطاقات الدولية المعتمدة.', lang)}
-                        </p>
-                      </div>
-                      <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-sky-600 font-bold">
-                        <span>{tr('المتابعة والدفع عبر PayPal', lang)}</span>
-                        <ArrowRight className={`w-4 h-4 transition-transform ${lang === 'ar' ? 'rotate-180 group-hover:-translate-x-1' : 'group-hover:translate-x-1'}`} />
-                      </div>
-                    </button>
-                  )}
-
-                  {/* 5. Custom Methods */}
+                  {/* 6. Custom Methods */}
                   {enabledCustomMethods.map((cm) => (
                     <button
                       key={cm.id}
@@ -959,9 +1077,9 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
           {/* STEP 2: METHOD DETAILS & SUBMISSION */}
           {step === 'details' && selectedMethod && (
-            <div className="space-y-6 animate-fade-in">
+            <div className="space-y-5 animate-fade-in">
               
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center justify-between flex-wrap gap-2 pb-3 border-b border-slate-100">
                 <button
                   type="button"
                   onClick={() => setStep('select')}
@@ -970,9 +1088,123 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   <ArrowRight className={`w-4 h-4 ${lang === 'ar' ? '' : 'rotate-180'}`} />
                   <span>{tr('تغيير طريقة الدفع', lang)}</span>
                 </button>
-                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
-                  {tr('المبلغ المطلوب:', lang)} <strong className="text-indigo-600">{formattedFee}</strong>
-                </span>
+                {selectedMethod !== 'paypal' && selectedMethod !== 'credit_card' && (
+                  <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
+                    {tr('المبلغ المطلوب:', lang)} <strong className="text-indigo-600">{formattedFee}</strong>
+                  </span>
+                )}
+              </div>
+
+              {/* Quick Interactive Payment Method Switcher Bar (PayPal / Card first, manual switch to Bank / Cash Plus) */}
+              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-700">
+                    {tr('طرق الدفع المعتمدة والمتاحة:', lang)}
+                  </span>
+                  <span className="text-[10px] text-slate-500">
+                    {tr('(اختر وسيلة الدفع المناسبة لك)', lang)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {allowPaypal && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMethod('paypal')}
+                      className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
+                        selectedMethod === 'paypal'
+                          ? 'border-sky-600 bg-sky-50 text-sky-950 ring-2 ring-sky-500/20 shadow-xs'
+                          : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <DollarSign className={`w-4 h-4 ${selectedMethod === 'paypal' ? 'text-sky-600' : 'text-slate-500'}`} />
+                      <span className="text-[11px] font-bold leading-tight">{tr('PayPal / بطاقة', lang)}</span>
+                    </button>
+                  )}
+
+                  {allowCreditCard && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMethod('credit_card')}
+                      className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
+                        selectedMethod === 'credit_card'
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-950 ring-2 ring-emerald-500/20 shadow-xs'
+                          : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <CreditCard className={`w-4 h-4 ${selectedMethod === 'credit_card' ? 'text-emerald-600' : 'text-slate-500'}`} />
+                      <span className="text-[11px] font-bold leading-tight">{tr('بطاقة بنكية', lang)}</span>
+                      <CardBrandLogos size="xs" className="mt-0.5 justify-center" />
+                    </button>
+                  )}
+
+                  {allowBank && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMethod('bank_transfer')}
+                      className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
+                        selectedMethod === 'bank_transfer'
+                          ? 'border-indigo-600 bg-indigo-50 text-indigo-950 ring-2 ring-indigo-500/20 shadow-xs'
+                          : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <Building2 className={`w-4 h-4 ${selectedMethod === 'bank_transfer' ? 'text-indigo-600' : 'text-slate-500'}`} />
+                      <span className="text-[11px] font-bold leading-tight line-clamp-1">
+                        {settings.bankAccount?.bankName || tr('التجاري وفا بنك (Attijariwafa Bank)', lang)}
+                      </span>
+                    </button>
+                  )}
+
+                  {allowCihBank && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMethod('bank_transfer_cih')}
+                      className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
+                        selectedMethod === 'bank_transfer_cih'
+                          ? 'border-cyan-600 bg-cyan-50 text-cyan-950 ring-2 ring-cyan-500/20 shadow-xs'
+                          : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <Building2 className={`w-4 h-4 ${selectedMethod === 'bank_transfer_cih' ? 'text-cyan-600' : 'text-slate-500'}`} />
+                      <span className="text-[11px] font-bold leading-tight line-clamp-1">
+                        {settings.cihBankAccount?.bankName || tr('سياش بنك (CIH Bank)', lang)}
+                      </span>
+                    </button>
+                  )}
+
+                  {allowCashPlus && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMethod('cash_plus')}
+                      className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
+                        selectedMethod === 'cash_plus'
+                          ? 'border-amber-600 bg-amber-50 text-amber-950 ring-2 ring-amber-500/20 shadow-xs'
+                          : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <Wallet className={`w-4 h-4 ${selectedMethod === 'cash_plus' ? 'text-amber-600' : 'text-slate-500'}`} />
+                      <span className="text-[11px] font-bold leading-tight">{tr('كاش بليس', lang)}</span>
+                    </button>
+                  )}
+
+                  {enabledCustomMethods.map((cm) => {
+                    const isCmSelected = selectedMethod === cm.id || selectedMethod === `custom_${cm.id}`;
+                    return (
+                      <button
+                        key={cm.id}
+                        type="button"
+                        onClick={() => handleSelectMethod(cm.id)}
+                        className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
+                          isCmSelected
+                            ? 'border-purple-600 bg-purple-50 text-purple-950 ring-2 ring-purple-500/20 shadow-xs'
+                            : 'border-slate-200 bg-white hover:border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        <Globe className={`w-4 h-4 ${isCmSelected ? 'text-purple-600' : 'text-slate-500'}`} />
+                        <span className="text-[11px] font-bold leading-tight line-clamp-1">{cm.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* METHOD: BANK TRANSFER */}
@@ -1773,6 +2005,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                     <p className="text-xs text-slate-600 leading-relaxed">
                       {settings.creditCard.instructions || tr('دفع آمن بالبطاقة البنكية المغربية والدولية (Visa / Mastercard). لا تُحتسب العملية مدفوعة إلا بعد تأكيد الخصم بنجاح.', lang)}
                     </p>
+                    <CardBrandLogos size="sm" showAcceptedLabel />
                   </div>
 
                   {settings.creditCard?.paymentUrl ? (
@@ -1820,6 +2053,24 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           className="w-full p-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono text-sm bg-white"
                         />
                       </div>
+
+                      <CommissionBreakdownCard
+                        originalAmount={effectiveAmount}
+                        currency={effectiveCurrency}
+                        paymentMethod="credit_card"
+                        paidOriginalAmount={
+                          effectiveCurrency === 'MAD'
+                            ? onlineCardPaypalMarkup.paidOriginalAmount
+                            : undefined
+                        }
+                        paidGrossAmount={
+                          effectiveCurrency === 'MAD'
+                            ? onlineCardPaypalMarkup.paidFinalAmount
+                            : undefined
+                        }
+                        paidCurrency={effectiveCurrency === 'MAD' ? 'USD' : undefined}
+                        compact
+                      />
                     </div>
                   ) : (
                     <div className="bg-white p-5 rounded-2xl border border-emerald-200/90 shadow-sm space-y-3">
@@ -2212,7 +2463,15 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       <>
                         <CheckCircle2 className="w-4 h-4" />
                         <span>
-                          {isAdCampaign
+                          {selectedMethod === 'credit_card'
+                            ? isAdCampaign
+                              ? tr('تأكيد طلب تدشين الإعلان ({fee})', lang, {
+                                  fee: `${onlineCardPaypalMarkup.finalAmount.toFixed(2)} ${effectiveCurrency}`,
+                                })
+                              : tr('تأكيد إرسال الدفع ({fee})', lang, {
+                                  fee: `${onlineCardPaypalMarkup.finalAmount.toFixed(2)} ${effectiveCurrency}`,
+                                })
+                            : isAdCampaign
                             ? tr('تأكيد طلب تدشين الإعلان ({fee})', lang, { fee: formattedFee })
                             : tr('تأكيد إرسال الدفع ({fee})', lang, { fee: formattedFee })}
                         </span>
@@ -2243,6 +2502,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                       ? tr('البطاقة البنكية (مؤكدة عبر الخادم)', lang)
                       : 'PayPal'
                   }
+                  originalAmount={verifiedGatewayMeta?.originalAmount ?? effectiveAmount}
                   amount={verifiedGatewayMeta?.amount ?? effectiveAmount}
                   currency={verifiedGatewayMeta?.currency || effectiveCurrency}
                   transactionId={verifiedGatewayMeta?.transactionId || confirmedPeriodInfo?.ref}
@@ -2250,6 +2510,14 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   purposeLabel={getPaymentPurposeArabicLabel(
                     isAdCampaign ? 'ad_campaign' : isRenewal ? 'renewal' : 'activation'
                   )}
+                  commissionRate={verifiedGatewayMeta?.commissionRate}
+                  commissionAmount={verifiedGatewayMeta?.commissionAmount}
+                  netAmount={verifiedGatewayMeta?.netAmount}
+                  paidOriginalAmount={verifiedGatewayMeta?.paidOriginalAmount}
+                  paidGrossAmount={verifiedGatewayMeta?.paidGrossAmount}
+                  paidCommissionAmount={verifiedGatewayMeta?.paidCommissionAmount}
+                  paidNetAmount={verifiedGatewayMeta?.paidNetAmount}
+                  paidCurrency={verifiedGatewayMeta?.paidCurrency}
                   extraNote={
                     confirmedPeriodInfo?.periodEnd
                       ? `${isAdCampaign ? tr('فترة الحملة الإعلانية:', lang) : tr('صلاحية الاشتراك الجديد:', lang)} ${

@@ -243,7 +243,7 @@ service cloud.firestore {
                        noSecrets(request.resource.data) &&
                        request.resource.data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'amount', 'status', 'createdAt', 'updatedAt']) &&
                        request.resource.data.amount is number && request.resource.data.amount > 0 && request.resource.data.amount <= 10000000 &&
-                       request.resource.data.status in ['pending', 'verified', 'confirmed', 'approved', 'rejected'] &&
+                       request.resource.data.status in ['pending', 'verified', 'confirmed', 'approved', 'rejected', 'refunded', 'cancelled', 'failed'] &&
                        request.resource.data.ownerUid == request.auth.uid &&
                        request.resource.data.createdAt == request.time &&
                        request.resource.data.updatedAt == request.time &&
@@ -446,6 +446,43 @@ service cloud.firestore {
                        request.resource.data.id == resource.data.id &&
                        request.resource.data.donorUid == resource.data.donorUid &&
                        request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    function isValidPlatformCommission(d) {
+      return noSecrets(d) &&
+             d.keys().hasAll([
+               'id', 'sourceRecordId', 'purpose', 'paymentMethod',
+               'grossAmount', 'currency', 'commissionRate', 'commissionAmount',
+               'netAmount', 'status', 'commissionStatus', 'isCountable', 'createdAt', 'updatedAt'
+             ]) &&
+             d.id is string && d.id.size() >= 1 && d.id.size() <= 160 &&
+             d.sourceRecordId is string && d.sourceRecordId.size() >= 1 && d.sourceRecordId.size() <= 160 &&
+             d.purpose in ['platform_support', 'activation', 'renewal', 'ad_campaign', 'setup_service'] &&
+             d.paymentMethod in ['paypal', 'card', 'credit_card'] &&
+             d.grossAmount is number && d.grossAmount >= 0 && d.grossAmount <= 10000000 &&
+             d.currency is string && d.currency.size() >= 2 && d.currency.size() <= 12 &&
+             d.commissionRate is number && d.commissionRate >= 0 && d.commissionRate <= 3.6 &&
+             d.commissionAmount is number && d.commissionAmount >= 0 && d.commissionAmount <= 10000000 &&
+             d.netAmount is number && d.netAmount >= 0 && d.netAmount <= 10000000 &&
+             d.status in ['confirmed', 'refunded', 'failed', 'cancelled'] &&
+             d.commissionStatus in ['active', 'pending', 'excluded_method', 'excluded_failed', 'excluded_refunded'] &&
+             d.isCountable is bool;
+    }
+
+    match /platform_commissions/{commissionId} {
+      allow get: if isAdmin();
+      allow list: if isBootstrapAdmin();
+      allow create: if isAdmin() &&
+                       isValidPlatformCommission(request.resource.data) &&
+                       request.resource.data.id == commissionId &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin() &&
+                       isValidPlatformCommission(request.resource.data) &&
+                       request.resource.data.id == resource.data.id &&
+                       request.resource.data.createdAt == resource.data.get('createdAt', request.time) &&
                        request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }

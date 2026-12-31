@@ -30,6 +30,8 @@ import {
 } from './securityMiddleware';
 import { isOrderConfirmedByPayPal, readPayPalConfig } from './paypalApiHandler';
 import { readSupportSettingsFromDisk } from './platformSupportApiHandler';
+import { calculatePaymentCommission } from '../utils/paymentCommissionEngine';
+import { upsertVerifiedGatewayCommissionRecord, voidCommissionRecord } from './commissionLedger';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const PAYMENTS_FILE = path.join(DATA_DIR, 'platform_payments.json');
@@ -874,6 +876,15 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         ) {
           matchedAny = true;
           const existingPayHistory = Array.isArray(p.statusHistory) ? p.statusHistory : [];
+          const actComm = calculatePaymentCommission({
+            originalAmount: Number(p.originalAmount ?? p.amount) || expectedAmount,
+            currency: p.currency || expectedCurrency,
+            paymentMethod: p.paymentMethod,
+            status: 'confirmed',
+            paidOriginalAmount: p.paidOriginalAmount ?? p.paidNetAmount,
+            paidGrossAmount: p.paidGrossAmount ?? p.paidAmount,
+            paidCurrency: p.paidCurrency,
+          });
           updatedPayments[i] = {
             ...p,
             status: 'confirmed',
@@ -885,6 +896,20 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
             periodStart,
             periodEnd,
             adminNotes: note || p.adminNotes,
+            originalAmount: actComm.originalAmount,
+            grossAmount: actComm.grossAmount,
+            commissionRate: actComm.commissionRate,
+            commissionAmount: actComm.commissionAmount,
+            netAmount: actComm.netAmount,
+            commissionStatus: actComm.commissionStatus,
+            ...(actComm.paidGrossAmount !== undefined
+              ? {
+                  paidOriginalAmount: actComm.paidOriginalAmount,
+                  paidGrossAmount: actComm.paidGrossAmount,
+                  paidCommissionAmount: actComm.paidCommissionAmount,
+                  paidNetAmount: actComm.paidNetAmount,
+                }
+              : {}),
             _updatedAt: now,
             statusHistory: [
               ...existingPayHistory,
@@ -897,12 +922,41 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
               },
             ],
           };
+          if (actComm.isCountable) {
+            const commRec = await upsertVerifiedGatewayCommissionRecord({
+              sourceRecordId: updatedPayments[i].id,
+              purpose: (updatedPayments[i].type === 'renewal' ? 'renewal' : 'activation') as any,
+              tenantId: updatedPayments[i].tenantId,
+              tenantName: updatedPayments[i].tenantName,
+              payerName: updatedPayments[i].ownerName,
+              paymentMethod: String(updatedPayments[i].paymentMethod),
+              paypalOrderId: updatedPayments[i].paypalOrderId,
+              transactionId: updatedPayments[i].transactionId,
+              originalAmount: actComm.originalAmount,
+              grossAmount: actComm.grossAmount,
+              currency: actComm.currency,
+              paidOriginalAmount: actComm.paidOriginalAmount,
+              paidGrossAmount: actComm.paidGrossAmount,
+              paidCurrency: actComm.paidCurrency,
+              status: 'confirmed',
+            });
+            if (commRec) updatedPayments[i].commissionRecordId = commRec.id;
+          }
           confirmedPayment = updatedPayments[i];
         }
       }
 
       // If no payment record existed yet, create a confirmed activation record so financial/audit history is complete
       if (!matchedAny) {
+        const directMethod = body?.paymentMethod || 'bank_transfer';
+        const directAmount = Number(body?.amount) || expectedAmount;
+        const directCurrency = body?.currency || expectedCurrency;
+        const directComm = calculatePaymentCommission({
+          originalAmount: directAmount,
+          currency: directCurrency,
+          paymentMethod: directMethod,
+          status: 'confirmed',
+        });
         confirmedPayment = {
           id: `pay_act_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           tenantId,
@@ -911,10 +965,11 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
           ownerId: currentTenant.ownerId || '',
           ownerName: currentTenant.ownerName || 'مسؤول الجمعية',
           ownerPhone: currentTenant.ownerPhone || '',
-          amount: Number(body?.amount) || expectedAmount,
-          currency: body?.currency || expectedCurrency,
+          amount: directAmount,
+          originalAmount: directComm.originalAmount,
+          currency: directCurrency,
           country: currentTenant.country || 'المغرب',
-          paymentMethod: body?.paymentMethod || 'bank_transfer',
+          paymentMethod: directMethod,
           status: 'confirmed',
           paymentVerified: true,
           paymentVerifiedAt: now,
@@ -928,6 +983,11 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
           reviewedBy: adminName,
           transactionReference: `ACT-${Date.now().toString().slice(-6)}`,
           adminNotes: note || 'تفعيل إداري مباشر من لوحة الإدارة العامة للمنصة',
+          grossAmount: directComm.grossAmount,
+          commissionRate: directComm.commissionRate,
+          commissionAmount: directComm.commissionAmount,
+          netAmount: directComm.netAmount,
+          commissionStatus: directComm.commissionStatus,
           _updatedAt: now,
           statusHistory: [
             {
@@ -939,6 +999,21 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
             },
           ],
         };
+        if (directComm.isCountable) {
+          const commRec = await upsertVerifiedGatewayCommissionRecord({
+            sourceRecordId: confirmedPayment.id,
+            purpose: 'activation',
+            tenantId,
+            tenantName: currentTenant.name,
+            payerName: confirmedPayment.ownerName,
+            paymentMethod: String(directMethod),
+            originalAmount: directComm.originalAmount,
+            grossAmount: directComm.grossAmount,
+            currency: directComm.currency,
+            status: 'confirmed',
+          });
+          if (commRec) confirmedPayment.commissionRecordId = commRec.id;
+        }
         updatedPayments.unshift(confirmedPayment);
       }
 
@@ -1021,7 +1096,16 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
             : typeof body.proofDocumentUrl === 'string'
             ? body.proofDocumentUrl.trim().slice(0, 1000)
             : undefined;
-        const supportRecord = {
+        const supMethod = String(body.paymentMethod || (verifiedPayPal ? 'paypal' : 'bank_transfer')).trim().slice(0, 40);
+        const supCurrency = String(body.currency || 'MAD').trim().toUpperCase().slice(0, 10);
+        const supStatus = (verifiedPayPal ? 'confirmed' : 'pending') as 'confirmed' | 'pending';
+        const supComm = calculatePaymentCommission({
+          originalAmount: numAmount,
+          currency: supCurrency,
+          paymentMethod: supMethod,
+          status: supStatus,
+        });
+        const supportRecord: any = {
           id: `sup_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
           type: 'platform_support' as const,
           donorName: String(body.donorName || body.supporterName || body.ownerName || 'فاعل خير / داعم للمنصة').trim().slice(0, 160),
@@ -1029,15 +1113,35 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
           donorEmail: typeof body.donorEmail === 'string' ? body.donorEmail.trim().slice(0, 160) : '',
           donorNote: typeof body.donorNote === 'string' ? body.donorNote.trim().slice(0, 1000) : '',
           amount: numAmount,
-          currency: String(body.currency || 'MAD').trim().toUpperCase().slice(0, 10),
-          paymentMethod: String(body.paymentMethod || (verifiedPayPal ? 'paypal' : 'bank_transfer')).trim().slice(0, 40),
+          originalAmount: supComm.originalAmount,
+          currency: supCurrency,
+          paymentMethod: supMethod,
           paypalOrderId: verifiedPayPal ? String(body.paypalOrderId).trim().slice(0, 120) : undefined,
           proofDocumentUrl: offloadedProofUrl,
           proofFileName: typeof body.proofFileName === 'string' ? path.basename(body.proofFileName).slice(0, 160) : undefined,
-          status: (verifiedPayPal ? 'confirmed' : 'pending') as 'confirmed' | 'pending',
+          status: supStatus,
+          grossAmount: supComm.grossAmount,
+          commissionRate: supComm.commissionRate,
+          commissionAmount: supComm.commissionAmount,
+          netAmount: supComm.netAmount,
+          commissionStatus: supComm.commissionStatus,
           createdAt: nowSupportIso,
           submittedAt: nowSupportIso,
         };
+        if (supComm.isCountable) {
+          const commRec = await upsertVerifiedGatewayCommissionRecord({
+            sourceRecordId: supportRecord.id,
+            purpose: 'platform_support',
+            payerName: supportRecord.donorName,
+            paymentMethod: supMethod,
+            paypalOrderId: supportRecord.paypalOrderId,
+            originalAmount: supComm.originalAmount,
+            grossAmount: supComm.grossAmount,
+            currency: supComm.currency,
+            status: 'confirmed',
+          });
+          if (commRec) supportRecord.commissionRecordId = commRec.id;
+        }
         donations.unshift(supportRecord);
         writeSupportDonationsToDisk(donations);
         return sendJson(res, 201, { success: true, message: 'تم حفظ الدعم في حساب دعم المنصة حصراً.', donation: supportRecord }, req);
@@ -1061,19 +1165,57 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       delete sanitizedIncoming.paymentVerifiedBy;
       delete sanitizedIncoming.reviewedAt;
       delete sanitizedIncoming.reviewedBy;
+      delete sanitizedIncoming.originalAmount;
+      delete sanitizedIncoming.grossAmount;
+      delete sanitizedIncoming.commissionAmount;
+      delete sanitizedIncoming.commissionRate;
+      delete sanitizedIncoming.netAmount;
+      delete sanitizedIncoming.commissionStatus;
+
+      const resolvedSubmitStatus = isPlatformCaller && body.status ? body.status : 'pending';
+      const submitComm = calculatePaymentCommission({
+        originalAmount: numAmount,
+        currency: String(body.currency || 'MAD').toUpperCase(),
+        paymentMethod: String(body.paymentMethod || 'bank_transfer'),
+        status: resolvedSubmitStatus,
+      });
 
       const paymentRecord = sanitizePaymentRecordForStorage({
         ...sanitizedIncoming,
         tenantId: targetTenantId,
         amount: numAmount,
+        originalAmount: submitComm.originalAmount,
         id: body.id || `pay_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        status: isPlatformCaller && body.status ? body.status : 'pending',
+        status: resolvedSubmitStatus,
         paymentVerified: isPlatformCaller ? Boolean(body.paymentVerified) : false,
         type: body.type || 'activation',
+        grossAmount: submitComm.grossAmount,
+        commissionRate: submitComm.commissionRate,
+        commissionAmount: submitComm.commissionAmount,
+        netAmount: submitComm.netAmount,
+        commissionStatus: submitComm.commissionStatus,
         createdAt: body.createdAt || now,
         submittedAt: body.submittedAt || now,
         _updatedAt: now,
       });
+
+      if (submitComm.isCountable) {
+        const commRec = await upsertVerifiedGatewayCommissionRecord({
+          sourceRecordId: paymentRecord.id,
+          purpose: (paymentRecord.type || 'activation') as any,
+          tenantId: targetTenantId,
+          tenantName: paymentRecord.tenantName,
+          payerName: paymentRecord.ownerName,
+          paymentMethod: String(paymentRecord.paymentMethod),
+          paypalOrderId: paymentRecord.paypalOrderId,
+          transactionId: paymentRecord.transactionId,
+          originalAmount: submitComm.originalAmount,
+          grossAmount: submitComm.grossAmount,
+          currency: submitComm.currency,
+          status: 'confirmed',
+        });
+        if (commRec) paymentRecord.commissionRecordId = commRec.id;
+      }
 
       const existing = await reconcilePaymentsFromCloudFirestore(false);
       const existingIdx = existing.findIndex((p) => p && p.id === paymentRecord.id);
@@ -1228,9 +1370,48 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       const donations = readSupportDonationsFromDisk();
       const dIdx = donations.findIndex((d) => d.id === paymentId);
       if (dIdx !== -1) {
+        const dComm = calculatePaymentCommission({
+          originalAmount: Number(donations[dIdx].originalAmount ?? donations[dIdx].amount) || 0,
+          currency: donations[dIdx].currency || 'MAD',
+          paymentMethod: donations[dIdx].paymentMethod,
+          status: 'confirmed',
+          paidOriginalAmount: donations[dIdx].paidOriginalAmount ?? donations[dIdx].paidNetAmount,
+          paidGrossAmount: donations[dIdx].paidGrossAmount ?? donations[dIdx].paidAmount,
+          paidCurrency: donations[dIdx].paidCurrency,
+        });
         donations[dIdx].status = 'confirmed';
         donations[dIdx].reviewedAt = now;
         donations[dIdx].reviewedBy = adminName;
+        donations[dIdx].originalAmount = dComm.originalAmount;
+        donations[dIdx].grossAmount = dComm.grossAmount;
+        donations[dIdx].commissionRate = dComm.commissionRate;
+        donations[dIdx].commissionAmount = dComm.commissionAmount;
+        donations[dIdx].netAmount = dComm.netAmount;
+        if (dComm.paidGrossAmount !== undefined) {
+          donations[dIdx].paidOriginalAmount = dComm.paidOriginalAmount;
+          donations[dIdx].paidGrossAmount = dComm.paidGrossAmount;
+          donations[dIdx].paidCommissionAmount = dComm.paidCommissionAmount;
+          donations[dIdx].paidNetAmount = dComm.paidNetAmount;
+        }
+        donations[dIdx].commissionStatus = dComm.commissionStatus;
+        if (dComm.isCountable) {
+          const commRec = await upsertVerifiedGatewayCommissionRecord({
+            sourceRecordId: donations[dIdx].id,
+            purpose: 'platform_support',
+            payerName: donations[dIdx].donorName,
+            paymentMethod: donations[dIdx].paymentMethod,
+            paypalOrderId: donations[dIdx].paypalOrderId,
+            transactionId: donations[dIdx].transactionId,
+            originalAmount: dComm.originalAmount,
+            grossAmount: dComm.grossAmount,
+            currency: dComm.currency,
+            paidOriginalAmount: dComm.paidOriginalAmount,
+            paidGrossAmount: dComm.paidGrossAmount,
+            paidCurrency: dComm.paidCurrency,
+            status: 'confirmed',
+          });
+          if (commRec) donations[dIdx].commissionRecordId = commRec.id;
+        }
         writeSupportDonationsToDisk(donations);
         return sendJson(res, 200, {
           success: true,
@@ -1330,12 +1511,52 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       if (isAdCampaign) {
         const adStart = body?.periodStart || payments[pIdx].periodStart || now;
         const adEnd = body?.periodEnd || payments[pIdx].periodEnd || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-        
+        const adComm = calculatePaymentCommission({
+          originalAmount: Number(payments[pIdx].originalAmount ?? payments[pIdx].amount) || 0,
+          currency: payments[pIdx].currency || 'MAD',
+          paymentMethod: payments[pIdx].paymentMethod,
+          status: 'confirmed',
+          paidOriginalAmount: payments[pIdx].paidOriginalAmount ?? payments[pIdx].paidNetAmount,
+          paidGrossAmount: payments[pIdx].paidGrossAmount ?? payments[pIdx].paidAmount,
+          paidCurrency: payments[pIdx].paidCurrency,
+        });
         payments[pIdx].status = 'confirmed';
         payments[pIdx].reviewedAt = now;
         payments[pIdx].reviewedBy = adminName;
         payments[pIdx].periodStart = adStart;
         payments[pIdx].periodEnd = adEnd;
+        payments[pIdx].originalAmount = adComm.originalAmount;
+        payments[pIdx].grossAmount = adComm.grossAmount;
+        payments[pIdx].commissionRate = adComm.commissionRate;
+        payments[pIdx].commissionAmount = adComm.commissionAmount;
+        payments[pIdx].netAmount = adComm.netAmount;
+        if (adComm.paidGrossAmount !== undefined) {
+          payments[pIdx].paidOriginalAmount = adComm.paidOriginalAmount;
+          payments[pIdx].paidGrossAmount = adComm.paidGrossAmount;
+          payments[pIdx].paidCommissionAmount = adComm.paidCommissionAmount;
+          payments[pIdx].paidNetAmount = adComm.paidNetAmount;
+        }
+        payments[pIdx].commissionStatus = adComm.commissionStatus;
+        if (adComm.isCountable) {
+          const commRec = await upsertVerifiedGatewayCommissionRecord({
+            sourceRecordId: payments[pIdx].id,
+            purpose: 'ad_campaign',
+            tenantId: payments[pIdx].tenantId,
+            tenantName: payments[pIdx].tenantName,
+            payerName: payments[pIdx].ownerName,
+            paymentMethod: String(payments[pIdx].paymentMethod),
+            paypalOrderId: payments[pIdx].paypalOrderId,
+            transactionId: payments[pIdx].transactionId,
+            originalAmount: adComm.originalAmount,
+            grossAmount: adComm.grossAmount,
+            currency: adComm.currency,
+            paidOriginalAmount: adComm.paidOriginalAmount,
+            paidGrossAmount: adComm.paidGrossAmount,
+            paidCurrency: adComm.paidCurrency,
+            status: 'confirmed',
+          });
+          if (commRec) payments[pIdx].commissionRecordId = commRec.id;
+        }
         payments[pIdx]._updatedAt = now;
         writePaymentsToDisk(payments, false);
         await persistPaymentToCloudFirestore(payments[pIdx]).catch(() => {});
@@ -1368,6 +1589,15 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
 
       if (pIdx !== -1) {
         const existingPayHistory = Array.isArray(payments[pIdx].statusHistory) ? payments[pIdx].statusHistory : [];
+        const payComm = calculatePaymentCommission({
+          originalAmount: Number(payments[pIdx].originalAmount ?? payments[pIdx].amount) || 0,
+          currency: payments[pIdx].currency || 'MAD',
+          paymentMethod: payments[pIdx].paymentMethod,
+          status: 'confirmed',
+          paidOriginalAmount: payments[pIdx].paidOriginalAmount ?? payments[pIdx].paidNetAmount,
+          paidGrossAmount: payments[pIdx].paidGrossAmount ?? payments[pIdx].paidAmount,
+          paidCurrency: payments[pIdx].paidCurrency,
+        });
         payments[pIdx].status = 'confirmed';
         payments[pIdx].paymentVerified = true;
         payments[pIdx].paymentVerifiedAt = payments[pIdx].paymentVerifiedAt || now;
@@ -1376,6 +1606,38 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         payments[pIdx].reviewedBy = adminName;
         payments[pIdx].periodStart = periodStart;
         payments[pIdx].periodEnd = periodEnd;
+        payments[pIdx].originalAmount = payComm.originalAmount;
+        payments[pIdx].grossAmount = payComm.grossAmount;
+        payments[pIdx].commissionRate = payComm.commissionRate;
+        payments[pIdx].commissionAmount = payComm.commissionAmount;
+        payments[pIdx].netAmount = payComm.netAmount;
+        if (payComm.paidGrossAmount !== undefined) {
+          payments[pIdx].paidOriginalAmount = payComm.paidOriginalAmount;
+          payments[pIdx].paidGrossAmount = payComm.paidGrossAmount;
+          payments[pIdx].paidCommissionAmount = payComm.paidCommissionAmount;
+          payments[pIdx].paidNetAmount = payComm.paidNetAmount;
+        }
+        payments[pIdx].commissionStatus = payComm.commissionStatus;
+        if (payComm.isCountable) {
+          const commRec = await upsertVerifiedGatewayCommissionRecord({
+            sourceRecordId: payments[pIdx].id,
+            purpose: (payments[pIdx].type === 'renewal' ? 'renewal' : 'activation') as any,
+            tenantId: payments[pIdx].tenantId,
+            tenantName: payments[pIdx].tenantName,
+            payerName: payments[pIdx].ownerName,
+            paymentMethod: String(payments[pIdx].paymentMethod),
+            paypalOrderId: payments[pIdx].paypalOrderId,
+            transactionId: payments[pIdx].transactionId,
+            originalAmount: payComm.originalAmount,
+            grossAmount: payComm.grossAmount,
+            currency: payComm.currency,
+            paidOriginalAmount: payComm.paidOriginalAmount,
+            paidGrossAmount: payComm.paidGrossAmount,
+            paidCurrency: payComm.paidCurrency,
+            status: 'confirmed',
+          });
+          if (commRec) payments[pIdx].commissionRecordId = commRec.id;
+        }
         payments[pIdx]._updatedAt = now;
         payments[pIdx].statusHistory = [
           ...existingPayHistory,
@@ -1457,11 +1719,23 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
       let isActivation = true;
       if (pIdx !== -1) {
         const existingPayHistory = Array.isArray(payments[pIdx].statusHistory) ? payments[pIdx].statusHistory : [];
+        const rejComm = calculatePaymentCommission({
+          originalAmount: Number(payments[pIdx].originalAmount ?? payments[pIdx].amount) || 0,
+          currency: payments[pIdx].currency || 'MAD',
+          paymentMethod: payments[pIdx].paymentMethod,
+          status: 'rejected',
+        });
         payments[pIdx].status = 'rejected';
         payments[pIdx].paymentVerified = false;
         payments[pIdx].reviewedAt = now;
         payments[pIdx].reviewedBy = adminName;
         payments[pIdx].rejectionReason = reason;
+        payments[pIdx].originalAmount = rejComm.originalAmount;
+        payments[pIdx].grossAmount = rejComm.grossAmount;
+        payments[pIdx].commissionRate = 0;
+        payments[pIdx].commissionAmount = 0;
+        payments[pIdx].netAmount = 0;
+        payments[pIdx].commissionStatus = rejComm.isEligibleMethod ? 'excluded_failed' : 'excluded_method';
         payments[pIdx]._updatedAt = now;
         payments[pIdx].statusHistory = [
           ...existingPayHistory,
@@ -1473,6 +1747,15 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
             note: `سبب الرفض: ${reason}`,
           },
         ];
+        await voidCommissionRecord({
+          commissionId: payments[pIdx].commissionRecordId,
+          orderId: payments[pIdx].paypalOrderId,
+          captureId: payments[pIdx].transactionId,
+          sourceRecordId: payments[pIdx].id,
+          targetStatus: 'failed',
+          reason,
+          actorName: adminName,
+        }).catch(() => null);
         tenantId = payments[pIdx].tenantId;
         isActivation = payments[pIdx].type !== 'renewal' && payments[pIdx].type !== 'ad_campaign';
         writePaymentsToDisk(payments, false);
@@ -1534,6 +1817,15 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         if (!requireTenantAdmin(req, res, cancelledPayment.tenantId, { allowPlatformSubAdminPermission: 'payments_manage' })) {
           return true;
         }
+        await voidCommissionRecord({
+          commissionId: cancelledPayment.commissionRecordId,
+          orderId: cancelledPayment.paypalOrderId,
+          captureId: cancelledPayment.transactionId,
+          sourceRecordId: cancelledPayment.id,
+          targetStatus: 'cancelled',
+          reason: 'تم إلغاء عملية الدفع.',
+          actorName: caller.displayName || 'المستخدم',
+        }).catch(() => null);
         payments.splice(pIdx, 1);
         writePaymentsToDisk(payments, false);
         await deleteDocFromFirebaseServer('tenant_payments', paymentId).catch(() => {});

@@ -16,6 +16,8 @@ import {
   savePrePaymentStateSnapshot,
   updatePrePaymentSnapshotOrder,
 } from '../utils/paymentReturnState';
+import { CommissionBreakdownCard } from './CommissionBreakdownCard';
+import { computeGatewayMarkupAmounts } from '../utils/paymentCommissionEngine';
 
 export interface PayPalCheckoutButtonProps {
   amount: number;
@@ -256,8 +258,16 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
     orderId: string;
     transactionId: string;
     paymentMethodLabel: string;
+    originalAmount?: number;
     amount: number;
     currency: string;
+    commissionRate?: number;
+    commissionAmount?: number;
+    netAmount?: number;
+    paidOriginalAmount?: number;
+    paidGrossAmount?: number;
+    paidCommissionAmount?: number;
+    paidCurrency?: string;
   } | null>(null);
 
   const activeOrderSessionRef = useRef<{
@@ -403,10 +413,14 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
     ? upperCurrency
     : 'USD';
 
-  const targetAmount =
-    targetCurrency === upperCurrency
-      ? Math.max(1, parseFloat(Number(amount || 0).toFixed(2)))
-      : Math.max(1, parseFloat((Number(amount || 0) / effectiveExchangeRate).toFixed(2)));
+  const markupCalc = computeGatewayMarkupAmounts({
+    originalAmount: Number(amount || 0),
+    originalCurrency: upperCurrency,
+    targetCurrency,
+    exchangeRate: effectiveExchangeRate,
+    paymentMethod: type === 'card' ? 'card' : 'paypal',
+  });
+  const targetAmount = Math.max(1, markupCalc.paidFinalAmount);
 
   // 2. Load PayPal JS SDK via shared singleton promise (prevents StrictMode/tab races and infinite hangs across browsers)
   useEffect(() => {
@@ -593,8 +607,17 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
                   existingCompleted.paymentMethod === 'card'
                     ? 'بطاقة بنكية'
                     : 'PayPal',
-                amount: existingCompleted.amount || Number(p.amount) || 0,
+                originalAmount:
+                  existingCompleted.originalAmount ?? existingCompleted.netAmount ?? Number(p.amount) ?? 0,
+                amount: existingCompleted.grossAmount ?? existingCompleted.amount ?? markupCalc.finalAmount,
                 currency: existingCompleted.currency || String(p.currency || 'MAD'),
+                commissionRate: existingCompleted.commissionRate,
+                commissionAmount: existingCompleted.commissionAmount,
+                netAmount: existingCompleted.netAmount,
+                paidOriginalAmount: existingCompleted.paidOriginalAmount,
+                paidGrossAmount: existingCompleted.paidGrossAmount,
+                paidCommissionAmount: existingCompleted.paidCommissionAmount,
+                paidCurrency: existingCompleted.paidCurrency,
               });
             }
             return;
@@ -680,6 +703,14 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
                 result.transactionId || result.record?.transactionId || orderId
               );
               const confirmedReturnPath = result.returnPath || p.returnPath || getCurrentSafeInternalPath();
+              const commObj = result.commission || {};
+              const origAmt =
+                Number(commObj.originalAmount ?? result.record?.originalAmount ?? p.amount) || 0;
+              const grossAmt =
+                Number(commObj.grossAmount ?? result.record?.grossAmount ?? result.record?.amount ?? markupCalc.finalAmount) || 0;
+              const commRate = Number(commObj.commissionRate ?? result.record?.commissionRate ?? markupCalc.commissionRate);
+              const commAmt = Number(commObj.commissionAmount ?? result.record?.commissionAmount ?? markupCalc.commissionAmount);
+              const netAmt = Number(commObj.netAmount ?? result.record?.netAmount ?? origAmt);
 
               markOrderCompletedClient({
                 orderId,
@@ -687,8 +718,18 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
                 serverOrderToken: sessionInfo?.serverOrderToken,
                 purpose: p.purpose || 'platform_support',
                 paymentMethod: resolvedFunding,
-                amount: Number(result.record?.amount ?? p.amount) || 0,
+                originalAmount: origAmt,
+                grossAmount: grossAmt,
+                amount: grossAmt,
                 currency: String(result.record?.currency || p.currency || 'MAD'),
+                commissionRate: commRate,
+                commissionAmount: commAmt,
+                netAmount: netAmt,
+                paidOriginalAmount: Number(commObj.paidOriginalAmount ?? result.record?.paidOriginalAmount ?? markupCalc.paidOriginalAmount),
+                paidGrossAmount: Number(commObj.paidGrossAmount ?? result.record?.paidGrossAmount ?? markupCalc.paidFinalAmount),
+                paidCommissionAmount: Number(commObj.paidCommissionAmount ?? result.record?.paidCommissionAmount ?? markupCalc.paidCommissionAmount),
+                paidNetAmount: Number(commObj.paidNetAmount ?? result.record?.paidNetAmount ?? markupCalc.paidOriginalAmount),
+                paidCurrency: String(commObj.paidCurrency || result.record?.paidCurrency || targetCurrency),
                 verifiedByPayPal: true,
                 message:
                   result.message ||
@@ -710,8 +751,16 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
                     resolvedFunding === 'card'
                       ? tr('البطاقة البنكية', lang)
                       : 'PayPal',
-                  amount: Number(result.record?.amount ?? p.amount) || 0,
+                  originalAmount: origAmt,
+                  amount: grossAmt,
                   currency: String(result.record?.currency || p.currency || 'MAD'),
+                  commissionRate: commRate,
+                  commissionAmount: commAmt,
+                  netAmount: netAmt,
+                  paidOriginalAmount: Number(commObj.paidOriginalAmount ?? result.record?.paidOriginalAmount ?? markupCalc.paidOriginalAmount),
+                  paidGrossAmount: Number(commObj.paidGrossAmount ?? result.record?.paidGrossAmount ?? markupCalc.paidFinalAmount),
+                  paidCommissionAmount: Number(commObj.paidCommissionAmount ?? result.record?.paidCommissionAmount ?? markupCalc.paidCommissionAmount),
+                  paidCurrency: String(commObj.paidCurrency || result.record?.paidCurrency || targetCurrency),
                 });
               }
               p.onSuccess(result.record, result);
@@ -932,17 +981,17 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
         </span>
       </div>
 
-      {targetCurrency !== upperCurrency && (
-        <div className="p-2.5 bg-sky-50 rounded-xl border border-sky-200 text-[11px] text-sky-900 flex items-center justify-between gap-2 flex-wrap">
-          <span>
-            {tr('المبلغ المطلوب:', lang)} <strong>{amount} {upperCurrency === 'MAD' ? tr('درهم مغربي', lang) : upperCurrency}</strong>
-          </span>
-          {upperCurrency === 'MAD' && (
-            <span className="text-sky-700 font-bold" dir="ltr">
-              ≈ {targetAmount.toFixed(2)} {targetCurrency}
-            </span>
-          )}
-        </div>
+      {/* +3.6% Buyer-Paid Service Commission Breakdown (PayPal / Credit Card Gateways Only) */}
+      {!completedVerifiedInfo && Number(amount) > 0 && (
+        <CommissionBreakdownCard
+          originalAmount={Number(amount) || 0}
+          currency={upperCurrency}
+          paymentMethod={type === 'card' ? 'card' : 'paypal'}
+          paidOriginalAmount={markupCalc.paidOriginalAmount}
+          paidGrossAmount={markupCalc.paidFinalAmount}
+          paidCurrency={targetCurrency}
+          compact
+        />
       )}
 
       {!sdkReady && !sdkError && (
@@ -1006,6 +1055,18 @@ export const PayPalCheckoutButton: React.FC<PayPalCheckoutButtonProps> = ({
             </span>
             <span>{tr('تم إقفال زر الدفع لمنع التكرار', lang)}</span>
           </div>
+          {typeof completedVerifiedInfo.commissionRate === 'number' &&
+            completedVerifiedInfo.commissionRate > 0 &&
+            typeof completedVerifiedInfo.commissionAmount === 'number' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-amber-800 bg-white/80 px-3 py-1.5 rounded-xl border border-emerald-200">
+                <span>
+                  {tr('المبلغ الأصلي:', lang)} {Number(completedVerifiedInfo.originalAmount ?? completedVerifiedInfo.netAmount ?? 0).toFixed(2)} {completedVerifiedInfo.currency} + {tr('عمولة الخدمة:', lang)} {completedVerifiedInfo.commissionAmount.toFixed(2)} {completedVerifiedInfo.currency}
+                </span>
+                <span className="text-emerald-800">
+                  {tr('المبلغ الإجمالي النهائي:', lang)} {Number(completedVerifiedInfo.amount ?? 0).toFixed(2)} {completedVerifiedInfo.currency}
+                </span>
+              </div>
+            )}
         </div>
       ) : (
         <div

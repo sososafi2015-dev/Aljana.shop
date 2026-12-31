@@ -26,6 +26,8 @@ import {
   requireTenantAdmin,
   validateSafeUploadedBuffer,
 } from './securityMiddleware';
+import { calculatePaymentCommission } from '../utils/paymentCommissionEngine';
+import { upsertVerifiedGatewayCommissionRecord, voidCommissionRecord } from './commissionLedger';
 
 export const DEFAULT_SETUP_SERVICE_ITEMS: PlatformSetupServiceItem[] = [
   {
@@ -449,6 +451,15 @@ export async function handleSetupServiceApi(
       }
 
       const nowIso = new Date().toISOString();
+      const chosenMethod = reqData.paymentMethod || 'bank_transfer';
+      const chosenCurrency = currentConfig.currency || 'MAD';
+      const pendingComm = calculatePaymentCommission({
+        originalAmount: amount,
+        currency: chosenCurrency,
+        paymentMethod: chosenMethod,
+        status: 'pending_review',
+        paymentStatus: 'pending_review',
+      });
       const newRequest: PlatformSetupServiceRequest = {
         id: `setup_req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         tenantId,
@@ -460,14 +471,17 @@ export async function handleSetupServiceApi(
         ownerName: reqData.ownerName || 'مسؤول الجمعية',
         ownerPhone: reqData.ownerPhone || '',
         amount,
-        currency: currentConfig.currency || 'MAD',
-        paymentMethod: reqData.paymentMethod || 'bank_transfer',
+        originalAmount: pendingComm.originalAmount,
+        currency: chosenCurrency,
+        paymentMethod: chosenMethod,
         paymentMethodLabel:
           reqData.paymentMethodLabel ||
-          (reqData.paymentMethod === 'bank_transfer_cih'
+          (chosenMethod === 'bank_transfer_cih'
             ? 'تحويل بنكي (CIH Bank)'
-            : reqData.paymentMethod === 'bank_transfer'
+            : chosenMethod === 'bank_transfer'
             ? 'تحويل بنكي (Attijariwafa Bank)'
+            : chosenMethod === 'cash_plus'
+            ? 'تحويل Cash Plus'
             : 'تحويل بنكي'),
         proofDocumentUrl,
         proofFileName: reqData.proofFileName || '',
@@ -475,6 +489,11 @@ export async function handleSetupServiceApi(
         notes: reqData.notes || '',
         paymentStatus: 'pending_review',
         serviceStatus: 'pending_review',
+        grossAmount: pendingComm.grossAmount,
+        commissionRate: pendingComm.commissionRate,
+        commissionAmount: pendingComm.commissionAmount,
+        netAmount: pendingComm.netAmount,
+        commissionStatus: pendingComm.commissionStatus,
         submittedAt: nowIso,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -529,23 +548,82 @@ export async function handleSetupServiceApi(
         return true;
       }
 
-      if (nextPaymentStatus === 'rejected') {
+      if (nextPaymentStatus === 'rejected' || nextPaymentStatus === 'refunded' || nextPaymentStatus === 'cancelled') {
         nextServiceStatus = 'rejected';
       } else if (nextPaymentStatus === 'verified' && nextServiceStatus === 'pending_review') {
         nextServiceStatus = 'in_progress';
       }
 
       const nowIso = new Date().toISOString();
+      const calcComm = calculatePaymentCommission({
+        originalAmount: Number(target.originalAmount ?? target.amount) || 0,
+        currency: target.currency || 'MAD',
+        paymentMethod: target.paymentMethodLabel || target.paymentMethod,
+        status: nextPaymentStatus,
+        paymentStatus: nextPaymentStatus,
+        paidOriginalAmount: target.paidOriginalAmount ?? target.paidNetAmount,
+        paidGrossAmount: target.paidGrossAmount ?? target.paidAmount,
+        paidCurrency: target.paidCurrency,
+      });
+
       const updatedRequest: PlatformSetupServiceRequest = {
         ...target,
         paymentStatus: nextPaymentStatus,
         serviceStatus: nextServiceStatus,
         rejectionReason: body.rejectionReason !== undefined ? body.rejectionReason : target.rejectionReason,
         adminNotes: body.adminNotes !== undefined ? body.adminNotes : target.adminNotes,
+        originalAmount: calcComm.originalAmount,
+        grossAmount: calcComm.grossAmount,
+        commissionRate: calcComm.commissionRate,
+        commissionAmount: calcComm.commissionAmount,
+        netAmount: calcComm.netAmount,
+        commissionStatus: calcComm.commissionStatus,
+        ...(calcComm.paidGrossAmount !== undefined
+          ? {
+              paidOriginalAmount: calcComm.paidOriginalAmount,
+              paidGrossAmount: calcComm.paidGrossAmount,
+              paidCommissionAmount: calcComm.paidCommissionAmount,
+              paidNetAmount: calcComm.paidNetAmount,
+            }
+          : {}),
         reviewedAt: nowIso,
         reviewedBy: caller.displayName || 'الإدارة العامة للمنصة',
         updatedAt: nowIso,
       };
+
+      if (calcComm.isCountable && nextPaymentStatus === 'verified') {
+        const commRec = await upsertVerifiedGatewayCommissionRecord({
+          sourceRecordId: updatedRequest.id,
+          purpose: 'setup_service',
+          tenantId: updatedRequest.tenantId,
+          tenantName: updatedRequest.tenantName,
+          payerName: updatedRequest.ownerName,
+          paymentMethod: String(updatedRequest.paymentMethodLabel || updatedRequest.paymentMethod || 'paypal'),
+          paypalOrderId: updatedRequest.paypalOrderId || updatedRequest.transactionReference,
+          transactionId: updatedRequest.transactionId,
+          originalAmount: calcComm.originalAmount,
+          grossAmount: calcComm.grossAmount,
+          currency: calcComm.currency,
+          paidOriginalAmount: calcComm.paidOriginalAmount,
+          paidGrossAmount: calcComm.paidGrossAmount,
+          paidCurrency: calcComm.paidCurrency,
+          status: 'confirmed',
+          paymentStatus: 'verified',
+        });
+        if (commRec) {
+          updatedRequest.commissionRecordId = commRec.id;
+        }
+      } else if (nextPaymentStatus === 'rejected' || nextPaymentStatus === 'refunded' || nextPaymentStatus === 'cancelled') {
+        await voidCommissionRecord({
+          commissionId: target.commissionRecordId,
+          orderId: target.paypalOrderId || target.transactionReference,
+          captureId: target.transactionId,
+          sourceRecordId: target.id,
+          targetStatus: nextPaymentStatus === 'refunded' ? 'refunded' : nextPaymentStatus === 'cancelled' ? 'cancelled' : 'failed',
+          reason: body.rejectionReason || 'تحديث حالة دفع خدمة الإعداد إلى مستبعد.',
+          actorName: caller.displayName || 'الإدارة العامة للمنصة',
+        }).catch(() => null);
+      }
 
       requests[idx] = updatedRequest;
       writeServerSetupServiceRequests(requests);
