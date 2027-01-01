@@ -37,19 +37,32 @@ import {
   MapPin,
   QrCode,
   Upload,
-  Download
+  Download,
+  Copy,
+  Palette,
+  Image as ImageIcon,
+  Maximize2
 } from 'lucide-react';
-import { PlatformSupportSettings, CustomSupportPaymentMethod, SupportDonationRecord } from '../types';
+import {
+  PlatformSupportSettings,
+  CustomSupportPaymentMethod,
+  SupportDonationRecord,
+  PaymentConfirmationPageSettings,
+} from '../types';
 import {
   getPlatformSupportSettings,
   savePlatformSupportSettingsPermanent,
   syncPlatformSupportSettingsFromBackend,
-  defaultPlatformSupportSettings
+  defaultPlatformSupportSettings,
+  DEFAULT_PAYMENT_CONFIRMATION_PAGE_SETTINGS,
+  normalizeConfirmationPageSettings,
+  getPaymentConfirmationPageUrl,
 } from '../platformSupportStorage';
 import { SupportDonationsTable } from './SupportDonationsTable';
 import { PlatformCommissionsLedgerPanel } from './PlatformCommissionsLedgerPanel';
 import { PaymentMethodCountrySelector } from './PaymentMethodCountrySelector';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
+import { PaymentConfirmationPage } from './PaymentConfirmationPage';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import {
   optimizeImageToWebP,
@@ -196,6 +209,12 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
   const [isRegisteringWebhook, setIsRegisteringWebhook] = useState(false);
   const [isSavingPayPal, setIsSavingPayPal] = useState(false);
   const [showInteractiveSandboxPreview, setShowInteractiveSandboxPreview] = useState(false);
+
+  // Payment Confirmation & Thank-You Page Admin Controls State
+  const [copiedConfirmationUrl, setCopiedConfirmationUrl] = useState(false);
+  const [isUploadingConfirmationLogo, setIsUploadingConfirmationLogo] = useState(false);
+  const [confirmationLogoError, setConfirmationLogoError] = useState<string | null>(null);
+  const [showFullScreenConfirmationPreview, setShowFullScreenConfirmationPreview] = useState(false);
 
   // Support Donations Records State
   const [donations, setDonations] = useState<SupportDonationRecord[]>([]);
@@ -841,6 +860,96 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
     }
   };
 
+  // ==================== PAYMENT CONFIRMATION PAGE HANDLERS ====================
+  const confirmationDraft: PaymentConfirmationPageSettings = normalizeConfirmationPageSettings(
+    settings.confirmationPage || DEFAULT_PAYMENT_CONFIRMATION_PAGE_SETTINGS
+  );
+  const confirmationPageUrl = getPaymentConfirmationPageUrl();
+
+  const updateConfirmationDraft = (patch: Partial<PaymentConfirmationPageSettings>) => {
+    setSettings((prev) => ({
+      ...prev,
+      confirmationPage: {
+        ...normalizeConfirmationPageSettings(prev.confirmationPage),
+        ...patch,
+      },
+    }));
+    markChanged();
+  };
+
+  const handleCopyConfirmationUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(confirmationPageUrl);
+      setCopiedConfirmationUrl(true);
+      onShowToast('تم نسخ رابط صفحة تأكيد الدفع لاستخدامه في إعدادات PayPal بنجاح.', 'success');
+      window.setTimeout(() => setCopiedConfirmationUrl(false), 2500);
+    } catch {
+      onShowToast('تعذر النسخ التلقائي، يرجى تحديد الرابط ونسخه يدوياً.', 'info');
+    }
+  };
+
+  const handleConfirmationLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > MAX_RAW_IMAGE_INPUT_BYTES) {
+      setConfirmationLogoError(OVERSIZED_IMAGE_ERROR_MESSAGE);
+      e.target.value = '';
+      return;
+    }
+    const validMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/jpg'];
+    if (!validMimes.includes(file.type.toLowerCase()) && !/\.(png|jpe?g|webp)$/i.test(file.name)) {
+      setConfirmationLogoError('يرجى اختيار صورة صالحة للشعار بصيغة (PNG, JPG, JPEG, WEBP).');
+      e.target.value = '';
+      return;
+    }
+    setIsUploadingConfirmationLogo(true);
+    setConfirmationLogoError(null);
+    try {
+      const optimized = await optimizeImageToWebP(file, {
+        category: 'logo',
+        fileName: file.name || 'confirmation-logo.webp',
+        includeDataUrl: true,
+      });
+      let finalUrl = '';
+      try {
+        finalUrl = await ensurePermanentImageUrl(optimized.file, {
+          category: 'logo',
+          fileName: optimized.fileName,
+          contentType: 'image/webp',
+        });
+      } catch (uploadErr) {
+        if (isOversizedImageError(uploadErr)) throw uploadErr;
+        finalUrl = optimized.dataUrl || '';
+      }
+      if (!finalUrl) {
+        throw new Error('تعذر رفع أو معالجة صورة الشعار. يرجى المحاولة بصورة أخرى.');
+      }
+      updateConfirmationDraft({ logoUrl: finalUrl });
+      onShowToast('تم رفع شعار صفحة تأكيد الدفع بنجاح. اضغط «حفظ التعديلات» لتثبيته.', 'success');
+    } catch (err: any) {
+      setConfirmationLogoError(
+        isOversizedImageError(err)
+          ? OVERSIZED_IMAGE_ERROR_MESSAGE
+          : err?.message || 'تعذر معالجة صورة الشعار، يرجى المحاولة مجدداً.'
+      );
+    } finally {
+      setIsUploadingConfirmationLogo(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleResetConfirmationDefaults = () => {
+    setSettings((prev) => ({
+      ...prev,
+      confirmationPage: {
+        ...DEFAULT_PAYMENT_CONFIRMATION_PAGE_SETTINGS,
+        enabled: prev.confirmationPage?.enabled ?? true,
+      },
+    }));
+    markChanged();
+    onShowToast('تمت استعادة النصوص والألوان الافتراضية لصفحة التأكيد. اضغط «حفظ التعديلات» لتثبيتها.', 'info');
+  };
+
   // Helper to validate and normalize URL
   const sanitizeAndValidateUrl = (url: string): { isValid: boolean; formattedUrl: string; error?: string } => {
     const trimmed = url.trim();
@@ -1195,6 +1304,7 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
           mode: activeMode,
           isConnected: effectivePayPalConnected,
         },
+        confirmationPage: normalizeConfirmationPageSettings(settings.confirmationPage),
       };
 
       const res = await savePlatformSupportSettingsPermanent(settingsToSave, 'الإدارة العامة للمنصة');
@@ -3138,6 +3248,357 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
         )}
       </div>
 
+      {/* ================= SECTION 3: إعدادات صفحة تأكيد نجاح الدفع والشكر ================= */}
+      <div
+        id="section-payment-confirmation-settings"
+        className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-6"
+      >
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+          <div>
+            <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+              <FileCheck className="w-5 h-5 text-emerald-600" />
+              <span>إعدادات صفحة تأكيد نجاح الدفع والشكر (PayPal والبطاقات البنكية)</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+              تُعرض هذه الصفحة تلقائياً بعد التحقق الفعلي من نجاح الدفع عبر PayPal أو البطاقة البنكية في جميع أقسام المنصة. لا تُفتح الصفحة إطلاقاً لأي عملية غير مؤكدة من الخادم وبوابة الدفع.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <label className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl border border-slate-200 bg-slate-50 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={confirmationDraft.enabled}
+                onChange={(e) => updateConfirmationDraft({ enabled: e.target.checked })}
+                className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+              />
+              <span className="text-xs font-black text-slate-800">
+                {confirmationDraft.enabled ? 'مفعّلة لجميع عمليات الدفع' : 'معطّلة (استخدام التنبيه المصغّر)'}
+              </span>
+            </label>
+          </div>
+        </div>
+
+        {/* Copy Page Link for PayPal Auto Return */}
+        <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-4 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-emerald-950 font-black text-xs sm:text-sm">
+              <Link2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>رابط صفحة تأكيد الدفع لإعداده في PayPal (Return URL / Auto Return):</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyConfirmationUrl}
+              className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl font-black text-xs transition-all cursor-pointer shrink-0 ${
+                copiedConfirmationUrl
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+              }`}
+            >
+              {copiedConfirmationUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedConfirmationUrl ? 'تم نسخ الرابط' : 'نسخ رابط الصفحة'}</span>
+            </button>
+          </div>
+          <div className="flex items-center gap-2 bg-white border border-emerald-200/80 rounded-xl px-3.5 py-2.5 font-mono text-xs text-slate-800 select-all overflow-x-auto" dir="ltr">
+            <Globe className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span className="truncate">{confirmationPageUrl}</span>
+          </div>
+          <p className="text-[11px] text-emerald-900/80 leading-relaxed flex items-start gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+            <span>
+              انسخ هذا الرابط وضعه في إعدادات Auto Return داخل حساب PayPal Business. عند رجوع العميل عبر الرابط، يتحقق خادم المنصة تلقائياً من معرّف المعاملة عبر PayPal API قبل عرض صفحة التأكيد.
+            </span>
+          </p>
+        </div>
+
+        {/* Configuration + Live Preview Split Grid */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          {/* Controls Column (5 cols on xl) */}
+          <div className="xl:col-span-5 space-y-5">
+            {/* Texts */}
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-black text-slate-800">النصوص والرسائل المعروضة للعميل</h4>
+                <button
+                  type="button"
+                  onClick={handleResetConfirmationDefaults}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 hover:text-orange-700 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>استعادة الافتراضي</span>
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">عنوان الصفحة الرئيسي:</label>
+                <input
+                  type="text"
+                  value={confirmationDraft.title}
+                  onChange={(e) => updateConfirmationDraft({ title: e.target.value })}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">العنوان الفرعي (أسفل العنوان):</label>
+                <input
+                  type="text"
+                  value={confirmationDraft.subtitle}
+                  onChange={(e) => updateConfirmationDraft({ subtitle: e.target.value })}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">رسالة الشكر والتقدير:</label>
+                <textarea
+                  rows={3}
+                  value={confirmationDraft.thankYouMessage}
+                  onChange={(e) => updateConfirmationDraft({ thankYouMessage: e.target.value })}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs leading-relaxed focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">عنوان قسم التفاصيل:</label>
+                  <input
+                    type="text"
+                    value={confirmationDraft.detailsHeading}
+                    onChange={(e) => updateConfirmationDraft({ detailsHeading: e.target.value })}
+                    className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">نص زر العودة للمنصة:</label>
+                  <input
+                    type="text"
+                    value={confirmationDraft.returnButtonText}
+                    onChange={(e) => updateConfirmationDraft({ returnButtonText: e.target.value })}
+                    className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">ملاحظة التذييل (أسفل البطاقة):</label>
+                <input
+                  type="text"
+                  value={confirmationDraft.footerNote}
+                  onChange={(e) => updateConfirmationDraft({ footerNote: e.target.value })}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+                />
+              </div>
+            </div>
+
+            {/* Logo Upload / URL */}
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                  <ImageIcon className="w-4 h-4 text-emerald-600" />
+                  <span>شعار صفحة التأكيد</span>
+                </h4>
+                {confirmationDraft.logoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateConfirmationDraft({ logoUrl: '' });
+                      onShowToast('تمت إزالة الشعار المخصص واستعادة الشعار الافتراضي.', 'info');
+                    }}
+                    className="text-[11px] font-bold text-rose-600 hover:text-rose-800 cursor-pointer flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>إزالة الشعار</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:border-emerald-500 text-xs font-bold text-slate-700 cursor-pointer transition-colors">
+                  {isUploadingConfirmationLogo ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                  )}
+                  <span>{isUploadingConfirmationLogo ? 'جارٍ رفع الشعار...' : 'رفع صورة شعار'}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/jpg,image/webp"
+                    onChange={handleConfirmationLogoUpload}
+                    disabled={isUploadingConfirmationLogo}
+                    className="hidden"
+                  />
+                </label>
+
+                <input
+                  type="text"
+                  dir="ltr"
+                  placeholder="أو الصق رابط صورة الشعار (https://...)"
+                  value={confirmationDraft.logoUrl}
+                  onChange={(e) => updateConfirmationDraft({ logoUrl: e.target.value })}
+                  className="flex-1 min-w-[180px] p-2 rounded-xl border border-slate-300 bg-white text-xs font-mono"
+                />
+              </div>
+
+              {confirmationLogoError && (
+                <p className="text-[11px] font-bold text-rose-600">{confirmationLogoError}</p>
+              )}
+            </div>
+
+            {/* Colors & Display Options */}
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                  <Palette className="w-4 h-4 text-emerald-600" />
+                  <span>الألوان والمظهر</span>
+                </h4>
+                <div className="flex items-center gap-1.5">
+                  {[
+                    { label: 'أخضر', primary: '#059669', bg: '#f8fafc', card: '#ffffff', text: '#0f172a' },
+                    { label: 'أزرق', primary: '#1d4ed8', bg: '#f1f5f9', card: '#ffffff', text: '#0f172a' },
+                    { label: 'عنابي', primary: '#b45309', bg: '#fffbeb', card: '#ffffff', text: '#1e293b' },
+                    { label: 'داكن', primary: '#10b981', bg: '#0f172a', card: '#1e293b', text: '#f8fafc' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        updateConfirmationDraft({
+                          primaryColor: preset.primary,
+                          backgroundColor: preset.bg,
+                          cardColor: preset.card,
+                          textColor: preset.text,
+                        })
+                      }
+                      className="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-slate-400 text-[10px] font-bold text-slate-700 cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                {[
+                  { key: 'primaryColor' as const, label: 'اللون الرئيسي' },
+                  { key: 'backgroundColor' as const, label: 'لون الخلفية' },
+                  { key: 'cardColor' as const, label: 'لون البطاقة' },
+                  { key: 'textColor' as const, label: 'لون النص' },
+                ].map((cItem) => (
+                  <div key={cItem.key} className="bg-white rounded-xl border border-slate-200 p-2.5">
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1.5">{cItem.label}</label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={confirmationDraft[cItem.key]}
+                        onChange={(e) => updateConfirmationDraft({ [cItem.key]: e.target.value })}
+                        className="w-8 h-8 rounded-lg border border-slate-200 cursor-pointer p-0.5 bg-white"
+                      />
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={confirmationDraft[cItem.key]}
+                        onChange={(e) => updateConfirmationDraft({ [cItem.key]: e.target.value })}
+                        className="w-full p-1.5 rounded-lg border border-slate-200 text-[11px] font-mono"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 space-y-2 text-xs">
+                <div className="font-bold text-slate-700 text-[11px]">العناصر المعروضة في بطاقة المعاملة:</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <label className="flex items-center gap-2 bg-white p-2 rounded-xl border border-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={confirmationDraft.showAmount}
+                      onChange={(e) => updateConfirmationDraft({ showAmount: e.target.checked })}
+                      className="w-3.5 h-3.5 text-emerald-600 rounded"
+                    />
+                    <span className="font-bold text-[11px]">مبلغ العملية</span>
+                  </label>
+                  <label className="flex items-center gap-2 bg-white p-2 rounded-xl border border-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={confirmationDraft.showPaymentMethod}
+                      onChange={(e) => updateConfirmationDraft({ showPaymentMethod: e.target.checked })}
+                      className="w-3.5 h-3.5 text-emerald-600 rounded"
+                    />
+                    <span className="font-bold text-[11px]">طريقة الدفع</span>
+                  </label>
+                  <label className="flex items-center gap-2 bg-white p-2 rounded-xl border border-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={confirmationDraft.showTransactionId}
+                      onChange={(e) => updateConfirmationDraft({ showTransactionId: e.target.checked })}
+                      className="w-3.5 h-3.5 text-emerald-600 rounded"
+                    />
+                    <span className="font-bold text-[11px]">رقم المعاملة</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-slate-200">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={confirmationDraft.autoRedirectEnabled}
+                      onChange={(e) => updateConfirmationDraft({ autoRedirectEnabled: e.target.checked })}
+                      className="w-3.5 h-3.5 text-emerald-600 rounded"
+                    />
+                    <span className="font-bold text-[11px]">إعادة توجيه تلقائية بعد العرض</span>
+                  </label>
+                  {confirmationDraft.autoRedirectEnabled && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-slate-500">المدة (ثوانٍ):</span>
+                      <input
+                        type="number"
+                        min={3}
+                        max={60}
+                        value={confirmationDraft.autoRedirectSeconds}
+                        onChange={(e) =>
+                          updateConfirmationDraft({
+                            autoRedirectSeconds: Math.max(3, Math.min(60, Number(e.target.value) || 8)),
+                          })
+                        }
+                        className="w-16 p-1 rounded-lg border border-slate-300 text-xs font-mono text-center"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Live Preview Column (7 cols on xl) */}
+          <div className="xl:col-span-7 space-y-3">
+            <div className="flex items-center justify-between bg-slate-900 text-white px-4 py-3 rounded-2xl">
+              <div className="flex items-center gap-2">
+                <Eye className="w-4 h-4 text-emerald-400" />
+                <span className="text-xs font-black">معاينة مباشرة للصفحة قبل النشر</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFullScreenConfirmationPreview(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold cursor-pointer transition-colors"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>معاينة ملء الشاشة</span>
+              </button>
+            </div>
+
+            <PaymentConfirmationPage
+              mode="preview"
+              fullScreen={false}
+              config={confirmationDraft}
+              onReturn={() => {
+                onShowToast('هذه معاينة مباشرة لزر العودة إلى المنصة.', 'info');
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
       {/* Floating / Bottom Save Bar */}
       <div className="p-4 bg-slate-900 text-white rounded-2xl flex items-center justify-between shadow-lg sticky bottom-4 z-20">
         <div className="flex items-center gap-2 text-xs">
@@ -3404,6 +3865,16 @@ export const PlatformSupportAdminSettings: React.FC<PlatformSupportAdminSettings
             </div>
           </div>
         </div>
+      )}
+
+      {/* Full-Screen Live Preview Modal for Payment Confirmation Page */}
+      {showFullScreenConfirmationPreview && (
+        <PaymentConfirmationPage
+          mode="preview"
+          fullScreen={true}
+          config={confirmationDraft}
+          onReturn={() => setShowFullScreenConfirmationPreview(false)}
+        />
       )}
     </div>
   );

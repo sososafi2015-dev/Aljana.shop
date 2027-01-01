@@ -3979,6 +3979,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       const body = await readBody(req);
       const {
         orderId,
+        transactionId: rawTxId,
         serverOrderToken,
         donorName = 'مساهم كريم',
         donorPhone = '',
@@ -4001,14 +4002,20 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           ? rawReqPurpose.trim()
           : undefined;
 
-      const cleanOrderId = String(orderId || '').trim();
-      if (!cleanOrderId) {
+      const rawCleanOrderId = String(orderId || '').trim();
+      const rawCleanTxId = String(rawTxId || '').trim();
+      const safeIdPattern = /^[A-Za-z0-9_-]{6,64}$/;
+      const cleanOrderId = safeIdPattern.test(rawCleanOrderId) ? rawCleanOrderId : '';
+      const cleanTxId = safeIdPattern.test(rawCleanTxId) ? rawCleanTxId : '';
+
+      if (!cleanOrderId && !(isVerifyReturnEndpoint && cleanTxId)) {
         return sendJson(
           res,
           400,
           {
             success: false,
-            message: 'رقم طلب PayPal مفقود. لا يمكن تأكيد العملية.',
+            verifiedByPayPal: false,
+            message: 'رقم طلب أو معرّف معاملة PayPal غير متوفر أو غير صالح. لا يمكن تأكيد العملية.',
           },
           req
         );
@@ -4017,9 +4024,427 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       const preCheckLedger = readOrdersLedger();
       const preCheckIdx = preCheckLedger.findIndex(
         (entry) =>
-          entry.orderId === cleanOrderId ||
+          (cleanOrderId && entry.orderId === cleanOrderId) ||
+          (isVerifyReturnEndpoint && cleanTxId && entry.transactionId === cleanTxId) ||
           (!isVerifyReturnEndpoint && serverOrderToken && entry.serverOrderToken === serverOrderToken)
       );
+
+      // Branch A: Auto Return verification when orderId / transactionId is NOT in our local ordersLedger
+      // (e.g. Admin copied the confirmation page URL into PayPal Business Auto Return for a direct PayPal link/button).
+      // Security rule: NEVER trust query params (?st=Completed, ?amt=...). Always query PayPal REST API directly.
+      if (preCheckIdx === -1 && isVerifyReturnEndpoint) {
+        const lookupKey = cleanOrderId || cleanTxId;
+        const extResult = await singleflight(`paypal_ext_verify:${lookupKey}`, () =>
+          withTenantWriteLock(`paypal_ext_verify_lock:${lookupKey}`, async (): Promise<{ statusCode: number; payload: any }> => {
+            const existingPaymentsDisk = readPaymentsFromDisk();
+            const existingDonationsDisk = readSupportDonationsFromDisk();
+            const existingSetupDisk = readServerSetupServiceRequests();
+
+            const matchedDonation = existingDonationsDisk.find(
+              (d: any) =>
+                d?.status === 'confirmed' &&
+                ((cleanOrderId && d?.paypalOrderId === cleanOrderId) ||
+                  (cleanTxId && d?.transactionId === cleanTxId))
+            );
+            if (matchedDonation) {
+              return {
+                statusCode: 200,
+                payload: {
+                  success: true,
+                  verifiedByPayPal: true,
+                  externalVerified: true,
+                  alreadyProcessed: true,
+                  message: 'تم التحقق من اكتمال عملية الدفع بنجاح مسبقاً عبر خادم PayPal.',
+                  orderId: matchedDonation.paypalOrderId || cleanOrderId || matchedDonation.transactionId,
+                  transactionId: matchedDonation.transactionId || cleanTxId || matchedDonation.paypalOrderId,
+                  returnPath: '/',
+                  purpose: 'platform_support',
+                  commission: {
+                    rate: matchedDonation.commissionRate ?? 0,
+                    originalAmount: matchedDonation.originalAmount ?? matchedDonation.amount,
+                    grossAmount: matchedDonation.grossAmount ?? matchedDonation.amount,
+                    commissionAmount: matchedDonation.commissionAmount ?? 0,
+                    netAmount: matchedDonation.netAmount ?? matchedDonation.amount,
+                    currency: matchedDonation.currency || 'USD',
+                    paidOriginalAmount: matchedDonation.paidOriginalAmount ?? matchedDonation.paidAmount ?? matchedDonation.amount,
+                    paidGrossAmount: matchedDonation.paidGrossAmount ?? matchedDonation.paidAmount ?? matchedDonation.amount,
+                    paidCommissionAmount: matchedDonation.paidCommissionAmount ?? 0,
+                    paidNetAmount: matchedDonation.paidNetAmount ?? matchedDonation.paidAmount ?? matchedDonation.amount,
+                    paidCurrency: matchedDonation.paidCurrency || matchedDonation.currency || 'USD',
+                  },
+                  record: matchedDonation,
+                },
+              };
+            }
+
+            const matchedPayment = existingPaymentsDisk.find(
+              (p: any) =>
+                p?.status === 'confirmed' &&
+                ((cleanOrderId && p?.paypalOrderId === cleanOrderId) ||
+                  (cleanTxId && p?.transactionId === cleanTxId))
+            );
+            if (matchedPayment) {
+              if (matchedPayment.tenantId && !requireTenantAdmin(req, res, matchedPayment.tenantId)) {
+                return { statusCode: -1, payload: null };
+              }
+              return {
+                statusCode: 200,
+                payload: {
+                  success: true,
+                  verifiedByPayPal: true,
+                  alreadyProcessed: true,
+                  message: 'تم التحقق من اكتمال عملية الدفع بنجاح مسبقاً.',
+                  orderId: matchedPayment.paypalOrderId || cleanOrderId || matchedPayment.transactionId,
+                  transactionId: matchedPayment.transactionId || cleanTxId || matchedPayment.paypalOrderId,
+                  returnPath: '/',
+                  purpose: matchedPayment.type || 'activation',
+                  record: matchedPayment,
+                },
+              };
+            }
+
+            const matchedSetup = existingSetupDisk.find(
+              (r: any) =>
+                r?.paymentStatus === 'verified' &&
+                ((cleanOrderId && (r?.paypalOrderId === cleanOrderId || r?.transactionReference === cleanOrderId)) ||
+                  (cleanTxId && r?.transactionId === cleanTxId))
+            );
+            if (matchedSetup) {
+              if (matchedSetup.tenantId && !requireTenantAdmin(req, res, matchedSetup.tenantId)) {
+                return { statusCode: -1, payload: null };
+              }
+              return {
+                statusCode: 200,
+                payload: {
+                  success: true,
+                  verifiedByPayPal: true,
+                  alreadyProcessed: true,
+                  message: 'تم التحقق من تسديد رسوم خدمة إعداد المنصة بنجاح مسبقاً.',
+                  orderId: matchedSetup.paypalOrderId || cleanOrderId || matchedSetup.transactionId,
+                  transactionId: matchedSetup.transactionId || cleanTxId || matchedSetup.paypalOrderId,
+                  returnPath: '/',
+                  purpose: 'setup_service',
+                  record: matchedSetup,
+                  setupRequest: matchedSetup,
+                },
+              };
+            }
+
+            let ppCfg = readPayPalConfig();
+            const activeMode: 'sandbox' | 'live' = ppCfg.mode === 'live' ? 'live' : 'sandbox';
+            let activeProfile = activeMode === 'live' ? ppCfg.live! : ppCfg.sandbox!;
+            if (!activeProfile?.clientId || !activeProfile?.clientSecret) {
+              const hydrated = await hydratePayPalSecretsFromCloudVaultIfMissing({ force: true }).catch(() => false);
+              if (hydrated) {
+                ppCfg = readPayPalConfig();
+                activeProfile = activeMode === 'live' ? ppCfg.live! : ppCfg.sandbox!;
+              }
+            }
+            if (!activeProfile?.clientId || !activeProfile?.clientSecret) {
+              return {
+                statusCode: 400,
+                payload: {
+                  success: false,
+                  verifiedByPayPal: false,
+                  errorCode: 'PAYPAL_SECRET_MISSING',
+                  message: 'تعذر التحقق من المعاملة مع خادم PayPal بسبب عدم توفر مفاتيح الربط حالياً.',
+                },
+              };
+            }
+
+            let accessToken: string;
+            try {
+              accessToken = await getPayPalAccessToken({
+                clientId: activeProfile.clientId,
+                clientSecret: activeProfile.clientSecret,
+                mode: activeMode,
+              });
+            } catch (oauthErr: any) {
+              return {
+                statusCode: 400,
+                payload: {
+                  success: false,
+                  verifiedByPayPal: false,
+                  message: oauthErr?.message || 'فشل مصادقة PayPal OAuth أثناء التحقق من الإرجاع التلقائي.',
+                },
+              };
+            }
+
+            const baseUrl =
+              activeMode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+
+            let verifiedOrderId = cleanOrderId;
+            let verifiedCaptureId = cleanTxId;
+            let verifiedAmount = 0;
+            let verifiedCurrency = '';
+            let verifiedMethodLabel = 'PayPal';
+            let verifiedDonorName = 'مساهم كريم';
+            let verifiedPayerEmail = '';
+
+            if (cleanOrderId) {
+              const ordRes = await fetchPayPalWithTimeout(
+                `${baseUrl}/v2/checkout/orders/${encodeURIComponent(cleanOrderId)}`,
+                {
+                  method: 'GET',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                },
+                15000
+              ).catch(() => null);
+              const ordData: any = ordRes ? await ordRes.json().catch(() => ({})) : null;
+              const pu = ordData?.purchase_units?.[0];
+              const cap = pu?.payments?.captures?.[0];
+              const ordStatus = String(ordData?.status || '').toUpperCase();
+              const capStatus = String(cap?.status || '').toUpperCase();
+              if (!ordRes || !ordRes.ok || ordStatus !== 'COMPLETED' || capStatus !== 'COMPLETED') {
+                return {
+                  statusCode: 400,
+                  payload: {
+                    success: false,
+                    verifiedByPayPal: false,
+                    message: 'لم يؤكد خادم PayPal اكتمال هذا الطلب (COMPLETED). لا يمكن عرض صفحة تأكيد الدفع.',
+                  },
+                };
+              }
+              const payeeEmail = String(pu?.payee?.email_address || '').trim().toLowerCase();
+              const expectedEmail = String(activeProfile.businessEmail || ppCfg.businessEmail || '').trim().toLowerCase();
+              if (
+                isCustomBusinessEmail(expectedEmail) &&
+                payeeEmail &&
+                payeeEmail !== expectedEmail
+              ) {
+                return {
+                  statusCode: 403,
+                  payload: {
+                    success: false,
+                    verifiedByPayPal: false,
+                    message: 'حساب التاجر المستلم للمعاملة لا يطابق حساب المنصة المعتمد.',
+                  },
+                };
+              }
+              verifiedAmount = parseFloat(cap?.amount?.value || pu?.amount?.value || '0');
+              verifiedCurrency = String(cap?.amount?.currency_code || pu?.amount?.currency_code || '').toUpperCase();
+              verifiedCaptureId = String(cap?.id || cleanOrderId).trim();
+              verifiedOrderId = String(ordData?.id || cleanOrderId).trim();
+              if (ordData?.payment_source?.card) {
+                verifiedMethodLabel = 'بطاقة بنكية (PayPal)';
+              }
+              if (ordData?.payer?.name?.given_name) {
+                verifiedDonorName = `${ordData.payer.name.given_name} ${ordData.payer.name.surname || ''}`.trim();
+              }
+              verifiedPayerEmail = String(ordData?.payer?.email_address || '').trim();
+            } else {
+              const capRes = await fetchPayPalWithTimeout(
+                `${baseUrl}/v2/payments/captures/${encodeURIComponent(cleanTxId)}`,
+                {
+                  method: 'GET',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                },
+                15000
+              ).catch(() => null);
+              const capData: any = capRes ? await capRes.json().catch(() => ({})) : null;
+              const capStatus = String(capData?.status || '').toUpperCase();
+              if (!capRes || !capRes.ok || capStatus !== 'COMPLETED') {
+                return {
+                  statusCode: 400,
+                  payload: {
+                    success: false,
+                    verifiedByPayPal: false,
+                    message: 'لم يؤكد خادم PayPal صحة واكتمال رقم المعاملة الممرّر (COMPLETED).',
+                  },
+                };
+              }
+              verifiedAmount = parseFloat(capData?.amount?.value || '0');
+              verifiedCurrency = String(capData?.amount?.currency_code || '').toUpperCase();
+              verifiedCaptureId = String(capData?.id || cleanTxId).trim();
+              verifiedOrderId = String(
+                capData?.supplementary_data?.related_ids?.order_id || cleanTxId
+              ).trim();
+            }
+
+            if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0 || !verifiedCurrency) {
+              return {
+                statusCode: 400,
+                payload: {
+                  success: false,
+                  verifiedByPayPal: false,
+                  message: 'تعذر التحقق من قيمة أو عملة المعاملة من خادم PayPal.',
+                },
+              };
+            }
+
+            // Re-check replay right before recording
+            const latestDonations = readSupportDonationsFromDisk();
+            const replayDonation = latestDonations.find(
+              (d: any) =>
+                d?.status === 'confirmed' &&
+                (d?.paypalOrderId === verifiedOrderId || d?.transactionId === verifiedCaptureId)
+            );
+            if (replayDonation) {
+              return {
+                statusCode: 200,
+                payload: {
+                  success: true,
+                  verifiedByPayPal: true,
+                  externalVerified: true,
+                  alreadyProcessed: true,
+                  message: 'تم التحقق من اكتمال عملية الدفع بنجاح مسبقاً عبر خادم PayPal.',
+                  orderId: verifiedOrderId,
+                  transactionId: verifiedCaptureId,
+                  returnPath: '/',
+                  purpose: 'platform_support',
+                  record: replayDonation,
+                },
+              };
+            }
+
+            const nowIso = new Date().toISOString();
+            const extCommission = calculatePaymentCommission({
+              originalAmount: verifiedAmount,
+              currency: verifiedCurrency,
+              paymentMethod: verifiedMethodLabel.includes('بطاقة') ? 'card' : 'paypal',
+              status: 'confirmed',
+              paymentStatus: 'confirmed',
+              paidOriginalAmount: verifiedAmount,
+              paidGrossAmount: verifiedAmount,
+              paidCurrency: verifiedCurrency,
+            });
+            const extRecordId = `support_ext_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+            const activeFb = getActiveFirebaseAuthContext();
+            const extOverride =
+              activeFb.firebaseIdToken &&
+              activeFb.uid &&
+              activeFb.emailVerified &&
+              activeFb.verifiedAdminRole === 'master_super_admin'
+                ? undefined
+                : await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+
+            const savedComm = await upsertVerifiedGatewayCommissionRecord({
+              sourceRecordId: extRecordId,
+              purpose: 'platform_support',
+              payerName: verifiedDonorName,
+              paymentMethod: verifiedMethodLabel.includes('بطاقة') ? 'card' : 'paypal',
+              paymentMethodLabel: verifiedMethodLabel,
+              paypalOrderId: verifiedOrderId,
+              transactionId: verifiedCaptureId,
+              mode: activeMode,
+              originalAmount: extCommission.originalAmount,
+              grossAmount: extCommission.grossAmount,
+              currency: extCommission.currency,
+              paidOriginalAmount: extCommission.paidOriginalAmount,
+              paidGrossAmount: extCommission.paidGrossAmount,
+              paidCurrency: extCommission.paidCurrency,
+              status: 'confirmed',
+              paymentStatus: 'confirmed',
+              createdAt: nowIso,
+              saOverrideAuth: extOverride,
+            }).catch(() => null);
+
+            const extRecord: any = {
+              id: extRecordId,
+              type: 'platform_support' as const,
+              ...(activeFb.uid ? { donorUid: activeFb.uid } : {}),
+              donorName: verifiedDonorName,
+              donorPhone: '',
+              donorNote: verifiedPayerEmail ? `Auto-Return Verified (${verifiedPayerEmail})` : 'Auto-Return Verified',
+              amount: extCommission.originalAmount,
+              originalAmount: extCommission.originalAmount,
+              currency: verifiedCurrency,
+              paidAmount: verifiedAmount,
+              paidOriginalAmount: extCommission.paidOriginalAmount,
+              paidCurrency: verifiedCurrency,
+              grossAmount: extCommission.grossAmount,
+              commissionRate: extCommission.commissionRate,
+              commissionAmount: extCommission.commissionAmount,
+              netAmount: extCommission.netAmount,
+              paidGrossAmount: extCommission.paidGrossAmount,
+              paidCommissionAmount: extCommission.paidCommissionAmount,
+              paidNetAmount: extCommission.paidNetAmount,
+              commissionStatus: extCommission.commissionStatus,
+              ...(savedComm?.id ? { commissionRecordId: savedComm.id } : {}),
+              paymentMethod: verifiedMethodLabel,
+              paypalOrderId: verifiedOrderId,
+              transactionId: verifiedCaptureId,
+              status: 'confirmed' as const,
+              paymentVerified: true,
+              mode: activeMode,
+              createdAt: nowIso,
+              submittedAt: nowIso,
+              reviewedAt: nowIso,
+              reviewedBy: `PayPal Auto-Return API Verified (${activeMode.toUpperCase()})`,
+            };
+
+            latestDonations.unshift(extRecord);
+            writeSupportDonationsToDisk(latestDonations);
+
+            const ledgerSnap = readOrdersLedger();
+            ledgerSnap.unshift({
+              orderId: verifiedOrderId,
+              serverOrderToken: '',
+              status: 'COMPLETED',
+              mode: activeMode,
+              fundingSource: verifiedMethodLabel.includes('بطاقة') ? 'card' : 'paypal',
+              purpose: 'platform_support',
+              expectedAmount: verifiedAmount,
+              expectedCurrency: verifiedCurrency,
+              originalAmount: extCommission.originalAmount,
+              originalCurrency: verifiedCurrency,
+              businessEmail: activeProfile.businessEmail || ppCfg.businessEmail || '',
+              donorName: verifiedDonorName,
+              createdAt: nowIso,
+              completedAt: nowIso,
+              transactionId: verifiedCaptureId,
+              recordId: extRecord.id,
+              returnPath: '/',
+            });
+            writeOrdersLedger(ledgerSnap);
+
+            const cloudSynced = await saveDocToFirebaseServer(
+              'platform_support_donations',
+              extRecord.id,
+              { ...extRecord, _updatedAt: nowIso },
+              extOverride
+            ).catch(() => false);
+
+            return {
+              statusCode: 200,
+              payload: {
+                success: true,
+                verifiedByPayPal: true,
+                externalVerified: true,
+                cloudSynced,
+                message: 'تم تأكيد عملية الدفع بنجاح عبر PayPal، شكراً لمساهمتك ودعمك للمنصة.',
+                orderId: verifiedOrderId,
+                transactionId: verifiedCaptureId,
+                returnPath: '/',
+                purpose: 'platform_support',
+                commission: {
+                  rate: extCommission.commissionRate,
+                  originalAmount: extCommission.originalAmount,
+                  grossAmount: extCommission.grossAmount,
+                  commissionAmount: extCommission.commissionAmount,
+                  netAmount: extCommission.netAmount,
+                  currency: extCommission.currency,
+                  paidOriginalAmount: extCommission.paidOriginalAmount,
+                  paidGrossAmount: extCommission.paidGrossAmount,
+                  paidCommissionAmount: extCommission.paidCommissionAmount,
+                  paidNetAmount: extCommission.paidNetAmount,
+                  paidCurrency: extCommission.paidCurrency,
+                  commissionRecordId: savedComm?.id,
+                },
+                record: extRecord,
+              },
+            };
+          })
+        );
+        if (extResult.statusCode === -1) return true;
+        return sendJson(res, extResult.statusCode, extResult.payload, req);
+      }
 
       if (preCheckIdx === -1) {
         return sendJson(
@@ -4027,6 +4452,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           400,
           {
             success: false,
+            verifiedByPayPal: false,
             message: 'رقم الطلب غير مسجل في سجل الطلبات الآمن بالخادم.',
           },
           req
@@ -4034,6 +4460,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       }
 
       const preCheckEntry = preCheckLedger[preCheckIdx];
+      const effectiveOrderId = cleanOrderId || preCheckEntry.orderId;
       const prePurpose = preCheckEntry.purpose || reqPurpose || 'platform_support';
       const preTenantId = preCheckEntry.tenantId || (reqTenantId ? String(reqTenantId).trim() : undefined);
 
@@ -4043,6 +4470,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           403,
           {
             success: false,
+            verifiedByPayPal: false,
             message: 'عدم تطابق غرض الدفع مع طلب الدفع المسجل على الخادم.',
           },
           req
@@ -4060,18 +4488,28 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           403,
           {
             success: false,
+            verifiedByPayPal: false,
             message: 'عدم تطابق معرّف الجمعية مع طلب الدفع المسجل.',
           },
           req
         );
       }
 
-      if (isVerifyReturnEndpoint && !timingSafeTokenMatch(serverOrderToken, preCheckEntry.serverOrderToken)) {
+      const hasMatchingServerToken = Boolean(
+        serverOrderToken &&
+          preCheckEntry.serverOrderToken &&
+          timingSafeTokenMatch(serverOrderToken, preCheckEntry.serverOrderToken)
+      );
+
+      // Strict check: if serverOrderToken is provided it MUST match;
+      // if omitted on verify-return (e.g. PayPal Auto Return with ?token=ORDER_ID only), only allow checking an ALREADY-COMPLETED order from PayPal REST API (never capturing).
+      if (isVerifyReturnEndpoint && serverOrderToken && !hasMatchingServerToken) {
         return sendJson(
           res,
           403,
           {
             success: false,
+            verifiedByPayPal: false,
             message: 'تعذر التحقق من رمز جلسة الدفع الآمن (serverOrderToken).',
           },
           req
@@ -4080,17 +4518,17 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
 
       if (prePurpose !== 'platform_support') {
         if (!preTenantId) {
-          return sendJson(res, 400, { success: false, message: 'معرف الجمعية مفقود في طلب الدفع.' }, req);
+          return sendJson(res, 400, { success: false, verifiedByPayPal: false, message: 'معرف الجمعية مفقود في طلب الدفع.' }, req);
         }
         if (!requireTenantAdmin(req, res, preTenantId)) return true;
       }
 
-      const executionResult = await singleflight(`paypal_order_exec:${cleanOrderId}`, () =>
-        withTenantWriteLock(`paypal_order_lock:${cleanOrderId}`, async (): Promise<{ statusCode: number; payload: any }> => {
+      const executionResult = await singleflight(`paypal_order_exec:${effectiveOrderId}`, () =>
+        withTenantWriteLock(`paypal_order_lock:${effectiveOrderId}`, async (): Promise<{ statusCode: number; payload: any }> => {
           const ledger = readOrdersLedger();
           const ledgerIdx = ledger.findIndex(
             (entry) =>
-              entry.orderId === cleanOrderId ||
+              entry.orderId === effectiveOrderId ||
               (serverOrderToken && entry.serverOrderToken === serverOrderToken)
           );
 
@@ -4099,6 +4537,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               statusCode: 400,
               payload: {
                 success: false,
+                verifiedByPayPal: false,
                 message: 'رقم الطلب غير مسجل في سجل الطلبات الآمن بالخادم.',
               },
             };
@@ -4109,10 +4548,10 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           const tenantId = ledgerEntry.tenantId || (reqTenantId ? String(reqTenantId).trim() : undefined);
 
           // Idempotent return-URL verification: if already COMPLETED, return verified record WITHOUT double-charging or duplicating
-          if (ledgerEntry.status === 'COMPLETED' || isOrderConfirmedByPayPal(cleanOrderId)) {
+          if (ledgerEntry.status === 'COMPLETED' || isOrderConfirmedByPayPal(effectiveOrderId)) {
             if (isVerifyReturnEndpoint) {
               const existing = findExistingConfirmedPayPalRecord({
-                orderId: cleanOrderId,
+                orderId: effectiveOrderId,
                 transactionId: ledgerEntry.transactionId,
                 purpose,
                 tenantId,
@@ -4150,8 +4589,8 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
                     : isSetup
                     ? 'تم تأكيد وتوثيق رسوم خدمة إعداد المنصة بنجاح مسبقاً عبر PayPal.'
                     : 'تم تأكيد وتوثيق عملية الدفع بنجاح مسبقاً عبر PayPal.',
-                  orderId: cleanOrderId,
-                  transactionId: ledgerEntry.transactionId || existing.record?.transactionId || cleanOrderId,
+                  orderId: effectiveOrderId,
+                  transactionId: ledgerEntry.transactionId || existing.record?.transactionId || effectiveOrderId,
                   returnPath: ledgerEntry.returnPath || '/',
                   purpose,
                   commission: recComm,
@@ -4176,17 +4615,17 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           const existingDonationsBefore = readSupportDonationsFromDisk();
           const existingSetupReqsBefore = readServerSetupServiceRequests();
           if (
-            existingPaymentsBefore.some((p) => p?.paypalOrderId === cleanOrderId && p?.status === 'confirmed') ||
-            existingDonationsBefore.some((d) => d?.paypalOrderId === cleanOrderId && d?.status === 'confirmed') ||
+            existingPaymentsBefore.some((p) => p?.paypalOrderId === effectiveOrderId && p?.status === 'confirmed') ||
+            existingDonationsBefore.some((d) => d?.paypalOrderId === effectiveOrderId && d?.status === 'confirmed') ||
             existingSetupReqsBefore.some(
               (r: any) =>
-                (r?.transactionReference === cleanOrderId || r?.paypalOrderId === cleanOrderId) &&
+                (r?.transactionReference === effectiveOrderId || r?.paypalOrderId === effectiveOrderId) &&
                 r?.paymentStatus === 'verified'
             )
           ) {
             if (isVerifyReturnEndpoint) {
               const existing = findExistingConfirmedPayPalRecord({
-                orderId: cleanOrderId,
+                orderId: effectiveOrderId,
                 transactionId: ledgerEntry.transactionId,
                 purpose,
                 tenantId,
@@ -4212,8 +4651,8 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
                   verifiedByPayPal: true,
                   alreadyProcessed: true,
                   message: 'تم تأكيد وتوثيق عملية الدفع بنجاح مسبقاً في السجل المالي.',
-                  orderId: cleanOrderId,
-                  transactionId: existing.record?.transactionId || ledgerEntry.transactionId || cleanOrderId,
+                  orderId: effectiveOrderId,
+                  transactionId: existing.record?.transactionId || ledgerEntry.transactionId || effectiveOrderId,
                   returnPath: ledgerEntry.returnPath || '/',
                   purpose,
                   commission: recComm,
@@ -4282,10 +4721,14 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
 
       let captureRes: Response;
       try {
+        // When verifying an external Auto-Return URL without serverOrderToken, ONLY read order status (do NOT capture unverified session)
+        const verifyReadOnly = isVerifyReturnEndpoint && !hasMatchingServerToken;
         captureRes = await fetchPayPalWithTimeout(
-          `${baseUrl}/v2/checkout/orders/${encodeURIComponent(cleanOrderId)}/capture`,
+          verifyReadOnly
+            ? `${baseUrl}/v2/checkout/orders/${encodeURIComponent(effectiveOrderId)}`
+            : `${baseUrl}/v2/checkout/orders/${encodeURIComponent(effectiveOrderId)}/capture`,
           {
-            method: 'POST',
+            method: verifyReadOnly ? 'GET' : 'POST',
             headers: {
               Authorization: `Bearer ${accessToken}`,
               'Content-Type': 'application/json',
@@ -4309,7 +4752,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
       // If already captured by PayPal SDK on checkout, fetch the order directly from PayPal REST API to verify
       if (!captureRes.ok && captureData?.details?.[0]?.issue === 'ORDER_ALREADY_CAPTURED') {
         const getOrderRes = await fetchPayPalWithTimeout(
-          `${baseUrl}/v2/checkout/orders/${encodeURIComponent(cleanOrderId)}`,
+          `${baseUrl}/v2/checkout/orders/${encodeURIComponent(effectiveOrderId)}`,
           {
             method: 'GET',
             headers: {
@@ -4332,7 +4775,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         const captureIssue = String(captureData?.details?.[0]?.issue || '').toUpperCase();
         const isRecoverableDecline = captureIssue === 'INSTRUMENT_DECLINED';
 
-        ledger[ledgerIdx].orderId = cleanOrderId;
+        ledger[ledgerIdx].orderId = effectiveOrderId;
         ledger[ledgerIdx].status = isRecoverableDecline ? 'CREATED' : 'FAILED';
         writeOrdersLedger(ledger);
 
@@ -4346,6 +4789,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
           statusCode: 400,
           payload: {
             success: false,
+            verifiedByPayPal: false,
             ...(isRecoverableDecline
               ? { errorCode: 'INSTRUMENT_DECLINED', recoverable: true }
               : {}),
@@ -4440,7 +4884,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
 
       // Mark order as COMPLETED in ledger atomically
       const now = new Date().toISOString();
-      ledger[ledgerIdx].orderId = cleanOrderId;
+      ledger[ledgerIdx].orderId = effectiveOrderId;
       ledger[ledgerIdx].status = 'COMPLETED';
       ledger[ledgerIdx].completedAt = now;
       ledger[ledgerIdx].transactionId = transactionId;
@@ -4535,7 +4979,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
             paymentVerifiedBy: `PayPal API Verified (${orderMode.toUpperCase()})`,
             subscriptionStartedAt: tenant.subscriptionStartedAt || periodStart,
             subscriptionExpiresAt: periodEnd,
-            lastRenewalPaymentId: cleanOrderId,
+            lastRenewalPaymentId: effectiveOrderId,
             lastRenewalDate: now,
             activationFeePaid: tenant.activationFeePaid || originalAmount || capturedAmount,
             activationFeeCurrency: tenant.activationFeeCurrency || originalCurrency || capturedCurrency,
@@ -4617,7 +5061,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         payerName: donorName || ownerName || 'مساهم كريم',
         paymentMethod: resolvedGatewayMethod,
         paymentMethodLabel: paymentMethod === 'card' ? 'بطاقة بنكية (PayPal)' : 'PayPal',
-        paypalOrderId: cleanOrderId,
+        paypalOrderId: effectiveOrderId,
         transactionId,
         mode: orderMode,
         originalAmount: authoritativeCommission.originalAmount,
@@ -4670,7 +5114,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         commissionStatus: authoritativeCommission.commissionStatus,
         ...(savedCommissionRecord?.id ? { commissionRecordId: savedCommissionRecord.id } : {}),
         paymentMethod: paymentMethod === 'card' ? 'بطاقة بنكية (PayPal)' : 'PayPal',
-        paypalOrderId: cleanOrderId,
+        paypalOrderId: effectiveOrderId,
         transactionId,
         status: 'confirmed',
         paymentVerified: true,
@@ -4681,7 +5125,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         submittedAt: now,
         reviewedAt: now,
         reviewedBy: `PayPal Verified (${orderMode.toUpperCase()})`,
-        transactionReference: cleanOrderId,
+        transactionReference: effectiveOrderId,
         adminNotes: `PayPal Transaction ID: ${transactionId} | المبلغ الأصلي: ${authoritativeCommission.originalAmount} + عمولة (+${authoritativeCommission.commissionRate}%): ${authoritativeCommission.commissionAmount} = الإجمالي المدفوع: ${authoritativeCommission.grossAmount} ${authoritativeCommission.currency}`,
         details: {
           payerId: captureData?.payer?.payer_id,
@@ -4727,7 +5171,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
             monthlyRate,
             paymentId: record.id,
             paymentMethod: paymentMethod === 'card' ? 'credit_card' : 'paypal',
-            paymentReference: cleanOrderId,
+            paymentReference: effectiveOrderId,
             paymentAmount: totalAmt,
             paymentCurrency: record.currency || 'MAD',
             transactionId,
@@ -4784,8 +5228,8 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               paymentMethodLabel: paymentMethod === 'card' ? 'بطاقة بنكية عبر PayPal' : 'PayPal',
               paymentStatus: 'verified' as const,
               serviceStatus: existing.serviceStatus === 'completed' ? 'completed' as const : 'in_progress' as const,
-              transactionReference: cleanOrderId,
-              paypalOrderId: cleanOrderId,
+              transactionReference: effectiveOrderId,
+              paypalOrderId: effectiveOrderId,
               transactionId,
               originalAmount: authoritativeCommission.originalAmount,
               grossAmount: authoritativeCommission.grossAmount,
@@ -4802,7 +5246,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               ...(savedCommissionRecord?.id ? { commissionRecordId: savedCommissionRecord.id } : {}),
               reviewedAt: now,
               reviewedBy: `PayPal API Verified (${orderMode.toUpperCase()})`,
-              adminNotes: `PayPal Order ID: ${cleanOrderId}, Transaction: ${transactionId} | المبلغ الأصلي: ${authoritativeCommission.originalAmount} + عمولة 3.6%: ${authoritativeCommission.commissionAmount} = الإجمالي: ${authoritativeCommission.grossAmount} ${authoritativeCommission.currency}`,
+              adminNotes: `PayPal Order ID: ${effectiveOrderId}, Transaction: ${transactionId} | المبلغ الأصلي: ${authoritativeCommission.originalAmount} + عمولة 3.6%: ${authoritativeCommission.commissionAmount} = الإجمالي: ${authoritativeCommission.grossAmount} ${authoritativeCommission.currency}`,
               updatedAt: now,
             };
             reqs[existingReqIdx] = updatedSetupRequest;
@@ -4824,8 +5268,8 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               paymentMethodLabel: paymentMethod === 'card' ? 'بطاقة بنكية عبر PayPal' : 'PayPal',
               paymentStatus: 'verified' as const,
               serviceStatus: 'in_progress' as const,
-              transactionReference: cleanOrderId,
-              paypalOrderId: cleanOrderId,
+              transactionReference: effectiveOrderId,
+              paypalOrderId: effectiveOrderId,
               transactionId,
               grossAmount: authoritativeCommission.grossAmount,
               commissionRate: authoritativeCommission.commissionRate,
@@ -4844,7 +5288,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
               updatedAt: now,
               reviewedAt: now,
               reviewedBy: `PayPal API Verified (${orderMode.toUpperCase()})`,
-              adminNotes: `PayPal Order ID: ${cleanOrderId}, Transaction: ${transactionId} | المبلغ الأصلي: ${authoritativeCommission.originalAmount} + عمولة 3.6%: ${authoritativeCommission.commissionAmount} = الإجمالي: ${authoritativeCommission.grossAmount} ${authoritativeCommission.currency}`,
+              adminNotes: `PayPal Order ID: ${effectiveOrderId}, Transaction: ${transactionId} | المبلغ الأصلي: ${authoritativeCommission.originalAmount} + عمولة 3.6%: ${authoritativeCommission.commissionAmount} = الإجمالي: ${authoritativeCommission.grossAmount} ${authoritativeCommission.currency}`,
             };
             reqs.unshift(updatedSetupRequest);
           }
@@ -4913,7 +5357,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
         if (!ok) {
           cloudSynced = false;
           console.warn(
-            `[PayPalApi] Firestore sync pending/failed for ${cloudSyncTasks[idx].label} (order=${cleanOrderId})`
+            `[PayPalApi] Firestore sync pending/failed for ${cloudSyncTasks[idx].label} (order=${effectiveOrderId})`
           );
         }
       });
@@ -4933,7 +5377,7 @@ export async function handlePayPalApi(req: IncomingMessage, res: ServerResponse)
             : isSetupService
             ? 'تم تأكيد تسديد مبلغ خدمة إعداد المنصة بنجاح من PayPal.'
             : 'تم تأكيد عملية دعم المنصة بنجاح من PayPal، شكراً لمساهمتك ودعمك للمنصة.',
-          orderId: cleanOrderId,
+          orderId: effectiveOrderId,
           transactionId,
           returnPath: ledgerEntry.returnPath || '/',
           purpose,

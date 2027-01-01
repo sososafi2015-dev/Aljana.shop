@@ -1,8 +1,14 @@
-import { PlatformSupportSettings, CustomSupportPaymentMethod, SupportDonationRecord } from './types';
+import {
+  PlatformSupportSettings,
+  CustomSupportPaymentMethod,
+  SupportDonationRecord,
+  PaymentConfirmationPageSettings,
+} from './types';
 import { loadData, saveData } from './storage';
 import { getMasterAuthToken } from './authSessionClient';
 import { getFirebaseIdTokenHeader } from './firebase';
 import { dedupeInFlight } from './utils/cacheSyncManager';
+import { PAYMENT_CONFIRMATION_ROUTE_PATH } from './utils/paymentReturnState';
 import {
   extractSettingsEpochMs,
   fetchFirestoreSupportSettingsDoc,
@@ -26,6 +32,98 @@ export interface SubmitPlatformSupportInput {
   cardLast4?: string;
   notes?: string;
   transactionReference?: string;
+}
+
+export const DEFAULT_PAYMENT_CONFIRMATION_PAGE_SETTINGS: PaymentConfirmationPageSettings = {
+  enabled: true,
+  title: 'تم تأكيد نجاح عملية الدفع بنجاح',
+  subtitle: 'تم التحقق رسمياً من معاملتك واعتمادها عبر الخادم وبوابة الدفع المعتمدة',
+  thankYouMessage:
+    'شكراً جزيلاً لثقتكم ومساهمتكم الكريمة في SYOMAX منصة العمل الجمعوي. تم تسجيل وتوثيق عمليتكم المالية بنجاح، ويسعدنا دائماً تقديم أفضل الخدمات لجمعيتكم والمجتمع.',
+  detailsHeading: 'تفاصيل المعاملة المؤكدة',
+  footerNote: 'معاملة إلكترونية موثقة ومحمية بالكامل عبر خادم المنصة وبوابة PayPal الرسمية.',
+  returnButtonText: 'العودة إلى المنصة',
+  logoUrl: '',
+  primaryColor: '#059669',
+  backgroundColor: '#f8fafc',
+  cardColor: '#ffffff',
+  textColor: '#0f172a',
+  showAmount: true,
+  showPaymentMethod: true,
+  showTransactionId: true,
+  autoRedirectEnabled: false,
+  autoRedirectSeconds: 8,
+};
+
+export function sanitizeHexColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
+export function sanitizeConfirmationLogoUrl(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > 2048) return '';
+  // Allow only safe relative upload/asset paths or https/http URLs (never javascript:, data:text/html, or svg)
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.includes('\\')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL
+  }
+  return '';
+}
+
+export function normalizeConfirmationPageSettings(raw: any): PaymentConfirmationPageSettings {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const def = DEFAULT_PAYMENT_CONFIRMATION_PAGE_SETTINGS;
+  const autoSecs = Number(src.autoRedirectSeconds);
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : def.enabled,
+    title: typeof src.title === 'string' && src.title.trim() ? src.title.trim().slice(0, 240) : def.title,
+    subtitle: typeof src.subtitle === 'string' ? src.subtitle.trim().slice(0, 400) : def.subtitle,
+    thankYouMessage:
+      typeof src.thankYouMessage === 'string' && src.thankYouMessage.trim()
+        ? src.thankYouMessage.trim().slice(0, 2000)
+        : def.thankYouMessage,
+    detailsHeading:
+      typeof src.detailsHeading === 'string' && src.detailsHeading.trim()
+        ? src.detailsHeading.trim().slice(0, 160)
+        : def.detailsHeading,
+    footerNote:
+      typeof src.footerNote === 'string' ? src.footerNote.trim().slice(0, 500) : def.footerNote,
+    returnButtonText:
+      typeof src.returnButtonText === 'string' && src.returnButtonText.trim()
+        ? src.returnButtonText.trim().slice(0, 120)
+        : def.returnButtonText,
+    logoUrl: sanitizeConfirmationLogoUrl(src.logoUrl),
+    primaryColor: sanitizeHexColor(src.primaryColor, def.primaryColor),
+    backgroundColor: sanitizeHexColor(src.backgroundColor, def.backgroundColor),
+    cardColor: sanitizeHexColor(src.cardColor, def.cardColor),
+    textColor: sanitizeHexColor(src.textColor, def.textColor),
+    showAmount: typeof src.showAmount === 'boolean' ? src.showAmount : true,
+    showPaymentMethod: typeof src.showPaymentMethod === 'boolean' ? src.showPaymentMethod : true,
+    showTransactionId: typeof src.showTransactionId === 'boolean' ? src.showTransactionId : true,
+    autoRedirectEnabled:
+      typeof src.autoRedirectEnabled === 'boolean' ? src.autoRedirectEnabled : def.autoRedirectEnabled,
+    autoRedirectSeconds:
+      Number.isFinite(autoSecs) && autoSecs >= 3 && autoSecs <= 60 ? Math.round(autoSecs) : def.autoRedirectSeconds,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : undefined,
+  };
+}
+
+export function getPaymentConfirmationPageUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}${PAYMENT_CONFIRMATION_ROUTE_PATH}`;
+  }
+  return PAYMENT_CONFIRMATION_ROUTE_PATH;
 }
 
 export const defaultPlatformSupportSettings: PlatformSupportSettings = {
@@ -86,6 +184,7 @@ export const defaultPlatformSupportSettings: PlatformSupportSettings = {
     allowedCountries: [],
   },
   customMethods: [],
+  confirmationPage: DEFAULT_PAYMENT_CONFIRMATION_PAGE_SETTINGS,
   _unifiedBankMigrationV3: true,
   lastUpdated: '1970-01-01T00:00:00.000Z',
   updatedBy: 'الإدارة العامة',
@@ -246,6 +345,7 @@ export function normalizePlatformSupportSettings(raw: any): PlatformSupportSetti
           allowedCountries: Array.isArray(m.allowedCountries) ? m.allowedCountries : [],
         }))
       : [],
+    confirmationPage: normalizeConfirmationPageSettings(src.confirmationPage),
     lastUpdated: typeof src.lastUpdated === 'string' ? src.lastUpdated : def.lastUpdated,
     updatedBy: typeof src.updatedBy === 'string' ? src.updatedBy : def.updatedBy,
   };
@@ -637,18 +737,32 @@ export async function submitPlatformSupportDonation(
       country: input.country || (input.currency === 'MAD' ? 'المغرب' : 'دولي'),
     };
 
+    const masterToken = getMasterAuthToken();
+    const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
+    const res = await fetch('/api/platform-support/donations', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {}),
+        ...fbHeaders,
+      },
+      body: JSON.stringify(newDonation),
+    });
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success || !data?.donation) {
+      return {
+        success: false,
+        error: data?.error || 'تعذر حفظ طلب تأكيد الدفع في قاعدة البيانات. يرجى المحاولة مرة أخرى.',
+      };
+    }
+
+    const savedDonation: SupportDonationRecord = data.donation;
     const existing = getAllPlatformSupportDonations();
-    const updated = [newDonation, ...existing];
+    const updated = [savedDonation, ...existing.filter((d) => d.id !== savedDonation.id)];
     saveAllPlatformSupportDonations(updated);
 
-    // Sync to backend endpoint
-    fetch('/api/platform-support/donations', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newDonation),
-    }).catch(() => {});
-
-    return { success: true, donation: newDonation };
+    return { success: true, donation: savedDonation };
   } catch (err: any) {
     return { success: false, error: err?.message || 'تعذر تسجيل مساهمة دعم المنصة.' };
   }

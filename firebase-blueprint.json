@@ -382,6 +382,7 @@
         "creditCard": { "type": "object" },
         "paypal": { "type": "object" },
         "customMethods": { "type": "array" },
+        "confirmationPage": { "type": "object" },
         "_unifiedBankMigrationV3": { "type": "boolean" },
         "lastUpdated": { "type": "string", "maxLength": 64 },
         "updatedBy": { "type": "string", "maxLength": 160 },

@@ -3,7 +3,12 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { readTenantsFromDisk, writeTenantsToDisk } from './tenantsApiHandler';
-import { readSupportDonationsFromDisk, writeSupportDonationsToDisk } from './platformSupportApiHandler';
+import {
+  readSupportDonationsFromDisk,
+  writeSupportDonationsToDisk,
+  persistSupportDonationToCloud,
+} from './platformSupportApiHandler';
+import { getSuperAdminFirebaseOverrideAuth } from './firebaseAuthCredentials';
 import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
@@ -1144,7 +1149,33 @@ export async function handlePlatformPaymentsApi(req: IncomingMessage, res: Serve
         }
         donations.unshift(supportRecord);
         writeSupportDonationsToDisk(donations);
-        return sendJson(res, 201, { success: true, message: 'تم حفظ الدعم في حساب دعم المنصة حصراً.', donation: supportRecord }, req);
+        if (offloadedProofUrl && typeof offloadedProofUrl === 'string' && offloadedProofUrl.startsWith('/api/images/')) {
+          const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+          await ensureLocalImagePersistedToCloudFirestore(offloadedProofUrl, {
+            tenantId: 'portal',
+            category: 'support_receipts',
+            originalName: supportRecord.proofFileName,
+            uploadedBy: supportRecord.donorName,
+            overrideAuth:
+              saAuth?.idToken && saAuth?.uid
+                ? { idToken: saAuth.idToken, uid: saAuth.uid, isSuperAdminOverride: true }
+                : undefined,
+          }).catch(() => false);
+        }
+        const cloudPersisted = await persistSupportDonationToCloud(supportRecord);
+        return sendJson(
+          res,
+          201,
+          {
+            success: true,
+            cloudPersisted,
+            message: verifiedPayPal
+              ? 'تم التحقق من الدفع وتوثيق مساهمة دعم المنصة بنجاح.'
+              : 'شكراً لكم! تم استلام طلب تأكيد الدفع وإثبات التحويل بنجاح، والعملية الآن قيد المراجعة الإدارية.',
+            donation: supportRecord,
+          },
+          req
+        );
       }
 
       const targetTenantId = String(body.tenantId || '').trim();

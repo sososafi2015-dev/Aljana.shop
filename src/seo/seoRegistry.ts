@@ -78,6 +78,9 @@ const PRIVATE_PATH_PREFIXES = [
   '/members',
   '/board-members',
   '/api',
+  '/payment-confirmation',
+  '/payment-success',
+  '/payment-thank-you',
 ];
 
 const PRIVATE_QUERY_TABS = new Set([

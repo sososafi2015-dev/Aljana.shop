@@ -11,9 +11,9 @@
     "bankName": "التجاري وفا بنك (Attijariwafa Bank)",
     "rib": "007590000708570030085640",
     "iban": "MA64007590000708570030085640",
-    "additionalInstructions": "يرجى كتابة اسم الجمعية أو «دعم المنصة» في خانة موضوع التحويل البنكي، ثم إرفاق صورة أو ملف PDF لإشعار التحويل.",
-    "allowedCountries": [],
-    "countriesMode": "all"
+    "additionalInstructions": "يرجى كتابة «دعم المنصة» أو «رسوم الإعلان» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.",
+    "countriesMode": "all",
+    "allowedCountries": []
   },
   "cihBankAccount": {
     "enabled": true,
@@ -21,9 +21,9 @@
     "bankName": "سياش بنك (CIH Bank)",
     "rib": "230590387709621103240016",
     "iban": "MA6423059038770621103240016",
-    "additionalInstructions": "يرجى كتابة اسم الجمعية أو «دعم المنصة» في خانة موضوع التحويل البنكي، ثم إرفاق صورة أو ملف PDF لإشعار التحويل.",
-    "allowedCountries": [],
-    "countriesMode": "all"
+    "additionalInstructions": "يرجى كتابة «دعم المنصة» أو «رسوم الإعلان» في خانة موضوع التحويل البنكي، ثم إرفاق صورة الوصل من المعرض.",
+    "countriesMode": "all",
+    "allowedCountries": []
   },
   "cashPlus": {
     "enabled": true,
@@ -31,14 +31,14 @@
     "phone": "0718861646",
     "accountOrRef": "E76X7N6A",
     "instructions": "يمكنكم التوجه لأقرب وكالة كاش بليس بالمغرب وتقديم رقم الهاتف أو رقم المرجع، ثم إرفاق صورة واضحة لوصل الإيداع من المعرض.",
-    "qrCodeInstructions": "امسح رمز الاستجابة السريعة (QR Code) عبر تطبيق كاش بليس لإتمام التحويل والدعم فوراً وبكل سهولة.",
+    "countriesMode": "specific",
     "allowedCountries": [
       "المغرب"
     ],
-    "qrCodeFileName": "",
-    "countriesMode": "specific",
+    "qrCodeEnabled": false,
     "qrCodeUrl": "",
-    "qrCodeEnabled": false
+    "qrCodeFileName": "",
+    "qrCodeInstructions": "امسح رمز الاستجابة السريعة (QR Code) عبر تطبيق كاش بليس لإتمام التحويل والدعم فوراً وبكل سهولة."
   },
   "creditCard": {
     "enabled": true,
@@ -63,14 +63,14 @@
     "configured": false,
     "hasSecret": false
   },
-  "lastUpdated": "2026-12-29T12:00:00.000Z",
+  "_unifiedBankMigrationV3": true,
+  "lastUpdated": "2026-12-31T16:09:29.957Z",
   "updatedBy": "الإدارة العامة للمنصة",
-  "version": 10,
-  "updatedAt": "2026-12-29T12:00:00.000Z",
+  "version": 12,
+  "updatedAt": "2026-12-31T17:09:44.664Z",
   "id": "main",
   "_updatedAt": "2026-12-29T12:00:00.000Z",
   "updatedByUid": "0DOAWoDIqUY1qX0bEsxfVEgaApy2",
   "_feeMigratedV2": true,
-  "_unifiedBankMigrationV3": true,
   "createdAt": "2026-12-14T11:07:20.843Z"
 }

@@ -55,6 +55,41 @@ export interface CompletedPaymentRecord {
 
 export const SYOMAX_RESTORE_ADMIN_TAB_EVENT = 'syomax:restore-admin-tab';
 export const SYOMAX_PAYMENT_VERIFIED_RETURN_EVENT = 'syomax:payment-verified-return';
+export const SYOMAX_OPEN_CONFIRMATION_PAGE_EVENT = 'syomax:open-confirmation-page';
+export const PAYMENT_CONFIRMATION_ROUTE_PATH = '/payment-confirmation';
+
+export function isPaymentConfirmationPath(pathname?: string | null): boolean {
+  const clean = String(pathname || '').trim().toLowerCase().replace(/\/+$/, '');
+  return (
+    clean === '/payment-confirmation' ||
+    clean === '/payment-success' ||
+    clean === '/payment-thank-you'
+  );
+}
+
+export function openVerifiedPaymentConfirmationPage(
+  payment: CompletedPaymentRecord,
+  options?: {
+    onAfterReturn?: () => void;
+    extraNote?: string;
+  }
+): void {
+  if (typeof window === 'undefined' || !payment || !payment.verifiedByPayPal) return;
+  try {
+    markOrderCompletedClient(payment);
+  } catch {
+    // ignore storage quota errors
+  }
+  window.dispatchEvent(
+    new CustomEvent(SYOMAX_OPEN_CONFIRMATION_PAGE_EVENT, {
+      detail: {
+        payment,
+        onAfterReturn: options?.onAfterReturn,
+        extraNote: options?.extraNote,
+      },
+    })
+  );
+}
 
 const PRE_PAYMENT_SNAPSHOT_KEY = 'syomax_pre_payment_snapshot_v1';
 const COMPLETED_ORDERS_KEY = 'syomax_completed_paypal_orders_v1';
@@ -94,11 +129,20 @@ export function sanitizeInternalReturnPath(rawPath?: string | null): string {
   try {
     const parsed = new URL(trimmed, 'http://localhost');
     if (parsed.origin !== 'http://localhost') return '/';
+    if (isPaymentConfirmationPath(parsed.pathname)) {
+      return '/';
+    }
     parsed.searchParams.delete('syomax_paypal_return');
     parsed.searchParams.delete('syomax_paypal_cancel');
     parsed.searchParams.delete('token');
     parsed.searchParams.delete('PayerID');
     parsed.searchParams.delete('srv_tok');
+    parsed.searchParams.delete('tx');
+    parsed.searchParams.delete('st');
+    parsed.searchParams.delete('amt');
+    parsed.searchParams.delete('cc');
+    parsed.searchParams.delete('cm');
+    parsed.searchParams.delete('orderId');
     const qs = parsed.searchParams.toString();
     return `${parsed.pathname}${qs ? `?${qs}` : ''}${parsed.hash || ''}` || '/';
   } catch {
@@ -122,13 +166,25 @@ export function stripPaymentReturnParamsFromUrl(): void {
       url.searchParams.has('syomax_paypal_cancel') ||
       url.searchParams.has('token') ||
       url.searchParams.has('PayerID') ||
-      url.searchParams.has('srv_tok');
+      url.searchParams.has('srv_tok') ||
+      url.searchParams.has('tx') ||
+      url.searchParams.has('st') ||
+      url.searchParams.has('amt') ||
+      url.searchParams.has('cc') ||
+      url.searchParams.has('cm') ||
+      url.searchParams.has('orderId');
     if (!hadParams) return;
     url.searchParams.delete('syomax_paypal_return');
     url.searchParams.delete('syomax_paypal_cancel');
     url.searchParams.delete('token');
     url.searchParams.delete('PayerID');
     url.searchParams.delete('srv_tok');
+    url.searchParams.delete('tx');
+    url.searchParams.delete('st');
+    url.searchParams.delete('amt');
+    url.searchParams.delete('cc');
+    url.searchParams.delete('cm');
+    url.searchParams.delete('orderId');
     const qs = url.searchParams.toString();
     const cleaned = `${url.pathname}${qs ? `?${qs}` : ''}${url.hash || ''}` || '/';
     window.history.replaceState(window.history.state, '', cleaned);

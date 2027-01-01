@@ -45,6 +45,7 @@ import {
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import { CardBrandLogos } from './CardBrandLogos';
 import { getEffectiveAuthTokenForTenant } from '../authSessionClient';
+import { getFirebaseIdTokenHeader } from '../firebase';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import {
   syncAdCampaignRequestToFirestore,
@@ -54,7 +55,6 @@ import {
 import { isPaymentMethodAllowedInCountry } from '../data/countriesData';
 import { createOrUpdateAdCampaignRequest, fetchAdCampaignRequestsFromServer } from '../adCampaignStorage';
 import { 
-  openNativeReceiptPicker, 
   validateReceiptFile, 
   getDeviceReceiptAcceptAttribute,
   normalizeReceiptFileName,
@@ -81,8 +81,22 @@ import {
   clearPrePaymentStateSnapshot,
   getCurrentSafeInternalPath,
   getPaymentPurposeArabicLabel,
+  openVerifiedPaymentConfirmationPage,
   savePrePaymentStateSnapshot,
 } from '../utils/paymentReturnState';
+import {
+  clearReceiptDraftStorage,
+  loadReceiptDraftSync,
+  loadReceiptProofFromIdb,
+  saveReceiptDraftSync,
+} from '../utils/receiptDraftStorage';
+
+interface PaymentModalDraftData {
+  selectedMethod?: PaymentMethod | null;
+  step?: 'select' | 'details' | 'success';
+  txnRef?: string;
+  notes?: string;
+}
 
 interface PaymentMethodModalProps {
   isOpen: boolean;
@@ -191,11 +205,23 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     ? 'cash_plus'
     : enabledCustomMethods[0]?.id || null;
 
+  const draftStorageKey = `syomax_payment_modal_draft_${tenant.id}_${mode}`;
+  const initialDraft = React.useMemo(
+    () => loadReceiptDraftSync<PaymentModalDraftData>(draftStorageKey),
+    [draftStorageKey]
+  );
+
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(
-    initialMethod || defaultPreferredMethod
+    () => initialMethod || initialDraft?.data?.selectedMethod || defaultPreferredMethod
   );
   const [step, setStep] = useState<'select' | 'details' | 'success'>(
-    initialMethod || defaultPreferredMethod ? 'details' : 'select'
+    () => {
+      if (initialMethod) return 'details';
+      if (initialDraft?.data?.step && initialDraft.data.step !== 'success') {
+        return initialDraft.data.step;
+      }
+      return defaultPreferredMethod ? 'details' : 'select';
+    }
   );
 
   const onlineCardPaypalMarkup = computeGatewayMarkupAmounts({
@@ -206,36 +232,21 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     paymentMethod: selectedMethod === 'credit_card' ? 'credit_card' : 'paypal',
   });
 
-  // Reset state cleanly when modal opens or initialMethod changes
+  // Reset state cleanly when modal opens ONLY if no saved draft is preserved
   const prePaymentScrollYRef = useRef<number>(0);
   const pendingActivationCallbackRef = useRef<boolean>(false);
   const wasOpenRef = useRef<boolean>(false);
 
-  useEffect(() => {
-    if (isOpen) {
-      if (!wasOpenRef.current || initialMethod) {
-        wasOpenRef.current = true;
-        prePaymentScrollYRef.current =
-          typeof window !== 'undefined' ? Math.max(0, Math.round(window.scrollY || 0)) : 0;
-        pendingActivationCallbackRef.current = false;
-        setErrorMessage('');
-        setTxnRef('');
-        setNotes('');
-        setIsPayPalConfirmedSuccess(false);
-        setConfirmedPeriodInfo(null);
-        setVerifiedGatewayMeta(null);
-        const resolvedMethod = initialMethod || defaultPreferredMethod;
-        setSelectedMethod(resolvedMethod);
-        setStep(resolvedMethod ? 'details' : 'select');
-      }
-    } else {
-      wasOpenRef.current = false;
-    }
-  }, [isOpen, initialMethod, defaultPreferredMethod]);
-
   // Form states
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [proofFile, setProofFile] = useState<{ name: string; url: string; size: string; file?: File } | null>(() => {
+    if (initialDraft?.proofUrl) {
+      return {
+        name: initialDraft.proofName || 'receipt.webp',
+        url: initialDraft.proofUrl,
+        size: initialDraft.proofSize || '',
+      };
+    }
     try {
       const cached = sessionStorage.getItem(`chayef_temp_payment_proof_${tenant.id}`);
       return cached ? JSON.parse(cached) : null;
@@ -243,8 +254,9 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       return null;
     }
   });
-  const [txnRef, setTxnRef] = useState('');
-  const [notes, setNotes] = useState('');
+  const [isProcessingProof, setIsProcessingProof] = useState(false);
+  const [txnRef, setTxnRef] = useState(() => initialDraft?.data?.txnRef || '');
+  const [notes, setNotes] = useState(() => initialDraft?.data?.notes || '');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
@@ -275,11 +287,109 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
   const cashPlusFileInputRef = useRef<HTMLInputElement | null>(null);
   const customFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Save preview data to sessionStorage when changed (excluding non-serializable File)
+  useEffect(() => {
+    if (isOpen) {
+      if (!wasOpenRef.current || initialMethod) {
+        wasOpenRef.current = true;
+        prePaymentScrollYRef.current =
+          typeof window !== 'undefined' ? Math.max(0, Math.round(window.scrollY || 0)) : 0;
+        pendingActivationCallbackRef.current = false;
+        setErrorMessage('');
+        setIsPayPalConfirmedSuccess(false);
+        setConfirmedPeriodInfo(null);
+        setVerifiedGatewayMeta(null);
+
+        const activeDraft = loadReceiptDraftSync<PaymentModalDraftData>(draftStorageKey);
+        if (initialMethod) {
+          setSelectedMethod(initialMethod);
+          setStep('details');
+        } else if (activeDraft?.data?.selectedMethod) {
+          setSelectedMethod(activeDraft.data.selectedMethod);
+          setStep(activeDraft.data.step && activeDraft.data.step !== 'success' ? activeDraft.data.step : 'details');
+          if (typeof activeDraft.data.txnRef === 'string') setTxnRef(activeDraft.data.txnRef);
+          if (typeof activeDraft.data.notes === 'string') setNotes(activeDraft.data.notes);
+          if (activeDraft.proofUrl && !proofFile) {
+            setProofFile({
+              name: activeDraft.proofName || 'receipt.webp',
+              url: activeDraft.proofUrl,
+              size: activeDraft.proofSize || '',
+            });
+          }
+        } else {
+          setTxnRef('');
+          setNotes('');
+          const resolvedMethod = defaultPreferredMethod;
+          setSelectedMethod(resolvedMethod);
+          setStep(resolvedMethod ? 'details' : 'select');
+        }
+      }
+    } else {
+      wasOpenRef.current = false;
+    }
+  }, [isOpen, initialMethod, draftStorageKey]);
+
+  // Recover oversized receipt proof from IndexedDB once when opening if returning from mobile gallery
+  const idbRecoveryDoneRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!isOpen) {
+      idbRecoveryDoneRef.current = false;
+      return;
+    }
+    if (idbRecoveryDoneRef.current || proofFile) {
+      idbRecoveryDoneRef.current = true;
+      return;
+    }
+    idbRecoveryDoneRef.current = true;
+    let active = true;
+    loadReceiptProofFromIdb(draftStorageKey)
+      .then((stored) => {
+        if (!active || !stored?.url) return;
+        setProofFile({
+          name: stored.name || 'receipt.webp',
+          url: stored.url,
+          size: stored.size || '',
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen, draftStorageKey]);
+
+  // Persist active payment modal draft & selected proof image continuously while open
+  useEffect(() => {
+    if (!isOpen || step === 'success') return;
+    saveReceiptDraftSync<PaymentModalDraftData>(
+      draftStorageKey,
+      {
+        selectedMethod,
+        step,
+        txnRef,
+        notes,
+      },
+      proofFile ? { url: proofFile.url, name: proofFile.name, size: proofFile.size } : null
+    );
+  }, [isOpen, step, draftStorageKey, selectedMethod, txnRef, notes, proofFile]);
+
+  const handleExplicitClose = () => {
+    clearReceiptDraftStorage(draftStorageKey);
+    try {
+      sessionStorage.removeItem(`chayef_temp_payment_proof_${tenant.id}`);
+    } catch {}
+    setPreviewModalOpen(false);
+    onClose();
+  };
+
+  // Save preview data to sessionStorage & IndexedDB when changed (excluding non-serializable File)
   const updateProofFile = (fileData: { name: string; url: string; size: string; file?: File } | null) => {
     setProofFile(fileData);
+    saveReceiptDraftSync<PaymentModalDraftData>(
+      draftStorageKey,
+      { selectedMethod, step, txnRef, notes },
+      fileData ? { url: fileData.url, name: fileData.name, size: fileData.size } : null
+    );
     try {
-      if (fileData) {
+      if (fileData && fileData.url.length <= 1_800_000) {
         sessionStorage.setItem(
           `chayef_temp_payment_proof_${tenant.id}`,
           JSON.stringify({
@@ -288,7 +398,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
             size: fileData.size,
           })
         );
-      } else {
+      } else if (!fileData) {
         sessionStorage.removeItem(`chayef_temp_payment_proof_${tenant.id}`);
       }
     } catch (e) {
@@ -304,18 +414,14 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     setTimeout(() => setCopiedKey(null), 2500);
   };
 
-  /**
-   * Directly handles receipt image or saved file selection from device gallery or file manager
-   * across Android, iPhone, Tablet, and Desktop.
-   * Permits JPG, JPEG, PNG, WebP (and saved PDF receipts) up to 20MB.
-   * Strictly NO camera activation.
-   */
   const handleReceiptFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    try {
+      e.target.value = '';
+    } catch {}
     if (!file) return;
 
     processSelectedReceiptFile(file);
-    if (e.target) e.target.value = '';
   };
 
   const processSelectedReceiptFile = (file: File) => {
@@ -328,6 +434,8 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     }
 
     const normalizedName = normalizeReceiptFileName(file);
+    setErrorMessage('');
+    setIsProcessingProof(true);
 
     if (isRasterImageMimeOrName(file.type, normalizedName)) {
       (async () => {
@@ -347,11 +455,19 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
           setUploadProgress(0);
         } catch (err: any) {
           updateProofFile(null);
+          const isHeic =
+            /\.(heic|heif)$/i.test(normalizedName) ||
+            String(file.type).toLowerCase().includes('heic') ||
+            String(file.type).toLowerCase().includes('heif');
           setErrorMessage(
             isOversizedImageError(err)
               ? tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang)
-              : err?.message || tr('تعذر قراءة ملف الوصل المختار من جهازك.', lang)
+              : isHeic
+                ? tr('صيغة HEIC غير مدعومة في هذا المتصفح. يرجى اختيار صورة بصيغة JPG أو PNG أو WebP من معرض الهاتف.', lang)
+                : err?.message || tr('تعذر قراءة ملف الوصل المختار من جهازك.', lang)
           );
+        } finally {
+          setIsProcessingProof(false);
         }
       })();
       return;
@@ -368,14 +484,16 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
       });
       setErrorMessage('');
       setUploadProgress(0);
+      setIsProcessingProof(false);
     };
     reader.onerror = () => {
+      setIsProcessingProof(false);
       setErrorMessage(tr('تعذر قراءة ملف الوصل المختار من جهازك.', lang));
     };
     reader.readAsDataURL(file);
   };
 
-  const handleReceiptDrop = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleReceiptDrop = (e: React.DragEvent<HTMLElement>) => {
     e.preventDefault();
     e.stopPropagation();
     const file = e.dataTransfer.files?.[0];
@@ -596,6 +714,78 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     syncPaymentsFromBackend(true).catch(() => {});
     setErrorMessage('');
     setConfirmedPeriodInfo({ periodStart, periodEnd, ref: orderRef });
+
+    if (isAdCampaign) {
+      clearCreateAdDraft(tenant.id);
+    }
+    clearReceiptDraftStorage(draftStorageKey);
+
+    const latestSupportCfg = getPlatformSupportSettings();
+    const confirmationPageEnabled = latestSupportCfg.confirmationPage?.enabled !== false;
+
+    if (confirmationPageEnabled) {
+      const extraPeriodNote = periodEnd
+        ? `${isAdCampaign ? tr('فترة الحملة الإعلانية:', lang) : tr('صلاحية الاشتراك الجديد:', lang)} ${
+            isAdCampaign && periodStart
+              ? `${periodStart.split('T')[0]} → ${periodEnd.split('T')[0]}`
+              : `${tr('إلى غاية', lang)} ${periodEnd.split('T')[0]}`
+          }`
+        : undefined;
+
+      if (mode !== 'activation') {
+        onPaymentSubmitted();
+      }
+
+      openVerifiedPaymentConfirmationPage(
+        {
+          orderId: String(fullResult?.orderId || details.paypalOrderId || orderRef),
+          transactionId: String(fullResult?.transactionId || details.transactionId || orderRef),
+          purpose: isAdCampaign ? 'ad_campaign' : isRenewal ? 'renewal' : 'activation',
+          paymentMethod: resolvedMethod === 'credit_card' ? 'card' : 'paypal',
+          originalAmount: resolvedOriginalAmount,
+          grossAmount: resolvedGrossAmount,
+          amount: resolvedGrossAmount,
+          currency: effectiveCurrency,
+          commissionRate: resolvedCommissionRate,
+          commissionAmount: resolvedCommissionAmount,
+          netAmount: resolvedNetAmount,
+          paidOriginalAmount: resolvedPaidOriginalAmount,
+          paidGrossAmount: resolvedPaidGrossAmount,
+          paidCommissionAmount: resolvedPaidCommissionAmount,
+          paidNetAmount: resolvedPaidNetAmount,
+          paidCurrency: resolvedPaidCurrency,
+          verifiedByPayPal: true,
+          message:
+            fullResult?.message ||
+            (isAdCampaign
+              ? tr('تم التحقق من نجاح المعاملة رسمياً من خادم الدفع وتسجيل طلب الحملة الإعلانية كمدفوع.', lang)
+              : tr('تم التحقق من نجاح المعاملة رسمياً من بوابة الدفع والخادم، وتحديث حالة الاشتراك إلى «نشط ومفعّل».', lang)),
+          returnPath: getCurrentSafeInternalPath(),
+          completedAt: Date.now(),
+          record: confirmedPayment,
+          tenant: fullResult?.tenant,
+          adRequest: fullResult?.adRequest,
+        },
+        {
+          extraNote: extraPeriodNote,
+          onAfterReturn: () => {
+            const restoreScrollY = prePaymentScrollYRef.current;
+            clearPrePaymentStateSnapshot();
+            if (mode === 'activation') {
+              onPaymentSubmitted();
+            }
+            if (typeof window !== 'undefined') {
+              window.requestAnimationFrame(() => {
+                window.scrollTo({ top: restoreScrollY, behavior: 'auto' });
+              });
+            }
+          },
+        }
+      );
+      onClose();
+      return;
+    }
+
     setVerifiedGatewayMeta({
       orderId: String(fullResult?.orderId || details.paypalOrderId || orderRef),
       transactionId: String(fullResult?.transactionId || details.transactionId || orderRef),
@@ -616,10 +806,6 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
     setIsPayPalConfirmedSuccess(true);
     setStep('success');
 
-    if (isAdCampaign) {
-      clearCreateAdDraft(tenant.id);
-    }
-
     // For activation, wait for the 3s verified confirmation banner redirect before switching away from PlatformActivationScreen
     if (mode === 'activation') {
       pendingActivationCallbackRef.current = true;
@@ -631,6 +817,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
   const handleVerifiedAutoRedirect = () => {
     const restoreScrollY = prePaymentScrollYRef.current;
     clearPrePaymentStateSnapshot();
+    clearReceiptDraftStorage(draftStorageKey);
     if (pendingActivationCallbackRef.current) {
       pendingActivationCallbackRef.current = false;
       onPaymentSubmitted();
@@ -700,7 +887,11 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
           setUploadProgress(95);
         } catch (uploadErr: any) {
           console.error('[PaymentMethodModal] Permanent upload failed:', uploadErr);
-          setErrorMessage(tr('تعذر رفع صورة الوصل إلى التخزين الدائم. يرجى التحقق من جودة الاتصال والمحاولة مجدداً.', lang));
+          setErrorMessage(
+            uploadErr?.message
+              ? tr(uploadErr.message, lang)
+              : tr('تعذر رفع صورة الوصل إلى التخزين الدائم. يرجى التحقق من جودة الاتصال والمحاولة مجدداً.', lang)
+          );
           setIsSubmitting(false);
           return;
         }
@@ -737,28 +928,49 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
         return;
       }
 
-      // Confirm backend persistence on server disk
+      // Confirm backend persistence on server disk & Firestore before showing receipt acknowledgement
       const fullPaymentPayload = {
         ...result.payment,
         proofDocumentUrl: permanentProofUrl || result.payment.proofDocumentUrl,
       };
       try {
         const submitToken = getEffectiveAuthTokenForTenant(tenant.id);
+        const fbHeaders = await getFirebaseIdTokenHeader().catch(() => ({}));
         const submitHeaders: Record<string, string> = {
           'Content-Type': 'application/json',
           'x-tenant-id': tenant.id,
           ...(submitToken ? { 'Authorization': `Bearer ${submitToken}` } : {}),
+          ...fbHeaders,
         };
         const backendRes = await fetch('/api/platform-payments/submit', {
           method: 'POST',
           headers: submitHeaders,
           body: JSON.stringify(fullPaymentPayload),
         });
-        if (!backendRes.ok) {
-          console.warn('[PaymentMethodModal] Backend submit returned non-OK status:', backendRes.status);
+        const backendData = await backendRes.json().catch(() => null);
+        if (!backendRes.ok || !backendData?.success) {
+          try {
+            saveAllTenantPayments(getAllTenantPayments().filter((p) => p.id !== result.payment!.id));
+          } catch {}
+          setErrorMessage(
+            backendData?.error
+              ? tr(backendData.error, lang)
+              : tr('تعذر حفظ طلب تأكيد الدفع في قاعدة البيانات. يرجى المحاولة مرة أخرى.', lang)
+          );
+          setIsSubmitting(false);
+          return;
         }
-      } catch (srvErr) {
-        console.warn('[PaymentMethodModal] Backend submit notice:', srvErr);
+      } catch (srvErr: any) {
+        try {
+          saveAllTenantPayments(getAllTenantPayments().filter((p) => p.id !== result.payment!.id));
+        } catch {}
+        setErrorMessage(
+          srvErr?.message
+            ? tr(srvErr.message, lang)
+            : tr('تعذر الاتصال بالخادم لحفظ طلب تأكيد الدفع. يرجى المحاولة مرة أخرى.', lang)
+        );
+        setIsSubmitting(false);
+        return;
       }
 
       // Persist to Cloud Firestore when authenticated with a verified Google session
@@ -790,6 +1002,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
         console.warn('[Firestore] Notice persisting payment to Firestore:', fsErr);
       }
 
+      clearReceiptDraftStorage(draftStorageKey);
       try {
         sessionStorage.removeItem(`chayef_temp_payment_proof_${tenant.id}`);
       } catch {}
@@ -831,7 +1044,8 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
         {/* Modal Header */}
         <div className="bg-gradient-to-l from-indigo-700 via-indigo-800 to-slate-900 text-white p-5 sm:p-6 shrink-0 relative">
           <button
-            onClick={onClose}
+            type="button"
+            onClick={handleExplicitClose}
             className="absolute top-5 end-5 text-white/70 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors cursor-pointer"
             title={tr('إغلاق', lang)}
           >
@@ -1293,31 +1507,30 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   {/* Proof Upload (Bank Transfer) */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between flex-wrap gap-2">
-                      <label className="block text-xs font-bold text-slate-700">
+                      <label htmlFor="pm-bank-receipt-file" className="block text-xs font-bold text-slate-700">
                         {tr('إثبات التحويل البنكي (صورة الوصل من معرض الهاتف أو الجهاز)', lang)} <span className="text-rose-500">*</span>
                       </label>
                       <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full flex items-center gap-1">
                         <ImageIcon className="w-3 h-3" />
-                        <span>{tr('مدير الملفات والمعرض فقط (بدون كاميرا)', lang)}</span>
+                        <span>{tr('معرض الصور والملفات فقط (بدون كاميرا)', lang)}</span>
                       </span>
                     </div>
 
-                    {/* Hidden Native File Input: Opens native file manager directly across Android, iPhone, Tablet, PC without camera */}
                     <input
+                      id="pm-bank-receipt-file"
                       ref={bankFileInputRef}
                       type="file"
                       accept={getDeviceReceiptAcceptAttribute()}
-                      onClick={(e) => {
-                        e.currentTarget.removeAttribute('capture');
-                        e.currentTarget.value = '';
-                      }}
                       onChange={handleReceiptFileChange}
-                      className="hidden"
-                      tabIndex={-1}
-                      aria-hidden="true"
+                      className="sr-only"
                     />
 
-                    {proofFile ? (
+                    {isProcessingProof ? (
+                      <div className="p-6 bg-white rounded-2xl border-2 border-dashed border-indigo-300 flex flex-col items-center justify-center gap-2 text-indigo-700 animate-fade-in">
+                        <div className="w-7 h-7 border-2 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
+                        <span className="text-xs font-bold">{tr('جاري تجهيز ومعاينة صورة الوصل...', lang)}</span>
+                      </div>
+                    ) : proofFile ? (
                       /* Receipt Preview Card with 3 Action Buttons */
                       <div className="bg-white rounded-2xl border-2 border-indigo-200 shadow-sm p-4 space-y-3.5">
                         <div className="flex items-center justify-between border-b border-slate-100 pb-2">
@@ -1387,15 +1600,15 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         {/* The 3 Required Action Buttons */}
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                           {/* Button 1: تغيير الصورة */}
-                          <button
-                            type="button"
-                            onClick={() => openNativeReceiptPicker(bankFileInputRef.current, processSelectedReceiptFile)}
-                            disabled={isSubmitting}
-                            className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
+                          <label
+                            htmlFor="pm-bank-receipt-file"
+                            className={`w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-2xs select-none ${
+                              isSubmitting ? 'pointer-events-none opacity-50' : ''
+                            }`}
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-indigo-600" />
                             <span>{tr('تغيير الصورة', lang)}</span>
-                          </button>
+                          </label>
 
                           {/* Button 2: حذف الصورة */}
                           <button
@@ -1430,35 +1643,28 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         </div>
                       </div>
                     ) : (
-                      /* Pick receipt from phone gallery or device file manager button */
-                      <div
+                      /* Pick receipt from phone gallery or device file browser */
+                      <label
+                        htmlFor="pm-bank-receipt-file"
                         onDragOver={(e) => e.preventDefault()}
                         onDrop={handleReceiptDrop}
-                        onClick={() => openNativeReceiptPicker(bankFileInputRef.current, processSelectedReceiptFile)}
-                        className="border-2 border-dashed border-indigo-200 hover:border-indigo-500 rounded-2xl p-6 text-center transition-all bg-indigo-50/20 cursor-pointer"
+                        className="block border-2 border-dashed border-indigo-200 hover:border-indigo-500 rounded-2xl p-6 text-center transition-all bg-indigo-50/20 cursor-pointer select-none"
                       >
                         <div className="w-14 h-14 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center mx-auto mb-3 shadow-inner">
                           <ImageIcon className="w-7 h-7" />
                         </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openNativeReceiptPicker(bankFileInputRef.current, processSelectedReceiptFile);
-                          }}
-                          className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all inline-flex items-center gap-2 active:scale-95 cursor-pointer"
-                        >
+                        <span className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all inline-flex items-center gap-2 active:scale-95 cursor-pointer">
                           <Upload className="w-4 h-4" />
                           <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
-                        </button>
+                        </span>
                         <p className="text-xs text-slate-500 mt-2 font-medium">
                           {tr('اختر صورة الوصل أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)', lang)}
                         </p>
                         <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-white border border-slate-200 text-slate-600 shadow-2xs">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>{tr('يفتح مدير الملفات الأصلي للهاتف أو الحاسوب أو اللوحي مباشرة (دون تشغيل الكاميرا)', lang)}</span>
+                          <span>{tr('يفتح معرض الصور ومدير الملفات للهاتف أو الحاسوب مباشرة', lang)}</span>
                         </div>
-                      </div>
+                      </label>
                     )}
                   </div>
                 </div>
@@ -1550,30 +1756,30 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   {/* Proof Upload (CIH Bank Transfer) */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between flex-wrap gap-2">
-                      <label className="block text-xs font-bold text-slate-700">
+                      <label htmlFor="pm-cih-receipt-file" className="block text-xs font-bold text-slate-700">
                         {tr('إثبات التحويل البنكي — سياش بنك (صورة الوصل من معرض الهاتف أو الجهاز)', lang)} <span className="text-rose-500">*</span>
                       </label>
                       <span className="text-[10px] font-semibold text-cyan-700 bg-cyan-50 border border-cyan-200 px-2 py-0.5 rounded-full flex items-center gap-1">
                         <ImageIcon className="w-3 h-3" />
-                        <span>{tr('مدير الملفات والمعرض فقط (بدون كاميرا)', lang)}</span>
+                        <span>{tr('معرض الصور والملفات فقط (بدون كاميرا)', lang)}</span>
                       </span>
                     </div>
 
                     <input
+                      id="pm-cih-receipt-file"
                       ref={cihBankFileInputRef}
                       type="file"
                       accept={getDeviceReceiptAcceptAttribute()}
-                      onClick={(e) => {
-                        e.currentTarget.removeAttribute('capture');
-                        e.currentTarget.value = '';
-                      }}
                       onChange={handleReceiptFileChange}
-                      className="hidden"
-                      tabIndex={-1}
-                      aria-hidden="true"
+                      className="sr-only"
                     />
 
-                    {proofFile ? (
+                    {isProcessingProof ? (
+                      <div className="p-6 bg-white rounded-2xl border-2 border-dashed border-cyan-300 flex flex-col items-center justify-center gap-2 text-cyan-700 animate-fade-in">
+                        <div className="w-7 h-7 border-2 border-cyan-200 border-t-cyan-600 rounded-full animate-spin" />
+                        <span className="text-xs font-bold">{tr('جاري تجهيز ومعاينة صورة الوصل...', lang)}</span>
+                      </div>
+                    ) : proofFile ? (
                       <div className="bg-white rounded-2xl border-2 border-cyan-200 shadow-sm p-4 space-y-3.5">
                         <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                           <div className="flex items-center gap-2">
@@ -1637,15 +1843,15 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         )}
 
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => openNativeReceiptPicker(cihBankFileInputRef.current, processSelectedReceiptFile)}
-                            disabled={isSubmitting}
-                            className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
+                          <label
+                            htmlFor="pm-cih-receipt-file"
+                            className={`w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-2xs select-none ${
+                              isSubmitting ? 'pointer-events-none opacity-50' : ''
+                            }`}
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-cyan-600" />
                             <span>{tr('تغيير الصورة', lang)}</span>
-                          </button>
+                          </label>
 
                           <button
                             type="button"
@@ -1678,34 +1884,27 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         </div>
                       </div>
                     ) : (
-                      <div
+                      <label
+                        htmlFor="pm-cih-receipt-file"
                         onDragOver={(e) => e.preventDefault()}
                         onDrop={handleReceiptDrop}
-                        onClick={() => openNativeReceiptPicker(cihBankFileInputRef.current, processSelectedReceiptFile)}
-                        className="border-2 border-dashed border-cyan-200 hover:border-cyan-500 rounded-2xl p-6 text-center transition-all bg-cyan-50/20 cursor-pointer"
+                        className="block border-2 border-dashed border-cyan-200 hover:border-cyan-500 rounded-2xl p-6 text-center transition-all bg-cyan-50/20 cursor-pointer select-none"
                       >
                         <div className="w-14 h-14 rounded-2xl bg-cyan-100 text-cyan-700 flex items-center justify-center mx-auto mb-3 shadow-inner">
                           <ImageIcon className="w-7 h-7" />
                         </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openNativeReceiptPicker(cihBankFileInputRef.current, processSelectedReceiptFile);
-                          }}
-                          className="px-6 py-3 rounded-2xl bg-cyan-600 hover:bg-cyan-700 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all inline-flex items-center gap-2 active:scale-95 cursor-pointer"
-                        >
+                        <span className="px-6 py-3 rounded-2xl bg-cyan-600 hover:bg-cyan-700 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all inline-flex items-center gap-2 active:scale-95 cursor-pointer">
                           <Upload className="w-4 h-4" />
                           <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
-                        </button>
+                        </span>
                         <p className="text-xs text-slate-500 mt-2 font-medium">
                           {tr('اختر صورة الوصل أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)', lang)}
                         </p>
                         <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-white border border-slate-200 text-slate-600 shadow-2xs">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>{tr('يفتح مدير الملفات الأصلي للهاتف أو الحاسوب أو اللوحي مباشرة (دون تشغيل الكاميرا)', lang)}</span>
+                          <span>{tr('يفتح معرض الصور ومدير الملفات للهاتف أو الحاسوب مباشرة', lang)}</span>
                         </div>
-                      </div>
+                      </label>
                     )}
                   </div>
                 </div>
@@ -1820,31 +2019,30 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   {/* Proof Upload (Cash Plus) */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between flex-wrap gap-2">
-                      <label className="block text-xs font-bold text-slate-700">
+                      <label htmlFor="pm-cashplus-receipt-file" className="block text-xs font-bold text-slate-700">
                         {tr('إثبات وصل كاش بليس (صورة الوصل من معرض الهاتف أو الجهاز)', lang)} <span className="text-rose-500">*</span>
                       </label>
                       <span className="text-[10px] font-semibold text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full flex items-center gap-1">
                         <ImageIcon className="w-3 h-3 text-amber-700" />
-                        <span>{tr('مدير الملفات والمعرض فقط (بدون كاميرا)', lang)}</span>
+                        <span>{tr('معرض الصور والملفات فقط (بدون كاميرا)', lang)}</span>
                       </span>
                     </div>
 
-                    {/* Hidden Native File Input: Opens native file manager directly across Android, iPhone, Tablet, PC without camera */}
                     <input
+                      id="pm-cashplus-receipt-file"
                       ref={cashPlusFileInputRef}
                       type="file"
                       accept={getDeviceReceiptAcceptAttribute()}
-                      onClick={(e) => {
-                        e.currentTarget.removeAttribute('capture');
-                        e.currentTarget.value = '';
-                      }}
                       onChange={handleReceiptFileChange}
-                      className="hidden"
-                      tabIndex={-1}
-                      aria-hidden="true"
+                      className="sr-only"
                     />
 
-                    {proofFile ? (
+                    {isProcessingProof ? (
+                      <div className="p-6 bg-white rounded-2xl border-2 border-dashed border-amber-300 flex flex-col items-center justify-center gap-2 text-amber-700 animate-fade-in">
+                        <div className="w-7 h-7 border-2 border-amber-200 border-t-amber-600 rounded-full animate-spin" />
+                        <span className="text-xs font-bold">{tr('جاري تجهيز ومعاينة صورة الوصل...', lang)}</span>
+                      </div>
+                    ) : proofFile ? (
                       /* Receipt Preview Card with 3 Action Buttons */
                       <div className="bg-white rounded-2xl border-2 border-amber-300 shadow-sm p-4 space-y-3.5">
                         <div className="flex items-center justify-between border-b border-amber-100 pb-2">
@@ -1913,15 +2111,15 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
 
                         {/* The 3 Required Action Buttons */}
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => openNativeReceiptPicker(cashPlusFileInputRef.current, processSelectedReceiptFile)}
-                            disabled={isSubmitting}
-                            className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
+                          <label
+                            htmlFor="pm-cashplus-receipt-file"
+                            className={`w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-2xs select-none ${
+                              isSubmitting ? 'pointer-events-none opacity-50' : ''
+                            }`}
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-amber-700" />
                             <span>{tr('تغيير الصورة', lang)}</span>
-                          </button>
+                          </label>
 
                           <button
                             type="button"
@@ -1954,34 +2152,27 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                         </div>
                       </div>
                     ) : (
-                      <div
+                      <label
+                        htmlFor="pm-cashplus-receipt-file"
                         onDragOver={(e) => e.preventDefault()}
                         onDrop={handleReceiptDrop}
-                        onClick={() => openNativeReceiptPicker(cashPlusFileInputRef.current, processSelectedReceiptFile)}
-                        className="border-2 border-dashed border-amber-300 hover:border-amber-500 rounded-2xl p-6 text-center transition-all bg-amber-50/30 cursor-pointer"
+                        className="block border-2 border-dashed border-amber-300 hover:border-amber-500 rounded-2xl p-6 text-center transition-all bg-amber-50/30 cursor-pointer select-none"
                       >
                         <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto mb-3 shadow-inner">
                           <ImageIcon className="w-7 h-7 text-amber-700" />
                         </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openNativeReceiptPicker(cashPlusFileInputRef.current, processSelectedReceiptFile);
-                          }}
-                          className="px-6 py-3 rounded-2xl bg-gradient-to-l from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all inline-flex items-center gap-2 active:scale-95 cursor-pointer"
-                        >
+                        <span className="px-6 py-3 rounded-2xl bg-gradient-to-l from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all inline-flex items-center gap-2 active:scale-95 cursor-pointer">
                           <Upload className="w-4 h-4" />
                           <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
-                        </button>
+                        </span>
                         <p className="text-xs text-slate-500 mt-2 font-medium">
                           {tr('اختر صورة وصل الإيداع أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)', lang)}
                         </p>
                         <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-white border border-amber-200 text-amber-900 shadow-2xs">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>{tr('يفتح مدير الملفات الأصلي للهاتف أو الحاسوب أو اللوحي مباشرة (دون تشغيل الكاميرا)', lang)}</span>
+                          <span>{tr('يفتح معرض الصور ومدير الملفات للهاتف أو الحاسوب مباشرة', lang)}</span>
                         </div>
-                      </div>
+                      </label>
                     )}
                   </div>
                 </div>
@@ -2288,30 +2479,30 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   {selectedCustomMethod.requiresReceipt !== false && (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between flex-wrap gap-2">
-                        <label className="block text-xs font-bold text-slate-700">
+                        <label htmlFor="pm-custom-receipt-file" className="block text-xs font-bold text-slate-700">
                           {tr('إرفاق صورة الوصل أو الإشعار من معرض الهاتف أو الجهاز', lang)} <span className="text-rose-500">*</span>
                         </label>
                         <span className="text-[10px] font-semibold text-purple-800 bg-purple-100 border border-purple-200 px-2 py-0.5 rounded-full flex items-center gap-1">
                           <ImageIcon className="w-3 h-3 text-purple-700" />
-                          <span>{tr('مدير الملفات والمعرض فقط (بدون كاميرا)', lang)}</span>
+                          <span>{tr('معرض الصور والملفات فقط (بدون كاميرا)', lang)}</span>
                         </span>
                       </div>
 
                       <input
+                        id="pm-custom-receipt-file"
                         ref={customFileInputRef}
                         type="file"
                         accept={getDeviceReceiptAcceptAttribute()}
-                        onClick={(e) => {
-                          e.currentTarget.removeAttribute('capture');
-                          e.currentTarget.value = '';
-                        }}
                         onChange={handleReceiptFileChange}
-                        className="hidden"
-                        tabIndex={-1}
-                        aria-hidden="true"
+                        className="sr-only"
                       />
 
-                      {proofFile ? (
+                      {isProcessingProof ? (
+                        <div className="p-6 bg-white rounded-2xl border-2 border-dashed border-purple-300 flex flex-col items-center justify-center gap-2 text-purple-700 animate-fade-in">
+                          <div className="w-7 h-7 border-2 border-purple-200 border-t-purple-600 rounded-full animate-spin" />
+                          <span className="text-xs font-bold">{tr('جاري تجهيز ومعاينة صورة الوصل...', lang)}</span>
+                        </div>
+                      ) : proofFile ? (
                         <div className="bg-white rounded-2xl border-2 border-purple-200 shadow-sm p-4 space-y-3.5">
                           <div className="flex items-center justify-between border-b border-purple-100 pb-2">
                             <span className="text-xs font-bold text-slate-800">{tr('معاينة وصل الدفع', lang)}</span>
@@ -2368,15 +2559,15 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           )}
 
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => openNativeReceiptPicker(customFileInputRef.current, processSelectedReceiptFile)}
-                              disabled={isSubmitting}
-                              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            <label
+                              htmlFor="pm-custom-receipt-file"
+                              className={`w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer select-none ${
+                                isSubmitting ? 'pointer-events-none opacity-50' : ''
+                              }`}
                             >
                               <RefreshCw className="w-3.5 h-3.5 text-purple-700" />
                               <span>{tr('تغيير الصورة', lang)}</span>
-                            </button>
+                            </label>
                             <button
                               type="button"
                               onClick={handleRemoveReceipt}
@@ -2407,27 +2598,20 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div
+                        <label
+                          htmlFor="pm-custom-receipt-file"
                           onDragOver={(e) => e.preventDefault()}
                           onDrop={handleReceiptDrop}
-                          onClick={() => openNativeReceiptPicker(customFileInputRef.current, processSelectedReceiptFile)}
-                          className="border-2 border-dashed border-purple-200 hover:border-purple-500 rounded-2xl p-6 text-center transition-all bg-purple-50/20 cursor-pointer"
+                          className="block border-2 border-dashed border-purple-200 hover:border-purple-500 rounded-2xl p-6 text-center transition-all bg-purple-50/20 cursor-pointer select-none"
                         >
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openNativeReceiptPicker(customFileInputRef.current, processSelectedReceiptFile);
-                            }}
-                            className="px-6 py-3 rounded-2xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer"
-                          >
+                          <span className="px-6 py-3 rounded-2xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer">
                             <Upload className="w-4 h-4" />
                             <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
-                          </button>
+                          </span>
                           <p className="text-xs text-slate-500 mt-2 font-medium">
                             {tr('اختر صورة وصل الإيداع أو الملف المحفوظ من مدير ملفات جهازك (JPG, JPEG, PNG, WebP, PDF)', lang)}
                           </p>
-                        </div>
+                        </label>
                       )}
                     </div>
                   )}
@@ -2582,7 +2766,7 @@ export const PaymentMethodModal: React.FC<PaymentMethodModalProps> = ({
                   <div className="pt-4">
                     <button
                       type="button"
-                      onClick={onClose}
+                      onClick={handleExplicitClose}
                       className="px-8 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm shadow-md transition-colors cursor-pointer"
                     >
                       {tr('فهمت، العودة لشاشة الحالة', lang)}

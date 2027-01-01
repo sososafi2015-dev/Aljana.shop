@@ -17,6 +17,7 @@ import {
   saveDocToFirebaseServer,
   getDocFromFirebaseServer,
   listCollectionFromFirebaseServer,
+  ensureLocalImagePersistedToCloudFirestore,
 } from './firebaseServerStorage';
 import {
   applyCorsAndSecurityHeaders,
@@ -504,6 +505,14 @@ export async function handleSetupServiceApi(
       writeServerSetupServiceRequests(updated);
 
       try {
+        if (proofDocumentUrl && proofDocumentUrl.startsWith('/api/images/')) {
+          await ensureLocalImagePersistedToCloudFirestore(proofDocumentUrl, {
+            tenantId,
+            category: 'setup_receipts',
+            originalName: reqData.proofFileName,
+            uploadedBy: newRequest.ownerName,
+          }).catch(() => false);
+        }
         await saveDocToFirebaseServer('setup_service_requests', newRequest.id, newRequest);
       } catch (err) {
         console.warn('[SetupServiceAPI] Cloud Firestore request save warning:', err);
@@ -512,7 +521,7 @@ export async function handleSetupServiceApi(
       sendJson(res, 200, {
         ok: true,
         request: newRequest,
-        message: 'تم إرسال طلب إعداد المنصة وإثبات الدفع بنجاح وهو الآن قيد المراجعة.',
+        message: 'شكراً لكم! تم استلام طلب تأكيد الدفع وإثبات التحويل بنجاح وهو الآن قيد المراجعة الإدارية.',
       }, req);
       return true;
     }

@@ -15,7 +15,9 @@ import {
   listCollectionFromFirebaseServer,
   getActiveFirebaseAuthContext,
   authorizeSuperAdminCloudContextForCurrentRequest,
+  ensureLocalImagePersistedToCloudFirestore,
 } from './firebaseServerStorage';
+import { getSuperAdminFirebaseOverrideAuth } from './firebaseAuthCredentials';
 import {
   applyCorsAndSecurityHeaders,
   sendSecureJson,
@@ -116,15 +118,126 @@ async function reconcileSupportDonationsWithCloud(force = false): Promise<Suppor
   }
 }
 
-async function persistSupportDonationToCloud(donation: SupportDonationRecord): Promise<boolean> {
+export async function persistSupportDonationToCloud(donation: SupportDonationRecord): Promise<boolean> {
   if (!donation?.id) return false;
   const ctx = getActiveFirebaseAuthContext();
-  return saveDocToFirebaseServer('platform_support_donations', donation.id, {
-    ...donation,
-    id: donation.id,
-    donorUid: (donation as any).donorUid || ctx.uid || 'super_admin',
-    _updatedAt: new Date().toISOString(),
-  }).catch(() => false);
+  const hasActiveMasterToken = Boolean(
+    ctx.firebaseIdToken &&
+      ctx.uid &&
+      ctx.emailVerified &&
+      ctx.verifiedAdminRole === 'master_super_admin'
+  );
+  let overrideAuth: { idToken: string; uid: string; isSuperAdminOverride: true } | undefined;
+  if (!hasActiveMasterToken) {
+    const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+    if (saAuth?.idToken && saAuth?.uid) {
+      overrideAuth = {
+        idToken: saAuth.idToken,
+        uid: saAuth.uid,
+        isSuperAdminOverride: true,
+      };
+    }
+  }
+  const resolvedDonorUid =
+    overrideAuth?.uid ||
+    (hasActiveMasterToken ? ctx.uid : undefined) ||
+    (donation as any).donorUid ||
+    'super_admin';
+
+  return saveDocToFirebaseServer(
+    'platform_support_donations',
+    donation.id,
+    {
+      ...donation,
+      id: donation.id,
+      donorUid: resolvedDonorUid,
+      _updatedAt: new Date().toISOString(),
+    },
+    overrideAuth
+  ).catch(() => false);
+}
+
+export const DEFAULT_PAYMENT_CONFIRMATION_PAGE_SETTINGS = {
+  enabled: true,
+  title: 'تم تأكيد نجاح عملية الدفع بنجاح',
+  subtitle: 'تم التحقق رسمياً من معاملتك واعتمادها عبر الخادم وبوابة الدفع المعتمدة',
+  thankYouMessage:
+    'شكراً جزيلاً لثقتكم ومساهمتكم الكريمة في SYOMAX منصة العمل الجمعوي. تم تسجيل وتوثيق عمليتكم المالية بنجاح، ويسعدنا دائماً تقديم أفضل الخدمات لجمعيتكم والمجتمع.',
+  detailsHeading: 'تفاصيل المعاملة المؤكدة',
+  footerNote: 'معاملة إلكترونية موثقة ومحمية بالكامل عبر خادم المنصة وبوابة PayPal الرسمية.',
+  returnButtonText: 'العودة إلى المنصة',
+  logoUrl: '',
+  primaryColor: '#059669',
+  backgroundColor: '#f8fafc',
+  cardColor: '#ffffff',
+  textColor: '#0f172a',
+  showAmount: true,
+  showPaymentMethod: true,
+  showTransactionId: true,
+  autoRedirectEnabled: false,
+  autoRedirectSeconds: 8,
+};
+
+function sanitizeServerHexColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
+function sanitizeServerLogoUrl(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 2048) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.includes('\\')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL
+  }
+  return '';
+}
+
+function sanitizeServerConfirmationPageSettings(raw: any) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const def = DEFAULT_PAYMENT_CONFIRMATION_PAGE_SETTINGS;
+  const autoSecs = Number(src.autoRedirectSeconds);
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : def.enabled,
+    title: typeof src.title === 'string' && src.title.trim() ? src.title.trim().slice(0, 240) : def.title,
+    subtitle: typeof src.subtitle === 'string' ? src.subtitle.trim().slice(0, 400) : def.subtitle,
+    thankYouMessage:
+      typeof src.thankYouMessage === 'string' && src.thankYouMessage.trim()
+        ? src.thankYouMessage.trim().slice(0, 2000)
+        : def.thankYouMessage,
+    detailsHeading:
+      typeof src.detailsHeading === 'string' && src.detailsHeading.trim()
+        ? src.detailsHeading.trim().slice(0, 160)
+        : def.detailsHeading,
+    footerNote:
+      typeof src.footerNote === 'string' ? src.footerNote.trim().slice(0, 500) : def.footerNote,
+    returnButtonText:
+      typeof src.returnButtonText === 'string' && src.returnButtonText.trim()
+        ? src.returnButtonText.trim().slice(0, 120)
+        : def.returnButtonText,
+    logoUrl: sanitizeServerLogoUrl(src.logoUrl),
+    primaryColor: sanitizeServerHexColor(src.primaryColor, def.primaryColor),
+    backgroundColor: sanitizeServerHexColor(src.backgroundColor, def.backgroundColor),
+    cardColor: sanitizeServerHexColor(src.cardColor, def.cardColor),
+    textColor: sanitizeServerHexColor(src.textColor, def.textColor),
+    showAmount: typeof src.showAmount === 'boolean' ? src.showAmount : true,
+    showPaymentMethod: typeof src.showPaymentMethod === 'boolean' ? src.showPaymentMethod : true,
+    showTransactionId: typeof src.showTransactionId === 'boolean' ? src.showTransactionId : true,
+    autoRedirectEnabled:
+      typeof src.autoRedirectEnabled === 'boolean' ? src.autoRedirectEnabled : def.autoRedirectEnabled,
+    autoRedirectSeconds:
+      Number.isFinite(autoSecs) && autoSecs >= 3 && autoSecs <= 60 ? Math.round(autoSecs) : def.autoRedirectSeconds,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : undefined,
+  };
 }
 
 export const DEFAULT_PLATFORM_SUPPORT_SETTINGS: PlatformSupportSettings = {
@@ -185,6 +298,7 @@ export const DEFAULT_PLATFORM_SUPPORT_SETTINGS: PlatformSupportSettings = {
     allowedCountries: [],
   },
   customMethods: [],
+  confirmationPage: DEFAULT_PAYMENT_CONFIRMATION_PAGE_SETTINGS,
   _unifiedBankMigrationV3: true,
   lastUpdated: COLD_EPOCH_ISO,
   updatedBy: 'الإدارة العامة للمنصة',
@@ -288,6 +402,7 @@ function normalizeServerSupportSettings(raw: any): PlatformSupportSettings {
       email: resolvedMode === 'live' && isSandboxEmail ? '' : candidateEmail,
     },
     customMethods: Array.isArray(src.customMethods) ? src.customMethods : [],
+    confirmationPage: sanitizeServerConfirmationPageSettings(src.confirmationPage),
   };
 }
 
@@ -428,6 +543,9 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
           ...safeIncomingPayPal,
         },
         customMethods: Array.isArray(body.customMethods) ? body.customMethods : current.customMethods,
+        confirmationPage: sanitizeServerConfirmationPageSettings(
+          body.confirmationPage || current.confirmationPage
+        ),
         _unifiedBankMigrationV3: true,
         lastUpdated: nowIso,
         updatedBy: caller.displayName || body.updatedBy || 'الإدارة العامة للمنصة',
@@ -506,21 +624,39 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
         return sendJson(res, 400, { success: false, error: 'مبلغ المساهمة غير صالح.' }, req);
       }
 
-      const proofCheck = validateSupportProofDataUrl(body.proofDocumentUrl);
+      const resolvedMethod = String(body.paymentMethod || 'other').trim();
+      const isManualTransferMethod =
+        resolvedMethod === 'bank_transfer' ||
+        resolvedMethod === 'bank_transfer_cih' ||
+        resolvedMethod === 'cash_plus';
+      const rawProof = typeof body.proofDocumentUrl === 'string' ? body.proofDocumentUrl.trim() : '';
+
+      if (isManualTransferMethod && !rawProof) {
+        return sendJson(
+          res,
+          400,
+          { success: false, error: 'يرجى إرفاق صورة إثبات التحويل البنكي أو وصل الدفع للمتابعة.' },
+          req
+        );
+      }
+
+      const proofCheck = validateSupportProofDataUrl(rawProof);
       if (!proofCheck.ok) {
         return sendJson(res, 400, { success: false, error: (proofCheck as any).error }, req);
       }
 
-      let safeProofUrl = body.proofDocumentUrl;
+      let safeProofUrl = rawProof;
       if (typeof safeProofUrl === 'string' && safeProofUrl.startsWith('data:')) {
-        safeProofUrl = offloadBase64ToDisk(safeProofUrl, 'platform_support') || '';
+        safeProofUrl = offloadBase64ToDisk(safeProofUrl, 'support_receipt') || '';
+        if (!safeProofUrl || safeProofUrl.startsWith('data:')) {
+          return sendJson(res, 400, { success: false, error: 'تعذر حفظ صورة إثبات الدفع المرفقة.' }, req);
+        }
       }
 
       const donations = readSupportDonationsFromDisk();
       const now = new Date().toISOString();
       const isVerifiedByPayPal = Boolean(body.paypalOrderId && isOrderConfirmedByPayPal(body.paypalOrderId));
       const donationStatus = isVerifiedByPayPal ? 'confirmed' : 'pending';
-      const resolvedMethod = body.paymentMethod || 'other';
       const resolvedPaidAmt = body.paidAmount ? Number(body.paidAmount) : undefined;
       const resolvedPaidOrig = body.paidOriginalAmount ? Number(body.paidOriginalAmount) : undefined;
       const resolvedPaidCurr = body.paidCurrency || body.currency || 'MAD';
@@ -598,12 +734,29 @@ export async function handlePlatformSupportApi(req: IncomingMessage, res: Server
 
       donations.unshift(newDonation);
       writeSupportDonationsToDisk(donations);
+
+      if (safeProofUrl && typeof safeProofUrl === 'string' && safeProofUrl.startsWith('/api/images/')) {
+        const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+        await ensureLocalImagePersistedToCloudFirestore(safeProofUrl, {
+          tenantId: 'portal',
+          category: 'support_receipts',
+          originalName: body.proofFileName,
+          uploadedBy: newDonation.donorName,
+          overrideAuth:
+            saAuth?.idToken && saAuth?.uid
+              ? { idToken: saAuth.idToken, uid: saAuth.uid, isSuperAdminOverride: true }
+              : undefined,
+        }).catch(() => false);
+      }
+
       const cloudPersisted = await persistSupportDonationToCloud(newDonation);
 
       return sendJson(res, 201, {
         success: true,
         cloudPersisted,
-        message: 'تم تسجيل مساهمة دعم المنصة بنجاح في حساب دعم المنصة.',
+        message: isVerifiedByPayPal
+          ? 'تم التحقق من الدفع وتوثيق مساهمة دعم المنصة بنجاح.'
+          : 'شكراً لكم! تم استلام طلب تأكيد الدفع وإثبات التحويل بنجاح، والعملية الآن قيد المراجعة الإدارية.',
         donation: newDonation,
       }, req);
     }

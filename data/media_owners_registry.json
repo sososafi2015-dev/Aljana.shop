@@ -268,5 +268,11 @@
     "uploadedByUid": "tenant_perf_1797762128655",
     "category": "activities",
     "updatedAt": "2026-12-20T10:22:57.154Z"
+  },
+  "img-e73ff3c4b1c1a93f.webp": {
+    "tenantId": "portal",
+    "uploadedByUid": "public_guest",
+    "category": "support_receipts",
+    "updatedAt": "2027-01-01T10:02:43.029Z"
   }
 }

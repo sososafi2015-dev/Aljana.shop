@@ -33,6 +33,7 @@ import { PaymentMethodModal } from './PaymentMethodModal';
 import { useLanguage } from '../context/LanguageContext';
 import { tr } from '../i18n/tr';
 import { formatLocalizedDate, getLocalizedAssociationName } from '../utils/languageEngine';
+import { loadModalOpenFlag, saveModalOpenFlag } from '../utils/receiptDraftStorage';
 
 interface SubscriptionRenewalSectionProps {
   tenant: AssociationTenant;
@@ -51,7 +52,14 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
   const lang = propLang || ctxLang;
   const isRtl = lang === 'ar';
   const assocName = getLocalizedAssociationName(tenant, lang) || tenant.name;
-  const [isRenewalModalOpen, setIsRenewalModalOpen] = useState(false);
+  const renewalModalFlagKey = `syomax_renewal_payment_modal_open_${tenant.id}`;
+  const [isRenewalModalOpen, setIsRenewalModalOpen] = useState(() =>
+    loadModalOpenFlag(renewalModalFlagKey)
+  );
+
+  useEffect(() => {
+    saveModalOpenFlag(renewalModalFlagKey, isRenewalModalOpen);
+  }, [renewalModalFlagKey, isRenewalModalOpen]);
   const [selectedProofUrl, setSelectedProofUrl] = useState<string | null>(null);
   const [viewReceiptPayment, setViewReceiptPayment] = useState<TenantPaymentRecord | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
@@ -730,7 +738,10 @@ export const SubscriptionRenewalSection: React.FC<SubscriptionRenewalSectionProp
       {isRenewalModalOpen && (
         <PaymentMethodModal
           isOpen={isRenewalModalOpen}
-          onClose={() => setIsRenewalModalOpen(false)}
+          onClose={() => {
+            saveModalOpenFlag(renewalModalFlagKey, false);
+            setIsRenewalModalOpen(false);
+          }}
           tenant={tenant}
           mode="renewal"
           onPaymentSubmitted={() => {

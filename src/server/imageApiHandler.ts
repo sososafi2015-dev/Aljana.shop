@@ -38,6 +38,7 @@ import {
 } from './proofAccessRegistry';
 import { getPersistentMirrorDirs } from './persistentSecretsVault';
 import { BoundedLruCache } from './concurrencyEngine';
+import { getSuperAdminFirebaseOverrideAuth } from './firebaseAuthCredentials';
 
 interface CachedPublicImage {
   buffer: Buffer;
@@ -233,12 +234,33 @@ const PUBLIC_UPLOAD_CATEGORIES = new Set([
   'payment_proofs',
   'receipts',
   'receipt',
+  'support_receipts',
+  'support_receipt',
+  'setup_receipts',
+  'setup_receipt',
   'donations',
   'donation_proof',
+  'donation_proofs',
   'contributions',
   'contribution_proof',
+  'membership_proofs',
+  'membership_proof',
   'platform_support',
   'setup_service',
+  'ad_payment_proof',
+]);
+
+const PLATFORM_PUBLIC_CLOUD_RECEIPT_CATEGORIES = new Set([
+  'support_receipts',
+  'support_receipt',
+  'platform_support',
+  'setup_receipts',
+  'setup_receipt',
+  'setup_service',
+  'payment_proof',
+  'payment_proofs',
+  'receipts',
+  'receipt',
   'ad_payment_proof',
 ]);
 
@@ -427,19 +449,64 @@ export async function handleImageApi(
         registerProtectedProofFile(filename, tenantId);
       }
 
-      const cloudPersisted = await persistFileToCloudFirestore(buffer, {
-        filename,
-        originalName: path.basename(rawName),
-        mimeType: validation.mime,
-        size: buffer.length,
-        url: imageUrl,
-        storagePath,
-        tenantId,
-        category,
-        recordId,
-        uploadedBy: authCheck.actorName,
-        uploadedByUid: authCheck.actorUid,
-      });
+      const cleanCategoryLower = category.trim().toLowerCase();
+      let publicCloudOverride:
+        | { idToken: string; uid: string; isSuperAdminOverride: true }
+        | undefined;
+      if (
+        authCheck.isPublicFlow &&
+        (tenantId === 'portal' || PLATFORM_PUBLIC_CLOUD_RECEIPT_CATEGORIES.has(cleanCategoryLower))
+      ) {
+        const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+        if (saAuth?.idToken && saAuth?.uid) {
+          publicCloudOverride = {
+            idToken: saAuth.idToken,
+            uid: saAuth.uid,
+            isSuperAdminOverride: true,
+          };
+        }
+      }
+
+      let cloudPersisted = await persistFileToCloudFirestore(
+        buffer,
+        {
+          filename,
+          originalName: path.basename(rawName),
+          mimeType: validation.mime,
+          size: buffer.length,
+          url: imageUrl,
+          storagePath,
+          tenantId,
+          category,
+          recordId,
+          uploadedBy: authCheck.actorName,
+          uploadedByUid: authCheck.actorUid,
+        },
+        publicCloudOverride
+      );
+
+      if (!cloudPersisted && authCheck.isPublicFlow && !publicCloudOverride && !isFirestoreWriteQuotaCoolingDown()) {
+        const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+        if (saAuth?.idToken && saAuth?.uid) {
+          cloudPersisted = await persistFileToCloudFirestore(
+            buffer,
+            {
+              filename,
+              originalName: path.basename(rawName),
+              mimeType: validation.mime,
+              size: buffer.length,
+              url: imageUrl,
+              storagePath,
+              tenantId,
+              category,
+              recordId,
+              uploadedBy: authCheck.actorName,
+              uploadedByUid: authCheck.actorUid,
+            },
+            { idToken: saAuth.idToken, uid: saAuth.uid, isSuperAdminOverride: true }
+          );
+        }
+      }
 
       const quotaCoolingDown = isFirestoreWriteQuotaCoolingDown();
       sendJson(
@@ -517,10 +584,10 @@ export async function handleImageApi(
       const isProofCategory =
         category.trim().toLowerCase() === 'activity_proof' ||
         String(parsed.prefix || '').trim().toLowerCase() === 'activity_proof';
-      const permanentUrl = offloadBase64ToDisk(
-        dataUrl,
-        isProofCategory ? 'activity_proof' : parsed.prefix || 'img'
-      );
+      const safePrefix = isProofCategory
+        ? 'activity_proof'
+        : String(parsed.prefix || 'img').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'img';
+      const permanentUrl = offloadBase64ToDisk(dataUrl, safePrefix);
       if (!permanentUrl || permanentUrl.startsWith('data:')) {
         sendJson(res, 400, { success: false, error: 'تعذر معالجة وحفظ الملف المرفوع.' }, req);
         return true;
@@ -537,18 +604,60 @@ export async function handleImageApi(
       if (filePath && fs.existsSync(filePath)) {
         const buffer = fs.readFileSync(filePath);
         mirrorImageToPersistentVault(filename, buffer);
-        cloudPersisted = await persistFileToCloudFirestore(buffer, {
-          filename,
-          originalName: path.basename(String(parsed.fileName || filename)),
-          mimeType: validation.mime,
-          size: buffer.length,
-          url: permanentUrl,
-          tenantId: effectiveTenant,
-          category,
-          recordId: parsed.recordId,
-          uploadedBy: authCheck.actorName,
-          uploadedByUid: authCheck.actorUid,
-        });
+        const cleanCategoryLower = category.trim().toLowerCase();
+        let publicCloudOverride:
+          | { idToken: string; uid: string; isSuperAdminOverride: true }
+          | undefined;
+        if (
+          authCheck.isPublicFlow &&
+          (effectiveTenant === 'portal' || PLATFORM_PUBLIC_CLOUD_RECEIPT_CATEGORIES.has(cleanCategoryLower))
+        ) {
+          const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+          if (saAuth?.idToken && saAuth?.uid) {
+            publicCloudOverride = {
+              idToken: saAuth.idToken,
+              uid: saAuth.uid,
+              isSuperAdminOverride: true,
+            };
+          }
+        }
+        cloudPersisted = await persistFileToCloudFirestore(
+          buffer,
+          {
+            filename,
+            originalName: path.basename(String(parsed.fileName || filename)),
+            mimeType: validation.mime,
+            size: buffer.length,
+            url: permanentUrl,
+            tenantId: effectiveTenant,
+            category,
+            recordId: parsed.recordId,
+            uploadedBy: authCheck.actorName,
+            uploadedByUid: authCheck.actorUid,
+          },
+          publicCloudOverride
+        );
+        if (!cloudPersisted && authCheck.isPublicFlow && !publicCloudOverride && !isFirestoreWriteQuotaCoolingDown()) {
+          const saAuth = await getSuperAdminFirebaseOverrideAuth().catch(() => undefined);
+          if (saAuth?.idToken && saAuth?.uid) {
+            cloudPersisted = await persistFileToCloudFirestore(
+              buffer,
+              {
+                filename,
+                originalName: path.basename(String(parsed.fileName || filename)),
+                mimeType: validation.mime,
+                size: buffer.length,
+                url: permanentUrl,
+                tenantId: effectiveTenant,
+                category,
+                recordId: parsed.recordId,
+                uploadedBy: authCheck.actorName,
+                uploadedByUid: authCheck.actorUid,
+              },
+              { idToken: saAuth.idToken, uid: saAuth.uid, isSuperAdminOverride: true }
+            );
+          }
+        }
       }
 
       const quotaCoolingDown = isFirestoreWriteQuotaCoolingDown();

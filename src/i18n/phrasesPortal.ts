@@ -1422,6 +1422,14 @@ export const PHRASES_PORTAL: Record<string, PhraseEntry> = {
     fr: 'Un mot d’encouragement pour l’équipe et les associations...',
     en: 'A message of support for the platform team and associations...',
   },
+  'الاسم الكامل (اختياري):': {
+    fr: 'Nom complet (optionnel) :',
+    en: 'Full Name (Optional):',
+  },
+  'أدخل اسمك الكامل (اختياري)...': {
+    fr: 'Saisissez votre nom complet (optionnel)...',
+    en: 'Enter your full name (optional)...',
+  },
   'يتم تحديث وعرض طرق الدفع المتاحة في دولتك تلقائياً وفق إعدادات الإدارة': {
     fr: 'Les modes de paiement disponibles sont filtrés automatiquement selon votre pays',
     en: 'Available payment methods are updated automatically based on your country',

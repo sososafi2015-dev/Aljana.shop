@@ -61,12 +61,17 @@ import { ensurePermanentImageUrl } from '../api/imageApi';
 import { CardBrandLogos } from './CardBrandLogos';
 import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import {
-  openNativeReceiptPicker,
   getDeviceReceiptAcceptAttribute,
   normalizeReceiptFileName,
   validateReceiptFile,
   formatFileSize,
 } from '../utils/receiptPicker';
+import {
+  optimizeImageToWebP,
+  isRasterImageMimeOrName,
+  isOversizedImageError,
+  OVERSIZED_IMAGE_ERROR_MESSAGE,
+} from '../utils/webpImageOptimizer';
 import { PaymentVerifiedConfirmationBanner } from './PaymentVerifiedConfirmationBanner';
 import { CommissionBreakdownCard } from './CommissionBreakdownCard';
 import {
@@ -78,8 +83,24 @@ import {
   clearPrePaymentStateSnapshot,
   getCurrentSafeInternalPath,
   loadPrePaymentStateSnapshot,
+  openVerifiedPaymentConfirmationPage,
   savePrePaymentStateSnapshot,
 } from '../utils/paymentReturnState';
+import {
+  clearReceiptDraftStorage,
+  loadReceiptDraftSync,
+  loadReceiptProofFromIdb,
+  saveReceiptDraftSync,
+} from '../utils/receiptDraftStorage';
+
+interface SetupServiceDraftData {
+  showPaymentPanel?: boolean;
+  selectedMethod?: string;
+  transactionRef?: string;
+  applicantName?: string;
+  applicantPhone?: string;
+  requestNotes?: string;
+}
 
 interface PlatformSetupServiceSectionProps {
   tenant?: AssociationTenant | null;
@@ -117,18 +138,39 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
   const resolvedTenantId = tenant?.id || (adminSession && !adminSession.isMasterPlatformAdmin ? adminSession.tenantId : '') || '';
   const activeCountry = tenant?.country || 'المغرب';
 
-  // Payment Flow State for Association
-  const [showPaymentPanel, setShowPaymentPanel] = useState<boolean>(false);
-  const [selectedMethod, setSelectedMethod] = useState<string>('paypal');
+  const setupDraftKey = `syomax_setup_service_draft_v2_${resolvedTenantId || 'guest'}`;
+  const initialSetupDraft = React.useMemo(
+    () => loadReceiptDraftSync<SetupServiceDraftData>(setupDraftKey),
+    [setupDraftKey]
+  );
+
+  // Payment Flow State for Association (persisted across mobile gallery reload switches)
+  const [showPaymentPanel, setShowPaymentPanel] = useState<boolean>(
+    () => Boolean(initialSetupDraft?.data?.showPaymentPanel)
+  );
+  const [selectedMethod, setSelectedMethod] = useState<string>(
+    () => initialSetupDraft?.data?.selectedMethod || 'paypal'
+  );
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string>('');
-  const [receiptFileName, setReceiptFileName] = useState<string>('');
-  const [receiptFileSize, setReceiptFileSize] = useState<string>('');
+  const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string>(
+    () => initialSetupDraft?.proofUrl || ''
+  );
+  const [receiptFileName, setReceiptFileName] = useState<string>(
+    () => initialSetupDraft?.proofName || ''
+  );
+  const [receiptFileSize, setReceiptFileSize] = useState<string>(
+    () => initialSetupDraft?.proofSize || ''
+  );
   const [receiptRawFile, setReceiptRawFile] = useState<File | null>(null);
   const [isUploadingReceipt, setIsUploadingReceipt] = useState<boolean>(false);
-  const [transactionRef, setTransactionRef] = useState<string>('');
+  const [transactionRef, setTransactionRef] = useState<string>(
+    () => initialSetupDraft?.data?.transactionRef || ''
+  );
   const [applicantName, setApplicantName] = useState<string>(() => {
     try {
+      if (initialSetupDraft?.data?.applicantName) {
+        return String(initialSetupDraft.data.applicantName);
+      }
       const snap = loadPrePaymentStateSnapshot();
       if (snap?.purpose === 'setup_service' && snap.draftData?.applicantName) {
         return String(snap.draftData.applicantName);
@@ -145,6 +187,9 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
   });
   const [applicantPhone, setApplicantPhone] = useState<string>(() => {
     try {
+      if (initialSetupDraft?.data?.applicantPhone) {
+        return String(initialSetupDraft.data.applicantPhone);
+      }
       const snap = loadPrePaymentStateSnapshot();
       if (snap?.purpose === 'setup_service' && snap.draftData?.applicantPhone) {
         return String(snap.draftData.applicantPhone);
@@ -161,6 +206,9 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
   });
   const [requestNotes, setRequestNotes] = useState<string>(() => {
     try {
+      if (initialSetupDraft?.data?.requestNotes) {
+        return String(initialSetupDraft.data.requestNotes);
+      }
       const snap = loadPrePaymentStateSnapshot();
       if (snap?.purpose === 'setup_service' && snap.draftData?.requestNotes) {
         return String(snap.draftData.requestNotes);
@@ -195,7 +243,41 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     paidCurrency?: string;
   } | null>(null);
 
+  // Recover oversized receipt proof from IndexedDB once per mount/draft key if returning from mobile gallery
+  const idbRecoveryDoneKeyRef = useRef<string | null>(null);
   useEffect(() => {
+    if (idbRecoveryDoneKeyRef.current === setupDraftKey) return;
+    idbRecoveryDoneKeyRef.current = setupDraftKey;
+    if (receiptPreviewUrl) return;
+    let active = true;
+    loadReceiptProofFromIdb(setupDraftKey)
+      .then((stored) => {
+        if (!active || !stored?.url) return;
+        setReceiptPreviewUrl(stored.url);
+        if (stored.name) setReceiptFileName(stored.name);
+        if (stored.size) setReceiptFileSize(stored.size);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [setupDraftKey]);
+
+  useEffect(() => {
+    saveReceiptDraftSync<SetupServiceDraftData>(
+      setupDraftKey,
+      {
+        showPaymentPanel,
+        selectedMethod,
+        transactionRef,
+        applicantName,
+        applicantPhone,
+        requestNotes,
+      },
+      receiptPreviewUrl
+        ? { url: receiptPreviewUrl, name: receiptFileName, size: receiptFileSize }
+        : null
+    );
     if (!resolvedTenantId) return;
     try {
       sessionStorage.setItem(
@@ -203,7 +285,19 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
         JSON.stringify({ applicantName, applicantPhone, requestNotes })
       );
     } catch {}
-  }, [resolvedTenantId, applicantName, applicantPhone, requestNotes]);
+  }, [
+    setupDraftKey,
+    resolvedTenantId,
+    showPaymentPanel,
+    selectedMethod,
+    transactionRef,
+    applicantName,
+    applicantPhone,
+    requestNotes,
+    receiptPreviewUrl,
+    receiptFileName,
+    receiptFileSize,
+  ]);
 
   // Requests State
   const [requests, setRequests] = useState<PlatformSetupServiceRequest[]>(() =>
@@ -503,37 +597,73 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
     setIsUploadingReceipt(true);
     setReceiptFileName(normalizedName);
     setReceiptFileSize(formatFileSize(file.size));
-    setReceiptRawFile(file);
 
     try {
-      const effectiveTenantId = tenant?.id || adminSession?.tenantId || 'setup_service';
-      const permanentUrl = await ensurePermanentImageUrl(file, {
-        tenantId: effectiveTenantId,
-        category: 'setup_receipts',
-        fileName: normalizedName,
-      });
-      setReceiptPreviewUrl(permanentUrl);
-    } catch (err: any) {
-      console.warn('Direct file upload fallback to DataURL:', err);
-      try {
+      if (isRasterImageMimeOrName(file.type, normalizedName)) {
+        const optimized = await optimizeImageToWebP(file, {
+          category: 'setup_receipts',
+          fileName: normalizedName,
+          includeDataUrl: true,
+        });
+        setReceiptFileName(optimized.fileName);
+        setReceiptFileSize(formatFileSize(optimized.compressedSize));
+        setReceiptRawFile(optimized.file);
+        if (optimized.dataUrl) {
+          setReceiptPreviewUrl(optimized.dataUrl);
+        }
+        try {
+          const effectiveTenantId = tenant?.id || adminSession?.tenantId || 'setup_service';
+          const permanentUrl = await ensurePermanentImageUrl(optimized.file, {
+            tenantId: effectiveTenantId,
+            category: 'setup_receipts',
+            fileName: optimized.fileName,
+          });
+          if (permanentUrl && !permanentUrl.startsWith('data:')) {
+            setReceiptPreviewUrl(permanentUrl);
+          }
+        } catch (uploadErr) {
+          console.warn('Immediate upload deferred to submit (local WebP preview preserved):', uploadErr);
+        }
+      } else {
+        setReceiptRawFile(file);
         const reader = new FileReader();
         const dataUrl: string = await new Promise((resolve, reject) => {
           reader.onload = () => resolve(String(reader.result || ''));
           reader.onerror = () => reject(new Error('تعذر قراءة ملف الوصل'));
           reader.readAsDataURL(file);
         });
-        const permanentUrl = await ensurePermanentImageUrl(dataUrl, {
-          tenantId: tenant?.id || 'setup_service',
-          category: 'setup_receipts',
-          fileName: normalizedName,
-        });
-        setReceiptPreviewUrl(permanentUrl);
-      } catch (innerErr: any) {
-        setPaymentMessage({
-          type: 'error',
-          text: innerErr?.message || 'حدث خطأ أثناء رفع صورة الوصل. يرجى المحاولة مرة أخرى.',
-        });
+        setReceiptPreviewUrl(dataUrl);
+        try {
+          const effectiveTenantId = tenant?.id || adminSession?.tenantId || 'setup_service';
+          const permanentUrl = await ensurePermanentImageUrl(file, {
+            tenantId: effectiveTenantId,
+            category: 'setup_receipts',
+            fileName: normalizedName,
+          });
+          if (permanentUrl && !permanentUrl.startsWith('data:')) {
+            setReceiptPreviewUrl(permanentUrl);
+          }
+        } catch (uploadErr) {
+          console.warn('Immediate PDF upload deferred to submit:', uploadErr);
+        }
       }
+    } catch (err: any) {
+      setReceiptPreviewUrl('');
+      setReceiptFileName('');
+      setReceiptFileSize('');
+      setReceiptRawFile(null);
+      const isHeic =
+        /\.(heic|heif)$/i.test(normalizedName) ||
+        String(file.type).toLowerCase().includes('heic') ||
+        String(file.type).toLowerCase().includes('heif');
+      setPaymentMessage({
+        type: 'error',
+        text: isOversizedImageError(err)
+          ? OVERSIZED_IMAGE_ERROR_MESSAGE
+          : isHeic
+            ? 'صيغة HEIC غير مدعومة في هذا المتصفح. يرجى اختيار صورة بصيغة JPG أو PNG أو WebP من معرض الهاتف.'
+            : err?.message || 'حدث خطأ أثناء قراءة صورة الوصل. يرجى المحاولة مرة أخرى.',
+      });
     } finally {
       setIsUploadingReceipt(false);
     }
@@ -541,11 +671,11 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
 
   const handleReceiptFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    try {
+      e.target.value = '';
+    } catch {}
     if (!file) return;
     processSelectedReceiptFile(file);
-    if (e.target) {
-      e.target.value = '';
-    }
   };
 
   const isInstantOnlineGateway = Boolean(
@@ -651,7 +781,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
       } else {
         setPaymentMessage({
           type: 'success',
-          text: 'تم رفع وحفظ وصل تسديد مبلغ الخدمة بشكل دائم بنجاح! طلبكم مسجل الآن بحالة «قيد المراجعة» إلى حين التحقق من الدفع من طرف الإدارة العامة.',
+          text: 'شكراً لكم! تم استلام طلب تأكيد الدفع وإثبات التحويل البنكي بنجاح وحفظهما في قاعدة البيانات. حالة الطلب الآن «قيد المراجعة»، ولن يُعتمد الدفع نهائياً إلا بعد التحقق الفعلي من التحويل البنكي ومراجعته من طرف الإدارة العامة.',
         });
         setReceiptPreviewUrl('');
         setReceiptFileName('');
@@ -659,6 +789,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
         setReceiptRawFile(null);
         setTransactionRef('');
         setRequestNotes('');
+        clearReceiptDraftStorage(setupDraftKey);
         const refreshed = await fetchSetupServiceRequestsFromServer(isSuperAdminManager ? undefined : tenant?.id);
         setRequests(refreshed);
       }
@@ -1656,29 +1787,77 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                               paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || (currCode === 'MAD' ? 'USD' : currCode)),
                             });
                             const grossAmt = Number(commObj.grossAmount ?? donation.grossAmount ?? fallbackPreview.grossAmount) || origAmt;
-                            setVerifiedOnlinePayment({
-                              orderId: orderRef,
-                              transactionId: confirmedRef,
-                              methodType: 'card',
-                              originalAmount: origAmt,
-                              amount: grossAmt,
-                              currency: currCode,
-                              message: fullResult?.message,
-                              commissionRate: Number(commObj.commissionRate ?? donation.commissionRate ?? fallbackPreview.commissionRate),
-                              commissionAmount: Number(commObj.commissionAmount ?? donation.commissionAmount ?? fallbackPreview.commissionAmount),
-                              netAmount: Number(commObj.netAmount ?? donation.netAmount ?? fallbackPreview.netAmount),
-                              paidOriginalAmount: Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount),
-                              paidGrossAmount: Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? fallbackPreview.paidGrossAmount),
-                              paidCommissionAmount: Number(commObj.paidCommissionAmount ?? donation.paidCommissionAmount ?? fallbackPreview.paidCommissionAmount),
-                              paidNetAmount: Number(commObj.paidNetAmount ?? donation.paidNetAmount ?? fallbackPreview.paidNetAmount),
-                              paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || fallbackPreview.paidCurrency),
-                            });
+                            const commRate = Number(commObj.commissionRate ?? donation.commissionRate ?? fallbackPreview.commissionRate);
+                            const commAmt = Number(commObj.commissionAmount ?? donation.commissionAmount ?? fallbackPreview.commissionAmount);
+                            const netAmt = Number(commObj.netAmount ?? donation.netAmount ?? fallbackPreview.netAmount);
+                            const paidOrig = Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount);
+                            const paidGross = Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? fallbackPreview.paidGrossAmount);
+                            const paidComm = Number(commObj.paidCommissionAmount ?? donation.paidCommissionAmount ?? fallbackPreview.paidCommissionAmount);
+                            const paidNet = Number(commObj.paidNetAmount ?? donation.paidNetAmount ?? fallbackPreview.paidNetAmount);
+                            const paidCurr = String(commObj.paidCurrency || donation.paidCurrency || fallbackPreview.paidCurrency);
+
                             setPaymentMessage({
                               type: 'success',
                               text: `تم تأكيد عملية الدفع بالبطاقة البنكية بنجاح وتوثيقها في النظام (رقم العملية: ${confirmedRef}). تم تأكيد طلب إعداد المنصة والبدء في المعالجة!`,
                             });
                             const refreshed = await fetchSetupServiceRequestsFromServer(isSuperAdminManager ? undefined : tenant?.id);
                             setRequests(refreshed);
+
+                            const latestSupportCfg = getPlatformSupportSettings();
+                            if (latestSupportCfg.confirmationPage?.enabled !== false) {
+                              setShowPaymentPanel(false);
+                              openVerifiedPaymentConfirmationPage(
+                                {
+                                  orderId: orderRef,
+                                  transactionId: confirmedRef,
+                                  purpose: 'setup_service',
+                                  paymentMethod: 'card',
+                                  originalAmount: origAmt,
+                                  grossAmount: grossAmt,
+                                  amount: grossAmt,
+                                  currency: currCode,
+                                  commissionRate: commRate,
+                                  commissionAmount: commAmt,
+                                  netAmount: netAmt,
+                                  paidOriginalAmount: paidOrig,
+                                  paidGrossAmount: paidGross,
+                                  paidCommissionAmount: paidComm,
+                                  paidNetAmount: paidNet,
+                                  paidCurrency: paidCurr,
+                                  verifiedByPayPal: true,
+                                  message: fullResult?.message || 'تم تأكيد تسديد مبلغ خدمة إعداد المنصة بنجاح.',
+                                  returnPath: getCurrentSafeInternalPath(),
+                                  completedAt: Date.now(),
+                                  record: donation,
+                                  setupRequest: fullResult?.setupRequest,
+                                },
+                                {
+                                  onAfterReturn: () => {
+                                    clearPrePaymentStateSnapshot();
+                                    setVerifiedOnlinePayment(null);
+                                    setShowPaymentPanel(false);
+                                  },
+                                }
+                              );
+                            } else {
+                              setVerifiedOnlinePayment({
+                                orderId: orderRef,
+                                transactionId: confirmedRef,
+                                methodType: 'card',
+                                originalAmount: origAmt,
+                                amount: grossAmt,
+                                currency: currCode,
+                                message: fullResult?.message,
+                                commissionRate: commRate,
+                                commissionAmount: commAmt,
+                                netAmount: netAmt,
+                                paidOriginalAmount: paidOrig,
+                                paidGrossAmount: paidGross,
+                                paidCommissionAmount: paidComm,
+                                paidNetAmount: paidNet,
+                                paidCurrency: paidCurr,
+                              });
+                            }
                           }}
                           onCancel={() =>
                             setPaymentMessage({
@@ -1827,29 +2006,77 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                             paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || (currCode === 'MAD' ? 'USD' : currCode)),
                           });
                           const grossAmt = Number(commObj.grossAmount ?? donation.grossAmount ?? fallbackPreview.grossAmount) || origAmt;
-                          setVerifiedOnlinePayment({
-                            orderId: orderRef,
-                            transactionId: confirmedRef,
-                            methodType: 'paypal',
-                            originalAmount: origAmt,
-                            amount: grossAmt,
-                            currency: currCode,
-                            message: fullResult?.message,
-                            commissionRate: Number(commObj.commissionRate ?? donation.commissionRate ?? fallbackPreview.commissionRate),
-                            commissionAmount: Number(commObj.commissionAmount ?? donation.commissionAmount ?? fallbackPreview.commissionAmount),
-                            netAmount: Number(commObj.netAmount ?? donation.netAmount ?? fallbackPreview.netAmount),
-                            paidOriginalAmount: Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount),
-                            paidGrossAmount: Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? fallbackPreview.paidGrossAmount),
-                            paidCommissionAmount: Number(commObj.paidCommissionAmount ?? donation.paidCommissionAmount ?? fallbackPreview.paidCommissionAmount),
-                            paidNetAmount: Number(commObj.paidNetAmount ?? donation.paidNetAmount ?? fallbackPreview.paidNetAmount),
-                            paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || fallbackPreview.paidCurrency),
-                          });
+                          const commRate = Number(commObj.commissionRate ?? donation.commissionRate ?? fallbackPreview.commissionRate);
+                          const commAmt = Number(commObj.commissionAmount ?? donation.commissionAmount ?? fallbackPreview.commissionAmount);
+                          const netAmt = Number(commObj.netAmount ?? donation.netAmount ?? fallbackPreview.netAmount);
+                          const paidOrig = Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount);
+                          const paidGross = Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? fallbackPreview.paidGrossAmount);
+                          const paidComm = Number(commObj.paidCommissionAmount ?? donation.paidCommissionAmount ?? fallbackPreview.paidCommissionAmount);
+                          const paidNet = Number(commObj.paidNetAmount ?? donation.paidNetAmount ?? fallbackPreview.paidNetAmount);
+                          const paidCurr = String(commObj.paidCurrency || donation.paidCurrency || fallbackPreview.paidCurrency);
+
                           setPaymentMessage({
                             type: 'success',
                             text: `تم تأكيد عملية الدفع عبر PayPal بنجاح وتوثيقها في النظام (رقم العملية: ${confirmedRef}). تم تأكيد طلب إعداد المنصة والبدء في المعالجة!`,
                           });
                           const refreshed = await fetchSetupServiceRequestsFromServer(isSuperAdminManager ? undefined : tenant?.id);
                           setRequests(refreshed);
+
+                          const latestSupportCfg = getPlatformSupportSettings();
+                          if (latestSupportCfg.confirmationPage?.enabled !== false) {
+                            setShowPaymentPanel(false);
+                            openVerifiedPaymentConfirmationPage(
+                              {
+                                orderId: orderRef,
+                                transactionId: confirmedRef,
+                                purpose: 'setup_service',
+                                paymentMethod: 'paypal',
+                                originalAmount: origAmt,
+                                grossAmount: grossAmt,
+                                amount: grossAmt,
+                                currency: currCode,
+                                commissionRate: commRate,
+                                commissionAmount: commAmt,
+                                netAmount: netAmt,
+                                paidOriginalAmount: paidOrig,
+                                paidGrossAmount: paidGross,
+                                paidCommissionAmount: paidComm,
+                                paidNetAmount: paidNet,
+                                paidCurrency: paidCurr,
+                                verifiedByPayPal: true,
+                                message: fullResult?.message || 'تم تأكيد تسديد مبلغ خدمة إعداد المنصة بنجاح.',
+                                returnPath: getCurrentSafeInternalPath(),
+                                completedAt: Date.now(),
+                                record: donation,
+                                setupRequest: fullResult?.setupRequest,
+                              },
+                              {
+                                onAfterReturn: () => {
+                                  clearPrePaymentStateSnapshot();
+                                  setVerifiedOnlinePayment(null);
+                                  setShowPaymentPanel(false);
+                                },
+                              }
+                            );
+                          } else {
+                            setVerifiedOnlinePayment({
+                              orderId: orderRef,
+                              transactionId: confirmedRef,
+                              methodType: 'paypal',
+                              originalAmount: origAmt,
+                              amount: grossAmt,
+                              currency: currCode,
+                              message: fullResult?.message,
+                              commissionRate: commRate,
+                              commissionAmount: commAmt,
+                              netAmount: netAmt,
+                              paidOriginalAmount: paidOrig,
+                              paidGrossAmount: paidGross,
+                              paidCommissionAmount: paidComm,
+                              paidNetAmount: paidNet,
+                              paidCurrency: paidCurr,
+                            });
+                          }
                         }}
                         onCancel={() =>
                           setPaymentMessage({
@@ -2003,34 +2230,29 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                 </div>
 
                 <input
+                  id="setup-service-receipt-file"
                   ref={receiptFileInputRef}
                   type="file"
                   accept={getDeviceReceiptAcceptAttribute()}
-                  onClick={(e) => {
-                    e.currentTarget.removeAttribute('capture');
-                    e.currentTarget.value = '';
-                  }}
                   onChange={handleReceiptFileSelected}
-                  className="hidden"
-                  tabIndex={-1}
-                  aria-hidden="true"
+                  className="sr-only"
                 />
 
-                <button
-                  type="button"
-                  onClick={() => openNativeReceiptPicker(receiptFileInputRef.current, processSelectedReceiptFile)}
-                  disabled={isUploadingReceipt}
-                  className="px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-xs flex items-center justify-center gap-2 shadow-2xs transition-all cursor-pointer shrink-0"
+                <label
+                  htmlFor="setup-service-receipt-file"
+                  className={`px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-xs flex items-center justify-center gap-2 shadow-2xs transition-all cursor-pointer shrink-0 select-none ${
+                    isUploadingReceipt ? 'pointer-events-none opacity-60' : ''
+                  }`}
                 >
                   <Upload className="w-4 h-4" />
                   <span>
                     {isUploadingReceipt
-                      ? 'جاري رفع صورة الوصل...'
+                      ? 'جاري تجهيز صورة الوصل...'
                       : receiptPreviewUrl
                       ? 'تغيير صورة الوصل'
                       : 'رفع صورة الوصل من معرض الهاتف أو الجهاز'}
                   </span>
-                </button>
+                </label>
               </div>
 
               {receiptPreviewUrl && (
@@ -2066,15 +2288,15 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                   </div>
 
                   <div className="flex items-center gap-2 w-full sm:w-auto justify-end pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => openNativeReceiptPicker(receiptFileInputRef.current, processSelectedReceiptFile)}
-                      disabled={isUploadingReceipt}
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                    <label
+                      htmlFor="setup-service-receipt-file"
+                      className={`px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer select-none ${
+                        isUploadingReceipt ? 'pointer-events-none opacity-60' : ''
+                      }`}
                     >
                       <RefreshCw className="w-3.5 h-3.5 text-emerald-700" />
                       <span>تغيير</span>
-                    </button>
+                    </label>
                     <button
                       type="button"
                       onClick={() => {
@@ -2082,6 +2304,7 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
                         setReceiptFileName('');
                         setReceiptFileSize('');
                         setReceiptRawFile(null);
+                        if (receiptFileInputRef.current) receiptFileInputRef.current.value = '';
                       }}
                       className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
                     >
@@ -2098,12 +2321,12 @@ export const PlatformSetupServiceSection: React.FC<PlatformSetupServiceSectionPr
             <div
               className={`p-4 rounded-xl border flex items-start gap-3 ${
                 paymentMessage.type === 'success'
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
                   : 'bg-rose-50 border-rose-200 text-rose-950'
               }`}
             >
               {paymentMessage.type === 'success' ? (
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
               ) : (
                 <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
               )}

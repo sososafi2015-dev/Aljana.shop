@@ -243,9 +243,13 @@ import {
 import { resolveRouteInfoFromUrl, type PublicPageKey } from './seo/seoRegistry';
 import { useSeoManager } from './seo/useSeoManager';
 import { PaymentVerifiedConfirmationBanner } from './components/PaymentVerifiedConfirmationBanner';
+import { PaymentConfirmationPage } from './components/PaymentConfirmationPage';
 import {
   getAllPlatformSupportDonations,
+  getPlatformSupportSettings,
+  normalizeConfirmationPageSettings,
   saveAllPlatformSupportDonations,
+  syncPlatformSupportSettingsFromBackend,
 } from './platformSupportStorage';
 import {
   createOrUpdateAdCampaignRequest,
@@ -259,19 +263,23 @@ import {
   acquireOrderProcessingLock,
   clearCreateAdDraft,
   clearPrePaymentStateSnapshot,
-  getCompletedOrderRecordClient,
+  getCurrentSafeInternalPath,
   getPaymentPurposeArabicLabel,
+  isPaymentConfirmationPath,
   loadPrePaymentStateSnapshot,
   markOrderCompletedClient,
+  PAYMENT_CONFIRMATION_ROUTE_PATH,
   releaseOrderProcessingLock,
   sanitizeInternalReturnPath,
   saveCurrentAppNavContext,
   stripPaymentReturnParamsFromUrl,
+  SYOMAX_OPEN_CONFIRMATION_PAGE_EVENT,
   SYOMAX_PAYMENT_VERIFIED_RETURN_EVENT,
   SYOMAX_RESTORE_ADMIN_TAB_EVENT,
   type CompletedPaymentRecord,
   type PrePaymentStateSnapshot,
 } from './utils/paymentReturnState';
+import type { PaymentConfirmationPageSettings } from './types';
 
 export default function App() {
   // Subscribe to central association sections config for live reactive updates across the app
@@ -3185,11 +3193,74 @@ export default function App() {
   };
 
   // Global pre-payment navigation state preservation & redirect-return verification
+  const [confirmationPageConfig, setConfirmationPageConfig] = useState<PaymentConfirmationPageSettings>(
+    () => normalizeConfirmationPageSettings(getPlatformSupportSettings().confirmationPage)
+  );
+  const [confirmationRouteStatus, setConfirmationRouteStatus] = useState<{
+    mode: 'verifying' | 'unverified';
+    errorMessage?: string;
+  } | null>(null);
   const [globalVerifiedReturnState, setGlobalVerifiedReturnState] = useState<{
     payment: CompletedPaymentRecord;
     snapshot: PrePaymentStateSnapshot | null;
+    onAfterReturn?: () => void;
+    extraNote?: string;
   } | null>(null);
   const processedPaymentReturnRef = useRef<boolean>(false);
+  const preConfirmationOriginPathRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    syncPlatformSupportSettingsFromBackend(false)
+      .then((synced) => {
+        if (synced?.confirmationPage) {
+          setConfirmationPageConfig(normalizeConfirmationPageSettings(synced.confirmationPage));
+        }
+      })
+      .catch(() => {});
+
+    const handleSupportUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.confirmationPage) {
+        setConfirmationPageConfig(normalizeConfirmationPageSettings(detail.confirmationPage));
+      } else {
+        setConfirmationPageConfig(
+          normalizeConfirmationPageSettings(getPlatformSupportSettings().confirmationPage)
+        );
+      }
+    };
+
+    const handleOpenConfirmationPage = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      const payment: CompletedPaymentRecord | undefined = detail?.payment;
+      if (!payment || payment.verifiedByPayPal !== true) return;
+      const snap = loadPrePaymentStateSnapshot();
+      const originPath = sanitizeInternalReturnPath(
+        snap?.originPath || payment.returnPath || getCurrentSafeInternalPath()
+      );
+      preConfirmationOriginPathRef.current = originPath;
+      setConfirmationRouteStatus(null);
+      setGlobalVerifiedReturnState({
+        payment: { ...payment, returnPath: originPath },
+        snapshot: snap,
+        onAfterReturn: typeof detail?.onAfterReturn === 'function' ? detail.onAfterReturn : undefined,
+        extraNote: typeof detail?.extraNote === 'string' ? detail.extraNote : undefined,
+      });
+      if (typeof window !== 'undefined' && !isPaymentConfirmationPath(window.location.pathname)) {
+        try {
+          window.history.replaceState(window.history.state, '', PAYMENT_CONFIRMATION_ROUTE_PATH);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    window.addEventListener('platform-support-settings-updated', handleSupportUpdated);
+    window.addEventListener(SYOMAX_OPEN_CONFIRMATION_PAGE_EVENT, handleOpenConfirmationPage);
+    return () => {
+      window.removeEventListener('platform-support-settings-updated', handleSupportUpdated);
+      window.removeEventListener(SYOMAX_OPEN_CONFIRMATION_PAGE_EVENT, handleOpenConfirmationPage);
+    };
+  }, []);
 
   useEffect(() => {
     saveCurrentAppNavContext({
@@ -3303,18 +3374,22 @@ export default function App() {
       return;
     }
 
+    const isConfPath = isPaymentConfirmationPath(window.location.pathname);
     const isPayPalReturn = params.get('syomax_paypal_return') === '1';
     const isPayPalCancel = params.get('syomax_paypal_cancel') === '1';
-    if (!isPayPalReturn && !isPayPalCancel) return;
+    const tokenOrderId = String(params.get('token') || params.get('orderId') || '').trim();
+    const txParam = String(params.get('tx') || '').trim();
+    const serverOrderToken = String(params.get('srv_tok') || '').trim();
+
+    if (!isPayPalReturn && !isPayPalCancel && !isConfPath) return;
 
     processedPaymentReturnRef.current = true;
-    const tokenOrderId = String(params.get('token') || '').trim();
-    const serverOrderToken = String(params.get('srv_tok') || '').trim();
     stripPaymentReturnParamsFromUrl();
 
     const snapshot = loadPrePaymentStateSnapshot();
 
     if (isPayPalCancel) {
+      setConfirmationRouteStatus(null);
       restoreOriginViewFromSnapshot(snapshot, undefined, true);
       clearPrePaymentStateSnapshot();
       addToast(
@@ -3324,10 +3399,19 @@ export default function App() {
       return;
     }
 
-    if (!tokenOrderId) {
-      restoreOriginViewFromSnapshot(snapshot, undefined, true);
-      addToast('error', 'تعذر العثور على رقم طلب الدفع عند العودة من البوابة.');
+    // Security requirement: merely opening /payment-confirmation without a verified payment ID MUST NOT count as payment proof!
+    if (!tokenOrderId && !txParam) {
+      if (isConfPath) {
+        setConfirmationRouteStatus({ mode: 'unverified' });
+      } else {
+        restoreOriginViewFromSnapshot(snapshot, undefined, true);
+        addToast('error', 'تعذر العثور على رقم طلب الدفع عند العودة من البوابة.');
+      }
       return;
+    }
+
+    if (isConfPath) {
+      setConfirmationRouteStatus({ mode: 'verifying' });
     }
 
     const applyVerifiedReturnPayload = (completed: CompletedPaymentRecord) => {
@@ -3375,19 +3459,15 @@ export default function App() {
         new CustomEvent(SYOMAX_PAYMENT_VERIFIED_RETURN_EVENT, { detail: completed })
       );
 
+      setConfirmationRouteStatus(null);
       setGlobalVerifiedReturnState({
         payment: completed,
         snapshot,
       });
     };
 
-    const cached = getCompletedOrderRecordClient(tokenOrderId, serverOrderToken);
-    if (cached && cached.verifiedByPayPal) {
-      applyVerifiedReturnPayload(cached);
-      return;
-    }
-
-    if (!acquireOrderProcessingLock(tokenOrderId)) {
+    const lockKey = tokenOrderId || txParam;
+    if (!acquireOrderProcessingLock(lockKey)) {
       return;
     }
 
@@ -3414,13 +3494,14 @@ export default function App() {
           credentials: 'same-origin',
           headers,
           body: JSON.stringify({
-            orderId: tokenOrderId,
-            serverOrderToken: serverOrderToken || snapshot?.serverOrderToken,
+            orderId: tokenOrderId || undefined,
+            transactionId: txParam || undefined,
+            serverOrderToken: serverOrderToken || snapshot?.serverOrderToken || undefined,
             tenantId: cleanTenantAuth,
           }),
         });
         const data = await res.json().catch(() => ({}));
-        if (res.ok && data.success && data.verifiedByPayPal) {
+        if (res.ok && data.success && data.verifiedByPayPal === true) {
           const recObj = data.record || data.adRequest || data.setupRequest || {};
           const commObj = data.commission || {};
           const origAmt =
@@ -3435,9 +3516,13 @@ export default function App() {
                 origAmt ??
                 0
             ) || undefined;
+          const resolvedReturn = sanitizeInternalReturnPath(
+            data.returnPath || snapshot?.originPath || '/'
+          );
+          preConfirmationOriginPathRef.current = resolvedReturn;
           const completed: CompletedPaymentRecord = {
-            orderId: String(data.orderId || tokenOrderId),
-            transactionId: String(data.transactionId || data.orderId || tokenOrderId),
+            orderId: String(data.orderId || tokenOrderId || data.transactionId || txParam),
+            transactionId: String(data.transactionId || txParam || data.orderId || tokenOrderId),
             serverOrderToken: serverOrderToken || snapshot?.serverOrderToken,
             purpose: String(data.purpose || snapshot?.purpose || 'platform_support'),
             paymentMethod: String(
@@ -3471,7 +3556,7 @@ export default function App() {
             message:
               data.message ||
               'تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده من الخادم.',
-            returnPath: sanitizeInternalReturnPath(data.returnPath || snapshot?.originPath || '/'),
+            returnPath: resolvedReturn,
             completedAt: Date.now(),
             record: data.record,
             tenant: data.tenant,
@@ -3481,71 +3566,138 @@ export default function App() {
           markOrderCompletedClient(completed);
           applyVerifiedReturnPayload(completed);
         } else {
+          if (isConfPath) {
+            setConfirmationRouteStatus({
+              mode: 'unverified',
+              errorMessage:
+                data?.message ||
+                'لم يتم التحقق من إتمام هذه المعاملة لدى PayPal وخادم المنصة. لا يمكن عرض صفحة تأكيد الدفع.',
+            });
+          } else {
+            restoreOriginViewFromSnapshot(snapshot, undefined, true);
+            addToast(
+              'error',
+              data?.message ||
+                'تعذر التحقق من إتمام عملية الدفع من البوابة. لم يتم احتساب أي عملية مدفوعة.'
+            );
+          }
+        }
+      } catch {
+        if (isConfPath) {
+          setConfirmationRouteStatus({
+            mode: 'unverified',
+            errorMessage:
+              'تعذر الاتصال بخادم المنصة للتحقق من حالة الدفع لدى PayPal. لا يمكن عرض صفحة النجاح بدون تحقق.',
+          });
+        } else {
           restoreOriginViewFromSnapshot(snapshot, undefined, true);
           addToast(
             'error',
-            data?.message ||
-              'تعذر التحقق من إتمام عملية الدفع من البوابة. لم يتم احتساب أي عملية مدفوعة.'
+            'تعذر الاتصال بالخادم للتحقق من حالة الدفع. يرجى المحاولة مجدداً.'
           );
         }
-      } catch {
-        restoreOriginViewFromSnapshot(snapshot, undefined, true);
-        addToast(
-          'error',
-          'تعذر الاتصال بالخادم للتحقق من حالة الدفع. يرجى المحاولة مجدداً.'
-        );
       } finally {
-        releaseOrderProcessingLock(tokenOrderId);
+        releaseOrderProcessingLock(lockKey);
       }
     })();
   }, []);
 
   const handleCompleteGlobalVerifiedReturn = () => {
     if (!globalVerifiedReturnState) return;
-    const { payment, snapshot } = globalVerifiedReturnState;
+    const { payment, snapshot, onAfterReturn } = globalVerifiedReturnState;
+    const targetReturn = sanitizeInternalReturnPath(
+      preConfirmationOriginPathRef.current || snapshot?.originPath || payment.returnPath || '/'
+    );
+    preConfirmationOriginPathRef.current = null;
     setGlobalVerifiedReturnState(null);
-    restoreOriginViewFromSnapshot(snapshot, payment.returnPath, true);
+    setConfirmationRouteStatus(null);
+    if (onAfterReturn) {
+      onAfterReturn();
+    }
+    if (snapshot) {
+      restoreOriginViewFromSnapshot(snapshot, targetReturn, true);
+    } else if (typeof window !== 'undefined' && isPaymentConfirmationPath(window.location.pathname)) {
+      try {
+        window.history.replaceState(window.history.state, '', targetReturn);
+      } catch {
+        // ignore
+      }
+    }
     clearPrePaymentStateSnapshot();
     setTenantsVersion((v) => v + 1);
   };
 
-  const globalVerifiedPaymentOverlay = globalVerifiedReturnState ? (
-    <PaymentVerifiedConfirmationBanner
-      fullScreenOverlay={true}
-      title={tr('تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده')}
-      message={globalVerifiedReturnState.payment.message}
-      paymentMethodType={globalVerifiedReturnState.payment.paymentMethod}
-      paymentMethodLabel={
-        globalVerifiedReturnState.payment.paymentMethod === 'card' ||
-        globalVerifiedReturnState.payment.paymentMethod === 'credit_card'
-          ? tr('البطاقة البنكية (مؤكدة عبر الخادم)')
-          : 'PayPal'
+  const handleReturnFromUnverifiedConfirmationRoute = () => {
+    const snap = loadPrePaymentStateSnapshot();
+    setConfirmationRouteStatus(null);
+    if (snap) {
+      restoreOriginViewFromSnapshot(snap, snap.originPath || '/', true);
+    } else if (typeof window !== 'undefined') {
+      try {
+        window.history.replaceState(window.history.state, '', '/');
+      } catch {
+        // ignore
       }
-      originalAmount={
-        globalVerifiedReturnState.payment.originalAmount ??
-        globalVerifiedReturnState.payment.netAmount
-      }
-      amount={
-        globalVerifiedReturnState.payment.grossAmount ??
-        globalVerifiedReturnState.payment.amount
-      }
-      currency={globalVerifiedReturnState.payment.currency}
-      commissionRate={globalVerifiedReturnState.payment.commissionRate}
-      commissionAmount={globalVerifiedReturnState.payment.commissionAmount}
-      netAmount={globalVerifiedReturnState.payment.netAmount}
-      paidOriginalAmount={globalVerifiedReturnState.payment.paidOriginalAmount}
-      paidGrossAmount={globalVerifiedReturnState.payment.paidGrossAmount}
-      paidCommissionAmount={globalVerifiedReturnState.payment.paidCommissionAmount}
-      paidNetAmount={globalVerifiedReturnState.payment.paidNetAmount}
-      paidCurrency={globalVerifiedReturnState.payment.paidCurrency}
-      transactionId={globalVerifiedReturnState.payment.transactionId}
-      orderId={globalVerifiedReturnState.payment.orderId}
-      purposeLabel={getPaymentPurposeArabicLabel(globalVerifiedReturnState.payment.purpose)}
-      redirectLabel={tr('العودة الآن إلى صفحتك السابقة')}
-      countdownSeconds={3}
-      autoRedirect={true}
-      onCompleteRedirect={handleCompleteGlobalVerifiedReturn}
+    }
+  };
+
+  const globalVerifiedPaymentOverlay = confirmationRouteStatus ? (
+    <PaymentConfirmationPage
+      mode={confirmationRouteStatus.mode}
+      config={confirmationPageConfig}
+      errorMessage={confirmationRouteStatus.errorMessage}
+      fullScreen={true}
+      onReturn={handleReturnFromUnverifiedConfirmationRoute}
     />
+  ) : globalVerifiedReturnState && globalVerifiedReturnState.payment.verifiedByPayPal ? (
+    confirmationPageConfig.enabled !== false ? (
+      <PaymentConfirmationPage
+        mode="verified"
+        config={confirmationPageConfig}
+        payment={globalVerifiedReturnState.payment}
+        extraNote={globalVerifiedReturnState.extraNote}
+        fullScreen={true}
+        onReturn={handleCompleteGlobalVerifiedReturn}
+      />
+    ) : (
+      <PaymentVerifiedConfirmationBanner
+        fullScreenOverlay={true}
+        title={tr('تمت عملية الدفع بنجاح وتم التحقق من الدفع وتأكيده')}
+        message={globalVerifiedReturnState.payment.message}
+        paymentMethodType={globalVerifiedReturnState.payment.paymentMethod}
+        paymentMethodLabel={
+          globalVerifiedReturnState.payment.paymentMethod === 'card' ||
+          globalVerifiedReturnState.payment.paymentMethod === 'credit_card'
+            ? tr('البطاقة البنكية (مؤكدة عبر الخادم)')
+            : 'PayPal'
+        }
+        originalAmount={
+          globalVerifiedReturnState.payment.originalAmount ??
+          globalVerifiedReturnState.payment.netAmount
+        }
+        amount={
+          globalVerifiedReturnState.payment.grossAmount ??
+          globalVerifiedReturnState.payment.amount
+        }
+        currency={globalVerifiedReturnState.payment.currency}
+        commissionRate={globalVerifiedReturnState.payment.commissionRate}
+        commissionAmount={globalVerifiedReturnState.payment.commissionAmount}
+        netAmount={globalVerifiedReturnState.payment.netAmount}
+        paidOriginalAmount={globalVerifiedReturnState.payment.paidOriginalAmount}
+        paidGrossAmount={globalVerifiedReturnState.payment.paidGrossAmount}
+        paidCommissionAmount={globalVerifiedReturnState.payment.paidCommissionAmount}
+        paidNetAmount={globalVerifiedReturnState.payment.paidNetAmount}
+        paidCurrency={globalVerifiedReturnState.payment.paidCurrency}
+        transactionId={globalVerifiedReturnState.payment.transactionId}
+        orderId={globalVerifiedReturnState.payment.orderId}
+        purposeLabel={getPaymentPurposeArabicLabel(globalVerifiedReturnState.payment.purpose)}
+        extraNote={globalVerifiedReturnState.extraNote}
+        redirectLabel={tr('العودة الآن إلى صفحتك السابقة')}
+        countdownSeconds={3}
+        autoRedirect={true}
+        onCompleteRedirect={handleCompleteGlobalVerifiedReturn}
+      />
+    )
   ) : null;
 
   const handleOpenMediaModal = (media: {

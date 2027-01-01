@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   Building2, 
   Users, 
@@ -44,7 +44,8 @@ import {
   Mail,
   Video,
   Globe,
-  MessageSquare
+  MessageSquare,
+  TrendingUp
 } from 'lucide-react';
 import { 
   getAllTenants, 
@@ -87,6 +88,7 @@ import { PlatformAssociationSectionsAdmin } from './PlatformAssociationSectionsA
 import { PlatformTutorialsSection } from './PlatformTutorialsSection';
 import { PlatformDomainManager } from './PlatformDomainManager';
 import { PlatformAssistantAdmin } from './PlatformAssistantAdmin';
+import { PlatformProfitsBreakdownPanel } from './PlatformProfitsBreakdownPanel';
 import {
   usePlatformIdentity,
   fetchPlatformIdentity,
@@ -102,9 +104,43 @@ import {
   DEFAULT_PLATFORM_LOGO_URL,
 } from '../api/platformIdentityApi';
 import { onAuthStateChanged } from 'firebase/auth';
-import { auth, BOOTSTRAP_ADMIN_EMAIL, getFirebaseIdTokenHeader } from '../firebase';
+import { collection, doc, limit, onSnapshot, query, type Unsubscribe } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  BOOTSTRAP_ADMIN_EMAIL,
+  FirestoreOperationType,
+  getFirebaseIdTokenHeader,
+  handleFirestoreError,
+  isClientFirestoreQuotaCoolingDown,
+  isFirestoreQuotaError,
+  markClientFirestoreQuotaExhausted,
+} from '../firebase';
 import { apiLoginPlatformSubAdmin, apiLogPlatformAdminActivity } from '../api/platformSubAdminsApi';
-import { getAllTenantPayments, getTenantsRequiringRenewal, syncPaymentsFromBackend } from '../paymentStorage';
+import {
+  getAllTenantPayments,
+  getPlatformPaymentSettings,
+  getTenantsRequiringRenewal,
+  syncPaymentsFromBackend,
+  syncPlatformPaymentSettingsFromBackend,
+} from '../paymentStorage';
+import {
+  getAllPlatformSupportDonations,
+  syncPlatformSupportDonationsFromBackend,
+} from '../platformSupportStorage';
+import {
+  AD_CAMPAIGN_REQUESTS_EVENT,
+  fetchAdCampaignRequestsFromServer,
+  getAllAdCampaignRequests,
+} from '../adCampaignStorage';
+import {
+  fetchSetupServiceRequestsFromServer,
+  getSetupServiceRequestsSync,
+} from '../setupServiceStorage';
+import {
+  calculatePlatformProfitsBreakdown,
+  mergeDeduplicatedRecordsById,
+} from '../utils/platformProfitsEngine';
 import { fetchPortalSettings } from '../portalSettingsStorage';
 import { firestoreSyncService } from '../services/firestoreSyncService';
 import {
@@ -132,6 +168,8 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
 }) => {
   // Master Admin Authentication & Session state
   const { lang, dir, tr } = useLanguage();
+  const onShowToastRef = useRef(onShowToast);
+  onShowToastRef.current = onShowToast;
   const initialSession = getMasterAdminSession();
   const [currentSession, setCurrentSession] = useState<MasterAdminSession | null>(initialSession);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(!!initialSession);
@@ -355,6 +393,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     | 'users' 
     | 'portal_ui' 
     | 'payments' 
+    | 'profits_breakdown'
     | 'activation_fee'
     | 'ad_creation_fee'
     | 'contribution_types' 
@@ -366,6 +405,9 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     | 'platform_tutorials'
     | 'domains'
     | 'smart_assistant';
+
+  const canViewProfitsBreakdown =
+    isSuperAdmin || hasPermission('payments_manage') || hasPermission('reports_view');
 
   // Helper to determine first allowed tab
   const getFirstAllowedTab = (session: MasterAdminSession | null): MasterTabType => {
@@ -381,6 +423,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     if (perms.ad_campaigns_manage || perms.ad_campaign_requests_manage) return 'ad_campaigns';
     if (perms.subscriptions_renewals_manage) return 'renewals';
     if (perms.assistant_manage) return 'smart_assistant';
+    if (perms.reports_view) return 'profits_breakdown';
     return 'associations';
   };
 
@@ -398,6 +441,80 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
   const [owners, setOwners] = useState<AssociationOwner[]>(getAllOwners);
   const stats = calculatePlatformMasterStats();
 
+  // Authoritative Real-Time Profit Data Sources (Firebase + Backend APIs)
+  const [profitTenantPayments, setProfitTenantPayments] = useState(getAllTenantPayments);
+  const [profitSupportDonations, setProfitSupportDonations] = useState(getAllPlatformSupportDonations);
+  const [profitAdRequests, setProfitAdRequests] = useState(getAllAdCampaignRequests);
+  const [profitSetupRequests, setProfitSetupRequests] = useState(() => getSetupServiceRequestsSync());
+  const [profitPaymentSettings, setProfitPaymentSettings] = useState(getPlatformPaymentSettings);
+  const [profitModeFilter, setProfitModeFilter] = useState<'all' | 'live' | 'sandbox'>('all');
+  const [isSyncingProfits, setIsSyncingProfits] = useState(false);
+  const [profitsLastSyncedAt, setProfitsLastSyncedAt] = useState<string | null>(null);
+
+  const profitsBreakdown = useMemo(
+    () =>
+      calculatePlatformProfitsBreakdown({
+        tenantPayments: profitTenantPayments,
+        supportDonations: profitSupportDonations,
+        adCampaignRequests: profitAdRequests,
+        setupServiceRequests: profitSetupRequests,
+        paymentSettings: profitPaymentSettings,
+        modeFilter: profitModeFilter,
+      }),
+    [
+      profitTenantPayments,
+      profitSupportDonations,
+      profitAdRequests,
+      profitSetupRequests,
+      profitPaymentSettings,
+      profitModeFilter,
+    ]
+  );
+
+  const refreshProfitSourcesFromServer = useCallback(
+    async (showFeedback = false) => {
+      if (!isAuthenticated) return;
+      setIsSyncingProfits(true);
+      try {
+        const [paymentsRes, donationsRes, adReqsRes, setupReqsRes, paySettingsRes] =
+          await Promise.allSettled([
+            syncPaymentsFromBackend(true),
+            syncPlatformSupportDonationsFromBackend(),
+            fetchAdCampaignRequestsFromServer(),
+            fetchSetupServiceRequestsFromServer(),
+            syncPlatformPaymentSettingsFromBackend(true),
+          ]);
+
+        if (paymentsRes.status === 'fulfilled' && Array.isArray(paymentsRes.value)) {
+          setProfitTenantPayments((prev) => mergeDeduplicatedRecordsById(prev, paymentsRes.value));
+        }
+        if (donationsRes.status === 'fulfilled' && Array.isArray(donationsRes.value)) {
+          setProfitSupportDonations((prev) => mergeDeduplicatedRecordsById(prev, donationsRes.value));
+        }
+        if (adReqsRes.status === 'fulfilled' && Array.isArray(adReqsRes.value)) {
+          setProfitAdRequests((prev) => mergeDeduplicatedRecordsById(prev, adReqsRes.value));
+        }
+        if (setupReqsRes.status === 'fulfilled' && Array.isArray(setupReqsRes.value)) {
+          setProfitSetupRequests((prev) => mergeDeduplicatedRecordsById(prev, setupReqsRes.value));
+        }
+        if (paySettingsRes.status === 'fulfilled' && paySettingsRes.value) {
+          setProfitPaymentSettings(paySettingsRes.value);
+        }
+        setProfitsLastSyncedAt(new Date().toISOString());
+        if (showFeedback) {
+          onShowToastRef.current('تم تحديث بيانات الأرباح والعمليات من قاعدة بيانات Firebase بنجاح.', 'success');
+        }
+      } catch {
+        if (showFeedback) {
+          onShowToastRef.current('تعذر تحديث بعض بيانات الأرباح حالياً.', 'error');
+        }
+      } finally {
+        setIsSyncingProfits(false);
+      }
+    },
+    [isAuthenticated]
+  );
+
   // Automatic real-time synchronization with disk/backend database
   useEffect(() => {
     syncTenantsFromBackend(true).then((fresh) => {
@@ -407,21 +524,159 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
       }
     }).catch(console.warn);
 
-    syncPaymentsFromBackend(true).catch(console.warn);
+    refreshProfitSourcesFromServer(false).catch(() => {});
 
     const handleTenantsChanged = () => {
       setTenants(getAllTenants());
       setOwners(getAllOwners());
     };
+    const handlePaymentsChanged = (e: Event) => {
+      const custom = e as CustomEvent;
+      const list = Array.isArray(custom?.detail) ? custom.detail : getAllTenantPayments();
+      setProfitTenantPayments(list);
+      setTenants(getAllTenants());
+      setOwners(getAllOwners());
+      setProfitsLastSyncedAt(new Date().toISOString());
+    };
+    const handleDonationsChanged = (e: Event) => {
+      const custom = e as CustomEvent;
+      const list = Array.isArray(custom?.detail) ? custom.detail : getAllPlatformSupportDonations();
+      setProfitSupportDonations(list);
+      setProfitsLastSyncedAt(new Date().toISOString());
+    };
+    const handleAdRequestsChanged = (e: Event) => {
+      const custom = e as CustomEvent;
+      const detailReqs = custom?.detail?.requests;
+      const list = Array.isArray(detailReqs) ? detailReqs : getAllAdCampaignRequests();
+      setProfitAdRequests((prev) => mergeDeduplicatedRecordsById(prev, list));
+      setProfitsLastSyncedAt(new Date().toISOString());
+    };
+    const handleSetupRequestsChanged = (e: Event) => {
+      const custom = e as CustomEvent;
+      const list = Array.isArray(custom?.detail) ? custom.detail : getSetupServiceRequestsSync();
+      setProfitSetupRequests((prev) => mergeDeduplicatedRecordsById(prev, list));
+      setProfitsLastSyncedAt(new Date().toISOString());
+    };
+    const handlePaySettingsChanged = (e: Event) => {
+      const custom = e as CustomEvent;
+      setProfitPaymentSettings(custom?.detail || getPlatformPaymentSettings());
+    };
+    const handleStorageChanged = () => {
+      handleTenantsChanged();
+      setProfitTenantPayments(getAllTenantPayments());
+      setProfitSupportDonations(getAllPlatformSupportDonations());
+      setProfitAdRequests((prev) => mergeDeduplicatedRecordsById(prev, getAllAdCampaignRequests()));
+      setProfitSetupRequests((prev) => mergeDeduplicatedRecordsById(prev, getSetupServiceRequestsSync()));
+      setProfitPaymentSettings(getPlatformPaymentSettings());
+    };
+
     window.addEventListener('chayef-tenants-changed', handleTenantsChanged);
-    window.addEventListener('chayef-payments-changed', handleTenantsChanged);
-    window.addEventListener('storage', handleTenantsChanged);
+    window.addEventListener('chayef-payments-changed', handlePaymentsChanged);
+    window.addEventListener('platform-support-donations-changed', handleDonationsChanged);
+    window.addEventListener(AD_CAMPAIGN_REQUESTS_EVENT, handleAdRequestsChanged);
+    window.addEventListener('setup-service-requests-updated', handleSetupRequestsChanged);
+    window.addEventListener('platform-payment-settings-updated', handlePaySettingsChanged);
+    window.addEventListener('storage', handleStorageChanged);
     return () => {
       window.removeEventListener('chayef-tenants-changed', handleTenantsChanged);
-      window.removeEventListener('chayef-payments-changed', handleTenantsChanged);
-      window.removeEventListener('storage', handleTenantsChanged);
+      window.removeEventListener('chayef-payments-changed', handlePaymentsChanged);
+      window.removeEventListener('platform-support-donations-changed', handleDonationsChanged);
+      window.removeEventListener(AD_CAMPAIGN_REQUESTS_EVENT, handleAdRequestsChanged);
+      window.removeEventListener('setup-service-requests-updated', handleSetupRequestsChanged);
+      window.removeEventListener('platform-payment-settings-updated', handlePaySettingsChanged);
+      window.removeEventListener('storage', handleStorageChanged);
     };
-  }, []);
+  }, [refreshProfitSourcesFromServer]);
+
+  // Direct bounded Firestore real-time listeners when verified Firebase Admin session is active
+  useEffect(() => {
+    if (!isAuthenticated || !isFirebaseAdminLinked || isClientFirestoreQuotaCoolingDown()) {
+      return;
+    }
+
+    const unsubs: Unsubscribe[] = [];
+    const reportFsError = (err: unknown, path: string) => {
+      if (isFirestoreQuotaError(err)) {
+        markClientFirestoreQuotaExhausted(err);
+        return;
+      }
+      if ((err as any)?.code === 'permission-denied') return;
+      try {
+        handleFirestoreError(err, FirestoreOperationType.LIST, path);
+      } catch {}
+    };
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'platform_support_donations'), limit(300)),
+        (snap) => {
+          const docs: any[] = [];
+          snap.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (data) docs.push({ ...data, id: data.id || docSnap.id });
+          });
+          setProfitSupportDonations((prev) => mergeDeduplicatedRecordsById(prev, docs));
+          setProfitsLastSyncedAt(new Date().toISOString());
+        },
+        (err) => reportFsError(err, 'platform_support_donations')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'setup_service_requests'), limit(300)),
+        (snap) => {
+          const docs: any[] = [];
+          snap.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (data) docs.push({ ...data, id: data.id || docSnap.id });
+          });
+          setProfitSetupRequests((prev) => mergeDeduplicatedRecordsById(prev, docs));
+          setProfitsLastSyncedAt(new Date().toISOString());
+        },
+        (err) => reportFsError(err, 'setup_service_requests')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'ad_campaign_requests'), limit(300)),
+        (snap) => {
+          const docs: any[] = [];
+          snap.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (data) docs.push({ ...data, id: data.id || docSnap.id });
+          });
+          setProfitAdRequests((prev) => mergeDeduplicatedRecordsById(prev, docs));
+          setProfitsLastSyncedAt(new Date().toISOString());
+        },
+        (err) => reportFsError(err, 'ad_campaign_requests')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'settings', 'ad_campaign_requests_bundle'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const data = snap.data() as { requests?: any[] };
+          if (Array.isArray(data?.requests)) {
+            setProfitAdRequests((prev) => mergeDeduplicatedRecordsById(prev, data.requests));
+            setProfitsLastSyncedAt(new Date().toISOString());
+          }
+        },
+        (err) => reportFsError(err, 'settings/ad_campaign_requests_bundle')
+      )
+    );
+
+    return () => {
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {}
+      }
+    };
+  }, [isAuthenticated, isFirebaseAdminLinked]);
 
   // View Modal State
   const [viewingTenant, setViewingTenant] = useState<AssociationTenant | null>(null);
@@ -508,6 +763,10 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
     Promise.all([
       syncTenantsFromBackend(true).catch(() => null),
       syncPaymentsFromBackend(true).catch(() => null),
+      syncPlatformSupportDonationsFromBackend().catch(() => null),
+      fetchAdCampaignRequestsFromServer().catch(() => null),
+      fetchSetupServiceRequestsFromServer().catch(() => null),
+      syncPlatformPaymentSettingsFromBackend(true).catch(() => null),
       fetchPlatformIdentity().catch(() => null),
       fetchPortalSettings().catch(() => null),
     ]).catch(() => {});
@@ -1991,17 +2250,38 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
             <div className="text-[11px] text-slate-400 mt-1">{tr('مسؤولين ومنخرطين')}</div>
           </div>
 
-          {/* Card 5: Subscriptions Profit */}
-          <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200/80 col-span-2 sm:col-span-2 lg:col-span-1">
+          {/* Card 5: Subscriptions Profit (Interactive Firebase Breakdown Trigger) */}
+          <button
+            type="button"
+            onClick={() => canViewProfitsBreakdown && setActiveTab('profits_breakdown')}
+            className={`text-start bg-white p-4 rounded-2xl shadow-sm border transition-all col-span-2 sm:col-span-2 lg:col-span-1 ${
+              canViewProfitsBreakdown ? 'cursor-pointer hover:shadow-md hover:border-amber-300' : ''
+            } ${
+              activeTab === 'profits_breakdown'
+                ? 'border-amber-500 ring-2 ring-amber-400/50 bg-amber-50/30'
+                : 'border-slate-200/80'
+            }`}
+          >
             <div className="flex items-center justify-between text-amber-600 mb-2">
               <span className="text-xs font-bold">{tr('أرباح الاشتراكات')}</span>
               <DollarSign className="w-4 h-4" />
             </div>
-            <div className="text-2xl font-black text-amber-700">
-              {stats.totalProfits.toLocaleString()} <span className="text-xs font-bold">{lang === 'ar' ? 'د.م' : 'MAD'}</span>
+            <div className="text-2xl font-black text-amber-700 tabular-nums">
+              {profitsBreakdown.grandTotalMad.toLocaleString('en-US', {
+                minimumFractionDigits: profitsBreakdown.grandTotalMad % 1 === 0 ? 0 : 2,
+                maximumFractionDigits: 2,
+              })}{' '}
+              <span className="text-xs font-bold">{lang === 'ar' ? 'د.م' : 'MAD'}</span>
             </div>
-            <div className="text-[11px] text-slate-400 mt-1">{tr('شهرياً من الباقات')}</div>
-          </div>
+            <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between gap-1">
+              <span>
+                {profitsBreakdown.totalOperationsCount} {tr('عملية مؤكدة')}
+              </span>
+              {canViewProfitsBreakdown && (
+                <span className="font-bold text-amber-700">{tr('تفصيل الأرباح ←')}</span>
+              )}
+            </div>
+          </button>
         </div>
 
         {/* ================= TABS SELECTION ================= */}
@@ -2023,6 +2303,27 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
                   activeTab === 'associations' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-100 text-slate-500'
                 }`}>
                   🟢 {activeTenantsCount} / 🔴 {inactiveTenantsCount}
+                </span>
+              </button>
+            )}
+
+            {/* Requested Section: تفصيل أرباح الاشتراكات حسب نوع العملية */}
+            {canViewProfitsBreakdown && (
+              <button
+                id="tab-btn-profits-breakdown"
+                onClick={() => setActiveTab('profits_breakdown')}
+                className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+                  activeTab === 'profits_breakdown'
+                    ? 'bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-md ring-2 ring-amber-400/50'
+                    : 'bg-white text-amber-950 hover:bg-amber-50/70 border border-amber-200/80 hover:border-amber-400'
+                }`}
+              >
+                <TrendingUp className={`w-4 h-4 ${activeTab === 'profits_breakdown' ? 'text-white' : 'text-amber-600'}`} />
+                <span>{tr('تفصيل أرباح الاشتراكات')}</span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
+                  activeTab === 'profits_breakdown' ? 'bg-black/20 text-white' : 'bg-amber-100 text-amber-800'
+                }`}>
+                  {profitsBreakdown.grandTotalMad.toLocaleString('en-US', { maximumFractionDigits: 0 })} {lang === 'ar' ? 'د.م' : 'MAD'}
                 </span>
               </button>
             )}
@@ -2354,6 +2655,8 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
               <span className="text-sky-700 font-bold">{tr('ربط وإدارة الدومينات الخارجية (Hostinger DNS) وسجلات DNS والتحقق الفعلي من الاتصال و SSL')}</span>
             ) : activeTab === 'platform_tutorials' ? (
               <span className="text-indigo-700 font-bold">{tr('إدارة قسم «شاهد شرح بالفيديو كيفية استخدام المنصة» وحفظ الفيديوهات والأغلفة بشكل دائم')}</span>
+            ) : activeTab === 'profits_breakdown' ? (
+              <span className="text-amber-700 font-bold">{tr('عرض وتحليل الأرباح حسب نوع العملية وإجمالي جميع مصادر الدخل')}</span>
             ) : activeTab === 'smart_assistant' ? (
               <span className="text-emerald-700 font-bold">{tr('إدارة قاعدة المعرفة الرسمية لـ «مساعدك الذكي» والتحكم الفوري في ظهوره واختبار التحديثات قبل النشر')}</span>
             ) : (
@@ -2363,7 +2666,7 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         </div>
 
         {/* ================= FILTERS & SEARCH ================= */}
-        {activeTab !== 'association_sections' && activeTab !== 'portal_ui' && activeTab !== 'platform_tutorials' && activeTab !== 'payments' && activeTab !== 'activation_fee' && activeTab !== 'ad_creation_fee' && activeTab !== 'contribution_types' && activeTab !== 'platform_support' && activeTab !== 'ad_campaigns' && activeTab !== 'renewals' && activeTab !== 'add_admin' && activeTab !== 'platform_identity' && activeTab !== 'domains' && activeTab !== 'smart_assistant' && (
+        {activeTab !== 'profits_breakdown' && activeTab !== 'association_sections' && activeTab !== 'portal_ui' && activeTab !== 'platform_tutorials' && activeTab !== 'payments' && activeTab !== 'activation_fee' && activeTab !== 'ad_creation_fee' && activeTab !== 'contribution_types' && activeTab !== 'platform_support' && activeTab !== 'ad_campaigns' && activeTab !== 'renewals' && activeTab !== 'add_admin' && activeTab !== 'platform_identity' && activeTab !== 'domains' && activeTab !== 'smart_assistant' && (
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-center gap-3">
             {/* Search Bar */}
             <div className="relative flex-1 w-full">
@@ -3151,6 +3454,22 @@ export const MasterPlatformAdmin: React.FC<MasterPlatformAdminProps> = ({
         {/* ================= SECTION: المساعد الذكي (SYOMAX Smart Assistant) ================= */}
         {activeTab === 'smart_assistant' && (isSuperAdmin || hasPermission('assistant_manage')) && (
           <PlatformAssistantAdmin isSuperAdmin={isSuperAdmin} onShowToast={onShowToast} />
+        )}
+
+        {/* ================= SECTION: تفصيل أرباح الاشتراكات حسب نوع العملية ================= */}
+        {activeTab === 'profits_breakdown' && canViewProfitsBreakdown && (
+          <PlatformProfitsBreakdownPanel
+            breakdown={profitsBreakdown}
+            modeFilter={profitModeFilter}
+            onModeFilterChange={setProfitModeFilter}
+            isSyncing={isSyncingProfits}
+            isFirebaseLiveConnected={isFirebaseAdminLinked}
+            lastSyncedAt={profitsLastSyncedAt}
+            onRefresh={() => {
+              void refreshProfitSourcesFromServer(true);
+            }}
+            onShowToast={onShowToast}
+          />
         )}
       </main>
 

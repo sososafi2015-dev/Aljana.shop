@@ -532,8 +532,12 @@ export async function submitSetupServicePaymentRequest(input: {
 }): Promise<{ ok: boolean; request?: PlatformSetupServiceRequest; error?: string }> {
   try {
     let permanentProofUrl = input.proofDocumentUrl || '';
-    if (permanentProofUrl && permanentProofUrl.startsWith('data:')) {
-      permanentProofUrl = await ensurePermanentImageUrl(permanentProofUrl, input.tenantId);
+    if (permanentProofUrl && (permanentProofUrl.startsWith('data:') || permanentProofUrl.startsWith('blob:'))) {
+      permanentProofUrl = await ensurePermanentImageUrl(permanentProofUrl, {
+        tenantId: input.tenantId,
+        category: 'setup_receipts',
+        fileName: input.proofFileName || `setup_receipt_${Date.now()}.webp`,
+      });
     }
 
     const token = getEffectiveAuthTokenForTenant(input.tenantId) || getMasterAuthToken();

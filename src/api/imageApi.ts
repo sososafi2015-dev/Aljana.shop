@@ -214,14 +214,16 @@ export async function uploadImageToServer(
         }
         return data.url;
       }
-    } else if (res.status === 413) {
+    } else if (res.status === 400 || res.status === 403 || res.status === 413 || res.status === 429) {
       const errJson = await res.json().catch(() => null);
       if (errJson?.error) {
-        throw new Error(errJson.error);
+        const directErr = new Error(errJson.error);
+        (directErr as any).isDirectUploadRejection = true;
+        throw directErr;
       }
     }
-  } catch (err) {
-    if (isOversizedImageError(err)) {
+  } catch (err: any) {
+    if (isOversizedImageError(err) || err?.isDirectUploadRejection) {
       throw err;
     }
     console.warn('[imageApi] Direct binary upload failed, falling back to base64 upload:', err);

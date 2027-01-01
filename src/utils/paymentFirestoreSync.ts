@@ -285,6 +285,64 @@ export function sanitizeCustomMethodsForFirestore(methods: unknown): Record<stri
     });
 }
 
+function sanitizeSafeLogoUrlForFirestore(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 2048) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.includes('\\')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // reject non-http/https
+  }
+  return '';
+}
+
+function sanitizeHexColorForFirestore(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
+export function sanitizeConfirmationPageForFirestore(cp: any): Record<string, any> {
+  const src = cp && typeof cp === 'object' ? cp : {};
+  const autoSecs = Number(src.autoRedirectSeconds);
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
+    title: clampStr((src.title || 'تم تأكيد نجاح عملية الدفع بنجاح').trim(), 240),
+    subtitle: clampStr(
+      (src.subtitle || 'تم التحقق رسمياً من معاملتك واعتمادها عبر الخادم وبوابة الدفع المعتمدة').trim(),
+      400
+    ),
+    thankYouMessage: clampStr(
+      (
+        src.thankYouMessage ||
+        'شكراً جزيلاً لثقتكم ومساهمتكم الكريمة في SYOMAX منصة العمل الجمعوي. تم تسجيل وتوثيق عمليتكم المالية بنجاح، ويسعدنا دائماً تقديم أفضل الخدمات لجمعيتكم والمجتمع.'
+      ).trim(),
+      2000
+    ),
+    detailsHeading: clampStr((src.detailsHeading || 'تفاصيل المعاملة المؤكدة').trim(), 160),
+    footerNote: clampStr((src.footerNote || '').trim(), 500),
+    returnButtonText: clampStr((src.returnButtonText || 'العودة إلى المنصة').trim(), 120),
+    logoUrl: sanitizeSafeLogoUrlForFirestore(src.logoUrl),
+    primaryColor: sanitizeHexColorForFirestore(src.primaryColor, '#059669'),
+    backgroundColor: sanitizeHexColorForFirestore(src.backgroundColor, '#f8fafc'),
+    cardColor: sanitizeHexColorForFirestore(src.cardColor, '#ffffff'),
+    textColor: sanitizeHexColorForFirestore(src.textColor, '#0f172a'),
+    showAmount: typeof src.showAmount === 'boolean' ? src.showAmount : true,
+    showPaymentMethod: typeof src.showPaymentMethod === 'boolean' ? src.showPaymentMethod : true,
+    showTransactionId: typeof src.showTransactionId === 'boolean' ? src.showTransactionId : true,
+    autoRedirectEnabled: typeof src.autoRedirectEnabled === 'boolean' ? src.autoRedirectEnabled : false,
+    autoRedirectSeconds: Number.isFinite(autoSecs) && autoSecs >= 3 && autoSecs <= 60 ? Math.round(autoSecs) : 8,
+    updatedAt: clampStr(src.updatedAt || new Date().toISOString(), 64),
+  };
+}
+
 export async function fetchFirestorePaymentSettingsDoc(
   forceServer = true
 ): Promise<Record<string, any> | null> {
@@ -627,6 +685,7 @@ export async function writeSupportSettingsToFirestoreAndVerify(
     const creditCardPayload = sanitizeCreditCardForFirestore(settings.creditCard, true);
     const paypalPayload = sanitizePayPalForFirestore(settings.paypal, true);
     const customMethodsPayload = sanitizeCustomMethodsForFirestore(settings.customMethods);
+    const confirmationPagePayload = sanitizeConfirmationPageForFirestore(settings.confirmationPage);
 
     const cleanPresetList = (list: unknown, fallback: number[]) => {
       if (!Array.isArray(list) || list.length === 0) return fallback;
@@ -652,6 +711,7 @@ export async function writeSupportSettingsToFirestoreAndVerify(
       creditCard: creditCardPayload,
       paypal: paypalPayload,
       customMethods: customMethodsPayload,
+      confirmationPage: confirmationPagePayload,
       _unifiedBankMigrationV3: true,
       lastUpdated: clampStr(nowIso, 64),
       updatedBy: clampStr(actorName || adminCheck.user.displayName || 'الإدارة العامة للمنصة', 160),

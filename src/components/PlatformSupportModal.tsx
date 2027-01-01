@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Heart,
   Sparkles,
@@ -27,7 +27,10 @@ import {
   Link2,
   ExternalLink,
   QrCode,
-  Download
+  Download,
+  Clock,
+  ZoomIn,
+  User
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import {
@@ -43,7 +46,6 @@ import { PayPalCheckoutButton } from './PayPalCheckoutButton';
 import { CardBrandLogos } from './CardBrandLogos';
 import { ensurePermanentImageUrl } from '../api/imageApi';
 import {
-  openNativeReceiptPicker,
   getDeviceReceiptAcceptAttribute,
   normalizeReceiptFileName,
   validateReceiptFile,
@@ -72,8 +74,28 @@ import {
 import {
   clearPrePaymentStateSnapshot,
   getCurrentSafeInternalPath,
+  openVerifiedPaymentConfirmationPage,
   savePrePaymentStateSnapshot,
 } from '../utils/paymentReturnState';
+import {
+  clearReceiptDraftStorage,
+  loadReceiptDraftSync,
+  loadReceiptProofFromIdb,
+  saveReceiptDraftSync,
+} from '../utils/receiptDraftStorage';
+
+const SUPPORT_DRAFT_STORAGE_KEY = 'syomax_platform_support_draft';
+
+interface SupportModalDraftData {
+  country?: string;
+  currency?: 'MAD' | 'USD';
+  selectedAmount?: number | 'custom';
+  customAmount?: string;
+  supporterName?: string;
+  supporterPhone?: string;
+  supporterMessage?: string;
+  selectedMethod?: PaymentMethod;
+}
 
 export const PLATFORM_SUPPORT_PRESET_AMOUNTS_MAD: number[] = [
   100, 200, 300, 400, 500, 600, 1000, 1500, 2000, 3000, 4000, 5000
@@ -106,30 +128,50 @@ interface PlatformSupportModalProps {
 export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOpen, onClose }) => {
   const { visitorCountryCode, visitorCountryNameAr, visitorCurrency } = useCurrency();
   const { lang, dir } = useLanguage();
+  const initialDraft = React.useMemo(
+    () => loadReceiptDraftSync<SupportModalDraftData>(SUPPORT_DRAFT_STORAGE_KEY),
+    []
+  );
+  const hasRestoredDraftRef = React.useRef<boolean>(Boolean(initialDraft?.data));
+
   const [settings, setSettings] = useState<PlatformSupportSettings>(() => getPlatformSupportSettings());
   const [exchangeRate, setExchangeRate] = useState<number>(() => getPlatformPaymentSettings().exchangeRate || 10);
-  const [country, setCountry] = useState<string>(() => visitorCountryNameAr || 'المغرب');
-  const [previewQrModal, setPreviewQrModal] = useState<string | null>(null);
-  const [currency, setCurrency] = useState<'MAD' | 'USD'>(() =>
-    visitorCurrency.code === 'MAD' ? 'MAD' : 'USD'
+  const [country, setCountry] = useState<string>(
+    () => initialDraft?.data?.country || visitorCountryNameAr || 'المغرب'
   );
-  const [selectedAmount, setSelectedAmount] = useState<number | 'custom'>(100);
-  const [customAmount, setCustomAmount] = useState<string>('');
-  
-  // Supporter contact
-  const [supporterName, setSupporterName] = useState('');
-  const [supporterPhone, setSupporterPhone] = useState('');
-  const [supporterMessage, setSupporterMessage] = useState('');
+  const [previewQrModal, setPreviewQrModal] = useState<string | null>(null);
+  const [previewProofModal, setPreviewProofModal] = useState<string | null>(null);
+  const [currency, setCurrency] = useState<'MAD' | 'USD'>(
+    () => initialDraft?.data?.currency || (visitorCurrency.code === 'MAD' ? 'MAD' : 'USD')
+  );
+  const [selectedAmount, setSelectedAmount] = useState<number | 'custom'>(
+    () => initialDraft?.data?.selectedAmount ?? 100
+  );
+  const [customAmount, setCustomAmount] = useState<string>(() => initialDraft?.data?.customAmount || '');
 
-  // Payment method (default to PayPal / Card when available)
-  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>('paypal');
+  // Supporter contact
+  const [supporterName, setSupporterName] = useState(() => initialDraft?.data?.supporterName || '');
+  const [supporterPhone, setSupporterPhone] = useState(() => initialDraft?.data?.supporterPhone || '');
+  const [supporterMessage, setSupporterMessage] = useState(() => initialDraft?.data?.supporterMessage || '');
+
+  // Payment method (restored from draft if returning from mobile gallery, else PayPal / Card default)
+  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>(
+    () => initialDraft?.data?.selectedMethod || 'paypal'
+  );
   const wasOpenRef = React.useRef<boolean>(false);
 
   // Bank / CashPlus proof
-  const [proofDocumentUrl, setProofDocumentUrl] = useState<string | undefined>();
-  const [proofFileName, setProofFileName] = useState<string | undefined>();
-  const [proofFileSize, setProofFileSize] = useState<string | undefined>();
+  const [proofDocumentUrl, setProofDocumentUrl] = useState<string | undefined>(
+    () => initialDraft?.proofUrl
+  );
+  const [proofFileName, setProofFileName] = useState<string | undefined>(
+    () => initialDraft?.proofName
+  );
+  const [proofFileSize, setProofFileSize] = useState<string | undefined>(
+    () => initialDraft?.proofSize
+  );
   const [proofRawFile, setProofRawFile] = useState<File | null>(null);
+  const [isProcessingProof, setIsProcessingProof] = useState<boolean>(false);
   const bankSupportInputRef = React.useRef<HTMLInputElement | null>(null);
   const cihBankSupportInputRef = React.useRef<HTMLInputElement | null>(null);
   const cashPlusSupportInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -272,13 +314,84 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     };
   }, []);
 
-  // Keep PlatformSupportModal aligned with global top-bar visitor currency selection
+  // Keep PlatformSupportModal aligned with global top-bar visitor currency ONLY if no active draft is preserved
   useEffect(() => {
+    if (hasRestoredDraftRef.current || proofDocumentUrl || supporterName.trim() || supporterPhone.trim()) {
+      return;
+    }
     setCountry(visitorCountryNameAr || 'المغرب');
     setCurrency(visitorCurrency.code === 'MAD' ? 'MAD' : 'USD');
-  }, [visitorCountryCode, visitorCountryNameAr, visitorCurrency.code]);
+  }, [visitorCountryCode, visitorCountryNameAr, visitorCurrency.code, proofDocumentUrl, supporterName, supporterPhone]);
 
-  // Load latest settings directly from Cloud Firestore whenever modal opens and keep detected country synced
+  // Recover oversized receipt proof from IndexedDB once when opening if sessionStorage omitted the raw base64 string
+  const idbRecoveryDoneRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!isOpen) {
+      idbRecoveryDoneRef.current = false;
+      return;
+    }
+    if (idbRecoveryDoneRef.current || proofDocumentUrl) {
+      idbRecoveryDoneRef.current = true;
+      return;
+    }
+    idbRecoveryDoneRef.current = true;
+    let active = true;
+    loadReceiptProofFromIdb(SUPPORT_DRAFT_STORAGE_KEY)
+      .then((stored) => {
+        if (!active || !stored?.url) return;
+        setProofDocumentUrl(stored.url);
+        if (stored.name) setProofFileName(stored.name);
+        if (stored.size) setProofFileSize(stored.size);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
+
+  // Auto-persist active support payment draft & selected receipt image across mobile gallery switches/tab reloads
+  useEffect(() => {
+    if (!isOpen || completedDonation) return;
+    saveReceiptDraftSync<SupportModalDraftData>(
+      SUPPORT_DRAFT_STORAGE_KEY,
+      {
+        country,
+        currency,
+        selectedAmount,
+        customAmount,
+        supporterName,
+        supporterPhone,
+        supporterMessage,
+        selectedMethod,
+      },
+      proofDocumentUrl
+        ? { url: proofDocumentUrl, name: proofFileName, size: proofFileSize }
+        : null
+    );
+  }, [
+    isOpen,
+    completedDonation,
+    country,
+    currency,
+    selectedAmount,
+    customAmount,
+    supporterName,
+    supporterPhone,
+    supporterMessage,
+    selectedMethod,
+    proofDocumentUrl,
+    proofFileName,
+    proofFileSize,
+  ]);
+
+  const handleExplicitClose = () => {
+    clearReceiptDraftStorage(SUPPORT_DRAFT_STORAGE_KEY);
+    hasRestoredDraftRef.current = false;
+    setPreviewProofModal(null);
+    onClose();
+  };
+
+  // Load latest settings directly from Cloud Firestore whenever modal opens without wiping user draft
   useEffect(() => {
     if (isOpen) {
       let active = true;
@@ -287,17 +400,21 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       const freshSettings = getPlatformSupportSettings();
       setSettings(freshSettings);
       setExchangeRate(getPlatformPaymentSettings().exchangeRate || 10);
-      setCountry(visitorCountryNameAr || 'المغرب');
       setErrorMessage(null);
       setCompletedDonation(null);
       setVerifiedOnlineGateway(null);
 
       if (!wasOpenRef.current) {
         wasOpenRef.current = true;
-        setSelectedMethod(availableMethods[0]?.id || 'paypal');
+        const savedDraft = loadReceiptDraftSync<SupportModalDraftData>(SUPPORT_DRAFT_STORAGE_KEY);
+        if (savedDraft?.data?.selectedMethod) {
+          setSelectedMethod(savedDraft.data.selectedMethod);
+        } else if (!hasRestoredDraftRef.current) {
+          setCountry(visitorCountryNameAr || 'المغرب');
+          setSelectedMethod(availableMethods[0]?.id || 'paypal');
+        }
       }
 
-      // Check if selected amount exists in presets
       const validPresets = currency === 'MAD' ? freshSettings.presetAmountsMad : freshSettings.presetAmountsUsd;
       if (selectedAmount !== 'custom' && !validPresets.includes(selectedAmount as number)) {
         setSelectedAmount(validPresets[0] || 100);
@@ -328,7 +445,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     } else {
       wasOpenRef.current = false;
     }
-  }, [isOpen, currency, visitorCountryNameAr]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -393,6 +510,18 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     }
   };
 
+  const handleClearProof = () => {
+    setProofDocumentUrl(undefined);
+    setProofFileName(undefined);
+    setProofFileSize(undefined);
+    setProofRawFile(null);
+    setPreviewProofModal(null);
+    if (bankSupportInputRef.current) bankSupportInputRef.current.value = '';
+    if (cihBankSupportInputRef.current) cihBankSupportInputRef.current.value = '';
+    if (cashPlusSupportInputRef.current) cashPlusSupportInputRef.current.value = '';
+    if (customSupportInputRef.current) customSupportInputRef.current.value = '';
+  };
+
   const processSelectedFile = (file: File) => {
     const validation = validateReceiptFile(file);
     if (!validation.valid) {
@@ -406,6 +535,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
 
     const normalizedName = normalizeReceiptFileName(file);
     setErrorMessage(null);
+    setIsProcessingProof(true);
 
     if (isRasterImageMimeOrName(file.type, normalizedName)) {
       (async () => {
@@ -424,11 +554,16 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
           setProofFileSize('');
           setProofRawFile(null);
           setProofDocumentUrl('');
+          const isHeic = /\.(heic|heif)$/i.test(normalizedName) || String(file.type).toLowerCase().includes('heic') || String(file.type).toLowerCase().includes('heif');
           setErrorMessage(
             isOversizedImageError(err)
               ? tr(OVERSIZED_IMAGE_ERROR_MESSAGE, lang)
-              : tr(err?.message || 'تعذر قراءة ملف الوصل من جهازك.', lang)
+              : isHeic
+                ? tr('صيغة HEIC غير مدعومة في هذا المتصفح. يرجى اختيار صورة بصيغة JPG أو PNG أو WebP من معرض الهاتف.', lang)
+                : tr(err?.message || 'تعذر قراءة ملف الوصل من جهازك.', lang)
           );
+        } finally {
+          setIsProcessingProof(false);
         }
       })();
       return;
@@ -441,8 +576,10 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     const reader = new FileReader();
     reader.onload = () => {
       setProofDocumentUrl(reader.result as string);
+      setIsProcessingProof(false);
     };
     reader.onerror = () => {
+      setIsProcessingProof(false);
       setErrorMessage(tr('تعذر قراءة ملف الوصل من جهازك.', lang));
     };
     reader.readAsDataURL(file);
@@ -450,9 +587,11 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    try {
+      e.target.value = '';
+    } catch {}
     if (!file) return;
     processSelectedFile(file);
-    e.target.value = '';
   };
 
   // PayPal / Card checkout callback
@@ -484,24 +623,99 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
     const grossVal =
       Number(commObj.grossAmount ?? donation.grossAmount ?? fallbackPreview.grossAmount) || origVal;
 
+    const orderRef = String(fullResult?.orderId || donation.paypalOrderId || donation.id);
+    const txRef = String(
+      fullResult?.transactionId || donation.transactionId || donation.paypalOrderId || donation.id
+    );
+    const commRate = Number(
+      commObj.commissionRate ?? donation.commissionRate ?? fallbackPreview.commissionRate
+    );
+    const commAmt = Number(
+      commObj.commissionAmount ?? donation.commissionAmount ?? fallbackPreview.commissionAmount
+    );
+    const netAmt = Number(commObj.netAmount ?? donation.netAmount ?? fallbackPreview.netAmount);
+    const paidOrigAmt = Number(
+      commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount
+    );
+    const paidGrossAmt = Number(
+      commObj.paidGrossAmount ?? donation.paidGrossAmount ?? fallbackPreview.paidGrossAmount
+    );
+    const paidCommAmt = Number(
+      commObj.paidCommissionAmount ??
+        donation.paidCommissionAmount ??
+        fallbackPreview.paidCommissionAmount
+    );
+    const paidNetAmt = Number(
+      commObj.paidNetAmount ?? donation.paidNetAmount ?? fallbackPreview.paidNetAmount
+    );
+    const paidCurr = String(
+      commObj.paidCurrency || donation.paidCurrency || fallbackPreview.paidCurrency
+    );
+
+    const latestSupportSettings = getPlatformSupportSettings();
+    const confirmationPageEnabled = latestSupportSettings.confirmationPage?.enabled !== false;
+
+    if (confirmationPageEnabled) {
+      try {
+        confetti({
+          particleCount: 100,
+          spread: 80,
+          origin: { y: 0.6 },
+          colors: ['#0070ba', '#003087', '#f97316', '#10b981', '#fbbf24'],
+        });
+      } catch {
+        // ignore
+      }
+      openVerifiedPaymentConfirmationPage(
+        {
+          orderId: orderRef,
+          transactionId: txRef,
+          purpose: 'platform_support',
+          paymentMethod: isCardTx ? 'card' : 'paypal',
+          originalAmount: origVal,
+          grossAmount: grossVal,
+          amount: grossVal,
+          currency: currencyCode,
+          commissionRate: commRate,
+          commissionAmount: commAmt,
+          netAmount: netAmt,
+          paidOriginalAmount: paidOrigAmt,
+          paidGrossAmount: paidGrossAmt,
+          paidCommissionAmount: paidCommAmt,
+          paidNetAmount: paidNetAmt,
+          paidCurrency: paidCurr,
+          verifiedByPayPal: true,
+          message:
+            fullResult?.message ||
+            tr('تم تأكيد عملية دعم المنصة بنجاح من PayPal، شكراً لمساهمتك ودعمك للمنصة.', lang),
+          returnPath: getCurrentSafeInternalPath(),
+          completedAt: Date.now(),
+          record: donation,
+        },
+        {
+          onAfterReturn: handleVerifiedAutoReturn,
+        }
+      );
+      onClose();
+      return;
+    }
+
     setVerifiedOnlineGateway({
-      orderId: String(fullResult?.orderId || donation.paypalOrderId || donation.id),
-      transactionId: String(
-        fullResult?.transactionId || donation.transactionId || donation.paypalOrderId || donation.id
-      ),
+      orderId: orderRef,
+      transactionId: txRef,
       paymentMethodType: isCardTx ? 'card' : 'paypal',
       originalAmount: origVal,
       amount: grossVal,
       currency: currencyCode,
       message: fullResult?.message,
-      commissionRate: Number(commObj.commissionRate ?? donation.commissionRate ?? fallbackPreview.commissionRate),
-      commissionAmount: Number(commObj.commissionAmount ?? donation.commissionAmount ?? fallbackPreview.commissionAmount),
-      netAmount: Number(commObj.netAmount ?? donation.netAmount ?? fallbackPreview.netAmount),
-      paidOriginalAmount: Number(commObj.paidOriginalAmount ?? donation.paidOriginalAmount ?? fallbackPreview.paidOriginalAmount),
-      paidGrossAmount: Number(commObj.paidGrossAmount ?? donation.paidGrossAmount ?? fallbackPreview.paidGrossAmount),
-      paidCommissionAmount: Number(commObj.paidCommissionAmount ?? donation.paidCommissionAmount ?? fallbackPreview.paidCommissionAmount),
-      paidNetAmount: Number(commObj.paidNetAmount ?? donation.paidNetAmount ?? fallbackPreview.paidNetAmount),
-      paidCurrency: String(commObj.paidCurrency || donation.paidCurrency || fallbackPreview.paidCurrency),
+      commissionRate: commRate,
+      commissionAmount: commAmt,
+      netAmount: netAmt,
+      paidOriginalAmount: paidOrigAmt,
+      paidGrossAmount: paidGrossAmt,
+      paidCommissionAmount: paidCommAmt,
+      paidNetAmount: paidNetAmt,
+      paidCurrency: paidCurr,
     });
     setCompletedDonation(donation);
     try {
@@ -519,6 +733,8 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
   const handleVerifiedAutoReturn = () => {
     const restoreScrollY = prePaymentScrollYRef.current;
     clearPrePaymentStateSnapshot();
+    clearReceiptDraftStorage(SUPPORT_DRAFT_STORAGE_KEY);
+    hasRestoredDraftRef.current = false;
     onClose();
     if (typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
@@ -581,6 +797,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       let permanentProofUrl = proofDocumentUrl;
       if (proofRawFile || (proofDocumentUrl && proofDocumentUrl.startsWith('data:'))) {
         permanentProofUrl = await ensurePermanentImageUrl(proofRawFile || proofDocumentUrl!, {
+          tenantId: 'portal',
           category: 'support_receipts',
           fileName: proofFileName || `support_receipt_${Date.now()}.jpg`,
         });
@@ -605,19 +822,22 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
       });
 
       if (result.success && result.donation) {
+        clearReceiptDraftStorage(SUPPORT_DRAFT_STORAGE_KEY);
+        hasRestoredDraftRef.current = false;
         setCompletedDonation(result.donation);
         setIsSubmitting(false);
 
-        // Trigger celebratory confetti
-        try {
-          confetti({
-            particleCount: 80,
-            spread: 70,
-            origin: { y: 0.6 },
-            colors: ['#f97316', '#10b981', '#fbbf24', '#3b82f6', '#ec4899']
-          });
-        } catch {
-          // ignore if confetti fails
+        if (result.donation.status === 'confirmed') {
+          try {
+            confetti({
+              particleCount: 80,
+              spread: 70,
+              origin: { y: 0.6 },
+              colors: ['#f97316', '#10b981', '#fbbf24', '#3b82f6', '#ec4899']
+            });
+          } catch {
+            // ignore if confetti fails
+          }
         }
       } else {
         setIsSubmitting(false);
@@ -672,7 +892,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
 
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleExplicitClose}
               className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white/90 transition-colors shrink-0 cursor-pointer"
               title={tr('إغلاق', lang)}
             >
@@ -722,23 +942,47 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
               </div>
             ) : (
             <div className="py-6 text-center space-y-6 animate-fade-in">
-              <div className="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-tr from-orange-500 to-amber-500 text-white flex items-center justify-center shadow-xl shadow-orange-500/30">
-                <Heart className="w-10 h-10 fill-white text-white animate-bounce" />
-              </div>
+              {completedDonation.status === 'confirmed' ? (
+                <div className="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-tr from-emerald-500 to-teal-500 text-white flex items-center justify-center shadow-xl shadow-emerald-500/30">
+                  <CheckCheck className="w-10 h-10 text-white" />
+                </div>
+              ) : (
+                <div className="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-xl shadow-amber-500/30">
+                  <Clock className="w-10 h-10 text-white animate-pulse" />
+                </div>
+              )}
 
               <div className="space-y-3 max-w-lg mx-auto">
-                <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold border border-emerald-300">
-                  <CheckCheck className="w-4 h-4" />
-                  <span>{tr('تم توثيق عملية الدعم بنجاح في حساب دعم المنصة', lang)}</span>
-                </div>
+                {completedDonation.status === 'confirmed' ? (
+                  <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold border border-emerald-300">
+                    <CheckCheck className="w-4 h-4" />
+                    <span>{tr('تم تأكيد وتوثيق عملية الدعم بنجاح في حساب دعم المنصة', lang)}</span>
+                  </div>
+                ) : (
+                  <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold border border-amber-300">
+                    <Clock className="w-4 h-4 text-amber-700" />
+                    <span>{tr('تم استلام طلب تأكيد الدفع — قيد المراجعة', lang)}</span>
+                  </div>
+                )}
 
-                {/* The Required Specific Thank You Message */}
                 <h3 className="text-xl sm:text-2xl font-black text-slate-900 leading-snug">
                   {tr('شكراً جزيلاً لك على دعمك لـ SYOMAX منصة العمل الجمعوي ❤️', lang)}
                 </h3>
-                <p className="text-sm sm:text-base text-slate-600 font-medium leading-relaxed bg-orange-50/80 p-4 rounded-2xl border border-orange-200/80 text-orange-950">
-                  {tr('مساهمتك تساعدنا على تطوير المنصة وتحسين خدماتها لخدمة الجمعيات والمجتمع بشكل أفضل.', lang)}
-                </p>
+
+                {completedDonation.status === 'confirmed' ? (
+                  <p className="text-sm sm:text-base text-emerald-950 font-medium leading-relaxed bg-emerald-50/80 p-4 rounded-2xl border border-emerald-200/80">
+                    {tr('مساهمتك تساعدنا على تطوير المنصة وتحسين خدماتها لخدمة الجمعيات والمجتمع بشكل أفضل.', lang)}
+                  </p>
+                ) : (
+                  <div className="text-sm text-amber-950 font-medium leading-relaxed bg-amber-50/90 p-4 rounded-2xl border border-amber-300 text-start space-y-2">
+                    <p className="font-bold text-amber-900">
+                      {tr('تم استلام طلب تأكيد الدفع وإثبات التحويل البنكي بنجاح وحفظهما في قاعدة البيانات.', lang)}
+                    </p>
+                    <p className="text-xs sm:text-sm text-amber-900/90 leading-relaxed">
+                      {tr('ملاحظة هامة: تخضع العملية حالياً للمراجعة («قيد المراجعة»)، ولا يُعتبر الدفع مكتملًا أو معتمداً بشكل نهائي إلا بعد التحقق الفعلي من التحويل البنكي واعتماده من طرف الإدارة العامة.', lang)}
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Payment Summary Ticket */}
@@ -777,11 +1021,11 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   </div>
                 )}
                 <div className="flex justify-between items-center py-1">
-                  <span className="text-slate-500">{tr('حالة الدعم:', lang)}</span>
-                  <span className="font-bold text-emerald-700">
+                  <span className="text-slate-500">{tr('حالة العملية:', lang)}</span>
+                  <span className={`font-bold ${completedDonation.status === 'confirmed' ? 'text-emerald-700' : 'text-amber-700'}`}>
                     {completedDonation.status === 'confirmed'
-                      ? tr('✓ تم التأكيد والاستلام فوراً', lang)
-                      : tr('⏳ قيد المراجعة والتوثيق', lang)}
+                      ? tr('✓ تم التحقق والاعتماد النهائي', lang)
+                      : tr('⏳ قيد المراجعة إلى حين التحقق من التحويل البنكي', lang)}
                   </span>
                 </div>
               </div>
@@ -789,7 +1033,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
               <div className="pt-2">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleExplicitClose}
                   className="px-8 py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-600 active:scale-95 text-white font-bold text-sm shadow-lg shadow-orange-500/25 transition-all cursor-pointer"
                 >
                   {tr('إغلاق والعودة للمنصة', lang)}
@@ -967,7 +1211,10 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
 
               {/* Encouragement message (Optional) */}
               <div className="p-3.5 bg-slate-50/80 rounded-2xl border border-slate-200/80 text-xs">
-                <label className="block text-slate-800 font-bold mb-1.5 flex items-center gap-1.5">
+                <label
+                  htmlFor="input-support-message"
+                  className="block text-slate-800 font-bold mb-1.5 flex items-center gap-1.5"
+                >
                   <MessageSquare className="w-3.5 h-3.5 text-orange-600" />
                   <span>{tr('رسالة تشجيع أو إهداء (اختياري):', lang)}</span>
                 </label>
@@ -977,6 +1224,26 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   placeholder={tr('كلمة دعم لفريق المنصة والجمعيات...', lang)}
                   value={supporterMessage}
                   onChange={(e) => setSupporterMessage(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-orange-500 text-slate-900"
+                />
+              </div>
+
+              {/* Full Name (Optional) */}
+              <div className="p-3.5 bg-slate-50/80 rounded-2xl border border-slate-200/80 text-xs">
+                <label
+                  htmlFor="input-support-full-name"
+                  className="block text-slate-800 font-bold mb-1.5 flex items-center gap-1.5"
+                >
+                  <User className="w-3.5 h-3.5 text-orange-600" />
+                  <span>{tr('الاسم الكامل (اختياري):', lang)}</span>
+                </label>
+                <input
+                  id="input-support-full-name"
+                  type="text"
+                  maxLength={160}
+                  placeholder={tr('أدخل اسمك الكامل (اختياري)...', lang)}
+                  value={supporterName}
+                  onChange={(e) => setSupporterName(e.target.value)}
                   className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-orange-500 text-slate-900"
                 />
               </div>
@@ -1138,7 +1405,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   {/* Upload Receipt (Gallery / Device Files Only - Camera Disabled) */}
                   <div className="pt-2 border-t border-slate-200 space-y-2.5">
                     <div className="flex items-center justify-between flex-wrap gap-1">
-                      <label className="block font-bold text-slate-800 text-xs">
+                      <label htmlFor="support-bank-receipt-file" className="block font-bold text-slate-800 text-xs">
                         {tr('إرفاق وصل أو إشعار التحويل البنكي', lang)} <span className="text-rose-600">*</span>:
                       </label>
                       <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 flex items-center gap-1">
@@ -1148,20 +1415,20 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                     </div>
 
                     <input
+                      id="support-bank-receipt-file"
                       ref={bankSupportInputRef}
                       type="file"
                       accept={getDeviceReceiptAcceptAttribute()}
-                      onClick={(e) => {
-                        e.currentTarget.removeAttribute('capture');
-                        e.currentTarget.value = '';
-                      }}
                       onChange={handleFileUpload}
-                      className="hidden"
-                      tabIndex={-1}
-                      aria-hidden="true"
+                      className="sr-only"
                     />
 
-                    {proofDocumentUrl ? (
+                    {isProcessingProof ? (
+                      <div className="p-6 bg-white rounded-2xl border-2 border-dashed border-orange-300 flex flex-col items-center justify-center gap-2 text-orange-700 animate-fade-in">
+                        <Loader2 className="w-7 h-7 animate-spin" />
+                        <span className="text-xs font-bold">{tr('جاري تجهيز ومعاينة صورة الوصل...', lang)}</span>
+                      </div>
+                    ) : proofDocumentUrl ? (
                       <div className="p-3.5 bg-white rounded-2xl border-2 border-emerald-300 shadow-sm space-y-3 animate-fade-in">
                         <div className="flex items-center gap-3 overflow-hidden">
                           {proofDocumentUrl.startsWith('data:application/pdf') || proofDocumentUrl.toLowerCase().includes('.pdf') || proofFileName?.toLowerCase().endsWith('.pdf') ? (
@@ -1170,11 +1437,22 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                               <span className="text-[10px] font-bold mt-0.5">PDF</span>
                             </div>
                           ) : (
-                            <img
-                              src={proofDocumentUrl}
-                              alt={tr('معاينة', lang)}
-                              className="w-16 h-16 sm:w-20 sm:h-20 object-cover rounded-xl border border-slate-200 shadow-xs shrink-0"
-                            />
+                            <div className="relative group shrink-0">
+                              <img
+                                src={proofDocumentUrl}
+                                alt={tr('معاينة', lang)}
+                                onClick={() => setPreviewProofModal(proofDocumentUrl)}
+                                className="w-16 h-16 sm:w-20 sm:h-20 object-cover rounded-xl border border-slate-200 shadow-xs cursor-pointer"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setPreviewProofModal(proofDocumentUrl)}
+                                className="absolute -bottom-1 -end-1 w-6 h-6 rounded-full bg-slate-900/85 text-white flex items-center justify-center shadow-sm cursor-pointer"
+                                title={tr('معاينة بالحجم الكامل', lang)}
+                              >
+                                <ZoomIn className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           )}
                           <div className="text-start overflow-hidden flex-1">
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md mb-1 border border-emerald-200">
@@ -1194,23 +1472,17 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
 
                         {/* Action buttons: Change image or Remove image */}
                         <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                          <button
-                            type="button"
-                            onClick={() => openNativeReceiptPicker(bankSupportInputRef.current, processSelectedFile)}
-                            className="flex-1 py-2 px-3 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 font-bold text-xs text-center cursor-pointer transition-colors border border-orange-200 flex items-center justify-center gap-1.5 shadow-2xs"
+                          <label
+                            htmlFor="support-bank-receipt-file"
+                            className="flex-1 py-2 px-3 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 font-bold text-xs text-center cursor-pointer transition-colors border border-orange-200 flex items-center justify-center gap-1.5 shadow-2xs select-none"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                             <span>{tr('تغيير الصورة', lang)}</span>
-                          </button>
+                          </label>
 
                           <button
                             type="button"
-                            onClick={() => {
-                              setProofDocumentUrl(undefined);
-                              setProofFileName(undefined);
-                              setProofFileSize(undefined);
-                              setProofRawFile(null);
-                            }}
+                            onClick={handleClearProof}
                             className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs transition-colors border border-rose-200 flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1219,28 +1491,21 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         </div>
                       </div>
                     ) : (
-                      <div
-                        onClick={() => openNativeReceiptPicker(bankSupportInputRef.current, processSelectedFile)}
-                        className="border-2 border-dashed border-slate-300 hover:border-orange-500 rounded-2xl p-5 text-center transition-all bg-slate-50/50 hover:bg-orange-50/20 cursor-pointer"
+                      <label
+                        htmlFor="support-bank-receipt-file"
+                        className="block border-2 border-dashed border-slate-300 hover:border-orange-500 rounded-2xl p-5 text-center transition-all bg-slate-50/50 hover:bg-orange-50/20 cursor-pointer select-none"
                       >
                         <div className="w-12 h-12 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center mx-auto mb-2.5 shadow-xs">
                           <ImageIcon className="w-6 h-6" />
                         </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openNativeReceiptPicker(bankSupportInputRef.current, processSelectedFile);
-                          }}
-                          className="px-6 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer"
-                        >
+                        <span className="px-6 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer">
                           <Upload className="w-4 h-4" />
                           <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
-                        </button>
-                        <span className="text-[11px] text-slate-500 mt-2 block font-medium">
-                          {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP)', lang)}
                         </span>
-                      </div>
+                        <span className="text-[11px] text-slate-500 mt-2 block font-medium">
+                          {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP, PDF)', lang)}
+                        </span>
+                      </label>
                     )}
                   </div>
                 </div>
@@ -1334,7 +1599,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   {/* Upload Receipt (CIH Bank - Gallery / Device Files Only - Camera Disabled) */}
                   <div className="pt-2 border-t border-slate-200 space-y-2.5">
                     <div className="flex items-center justify-between flex-wrap gap-1">
-                      <label className="block font-bold text-slate-800 text-xs">
+                      <label htmlFor="support-cih-receipt-file" className="block font-bold text-slate-800 text-xs">
                         {tr('إرفاق وصل أو إشعار التحويل البنكي (CIH Bank)', lang)} <span className="text-rose-600">*</span>:
                       </label>
                       <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 flex items-center gap-1">
@@ -1344,20 +1609,20 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                     </div>
 
                     <input
+                      id="support-cih-receipt-file"
                       ref={cihBankSupportInputRef}
                       type="file"
                       accept={getDeviceReceiptAcceptAttribute()}
-                      onClick={(e) => {
-                        e.currentTarget.removeAttribute('capture');
-                        e.currentTarget.value = '';
-                      }}
                       onChange={handleFileUpload}
-                      className="hidden"
-                      tabIndex={-1}
-                      aria-hidden="true"
+                      className="sr-only"
                     />
 
-                    {proofDocumentUrl ? (
+                    {isProcessingProof ? (
+                      <div className="p-6 bg-white rounded-2xl border-2 border-dashed border-orange-300 flex flex-col items-center justify-center gap-2 text-orange-700 animate-fade-in">
+                        <Loader2 className="w-7 h-7 animate-spin" />
+                        <span className="text-xs font-bold">{tr('جاري تجهيز ومعاينة صورة الوصل...', lang)}</span>
+                      </div>
+                    ) : proofDocumentUrl ? (
                       <div className="p-3.5 bg-white rounded-2xl border-2 border-emerald-300 shadow-sm space-y-3 animate-fade-in">
                         <div className="flex items-center gap-3 overflow-hidden">
                           {proofDocumentUrl.startsWith('data:application/pdf') || proofDocumentUrl.toLowerCase().includes('.pdf') || proofFileName?.toLowerCase().endsWith('.pdf') ? (
@@ -1366,11 +1631,22 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                               <span className="text-[10px] font-bold mt-0.5">PDF</span>
                             </div>
                           ) : (
-                            <img
-                              src={proofDocumentUrl}
-                              alt={tr('معاينة', lang)}
-                              className="w-16 h-16 sm:w-20 sm:h-20 object-cover rounded-xl border border-slate-200 shadow-xs shrink-0"
-                            />
+                            <div className="relative group shrink-0">
+                              <img
+                                src={proofDocumentUrl}
+                                alt={tr('معاينة', lang)}
+                                onClick={() => setPreviewProofModal(proofDocumentUrl)}
+                                className="w-16 h-16 sm:w-20 sm:h-20 object-cover rounded-xl border border-slate-200 shadow-xs cursor-pointer"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setPreviewProofModal(proofDocumentUrl)}
+                                className="absolute -bottom-1 -end-1 w-6 h-6 rounded-full bg-slate-900/85 text-white flex items-center justify-center shadow-sm cursor-pointer"
+                                title={tr('معاينة بالحجم الكامل', lang)}
+                              >
+                                <ZoomIn className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           )}
                           <div className="text-start overflow-hidden flex-1">
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md mb-1 border border-emerald-200">
@@ -1389,23 +1665,17 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         </div>
 
                         <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                          <button
-                            type="button"
-                            onClick={() => openNativeReceiptPicker(cihBankSupportInputRef.current, processSelectedFile)}
-                            className="flex-1 py-2 px-3 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 font-bold text-xs text-center cursor-pointer transition-colors border border-orange-200 flex items-center justify-center gap-1.5 shadow-2xs"
+                          <label
+                            htmlFor="support-cih-receipt-file"
+                            className="flex-1 py-2 px-3 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 font-bold text-xs text-center cursor-pointer transition-colors border border-orange-200 flex items-center justify-center gap-1.5 shadow-2xs select-none"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                             <span>{tr('تغيير الصورة', lang)}</span>
-                          </button>
+                          </label>
 
                           <button
                             type="button"
-                            onClick={() => {
-                              setProofDocumentUrl(undefined);
-                              setProofFileName(undefined);
-                              setProofFileSize(undefined);
-                              setProofRawFile(null);
-                            }}
+                            onClick={handleClearProof}
                             className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs transition-colors border border-rose-200 flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1414,28 +1684,21 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         </div>
                       </div>
                     ) : (
-                      <div
-                        onClick={() => openNativeReceiptPicker(cihBankSupportInputRef.current, processSelectedFile)}
-                        className="border-2 border-dashed border-slate-300 hover:border-orange-500 rounded-2xl p-5 text-center transition-all bg-slate-50/50 hover:bg-orange-50/20 cursor-pointer"
+                      <label
+                        htmlFor="support-cih-receipt-file"
+                        className="block border-2 border-dashed border-slate-300 hover:border-orange-500 rounded-2xl p-5 text-center transition-all bg-slate-50/50 hover:bg-orange-50/20 cursor-pointer select-none"
                       >
                         <div className="w-12 h-12 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center mx-auto mb-2.5 shadow-xs">
                           <ImageIcon className="w-6 h-6" />
                         </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openNativeReceiptPicker(cihBankSupportInputRef.current, processSelectedFile);
-                          }}
-                          className="px-6 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer"
-                        >
+                        <span className="px-6 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer">
                           <Upload className="w-4 h-4" />
                           <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
-                        </button>
-                        <span className="text-[11px] text-slate-500 mt-2 block font-medium">
-                          {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP)', lang)}
                         </span>
-                      </div>
+                        <span className="text-[11px] text-slate-500 mt-2 block font-medium">
+                          {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP, PDF)', lang)}
+                        </span>
+                      </label>
                     )}
                   </div>
                 </div>
@@ -1585,7 +1848,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                   {/* Upload Receipt (Cash Plus - Gallery / Device Files Only - Camera Disabled) */}
                   <div className="pt-2 border-t border-slate-200 space-y-2.5">
                     <div className="flex items-center justify-between flex-wrap gap-1">
-                      <label className="block font-bold text-slate-800 text-xs">
+                      <label htmlFor="support-cashplus-receipt-file" className="block font-bold text-slate-800 text-xs">
                         {tr('إرفاق وصل كاش بليس', lang)} <span className="text-rose-600">*</span>:
                       </label>
                       <span className="text-[10px] font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-300 flex items-center gap-1">
@@ -1595,20 +1858,20 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                     </div>
 
                     <input
+                      id="support-cashplus-receipt-file"
                       ref={cashPlusSupportInputRef}
                       type="file"
                       accept={getDeviceReceiptAcceptAttribute()}
-                      onClick={(e) => {
-                        e.currentTarget.removeAttribute('capture');
-                        e.currentTarget.value = '';
-                      }}
                       onChange={handleFileUpload}
-                      className="hidden"
-                      tabIndex={-1}
-                      aria-hidden="true"
+                      className="sr-only"
                     />
 
-                    {proofDocumentUrl ? (
+                    {isProcessingProof ? (
+                      <div className="p-6 bg-white rounded-2xl border-2 border-dashed border-amber-300 flex flex-col items-center justify-center gap-2 text-amber-700 animate-fade-in">
+                        <Loader2 className="w-7 h-7 animate-spin" />
+                        <span className="text-xs font-bold">{tr('جاري تجهيز ومعاينة صورة الوصل...', lang)}</span>
+                      </div>
+                    ) : proofDocumentUrl ? (
                       <div className="p-3.5 bg-white rounded-2xl border-2 border-amber-300 shadow-sm space-y-3 animate-fade-in">
                         <div className="flex items-center gap-3 overflow-hidden">
                           {proofDocumentUrl.startsWith('data:application/pdf') || proofDocumentUrl.toLowerCase().includes('.pdf') || proofFileName?.toLowerCase().endsWith('.pdf') ? (
@@ -1617,11 +1880,22 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                               <span className="text-[10px] font-bold mt-0.5">PDF</span>
                             </div>
                           ) : (
-                            <img
-                              src={proofDocumentUrl}
-                              alt={tr('معاينة', lang)}
-                              className="w-16 h-16 sm:w-20 sm:h-20 object-cover rounded-xl border border-slate-200 shadow-xs shrink-0"
-                            />
+                            <div className="relative group shrink-0">
+                              <img
+                                src={proofDocumentUrl}
+                                alt={tr('معاينة', lang)}
+                                onClick={() => setPreviewProofModal(proofDocumentUrl)}
+                                className="w-16 h-16 sm:w-20 sm:h-20 object-cover rounded-xl border border-slate-200 shadow-xs cursor-pointer"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setPreviewProofModal(proofDocumentUrl)}
+                                className="absolute -bottom-1 -end-1 w-6 h-6 rounded-full bg-slate-900/85 text-white flex items-center justify-center shadow-sm cursor-pointer"
+                                title={tr('معاينة بالحجم الكامل', lang)}
+                              >
+                                <ZoomIn className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           )}
                           <div className="text-start overflow-hidden flex-1">
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md mb-1 border border-emerald-200">
@@ -1641,23 +1915,17 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
 
                         {/* Action buttons: Change image or Remove image */}
                         <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                          <button
-                            type="button"
-                            onClick={() => openNativeReceiptPicker(cashPlusSupportInputRef.current, processSelectedFile)}
-                            className="flex-1 py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold text-xs text-center cursor-pointer transition-colors border border-amber-200 flex items-center justify-center gap-1.5 shadow-2xs"
+                          <label
+                            htmlFor="support-cashplus-receipt-file"
+                            className="flex-1 py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold text-xs text-center cursor-pointer transition-colors border border-amber-200 flex items-center justify-center gap-1.5 shadow-2xs select-none"
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-amber-700" />
                             <span>{tr('تغيير الصورة', lang)}</span>
-                          </button>
+                          </label>
 
                           <button
                             type="button"
-                            onClick={() => {
-                              setProofDocumentUrl(undefined);
-                              setProofFileName(undefined);
-                              setProofFileSize(undefined);
-                              setProofRawFile(null);
-                            }}
+                            onClick={handleClearProof}
                             className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs transition-colors border border-rose-200 flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1666,28 +1934,21 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                         </div>
                       </div>
                     ) : (
-                      <div
-                        onClick={() => openNativeReceiptPicker(cashPlusSupportInputRef.current, processSelectedFile)}
-                        className="border-2 border-dashed border-amber-300 hover:border-amber-500 rounded-2xl p-5 text-center transition-all bg-amber-50/20 hover:bg-amber-50/40 cursor-pointer"
+                      <label
+                        htmlFor="support-cashplus-receipt-file"
+                        className="block border-2 border-dashed border-amber-300 hover:border-amber-500 rounded-2xl p-5 text-center transition-all bg-amber-50/20 hover:bg-amber-50/40 cursor-pointer select-none"
                       >
                         <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto mb-2.5 shadow-xs">
                           <ImageIcon className="w-6 h-6 text-amber-700" />
                         </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openNativeReceiptPicker(cashPlusSupportInputRef.current, processSelectedFile);
-                          }}
-                          className="px-6 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer"
-                        >
+                        <span className="px-6 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all inline-flex items-center gap-2 cursor-pointer">
                           <Upload className="w-4 h-4" />
                           <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}</span>
-                        </button>
-                        <span className="text-[11px] text-slate-500 mt-2 block font-medium">
-                          {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP)', lang)}
                         </span>
-                      </div>
+                        <span className="text-[11px] text-slate-500 mt-2 block font-medium">
+                          {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP, PDF)', lang)}
+                        </span>
+                      </label>
                     )}
                   </div>
                 </div>
@@ -1943,30 +2204,29 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
 
                     {customMethod.requiresReceipt && (
                       <div className="p-3.5 bg-white rounded-xl border border-slate-200 space-y-2">
-                        <label className="block text-slate-700 font-bold flex items-center gap-1.5">
+                        <label htmlFor="support-custom-receipt-file" className="block text-slate-700 font-bold flex items-center gap-1.5">
                           <Upload className="w-3.5 h-3.5 text-orange-600" />
                           <span>{tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)} *</span>
                         </label>
 
                         <input
+                          id="support-custom-receipt-file"
                           ref={customSupportInputRef}
                           type="file"
                           accept={getDeviceReceiptAcceptAttribute()}
-                          onClick={(e) => {
-                            e.currentTarget.removeAttribute('capture');
-                            e.currentTarget.value = '';
-                          }}
                           onChange={handleFileUpload}
-                          className="hidden"
-                          tabIndex={-1}
-                          aria-hidden="true"
+                          className="sr-only"
                         />
 
-                        {!proofDocumentUrl ? (
-                          <button
-                            type="button"
-                            onClick={() => openNativeReceiptPicker(customSupportInputRef.current, processSelectedFile)}
-                            className="w-full p-4 rounded-xl border-2 border-dashed border-orange-300 hover:border-orange-500 bg-orange-50/40 hover:bg-orange-50 transition-all flex flex-col items-center justify-center gap-2 cursor-pointer group"
+                        {isProcessingProof ? (
+                          <div className="p-5 rounded-xl border-2 border-dashed border-orange-300 flex flex-col items-center justify-center gap-2 text-orange-700">
+                            <Loader2 className="w-6 h-6 animate-spin" />
+                            <span className="text-xs font-bold">{tr('جاري تجهيز ومعاينة صورة الوصل...', lang)}</span>
+                          </div>
+                        ) : !proofDocumentUrl ? (
+                          <label
+                            htmlFor="support-custom-receipt-file"
+                            className="w-full p-4 rounded-xl border-2 border-dashed border-orange-300 hover:border-orange-500 bg-orange-50/40 hover:bg-orange-50 transition-all flex flex-col items-center justify-center gap-2 cursor-pointer group select-none"
                           >
                             <div className="w-10 h-10 rounded-full bg-orange-100 group-hover:bg-orange-200 text-orange-600 flex items-center justify-center transition-colors">
                               <ImageIcon className="w-5 h-5" />
@@ -1976,17 +2236,18 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                                 {tr('رفع صورة الوصل من معرض الهاتف أو الجهاز', lang)}
                               </span>
                               <span className="text-[10px] text-slate-500 mt-0.5 block">
-                                {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP)', lang)}
+                                {tr('ألبوم وصور الجهاز (JPG, PNG, WEBP, PDF)', lang)}
                               </span>
                             </div>
-                          </button>
+                          </label>
                         ) : (
                           <div className="p-2.5 rounded-xl border border-emerald-300 bg-emerald-50/60 flex items-center justify-between gap-3">
                             <div className="flex items-center gap-2.5 min-w-0">
                               <img
                                 src={proofDocumentUrl}
                                 alt={tr('معاينة', lang)}
-                                className="w-12 h-12 rounded-lg object-cover border border-emerald-400 shrink-0"
+                                onClick={() => setPreviewProofModal(proofDocumentUrl)}
+                                className="w-12 h-12 rounded-lg object-cover border border-emerald-400 shrink-0 cursor-pointer"
                               />
                               <div className="min-w-0">
                                 <span className="text-xs font-bold text-emerald-900 block truncate">
@@ -1996,22 +2257,17 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => openNativeReceiptPicker(customSupportInputRef.current, processSelectedFile)}
-                                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-orange-50 text-orange-600 border border-orange-200 text-[11px] font-bold cursor-pointer"
+                              <label
+                                htmlFor="support-custom-receipt-file"
+                                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-orange-50 text-orange-600 border border-orange-200 text-[11px] font-bold cursor-pointer select-none"
                               >
                                 {tr('تغيير الصورة', lang)}
-                              </button>
+                              </label>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setProofDocumentUrl(undefined);
-                                  setProofFileName(undefined);
-                                  setProofFileSize(undefined);
-                                  setProofRawFile(null);
-                                }}
+                                onClick={handleClearProof}
                                 className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                title={tr('حذف الصورة', lang)}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -2034,7 +2290,7 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
                 <div className="flex items-center gap-2 w-full sm:w-auto">
                   <button
                     type="button"
-                    onClick={onClose}
+                    onClick={handleExplicitClose}
                     disabled={isSubmitting}
                     className="flex-1 sm:flex-none px-5 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors cursor-pointer"
                   >
@@ -2149,6 +2405,38 @@ export const PlatformSupportModal: React.FC<PlatformSupportModalProps> = ({ isOp
               >
                 {tr('إغلاق', lang)}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Uploaded Receipt Proof Preview Modal */}
+      {previewProofModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => setPreviewProofModal(null)}
+        >
+          <div
+            className="bg-white rounded-3xl p-4 sm:p-6 max-w-xl w-full space-y-4 shadow-2xl border border-slate-200 animate-scale-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-bold text-sm text-slate-900">{tr('معاينة وصل الدفع بالحجم الكامل', lang)}</h3>
+              <button
+                type="button"
+                onClick={() => setPreviewProofModal(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                title={tr('إغلاق', lang)}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="bg-slate-950 rounded-2xl p-3 flex items-center justify-center max-h-[70vh] overflow-auto">
+              <img
+                src={previewProofModal}
+                alt={tr('معاينة', lang)}
+                className="max-h-[65vh] w-auto object-contain rounded-xl"
+              />
             </div>
           </div>
         </div>

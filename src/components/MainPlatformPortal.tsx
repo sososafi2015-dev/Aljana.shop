@@ -60,6 +60,9 @@ import {
 import type { PublicInfoPageKey } from './PublicInfoPages';
 import { getPageSeoMetadata, normalizeSeoLang, type PublicPageKey } from '../seo/seoRegistry';
 import { loadPortalUiState, savePortalUiState } from '../utils/paymentReturnState';
+import { loadModalOpenFlag, saveModalOpenFlag } from '../utils/receiptDraftStorage';
+
+const SUPPORT_MODAL_OPEN_FLAG = 'syomax_platform_support_modal_open';
 
 const DonationProjectsPage = lazyWithRetry(() =>
   import('./DonationProjectsPage').then((m) => ({ default: m.DonationProjectsPage }))
@@ -160,7 +163,13 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
   const [cityFilter, setCityFilter] = useState(() => loadPortalUiState()?.cityFilter || 'all');
   const [portalSettings, setPortalSettings] = useState<PlatformPortalSettings>(getPortalSettings);
   const [isDonationsPageOpen, setIsDonationsPageOpen] = useState<boolean>(initialDonationsOpen);
-  const [isSupportModalOpen, setIsSupportModalOpen] = useState<boolean>(false);
+  const [isSupportModalOpen, setIsSupportModalOpen] = useState<boolean>(() =>
+    loadModalOpenFlag(SUPPORT_MODAL_OPEN_FLAG)
+  );
+
+  useEffect(() => {
+    saveModalOpenFlag(SUPPORT_MODAL_OPEN_FLAG, isSupportModalOpen);
+  }, [isSupportModalOpen]);
 
   useEffect(() => {
     savePortalUiState({
@@ -1664,11 +1673,14 @@ export const MainPlatformPortal: React.FC<MainPlatformPortalProps> = ({
 
       {/* Platform Support Modal (lazy-loaded on demand) */}
       {isSupportModalOpen && (
-        <SafeBoundary silent label="PlatformSupportModal">
+        <SafeBoundary label="PlatformSupportModal">
           <Suspense fallback={null}>
             <PlatformSupportModal
               isOpen={isSupportModalOpen}
-              onClose={() => setIsSupportModalOpen(false)}
+              onClose={() => {
+                saveModalOpenFlag(SUPPORT_MODAL_OPEN_FLAG, false);
+                setIsSupportModalOpen(false);
+              }}
             />
           </Suspense>
         </SafeBoundary>

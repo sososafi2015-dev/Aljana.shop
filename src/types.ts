@@ -1097,6 +1097,27 @@ export interface CustomSupportPaymentMethod {
   allowedCountries?: string[]; // قائمة الدول المسموح بظهور طريقة الدفع فيها
 }
 
+export interface PaymentConfirmationPageSettings {
+  enabled: boolean;
+  title: string;
+  subtitle: string;
+  thankYouMessage: string;
+  detailsHeading: string;
+  footerNote: string;
+  returnButtonText: string;
+  logoUrl: string;
+  primaryColor: string;
+  backgroundColor: string;
+  cardColor: string;
+  textColor: string;
+  showAmount?: boolean;
+  showPaymentMethod?: boolean;
+  showTransactionId?: boolean;
+  autoRedirectEnabled?: boolean;
+  autoRedirectSeconds?: number;
+  updatedAt?: string;
+}
+
 export interface PlatformSupportSettings {
   presetAmountsMad: number[];
   presetAmountsUsd: number[];
@@ -1158,6 +1179,7 @@ export interface PlatformSupportSettings {
     allowedCountries?: string[];
   };
   customMethods: CustomSupportPaymentMethod[];
+  confirmationPage?: PaymentConfirmationPageSettings;
   _unifiedBankMigrationV3?: boolean;
   lastUpdated?: string;
   updatedBy?: string;

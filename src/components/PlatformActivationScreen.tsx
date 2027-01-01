@@ -34,6 +34,7 @@ import {
   getLocalizedCityName,
   getLocalizedCountryName,
 } from '../utils/languageEngine';
+import { loadModalOpenFlag, saveModalOpenFlag } from '../utils/receiptDraftStorage';
 
 interface PlatformActivationScreenProps {
   tenant: AssociationTenant;
@@ -57,7 +58,15 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
   const [latestPayment, setLatestPayment] = useState<TenantPaymentRecord | null>(() => 
     getLatestPaymentForTenant(tenant.id)
   );
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const activationModalFlagKey = `syomax_activation_payment_modal_open_${tenant.id}`;
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(() =>
+    loadModalOpenFlag(activationModalFlagKey)
+  );
+
+  useEffect(() => {
+    saveModalOpenFlag(activationModalFlagKey, isPaymentModalOpen);
+  }, [activationModalFlagKey, isPaymentModalOpen]);
+
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
 
   // Sync settings from server and listen for real-time changes
@@ -503,6 +512,7 @@ export const PlatformActivationScreen: React.FC<PlatformActivationScreenProps> =
       <PaymentMethodModal
         isOpen={isPaymentModalOpen}
         onClose={() => {
+          saveModalOpenFlag(activationModalFlagKey, false);
           setIsPaymentModalOpen(false);
         }}
         tenant={currentTenant}

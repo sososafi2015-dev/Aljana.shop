@@ -60,6 +60,7 @@ import {
   saveCreateAdDraft,
   SYOMAX_PAYMENT_VERIFIED_RETURN_EVENT,
 } from '../utils/paymentReturnState';
+import { loadModalOpenFlag, saveModalOpenFlag } from '../utils/receiptDraftStorage';
 
 interface CreateAdSectionProps {
   tenant: AssociationTenant;
@@ -124,8 +125,16 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
   // Validation state
   const [dateError, setDateError] = useState<string | null>(null);
   
-  // Payment modal state
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  // Payment modal state (persisted across mobile gallery reload switches)
+  const adPaymentModalFlagKey = `syomax_ad_payment_modal_open_${tenant.id}`;
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(() =>
+    loadModalOpenFlag(adPaymentModalFlagKey)
+  );
+
+  useEffect(() => {
+    saveModalOpenFlag(adPaymentModalFlagKey, isPaymentModalOpen);
+  }, [adPaymentModalFlagKey, isPaymentModalOpen]);
+
   const [selectedPaymentMethodForModal, setSelectedPaymentMethodForModal] = useState<PaymentMethod | null>(null);
 
   useEffect(() => {
@@ -1042,6 +1051,7 @@ export const CreateAdSection: React.FC<CreateAdSectionProps> = ({
       <PaymentMethodModal
         isOpen={isPaymentModalOpen}
         onClose={() => {
+          saveModalOpenFlag(adPaymentModalFlagKey, false);
           setIsPaymentModalOpen(false);
           setSelectedPaymentMethodForModal(null);
         }}
